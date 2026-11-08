@@ -608,7 +608,7 @@ endif()
 # Qt stuff
 if (ENABLE_QT)
     if (YUZU_USE_BUNDLED_QT)
-        AddQt(Eden-CI/Qt 6.11.1)
+        list(PREPEND CMAKE_PREFIX_PATH "C:/Work/Eden-NS2/.cache/tools/qt-6.9.3")
     else()
         message(STATUS "Using system Qt")
         if (NOT Qt6_DIR)
