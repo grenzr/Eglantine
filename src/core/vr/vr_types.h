@@ -35,6 +35,8 @@ enum class RotLayout : u32 {
     QuatXYZW,
     /// Three floats: yaw, pitch, roll. Radians.
     EulerXYZRad,
+    /// Three floats: unit forward vector derived from yaw/pitch (Y-up, +Z forward).
+    ForwardXYZ,
 };
 
 const char* RotLayoutName(RotLayout layout);
@@ -61,6 +63,12 @@ struct CameraBinding {
 
     bool apply_pos{true};
     bool apply_rot{true};
+
+    /// Origin captured by the `origin` command. In relative mode, tracker translation is an
+    /// offset from this position; in camera-space mode x/y/z mean right/up/forward.
+    f32 pos_origin[3]{};
+    bool pos_relative{};
+    bool pos_camera_space{};
 };
 
 } // namespace Core::VR

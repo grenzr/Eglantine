@@ -204,6 +204,14 @@ add_library(video_core STATIC
     renderer_vulkan/vk_query_cache.h
     renderer_vulkan/vk_rasterizer.cpp
     renderer_vulkan/vk_rasterizer.h
+    renderer_vulkan/vk_vr_presenter.cpp
+    renderer_vulkan/vk_vr_presenter.h
+    renderer_vulkan/vr_geometry_probe.cpp
+    renderer_vulkan/vk_stereo_buffer_replay.cpp
+    renderer_vulkan/vk_stereo_buffer_replay.h
+    renderer_vulkan/vk_stereo_image_replay.cpp
+    renderer_vulkan/vk_stereo_image_replay.h
+    renderer_vulkan/vr_geometry_probe.h
     renderer_vulkan/vk_render_pass_cache.cpp
     renderer_vulkan/vk_render_pass_cache.h
     renderer_vulkan/vk_resource_pool.cpp
@@ -538,3 +546,13 @@ if (ENABLE_NVIDIA_DLSS)
 endif()
 
 create_target_directory_groups(video_core)
+
+# Experimental VR presenter: enabled only when OpenXR headers are supplied at configure time.
+set(EGLANTINE_OPENXR_INCLUDE_DIR "" CACHE PATH "OpenXR headers for the experimental VR presenter")
+if(EGLANTINE_OPENXR_INCLUDE_DIR AND EXISTS "${EGLANTINE_OPENXR_INCLUDE_DIR}/openxr/openxr.h")
+    target_include_directories(video_core PRIVATE "${EGLANTINE_OPENXR_INCLUDE_DIR}")
+    target_compile_definitions(video_core PRIVATE EGLANTINE_HAS_OPENXR=1)
+    message(STATUS "Experimental VR presenter: enabled")
+else()
+    message(STATUS "Experimental VR presenter: OpenXR headers not configured, disabled")
+endif()

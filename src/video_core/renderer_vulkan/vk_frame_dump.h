@@ -164,6 +164,12 @@ public:
     bool EndPass();
     void CaptureDispatch(u64 shader_hash, std::span<ImageView* const> written);
     void CapturePresent(ImageView& view);
+    /// Records a caller-owned single-sample color image (mip/layer 0, GENERAL, TRANSFER_SRC).
+    /// Name is a nonempty ASCII alphanumeric/_/- stem; tags is an unbraced JSON member fragment
+    /// without a leading/trailing comma. The image must survive the scheduled GPU copy.
+    /// Returns true when a copy was recorded, ending the current render pass.
+    bool CaptureProbeImage(VkImage image, VideoCore::Surface::PixelFormat format,
+                           VkExtent2D extent, std::string name, std::string tags);
     /// Waits for pending readbacks and writes them once they pass the staging budget.
     void DrainIfFull();
     void TickFrame();

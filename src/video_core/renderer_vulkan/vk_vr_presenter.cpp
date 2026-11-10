@@ -1,0 +1,1308 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Experimental in-emulator VR presenter (frame-sequential stereo).
+//
+//  * The game renders one full frame per eye, alternately. Each eye gets correct parallax and a
+//    head-tracked camera, but the eyes are one game frame apart in time.
+//  * The eye image is the game's composited output mapped through a projection layer using the
+//    game's field of view, letterboxed so the aspect stays correct.
+//  * OpenXR is resolved with LoadLibrary/GetProcAddress, so the emulator has no link dependency.
+
+#include "video_core/renderer_vulkan/vk_vr_presenter.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
+
+#include <fmt/format.h>
+
+#include "common/logging.h"
+#include "video_core/renderer_vulkan/vk_scheduler.h"
+#include "video_core/renderer_vulkan/vk_stereo_present.h"
+#include "video_core/vulkan_common/vulkan_device.h"
+#include "video_core/vulkan_common/vulkan_memory_allocator.h"
+#include "video_core/vr_camera_override.h"
+#include "video_core/vr_geometry_probe.h"
+
+#ifdef EGLANTINE_HAS_OPENXR
+#define VK_USE_PLATFORM_WIN32_KHR 1
+#define XR_USE_GRAPHICS_API_VULKAN 1
+#include <openxr/openxr.h>
+#include <openxr/openxr_platform.h>
+#endif
+
+namespace Vulkan {
+
+namespace {
+
+constexpr float kDegreesToRadians = 0.01745329252f;
+constexpr float kRadiansToDegrees = 57.295779513f;
+
+float EnvFloat(const char* name, float fallback = 0.0f) {
+    if (const char* value = std::getenv(name)) {
+        return std::strtof(value, nullptr);
+    }
+    return fallback;
+}
+
+#ifdef EGLANTINE_HAS_OPENXR
+
+void* OpenXrModule() {
+#ifdef _WIN32
+    static HMODULE module = LoadLibraryA("openxr_loader.dll");
+    return module;
+#else
+    static void* module = dlopen("libopenxr_loader.so.1", RTLD_NOW);
+    return module;
+#endif
+}
+
+template <typename T>
+T LoadXr(const char* name) {
+    void* module = OpenXrModule();
+    if (module == nullptr) {
+        return nullptr;
+    }
+#ifdef _WIN32
+    return reinterpret_cast<T>(GetProcAddress(static_cast<HMODULE>(module), name));
+#else
+    return reinterpret_cast<T>(dlsym(module, name));
+#endif
+}
+
+using PfnGetInstanceProcAddr = XrResult(XRAPI_PTR*)(XrInstance, const char*, PFN_xrVoidFunction*);
+using PfnGetVulkanRequirements =
+    XrResult(XRAPI_PTR*)(XrInstance, XrSystemId, XrGraphicsRequirementsVulkanKHR*);
+using PfnGetRequired = XrResult(XRAPI_PTR*)(XrInstance, uint32_t*, char*);
+using PfnGetVulkanDevice1 =
+    XrResult(XRAPI_PTR*)(XrInstance, XrSystemId, VkInstance, VkPhysicalDevice*);
+
+static std::vector<std::string> RequiredList(PfnGetRequired fn, XrInstance instance) {
+    std::vector<std::string> names;
+    uint32_t count = 0;
+    if (fn == nullptr || XR_FAILED(fn(instance, &count, nullptr)) || count == 0) {
+        return names;
+    }
+    std::vector<char> buffer(count * XR_MAX_EXTENSION_NAME_SIZE);
+    if (XR_FAILED(fn(instance, &count, buffer.data()))) {
+        return names;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        names.emplace_back(buffer.data() + i * XR_MAX_EXTENSION_NAME_SIZE);
+    }
+    return names;
+}
+using PfnCreateVulkanInstance = XrResult(XRAPI_PTR*)(XrInstance, const XrVulkanInstanceCreateInfoKHR*,
+                                                    VkInstance*, VkResult*);
+using PfnGetVulkanDevice = XrResult(XRAPI_PTR*)(XrInstance,
+                                                const XrVulkanGraphicsDeviceGetInfoKHR*,
+                                                VkPhysicalDevice*);
+using PfnCreateVulkanDevice = XrResult(XRAPI_PTR*)(XrInstance, const XrVulkanDeviceCreateInfoKHR*,
+                                                  VkDevice*, VkResult*);
+
+#endif // EGLANTINE_HAS_OPENXR
+
+} // namespace
+
+struct VrPresenter::Impl {
+#ifdef EGLANTINE_HAS_OPENXR
+    // Entry points resolved from the loader.
+    decltype(&xrGetInstanceProcAddr) GetInstanceProcAddr{};
+    decltype(&xrCreateInstance) CreateInstance{};
+    decltype(&xrDestroyInstance) DestroyInstance{};
+    decltype(&xrGetSystem) GetSystem{};
+    decltype(&xrCreateSession) CreateSession{};
+    decltype(&xrDestroySession) DestroySession{};
+    decltype(&xrCreateReferenceSpace) CreateReferenceSpace{};
+    decltype(&xrDestroySpace) DestroySpace{};
+    decltype(&xrEnumerateViewConfigurationViews) EnumerateViewConfig{};
+    decltype(&xrCreateSwapchain) CreateSwapchain{};
+    decltype(&xrDestroySwapchain) DestroySwapchain{};
+    decltype(&xrEnumerateSwapchainImages) EnumerateSwapchainImages{};
+    decltype(&xrAcquireSwapchainImage) AcquireSwapchainImage{};
+    decltype(&xrWaitSwapchainImage) WaitSwapchainImage{};
+    decltype(&xrReleaseSwapchainImage) ReleaseSwapchainImage{};
+    decltype(&xrPollEvent) PollEvent{};
+    decltype(&xrBeginSession) BeginSession{};
+    decltype(&xrEndSession) EndSession{};
+    decltype(&xrWaitFrame) WaitFrame{};
+    decltype(&xrBeginFrame) BeginFrame{};
+    decltype(&xrEndFrame) EndFrame{};
+    decltype(&xrLocateViews) LocateViews;
+    PfnGetVulkanRequirements GetVulkanRequirements{};
+    PfnGetVulkanDevice1 GetVulkanDevice1{};
+    PfnCreateVulkanInstance CreateVulkanInstance{};
+    PfnGetVulkanDevice GetVulkanDevice{};
+
+    XrInstance instance{XR_NULL_HANDLE};
+    XrSystemId system{XR_NULL_SYSTEM_ID};
+    bool borrowed_instance{};
+    XrSession session{XR_NULL_HANDLE};
+    XrSpace space{XR_NULL_HANDLE};
+
+    struct Eye {
+        XrSwapchain swapchain{XR_NULL_HANDLE};
+        int32_t width{};
+        int32_t height{};
+        std::vector<XrSwapchainImageVulkanKHR> images;
+        VkExtent2D content_extent{}; // 16:9 letterbox inside the eye image
+        VkOffset2D content_offset{};
+    };
+    std::chrono::steady_clock::time_point next_attempt{};
+    std::array<Eye, 2> eyes{};
+    std::vector<XrViewConfigurationView> view_config;
+#endif
+
+    const Device* device{};
+    Scheduler* scheduler{};
+    const MemoryAllocator* allocator{};
+    uint64_t dump_index{};
+    VkFormat format{VK_FORMAT_UNDEFINED};
+    VkExtent2D source_extent{};
+
+    uint64_t xr_frames{};
+    bool running{};
+    bool restart_session{};
+
+#ifdef EGLANTINE_HAS_OPENXR
+    // One camera setting per game frame; the serial tells which one a frame was rendered with.
+    struct Latch {
+        uint64_t serial{};
+        int eye{};
+        XrPosef pose{}; // real-world eye pose (LOCAL space) the camera was set up for
+    };
+    std::array<Latch, 16> latches{};
+    uint64_t next_serial{1};
+    uint64_t consumed_serial{};
+    uint64_t stalled_composites{};
+    int next_eye{};
+
+    // Fresh eye images waiting for the next projection layer, and the pose each was rendered at.
+    bool fresh[2]{};
+    // The held pair fills each whole eye image with that eye's own lens frustum.
+    bool submit_full{};
+    uint64_t held_serial{};
+    uint64_t live_submitted_serial{};
+    XrPosef held_pose[2]{};
+    XrPosef submitted_pose[2]{};
+    XrFovf submitted_fov[2]{};
+
+    XrTime last_display_time{};
+    XrDuration display_period{};
+    XrPosef reference{{0, 0, 0, 1}, {0, 0, 0}};
+    bool have_reference{};
+    uint32_t seen_recenter{};
+    XrPosef last_eye_pose[2]{{{0, 0, 0, 1}, {-0.032f, 0, 0}}, {{0, 0, 0, 1}, {0.032f, 0, 0}}};
+
+    XrPosef LocateEye(int eye);
+    void Dump(VkImage image, VkExtent2D extent, const char* kind, uint64_t serial, int eye,
+              const XrPosef& pose, const XrFovf& fov);
+    void LatchNext();
+    void BlitInto(int eye, VkImage image, VkExtent2D extent, bool fill = false);
+#endif
+
+    void AdvanceFrame();
+    void SubmitPair();
+};
+
+#ifdef EGLANTINE_HAS_OPENXR
+
+namespace {
+
+void LogXr(const char* what, XrResult result) {
+    LOG_ERROR(Render_Vulkan, "VR: {} failed ({} )", what, static_cast<int>(result));
+}
+
+} // namespace
+
+#endif // EGLANTINE_HAS_OPENXR
+
+bool VrPresenter::Requested() {
+    static const bool requested = std::getenv("EDEN_VR_STEREO") != nullptr;
+    return requested;
+}
+
+VrPresenter::VrPresenter() : impl{std::make_unique<Impl>()} {}
+
+void VrPresenter::SetAllocator(const MemoryAllocator* allocator) {
+    impl->allocator = allocator;
+}
+
+VrPresenter::~VrPresenter() {
+    Shutdown();
+}
+
+void VrPresenter::Shutdown() {
+#ifdef EGLANTINE_HAS_OPENXR
+    if (impl->session != XR_NULL_HANDLE && impl->scheduler != nullptr) {
+        impl->scheduler->Finish();
+    }
+    for (auto& eye : impl->eyes) {
+        if (eye.swapchain != XR_NULL_HANDLE) {
+            impl->DestroySwapchain(eye.swapchain);
+            eye.swapchain = XR_NULL_HANDLE;
+        }
+    }
+    if (impl->space != XR_NULL_HANDLE) {
+        impl->DestroySpace(impl->space);
+        impl->space = XR_NULL_HANDLE;
+    }
+    if (impl->session != XR_NULL_HANDLE) {
+        impl->DestroySession(impl->session);
+        impl->session = XR_NULL_HANDLE;
+    }
+    if (impl->instance != XR_NULL_HANDLE) {
+        // The runtime-owned instance also owns the Vulkan objects; it must outlive the renderer.
+        if (!impl->borrowed_instance) {
+            impl->DestroyInstance(impl->instance);
+        }
+        impl->instance = XR_NULL_HANDLE;
+    }
+#endif
+    impl->running = false;
+    impl->restart_session = false;
+    active = false;
+}
+
+bool VrPresenter::EnsureStarted(const Device& device, Scheduler& scheduler, VkFormat source_format,
+                                VkExtent2D source_extent) {
+#ifdef EGLANTINE_HAS_OPENXR
+    if (impl->restart_session) {
+        Shutdown();
+        impl->have_reference = false;
+        impl->last_display_time = 0;
+        impl->fresh[0] = impl->fresh[1] = false;
+        impl->held_serial = 0;
+        impl->system = XR_NULL_SYSTEM_ID;
+        impl->next_attempt = std::chrono::steady_clock::now() + std::chrono::seconds{1};
+        LOG_INFO(Render_Vulkan, "VR: restarting lost OpenXR session; retaining Vulkan device");
+    }
+    if (active) {
+        return true;
+    }
+    if (disabled) {
+        return false;
+    }
+    // The headset comes and goes (Link handshakes, sleep, cable). Retry quietly rather than
+    // latching VR off for the whole process on a transient "no HMD" answer.
+    const auto now = std::chrono::steady_clock::now();
+    if (now < impl->next_attempt) {
+        return false;
+    }
+    impl->device = &device;
+    impl->scheduler = &scheduler;
+    impl->format = source_format;
+    impl->source_extent = source_extent;
+    {
+        auto& tuning = VideoCommon::VR::vr_tuning;
+        std::scoped_lock lock{tuning.mutex};
+        tuning.units_per_meter = EnvFloat("EDEN_VR_UNITS_PER_METER", tuning.units_per_meter);
+        tuning.ipd_scale = EnvFloat("EDEN_VR_IPD_SCALE", tuning.ipd_scale);
+    }
+
+    auto& d = *impl;
+    d.CreateInstance = LoadXr<decltype(&xrCreateInstance)>("xrCreateInstance");
+    d.DestroyInstance = LoadXr<decltype(&xrDestroyInstance)>("xrDestroyInstance");
+    d.GetSystem = LoadXr<decltype(&xrGetSystem)>("xrGetSystem");
+    d.CreateSession = LoadXr<decltype(&xrCreateSession)>("xrCreateSession");
+    d.DestroySession = LoadXr<decltype(&xrDestroySession)>("xrDestroySession");
+    d.CreateReferenceSpace = LoadXr<decltype(&xrCreateReferenceSpace)>("xrCreateReferenceSpace");
+    d.DestroySpace = LoadXr<decltype(&xrDestroySpace)>("xrDestroySpace");
+    d.EnumerateViewConfig =
+        LoadXr<decltype(&xrEnumerateViewConfigurationViews)>("xrEnumerateViewConfigurationViews");
+    d.CreateSwapchain = LoadXr<decltype(&xrCreateSwapchain)>("xrCreateSwapchain");
+    d.DestroySwapchain = LoadXr<decltype(&xrDestroySwapchain)>("xrDestroySwapchain");
+    d.EnumerateSwapchainImages =
+        LoadXr<decltype(&xrEnumerateSwapchainImages)>("xrEnumerateSwapchainImages");
+    d.AcquireSwapchainImage =
+        LoadXr<decltype(&xrAcquireSwapchainImage)>("xrAcquireSwapchainImage");
+    d.WaitSwapchainImage = LoadXr<decltype(&xrWaitSwapchainImage)>("xrWaitSwapchainImage");
+    d.ReleaseSwapchainImage = LoadXr<decltype(&xrReleaseSwapchainImage)>("xrReleaseSwapchainImage");
+    d.PollEvent = LoadXr<decltype(&xrPollEvent)>("xrPollEvent");
+    d.BeginSession = LoadXr<decltype(&xrBeginSession)>("xrBeginSession");
+    d.EndSession = LoadXr<decltype(&xrEndSession)>("xrEndSession");
+    d.WaitFrame = LoadXr<decltype(&xrWaitFrame)>("xrWaitFrame");
+    d.BeginFrame = LoadXr<decltype(&xrBeginFrame)>("xrBeginFrame");
+    d.EndFrame = LoadXr<decltype(&xrEndFrame)>("xrEndFrame");
+    d.LocateViews = LoadXr<decltype(&xrLocateViews)>("xrLocateViews");
+    d.GetInstanceProcAddr = LoadXr<decltype(&xrGetInstanceProcAddr)>("xrGetInstanceProcAddr");
+    if (d.CreateInstance == nullptr || d.GetInstanceProcAddr == nullptr) {
+        LOG_ERROR(Render_Vulkan, "VR: openxr_loader.dll not usable; VR disabled");
+        disabled = true;
+        return false;
+    }
+
+    const char* enabled_extensions[] = {"XR_KHR_vulkan_enable"};
+    XrInstanceCreateInfo instance_info{XR_TYPE_INSTANCE_CREATE_INFO};
+    std::snprintf(instance_info.applicationInfo.applicationName,
+                  XR_MAX_APPLICATION_NAME_SIZE, "Eglantine");
+    instance_info.applicationInfo.applicationVersion = 1;
+    instance_info.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 0);
+    instance_info.enabledExtensionCount = 1;
+    instance_info.enabledExtensionNames = enabled_extensions;
+    const bool adopted = VrRuntime::Instance().Ready();
+    d.borrowed_instance = adopted;
+    if (adopted) {
+        d.instance = reinterpret_cast<XrInstance>(VrRuntime::Instance().InstanceHandle());
+        d.system = static_cast<XrSystemId>(VrRuntime::Instance().SystemHandle());
+        LOG_INFO(Render_Vulkan, "VR: reusing the runtime XR instance from Vulkan setup");
+    }
+    XrResult result = adopted ? XR_SUCCESS : d.CreateInstance(&instance_info, &d.instance);
+    if (XR_FAILED(result)) {
+        LogXr("xrCreateInstance", result);
+        Shutdown();
+        d.next_attempt = now + std::chrono::seconds{3};
+        return false;
+    }
+
+    XrSystemGetInfo system_info{XR_TYPE_SYSTEM_GET_INFO};
+    system_info.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
+    // Link reconnects can invalidate the cached system ID even when the shared instance survives.
+    result = d.GetSystem(d.instance, &system_info, &d.system);
+    if (XR_FAILED(result)) {
+        // Normally XR_ERROR_FORM_FACTOR_UNAVAILABLE while Link is down; try again shortly.
+        static bool logged{};
+        if (!logged) {
+            logged = true;
+            LOG_INFO(Render_Vulkan, "VR: no headset yet ({}); waiting for Link", static_cast<int>(result));
+        }
+        Shutdown();
+        d.next_attempt = now + std::chrono::seconds{3};
+        return false;
+    }
+
+    PFN_xrVoidFunction raw{};
+    d.GetInstanceProcAddr(d.instance,
+                          adopted ? "xrGetVulkanGraphicsRequirements2KHR"
+                                  : "xrGetVulkanGraphicsRequirementsKHR",
+                          &raw);
+    d.GetVulkanRequirements = reinterpret_cast<PfnGetVulkanRequirements>(raw);
+    if (d.GetVulkanRequirements == nullptr) {
+        LOG_ERROR(Render_Vulkan, "VR: XR_KHR_vulkan_enable entry point missing");
+        Shutdown();
+        disabled = true;
+        return false;
+    }
+
+    XrGraphicsRequirementsVulkanKHR requirements{XR_TYPE_GRAPHICS_REQUIREMENTS_VULKAN_KHR};
+    d.GetVulkanRequirements(d.instance, d.system, &requirements);
+
+    raw = nullptr;
+    if (!adopted) {
+        d.GetInstanceProcAddr(d.instance, "xrGetVulkanGraphicsDeviceKHR", &raw);
+    }
+    d.GetVulkanDevice1 = reinterpret_cast<PfnGetVulkanDevice1>(raw);
+
+    // XR_KHR_vulkan_enable requires the runtime-nominated physical device and its own instance
+    // extensions; report both so a rejection is diagnosable instead of a bare -38.
+    // Extension entry points come from the instance, not from the loader's exports.
+    PFN_xrVoidFunction ext_raw{};
+    if (!adopted) {
+        d.GetInstanceProcAddr(d.instance, "xrGetVulkanInstanceExtensionsRequiredKHR", &ext_raw);
+    }
+    const auto required_instance_ext =
+        RequiredList(reinterpret_cast<PfnGetRequired>(ext_raw), d.instance);
+    ext_raw = nullptr;
+    if (!adopted) {
+        d.GetInstanceProcAddr(d.instance, "xrGetVulkanDeviceExtensionsRequiredKHR", &ext_raw);
+    }
+    const auto required_device_ext =
+        RequiredList(reinterpret_cast<PfnGetRequired>(ext_raw), d.instance);
+    if (!required_instance_ext.empty() || !required_device_ext.empty()) {
+        std::string joined;
+        for (const auto& name : required_instance_ext) {
+            joined += " " + name;
+        }
+        std::string joined_device;
+        for (const auto& name : required_device_ext) {
+            joined_device += " " + name;
+        }
+        LOG_INFO(Render_Vulkan, "VR: runtime instance extensions:{}", joined.empty() ? " none" : joined);
+        LOG_INFO(Render_Vulkan, "VR: runtime device extensions:{}",
+                 joined_device.empty() ? " none" : joined_device);
+    }
+    if (d.GetVulkanDevice1 != nullptr) {
+        VkPhysicalDevice runtime_phys = VK_NULL_HANDLE;
+        const XrResult device_result =
+            d.GetVulkanDevice1(d.instance, d.system, device.GetInstance(), &runtime_phys);
+        LOG_INFO(Render_Vulkan,
+                 "VR: runtime device query {} (runtime={:#x} emulator={:#x})",
+                 static_cast<int>(device_result),
+                 reinterpret_cast<uintptr_t>(runtime_phys),
+                 reinterpret_cast<uintptr_t>(static_cast<VkPhysicalDevice>(device.GetPhysical())));
+    }
+
+    // XR_KHR_vulkan_enable takes the application's own instance and device, which is exactly what
+    // the emulator already owns.
+    XrGraphicsBindingVulkanKHR binding{XR_TYPE_GRAPHICS_BINDING_VULKAN_KHR};
+    binding.instance = device.GetInstance();
+    binding.physicalDevice = static_cast<VkPhysicalDevice>(device.GetPhysical());
+    binding.device = *device.GetLogical();
+    binding.queueFamilyIndex = device.GetGraphicsFamily();
+    binding.queueIndex = 0;
+    XrSessionCreateInfo session_info{XR_TYPE_SESSION_CREATE_INFO};
+    session_info.next = &binding;
+    session_info.systemId = d.system;
+    result = d.CreateSession(d.instance, &session_info, &d.session);
+    if (XR_FAILED(result)) {
+        LogXr("xrCreateSession", result);
+        Shutdown();
+        d.next_attempt = now + std::chrono::seconds{3};
+        return false;
+    }
+
+    XrReferenceSpaceCreateInfo space_info{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
+    space_info.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
+    space_info.poseInReferenceSpace = {{0, 0, 0, 1}, {0, 0, 0}};
+    result = d.CreateReferenceSpace(d.session, &space_info, &d.space);
+    if (XR_FAILED(result)) {
+        LogXr("xrCreateReferenceSpace", result);
+        Shutdown();
+        disabled = true;
+        return false;
+    }
+
+    uint32_t view_count = 0;
+    d.EnumerateViewConfig(d.instance, d.system, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 0,
+                          &view_count, nullptr);
+    d.view_config.assign(view_count, {XR_TYPE_VIEW_CONFIGURATION_VIEW});
+    d.EnumerateViewConfig(d.instance, d.system, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO,
+                          view_count, &view_count, d.view_config.data());
+    if (view_count != 2) {
+        LOG_ERROR(Render_Vulkan, "VR: expected a stereo view configuration, got {}", view_count);
+        Shutdown();
+        disabled = true;
+        return false;
+    }
+
+    for (auto& eye : d.eyes) {
+        eye.width = static_cast<int32_t>(d.view_config[0].recommendedImageRectWidth);
+        eye.height = static_cast<int32_t>(d.view_config[0].recommendedImageRectHeight);
+        XrSwapchainCreateInfo swapchain_info{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+        swapchain_info.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT |
+                                    XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT |
+                                    XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+        // The runtime prefers sRGB formats; the blit converts from the game's format.
+        swapchain_info.format = VK_FORMAT_R8G8B8A8_SRGB;
+        swapchain_info.sampleCount = 1;
+        swapchain_info.width = eye.width;
+        swapchain_info.height = eye.height;
+        swapchain_info.faceCount = 1;
+        swapchain_info.arraySize = 1;
+        swapchain_info.mipCount = 1;
+        result = d.CreateSwapchain(d.session, &swapchain_info, &eye.swapchain);
+        if (XR_FAILED(result)) {
+            LogXr("xrCreateSwapchain", result);
+            Shutdown();
+            return false;
+        }
+        uint32_t image_count = 0;
+        d.EnumerateSwapchainImages(eye.swapchain, 0, &image_count, nullptr);
+        eye.images.assign(image_count, XrSwapchainImageVulkanKHR{XR_TYPE_SWAPCHAIN_IMAGE_VULKAN_KHR});
+        d.EnumerateSwapchainImages(eye.swapchain, image_count, &image_count,
+                                   reinterpret_cast<XrSwapchainImageBaseHeader*>(eye.images.data()));
+
+        // Fit the game's aspect inside the eye image instead of stretching it.
+        const float game_aspect = static_cast<float>(source_extent.width) /
+                                  static_cast<float>(std::max(source_extent.height, 1u));
+        eye.content_extent.width = static_cast<uint32_t>(eye.width);
+        eye.content_extent.height = static_cast<uint32_t>(eye.height);
+        if (eye.content_extent.width / static_cast<float>(eye.content_extent.height) >
+            game_aspect) {
+            eye.content_extent.width = static_cast<uint32_t>(
+                static_cast<float>(eye.content_extent.height) * game_aspect);
+        } else {
+            eye.content_extent.height = static_cast<uint32_t>(
+                static_cast<float>(eye.content_extent.width) / game_aspect);
+        }
+        eye.content_offset.x = static_cast<int32_t>((eye.width - eye.content_extent.width) / 2);
+        eye.content_offset.y = static_cast<int32_t>((eye.height - eye.content_extent.height) / 2);
+    }
+
+    LOG_INFO(Render_Vulkan,
+             "VR: session ready, eye {}x{}, content {}x{} at ({}, {})",
+             d.eyes[0].width, d.eyes[0].height, d.eyes[0].content_extent.width,
+             d.eyes[0].content_extent.height, d.eyes[0].content_offset.x,
+             d.eyes[0].content_offset.y);
+    active = true;
+    return true;
+#else
+    (void)device;
+    (void)scheduler;
+    (void)source_format;
+    (void)source_extent;
+    disabled = true;
+    return false;
+#endif
+}
+
+#ifdef EGLANTINE_HAS_OPENXR
+namespace {
+
+XrQuaternionf QMul(const XrQuaternionf& a, const XrQuaternionf& b) {
+    return {a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+            a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+            a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+            a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
+}
+
+XrQuaternionf QConj(const XrQuaternionf& q) {
+    return {-q.x, -q.y, -q.z, q.w};
+}
+
+XrVector3f QRot(const XrQuaternionf& q, const XrVector3f& v) {
+    const XrVector3f t{2.0f * (q.y * v.z - q.z * v.y), 2.0f * (q.z * v.x - q.x * v.z),
+                       2.0f * (q.x * v.y - q.y * v.x)};
+    return {v.x + q.w * t.x + (q.y * t.z - q.z * t.y), v.y + q.w * t.y + (q.z * t.x - q.x * t.z),
+            v.z + q.w * t.z + (q.x * t.y - q.y * t.x)};
+}
+
+XrVector3f Add(const XrVector3f& a, const XrVector3f& b) {
+    return {a.x + b.x, a.y + b.y, a.z + b.z};
+}
+
+XrVector3f Sub(const XrVector3f& a, const XrVector3f& b) {
+    return {a.x - b.x, a.y - b.y, a.z - b.z};
+}
+
+XrVector3f Scale(const XrVector3f& a, float k) {
+    return {a.x * k, a.y * k, a.z * k};
+}
+
+// Rotation about +Y only, so recentring never tilts the horizon.
+XrQuaternionf YawOnly(const XrQuaternionf& q) {
+    const XrVector3f forward = QRot(q, {0, 0, -1});
+    const float yaw = std::atan2(-forward.x, -forward.z);
+    return {0, std::sin(yaw * 0.5f), 0, std::cos(yaw * 0.5f)};
+}
+
+// Row-major rigid matrix for column vectors, the convention of VideoCommon::VR::Matrix.
+VideoCommon::VR::Matrix PoseMatrix(const XrQuaternionf& q, const XrVector3f& t) {
+    const float xx = q.x * q.x, yy = q.y * q.y, zz = q.z * q.z;
+    const float xy = q.x * q.y, xz = q.x * q.z, yz = q.y * q.z;
+    const float wx = q.w * q.x, wy = q.w * q.y, wz = q.w * q.z;
+    return {1 - 2 * (yy + zz), 2 * (xy - wz),     2 * (xz + wy),     t.x,
+            2 * (xy + wz),     1 - 2 * (xx + zz), 2 * (yz - wx),     t.y,
+            2 * (xz - wy),     2 * (yz + wx),     1 - 2 * (xx + yy), t.z,
+            0,                 0,                 0,                 1};
+}
+
+} // namespace
+
+XrPosef VrPresenter::Impl::LocateEye(int eye) {
+    auto& d = *this;
+    const auto tuning = VideoCommon::VR::vr_tuning.Get();
+    if (d.last_display_time == 0) {
+        return d.last_eye_pose[eye];
+    }
+    std::array<XrView, 2> views{XrView{XR_TYPE_VIEW}, XrView{XR_TYPE_VIEW}};
+    XrViewState state{XR_TYPE_VIEW_STATE};
+    XrViewLocateInfo locate{XR_TYPE_VIEW_LOCATE_INFO};
+    locate.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+    // The eye is shown one or two headset frames from now.
+    locate.displayTime = d.last_display_time + 2 * d.display_period;
+    locate.space = d.space;
+    uint32_t located = 0;
+    if (XR_FAILED(d.LocateViews(d.session, &locate, &state, 2, &located, views.data())) ||
+        located != 2 || (state.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) == 0) {
+        return d.last_eye_pose[eye];
+    }
+    std::array<VideoCommon::VR::EyeFrustum, 2> frustums{};
+    for (size_t e = 0; e < 2; ++e) {
+        const XrFovf& f = views[e].fov;
+        frustums[e] = {{std::tan(f.angleLeft), std::tan(f.angleRight), std::tan(f.angleUp),
+                        std::tan(f.angleDown)},
+                       true};
+    }
+    VideoCommon::VR::geometry_probe.SetHeadsetFrustums(frustums);
+
+    const XrQuaternionf head = views[0].pose.orientation;
+    XrVector3f centre = Scale(Add(views[0].pose.position, views[1].pose.position), 0.5f);
+    if ((state.viewStateFlags & XR_VIEW_STATE_POSITION_VALID_BIT) == 0) {
+        centre = d.reference.position;
+    }
+
+    const uint32_t recenter = VideoCommon::VR::vr_tuning.recenter.load();
+    if (!d.have_reference || recenter != d.seen_recenter) {
+        d.reference = {YawOnly(head), centre};
+        d.have_reference = true;
+        d.seen_recenter = recenter;
+        LOG_INFO(Render_Vulkan, "VR: view recentred");
+    }
+
+    // Eye offset from the head centre in head space, so IPD can be scaled on its own.
+    const XrVector3f eye_local =
+        Scale(QRot(QConj(head), Sub(views[eye].pose.position, centre)), tuning.ipd_scale);
+    const XrQuaternionf orientation = tuning.rotation ? head : d.reference.orientation;
+    const XrVector3f position = tuning.position ? centre : d.reference.position;
+    const XrPosef pose{orientation, Add(position, QRot(orientation, eye_local))};
+    d.last_eye_pose[eye] = pose;
+    return pose;
+}
+
+void VrPresenter::Impl::LatchNext() {
+    auto& d = *this;
+    const auto tuning = VideoCommon::VR::vr_tuning.Get();
+    // The next frame to start must show the other eye than the frame being drawn now.
+    const uint64_t drawing = VideoCommon::VR::camera_override.ActiveSerial();
+    const auto& drawing_latch = d.latches[drawing % d.latches.size()];
+    const int eye = drawing != 0 && drawing_latch.serial == drawing ? (drawing_latch.eye ^ 1)
+                                                                    : d.next_eye;
+    d.next_eye = eye ^ 1;
+    XrPosef pose = d.LocateEye(eye);
+    const bool live = VideoCommon::VR::geometry_probe.Snapshot().continuous;
+    if (live) {
+        const XrPosef other = d.LocateEye(eye ^ 1);
+        pose.position = Scale(Add(pose.position, other.position), 0.5f);
+        std::array<VideoCommon::VR::GeometryEyePose, 2> poses{};
+        for (size_t e = 0; e < 2; ++e) {
+            const auto& p = d.last_eye_pose[e];
+            poses[e] = {{p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w},
+                        {p.position.x, p.position.y, p.position.z}};
+        }
+        VideoCommon::VR::geometry_probe.SetHeadsetPoses(poses);
+    }
+
+    // The camera moves by the eye pose relative to the recentred seat, in the mounted camera's
+    // space: OpenXR view space and the game's camera space are both X right, Y up, Z back.
+    const XrQuaternionf inverse = QConj(d.reference.orientation);
+    const XrQuaternionf relative_q = QMul(inverse, pose.orientation);
+    const XrVector3f relative_t =
+        Scale(QRot(inverse, Sub(pose.position, d.reference.position)), tuning.units_per_meter);
+
+    VideoCommon::VR::CameraOffset offset = tuning.mount;
+    offset.has_head = true;
+    offset.head = PoseMatrix(relative_q, relative_t);
+
+    const uint64_t serial = d.next_serial++;
+    d.latches[serial % d.latches.size()] = Latch{serial, eye, pose};
+    VideoCommon::VR::camera_override.Set(true, offset, serial);
+}
+
+void VrPresenter::Impl::AdvanceFrame() {
+    if (session == XR_NULL_HANDLE) {
+        return;
+    }
+    auto& d = *this;
+
+    // Keep the session responsive; the headset can end it at any time.
+    XrEventDataBuffer event{XR_TYPE_EVENT_DATA_BUFFER};
+    while (d.PollEvent(d.instance, &event) == XR_SUCCESS) {
+        if (event.type == XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED) {
+            const auto* changed = reinterpret_cast<const XrEventDataSessionStateChanged*>(&event);
+            LOG_INFO(Render_Vulkan, "VR: session state {}", static_cast<int>(changed->state));
+            if (changed->state == XR_SESSION_STATE_READY) {
+                XrSessionBeginInfo begin{XR_TYPE_SESSION_BEGIN_INFO};
+                begin.primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+                d.BeginSession(d.session, &begin);
+                d.running = true;
+                d.have_reference = false;
+            } else if (changed->state == XR_SESSION_STATE_STOPPING) {
+                d.EndSession(d.session);
+                d.running = false;
+                VideoCommon::VR::camera_override.Set(false);
+                VideoCommon::VR::geometry_probe.SetHeadsetFrustums({});
+                stereo_present.ready = false;
+            } else if (changed->state == XR_SESSION_STATE_LOSS_PENDING ||
+                       changed->state == XR_SESSION_STATE_EXITING) {
+                d.running = false;
+                d.restart_session = true;
+                VideoCommon::VR::camera_override.Set(false);
+                VideoCommon::VR::geometry_probe.SetHeadsetFrustums({});
+                stereo_present.ready = false;
+            }
+        } else if (event.type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) {
+            // Holding the Oculus button recentres the runtime; follow it.
+            VideoCommon::VR::vr_tuning.recenter.fetch_add(1);
+        }
+        event = {XR_TYPE_EVENT_DATA_BUFFER};
+    }
+    if (!d.running) {
+        return;
+    }
+    d.LatchNext();
+}
+
+void VrPresenter::Impl::BlitInto(int eye, VkImage image, VkExtent2D extent, bool fill) {
+    auto& d = *this;
+    auto& target = d.eyes[eye];
+    uint32_t image_index = 0;
+    XrSwapchainImageAcquireInfo acquire{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+    if (XR_FAILED(d.AcquireSwapchainImage(target.swapchain, &acquire, &image_index))) {
+        return;
+    }
+    XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+    wait.timeout = XR_INFINITE_DURATION;
+    if (XR_FAILED(d.WaitSwapchainImage(target.swapchain, &wait))) {
+        return;
+    }
+    const VkImage destination = target.images[image_index].image;
+
+    // The destination is a runtime image we do not own: only transition and blit it here.
+    d.scheduler->RequestOutsideRenderPassOperationContext();
+    const VkOffset2D dst_offset = fill ? VkOffset2D{0, 0} : target.content_offset;
+    const VkExtent2D dst_extent = fill ? VkExtent2D{static_cast<uint32_t>(target.width),
+                                                    static_cast<uint32_t>(target.height)}
+                                       : target.content_extent;
+    d.scheduler->Record([image, extent, destination, dst_offset,
+                         dst_extent](vk::CommandBuffer cmdbuf) {
+        VkImageMemoryBarrier to_dst{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        to_dst.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        to_dst.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        to_dst.srcAccessMask = 0;
+        to_dst.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        to_dst.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        to_dst.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        to_dst.image = destination;
+        to_dst.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                               0, {}, {}, vk::Span(&to_dst, 1));
+
+        VkImageMemoryBarrier from_src{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        from_src.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+        from_src.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        from_src.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+        from_src.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        from_src.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        from_src.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        from_src.image = image;
+        from_src.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                               0, {}, {}, vk::Span(&from_src, 1));
+
+        const VkImageBlit blit{
+            .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+            .srcOffsets = {{0, 0, 0},
+                           {static_cast<int32_t>(extent.width), static_cast<int32_t>(extent.height), 1}},
+            .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+            .dstOffsets = {{dst_offset.x, dst_offset.y, 0},
+                           {dst_offset.x + static_cast<int32_t>(dst_extent.width),
+                            dst_offset.y + static_cast<int32_t>(dst_extent.height), 1}},
+        };
+        cmdbuf.BlitImage(image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination,
+                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, vk::Span(&blit, 1), VK_FILTER_LINEAR);
+
+        // Restore the layout the desktop path expects for the source.
+        VkImageMemoryBarrier back = from_src;
+        back.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        back.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        back.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        back.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                               0, {}, {}, vk::Span(&back, 1));
+
+        VkImageMemoryBarrier to_colour = to_dst;
+        to_colour.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        to_colour.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        to_colour.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        to_colour.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
+                               VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, {}, {},
+                               vk::Span(&to_colour, 1));
+    });
+    // The runtime image must be fully written before it is released.
+    d.scheduler->Finish();
+
+    XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+    d.ReleaseSwapchainImage(target.swapchain, &release);
+}
+
+void VrPresenter::Impl::Dump(VkImage image, VkExtent2D extent, const char* kind, uint64_t serial,
+                             int eye, const XrPosef& pose, const XrFovf& fov) {
+    auto& d = *this;
+    if (d.allocator == nullptr) {
+        return;
+    }
+    const VkDeviceSize size = VkDeviceSize{extent.width} * extent.height * 4;
+    const VkBufferCreateInfo ci{
+        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+        .size = size,
+        .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+    };
+    vk::Buffer buffer = d.allocator->CreateBuffer(ci, MemoryUsage::Download);
+    const VkBuffer target = *buffer;
+    d.scheduler->RequestOutsideRenderPassOperationContext();
+    d.scheduler->Record([image, extent, target](vk::CommandBuffer cmdbuf) {
+        VkImageMemoryBarrier to_src{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        to_src.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+        to_src.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        to_src.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+        to_src.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        to_src.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        to_src.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        to_src.image = image;
+        to_src.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                               0, {}, {}, vk::Span(&to_src, 1));
+        VkBufferImageCopy copy{};
+        copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        copy.imageExtent = {extent.width, extent.height, 1};
+        cmdbuf.CopyImageToBuffer(image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target,
+                                 vk::Span(&copy, 1));
+        VkImageMemoryBarrier back = to_src;
+        back.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        back.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        back.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        back.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                               0, {}, {}, vk::Span(&back, 1));
+    });
+    d.scheduler->Finish();
+    buffer.Invalidate();
+
+    std::error_code ec;
+    std::filesystem::create_directories("C:/Work/vr-dump", ec);
+    const std::string stem = fmt::format("C:/Work/vr-dump/{:03}_{}_eye{}_s{}", d.dump_index++,
+                                         kind, eye, serial);
+    {
+        std::ofstream raw(stem + ".rgba", std::ios::binary);
+        const auto bytes = buffer.Mapped();
+        raw.write(reinterpret_cast<const char*>(bytes.data()),
+                  static_cast<std::streamsize>(std::min<size_t>(bytes.size(), size)));
+    }
+    std::ofstream meta(stem + ".txt");
+    meta << fmt::format("width {} height {} format {}\nkind {} eye {} serial {}\n"
+                        "pos {} {} {}\nquat {} {} {} {}\nfov {} {} {} {}\n"
+                        "ref_pos {} {} {}\nref_quat {} {} {} {}\n",
+                        extent.width, extent.height, static_cast<int>(d.format), kind, eye,
+                        serial, pose.position.x, pose.position.y, pose.position.z,
+                        pose.orientation.x, pose.orientation.y, pose.orientation.z,
+                        pose.orientation.w, fov.angleLeft, fov.angleRight, fov.angleUp,
+                        fov.angleDown, d.reference.position.x, d.reference.position.y,
+                        d.reference.position.z, d.reference.orientation.x,
+                        d.reference.orientation.y, d.reference.orientation.z,
+                        d.reference.orientation.w);
+}
+#endif
+
+void VrPresenter::SubmitEye(VkImage image, VkFormat format, VkExtent2D extent) {
+#ifdef EGLANTINE_HAS_OPENXR
+    (void)format;
+    if (!active) {
+        return;
+    }
+    auto& d = *impl;
+    auto& tuning = VideoCommon::VR::vr_tuning;
+    if (!d.running) {
+        // Session events are only polled here; without this the session never begins.
+        d.AdvanceFrame();
+        return;
+    }
+
+    // Which camera setting was this frame actually rendered with? Frames can be presented twice
+    // or rendered ahead, so the eye is taken from the serial, never from a frame counter.
+    const auto camera_frame = VideoCommon::VR::camera_override.PopFrame();
+    const uint64_t serial = camera_frame.serial;
+    const auto settings = tuning.Get();
+    XrFovf fov{settings.fov[0] * kDegreesToRadians, settings.fov[1] * kDegreesToRadians,
+                settings.fov[2] * kDegreesToRadians, settings.fov[3] * kDegreesToRadians};
+    if (settings.game_fov && camera_frame.has_projection) {
+        const auto angles = VideoCommon::VR::CameraFieldOfView(camera_frame.projection);
+        fov = {angles[0], angles[1], angles[2], angles[3]};
+    }
+    // A captured same-frame pair is the only source of genuinely different eye images today; show
+    // it with the frustum it was rendered with instead of duplicating the mono frame.
+    // Hold it: one capture is a still pair, but it is a real per-eye render rather than a duplicate.
+    if (stereo_present.ready) {
+        if (stereo_present.serial != d.held_serial) {
+            // Keep the eye poses from when the pair arrived, so the still stays fixed in the
+            // world and the compositor reprojects it as the head moves.
+            d.held_serial = stereo_present.serial;
+            d.held_pose[0] = d.last_eye_pose[0];
+            d.held_pose[1] = d.last_eye_pose[1];
+            if (stereo_present.continuous) {
+                for (size_t e = 0; e < 2; ++e) {
+                    const auto& p = stereo_present.poses[e];
+                    d.held_pose[e] = {{p.orientation[0], p.orientation[1], p.orientation[2],
+                                       p.orientation[3]},
+                                      {p.position[0], p.position[1], p.position[2]}};
+                }
+            }
+        }
+        const bool own_frustums = stereo_present.fov[0].valid && stereo_present.fov[1].valid;
+        for (int e = 0; e < 2; ++e) {
+            const auto& t = stereo_present.fov[e].tangent;
+            d.BlitInto(e, stereo_present.image[e], stereo_present.extent, own_frustums);
+            d.submitted_pose[e] = d.held_pose[e];
+            d.submitted_fov[e] = own_frustums ? XrFovf{std::atan(t[0]), std::atan(t[1]),
+                                                       std::atan(t[2]), std::atan(t[3])}
+                                              : fov;
+            d.fresh[e] = true;
+        }
+        d.submit_full = own_frustums;
+        d.SubmitPair();
+        d.AdvanceFrame();
+        return;
+    }
+    d.submit_full = false;
+    if (serial == 0) {
+        // Nothing newly rendered with a VR camera: a repeated present, or a frame without the
+        // 3D camera at all (menus, loading). Only the latter is shown, after a short wait.
+        tuning.duplicates.fetch_add(1);
+        if (++d.stalled_composites < 30) {
+            d.AdvanceFrame();
+            return;
+        }
+    }
+    const auto& latch = d.latches[serial % d.latches.size()];
+    if (serial == 0 || latch.serial != serial) {
+        // No 3D camera in this frame (menus, loading): show it flat to both eyes.
+        if (serial != 0 && latch.serial != serial) {
+            tuning.stale.fetch_add(1);
+        }
+        tuning.mono.fetch_add(1);
+        if (tuning.dump_frames.load() > 0) {
+            tuning.dump_frames.fetch_sub(1);
+            d.Dump(image, extent, "mono", serial, -1, d.last_eye_pose[0], fov);
+        }
+        d.BlitInto(0, image, extent);
+        d.BlitInto(1, image, extent);
+        d.submitted_pose[0] = d.last_eye_pose[0];
+        d.submitted_pose[1] = d.last_eye_pose[1];
+        d.submitted_fov[0] = d.submitted_fov[1] = fov;
+        d.fresh[0] = d.fresh[1] = true;
+        d.consumed_serial = serial;
+        d.SubmitPair();
+        d.AdvanceFrame();
+        return;
+    }
+    d.stalled_composites = 0;
+    d.consumed_serial = serial;
+
+    const bool swap = tuning.Get().swap_eyes;
+    const int eye = latch.eye ^ (swap ? 1 : 0);
+    if (tuning.dump_frames.load() > 0) {
+        tuning.dump_frames.fetch_sub(1);
+        d.Dump(image, extent, "stereo", serial, eye, latch.pose, fov);
+    }
+    d.BlitInto(eye, image, extent);
+    d.submitted_pose[eye] = latch.pose;
+    d.submitted_fov[eye] = fov;
+    d.fresh[eye] = true;
+    if (d.fresh[0] && d.fresh[1]) {
+        d.SubmitPair();
+    }
+    d.AdvanceFrame();
+#else
+    (void)image;
+    (void)format;
+    (void)extent;
+#endif
+}
+
+#ifdef EGLANTINE_HAS_OPENXR
+void VrPresenter::Impl::SubmitPair() {
+    auto& d = *this;
+    XrFrameState frame{XR_TYPE_FRAME_STATE};
+    if (XR_FAILED(d.WaitFrame(d.session, nullptr, &frame))) {
+        return;
+    }
+    if (XR_FAILED(d.BeginFrame(d.session, nullptr))) {
+        return;
+    }
+    d.last_display_time = frame.predictedDisplayTime;
+    d.display_period = frame.predictedDisplayPeriod;
+
+    XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};
+    end.displayTime = frame.predictedDisplayTime;
+    end.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+    std::array<XrCompositionLayerProjectionView, 2> layer_views{};
+    XrCompositionLayerProjection projection{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+    const XrCompositionLayerBaseHeader* layers[] = {
+        reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection)};
+    if (frame.shouldRender != XR_FALSE) {
+        for (size_t e = 0; e < 2; ++e) {
+            layer_views[e].type = XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;
+            // The pose and field of view each image was rendered with, so the compositor can
+            // reproject it to where the eye is now.
+            layer_views[e].pose = d.submitted_pose[e];
+            layer_views[e].fov = d.submitted_fov[e];
+            layer_views[e].subImage.swapchain = eyes[e].swapchain;
+            XrRect2Di rect{};
+            if (submit_full) {
+                rect.extent = {eyes[e].width, eyes[e].height};
+            } else {
+                rect.offset = {eyes[e].content_offset.x, eyes[e].content_offset.y};
+                rect.extent.width = static_cast<int32_t>(eyes[e].content_extent.width);
+                rect.extent.height = static_cast<int32_t>(eyes[e].content_extent.height);
+            }
+            layer_views[e].subImage.imageRect = rect;
+            layer_views[e].subImage.imageArrayIndex = 0;
+        }
+        projection.space = d.space;
+        projection.viewCount = 2;
+        projection.views = layer_views.data();
+        end.layerCount = 1;
+        end.layers = layers;
+    }
+    const XrResult end_result = d.EndFrame(d.session, &end);
+    if (XR_SUCCEEDED(end_result) && frame.shouldRender != XR_FALSE &&
+        stereo_present.ready && stereo_present.continuous &&
+        d.held_serial != d.live_submitted_serial) {
+        d.live_submitted_serial = d.held_serial;
+        VideoCommon::VR::geometry_probe.live_submitted.fetch_add(1);
+    }
+    ++xr_frames;
+    VideoCommon::VR::vr_tuning.pairs.fetch_add(1);
+    if (xr_frames == 1 || xr_frames % 600 == 0 || XR_FAILED(end_result)) {
+        LOG_INFO(Render_Vulkan, "VR: {} stereo frames submitted (last xrEndFrame {})", xr_frames,
+                 static_cast<int>(end_result));
+    }
+    fresh[0] = fresh[1] = false;
+}
+#endif
+
+} // namespace Vulkan
+
+namespace Vulkan {
+
+#ifdef EGLANTINE_HAS_OPENXR
+namespace {
+struct XrRuntimeState {
+    XrInstance instance{XR_NULL_HANDLE};
+    XrSystemId system{XR_NULL_SYSTEM_ID};
+    decltype(&xrCreateInstance) create_instance{};
+    decltype(&xrDestroyInstance) destroy_instance{};
+    decltype(&xrGetSystem) get_system{};
+    decltype(&xrGetInstanceProcAddr) get_proc{};
+    PfnCreateVulkanInstance create_vulkan_instance{};
+    PfnGetVulkanDevice get_vulkan_device{};
+    PfnCreateVulkanDevice create_vulkan_device{};
+    PfnGetVulkanRequirements get_requirements{};
+    bool tried{};
+    bool ready{};
+};
+XrRuntimeState& State() {
+    static XrRuntimeState state;
+    return state;
+}
+
+bool CreateDeviceThroughRuntime(VkPhysicalDevice physical, const VkDeviceCreateInfo& create,
+                                PFN_vkGetInstanceProcAddr get_instance_proc_addr,
+                                VkDevice& out_device) {
+    auto& state = State();
+    if (!state.ready || state.create_vulkan_device == nullptr) {
+        return false;
+    }
+    XrVulkanDeviceCreateInfoKHR info{XR_TYPE_VULKAN_DEVICE_CREATE_INFO_KHR};
+    info.systemId = state.system;
+    info.pfnGetInstanceProcAddr = get_instance_proc_addr;
+    info.vulkanPhysicalDevice = physical;
+    info.vulkanCreateInfo = &create;
+    VkResult vk_result = VK_SUCCESS;
+    const XrResult result =
+        state.create_vulkan_device(state.instance, &info, &out_device, &vk_result);
+    if (XR_FAILED(result) || vk_result != VK_SUCCESS) {
+        LOG_ERROR(Render_Vulkan, "VR: xrCreateVulkanDeviceKHR failed ({} / {})",
+                  static_cast<int>(result), static_cast<int>(vk_result));
+        out_device = VK_NULL_HANDLE;
+        return false;
+    }
+    LOG_INFO(Render_Vulkan, "VR: Vulkan device created through the OpenXR runtime");
+    return true;
+}
+} // namespace
+#endif
+
+bool VrRuntime::Requested() {
+    static const bool requested = std::getenv("EDEN_VR_STEREO") != nullptr;
+    return requested;
+}
+
+VrRuntime& VrRuntime::Instance() {
+    static VrRuntime runtime;
+    return runtime;
+}
+
+bool VrRuntime::CreateVulkanInstance(u32 api_version, const std::vector<const char*>& layers,
+                                     const std::vector<const char*>& extensions,
+                                     PFN_vkGetInstanceProcAddr get_instance_proc_addr,
+                                     VkInstance& out_instance) {
+    out_instance = VK_NULL_HANDLE;
+#ifdef EGLANTINE_HAS_OPENXR
+    if (!Requested()) {
+        return false;
+    }
+    auto& state = State();
+    LOG_INFO(Render_Vulkan, "VR: creating the Vulkan instance through the OpenXR runtime");
+    if (!state.tried) {
+        state.tried = true;
+        state.create_instance = LoadXr<decltype(&xrCreateInstance)>("xrCreateInstance");
+        state.destroy_instance = LoadXr<decltype(&xrDestroyInstance)>("xrDestroyInstance");
+        state.get_system = LoadXr<decltype(&xrGetSystem)>("xrGetSystem");
+        state.get_proc = LoadXr<decltype(&xrGetInstanceProcAddr)>("xrGetInstanceProcAddr");
+        if (state.create_instance == nullptr || state.get_proc == nullptr) {
+            LOG_ERROR(Render_Vulkan, "VR: openxr_loader.dll not usable");
+            return false;
+        }
+        // The runtime creates the instance and device itself, which is XR_KHR_vulkan_enable2.
+        const char* enabled[] = {"XR_KHR_vulkan_enable2"};
+        XrInstanceCreateInfo info{XR_TYPE_INSTANCE_CREATE_INFO};
+        std::snprintf(info.applicationInfo.applicationName, XR_MAX_APPLICATION_NAME_SIZE,
+                      "Eglantine");
+        info.applicationInfo.applicationVersion = 1;
+        info.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 0);
+        info.enabledExtensionCount = 1;
+        info.enabledExtensionNames = enabled;
+        const XrResult created = state.create_instance(&info, &state.instance);
+        if (XR_FAILED(created)) {
+            LOG_ERROR(Render_Vulkan, "VR: xrCreateInstance failed ({}); is the Link runtime up?",
+                      static_cast<int>(created));
+            state.instance = XR_NULL_HANDLE;
+            return false;
+        }
+        // Wait a little for the headset: the device has to come from the runtime at boot, so a
+        // headset that wakes later cannot be attached to this process any more.
+        const float wait_seconds = EnvFloat("EDEN_VR_WAIT_SECONDS", 30.0f);
+        const auto deadline = std::chrono::steady_clock::now() +
+                              std::chrono::milliseconds{static_cast<int>(wait_seconds * 1000.0f)};
+        XrSystemGetInfo sys{XR_TYPE_SYSTEM_GET_INFO};
+        sys.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
+        XrResult system_result = state.get_system(state.instance, &sys, &state.system);
+        bool logged_wait = false;
+        while (XR_FAILED(system_result) && std::chrono::steady_clock::now() < deadline) {
+            if (!logged_wait) {
+                logged_wait = true;
+                LOG_INFO(Render_Vulkan, "VR: waiting up to {}s for the headset ({})",
+                         wait_seconds, static_cast<int>(system_result));
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds{500});
+            system_result = state.get_system(state.instance, &sys, &state.system);
+        }
+        if (XR_FAILED(system_result)) {
+            LOG_WARNING(Render_Vulkan, "VR: no headset at startup ({}); VR is off for this run",
+                        static_cast<int>(system_result));
+            state.system = XR_NULL_SYSTEM_ID;
+            state.destroy_instance(state.instance);
+            state.instance = XR_NULL_HANDLE;
+            return false;
+        }
+        PFN_xrVoidFunction raw{};
+        state.get_proc(state.instance, "xrCreateVulkanInstanceKHR", &raw);
+        state.create_vulkan_instance = reinterpret_cast<PfnCreateVulkanInstance>(raw);
+        raw = nullptr;
+        state.get_proc(state.instance, "xrGetVulkanGraphicsDevice2KHR", &raw);
+        state.get_vulkan_device = reinterpret_cast<PfnGetVulkanDevice>(raw);
+        raw = nullptr;
+        state.get_proc(state.instance, "xrCreateVulkanDeviceKHR", &raw);
+        state.create_vulkan_device = reinterpret_cast<PfnCreateVulkanDevice>(raw);
+        raw = nullptr;
+        state.get_proc(state.instance, "xrGetVulkanGraphicsRequirements2KHR", &raw);
+        state.get_requirements = reinterpret_cast<PfnGetVulkanRequirements>(raw);
+        if (state.create_vulkan_instance == nullptr || state.get_vulkan_device == nullptr ||
+            state.create_vulkan_device == nullptr || state.get_requirements == nullptr) {
+            LOG_ERROR(Render_Vulkan, "VR: XR_KHR_vulkan_enable2 entry points missing");
+            state.destroy_instance(state.instance);
+            state.instance = XR_NULL_HANDLE;
+            state.system = XR_NULL_SYSTEM_ID;
+            return false;
+        }
+        // enable2 requires the requirements query before any Vulkan object is created.
+        XrGraphicsRequirementsVulkanKHR requirements{XR_TYPE_GRAPHICS_REQUIREMENTS_VULKAN_KHR};
+        state.get_requirements(state.instance, state.system, &requirements);
+        LOG_INFO(Render_Vulkan, "VR: headset found; runtime Vulkan API {}.{} - {}.{}",
+                 XR_VERSION_MAJOR(requirements.minApiVersionSupported),
+                 XR_VERSION_MINOR(requirements.minApiVersionSupported),
+                 XR_VERSION_MAJOR(requirements.maxApiVersionSupported),
+                 XR_VERSION_MINOR(requirements.maxApiVersionSupported));
+        state.ready = true;
+    }
+    if (!state.ready) {
+        return false;
+    }
+    VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+    app.pApplicationName = "Eglantine";
+    app.apiVersion = api_version;
+    VkInstanceCreateInfo create{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    create.pApplicationInfo = &app;
+    create.enabledLayerCount = static_cast<u32>(layers.size());
+    create.ppEnabledLayerNames = layers.data();
+    create.enabledExtensionCount = static_cast<u32>(extensions.size());
+    create.ppEnabledExtensionNames = extensions.data();
+    XrVulkanInstanceCreateInfoKHR xr_create{XR_TYPE_VULKAN_INSTANCE_CREATE_INFO_KHR};
+    xr_create.systemId = state.system;
+    xr_create.pfnGetInstanceProcAddr = get_instance_proc_addr;
+    xr_create.vulkanCreateInfo = &create;
+    VkResult vk_result = VK_SUCCESS;
+    const XrResult result =
+        state.create_vulkan_instance(state.instance, &xr_create, &out_instance, &vk_result);
+    if (XR_FAILED(result) || vk_result != VK_SUCCESS) {
+        LOG_ERROR(Render_Vulkan, "VR: xrCreateVulkanInstanceKHR failed ({} / {})",
+                  static_cast<int>(result), static_cast<int>(vk_result));
+        out_instance = VK_NULL_HANDLE;
+        return false;
+    }
+    LOG_INFO(Render_Vulkan, "VR: Vulkan instance created through the OpenXR runtime");
+    vk::SetDeviceCreateOverride(&CreateDeviceThroughRuntime);
+    return true;
+#else
+    (void)api_version;
+    (void)layers;
+    (void)extensions;
+    (void)get_instance_proc_addr;
+    return false;
+#endif
+}
+
+bool VrRuntime::Ready() const {
+#ifdef EGLANTINE_HAS_OPENXR
+    return State().ready;
+#else
+    return false;
+#endif
+}
+
+void* VrRuntime::InstanceHandle() const {
+#ifdef EGLANTINE_HAS_OPENXR
+    // The instance outlives a failed system lookup: the headset may appear later, and only one
+    // XR instance may exist per process.
+    return State().instance != XR_NULL_HANDLE ? reinterpret_cast<void*>(State().instance) : nullptr;
+#else
+    return nullptr;
+#endif
+}
+
+unsigned long long VrRuntime::SystemHandle() const {
+#ifdef EGLANTINE_HAS_OPENXR
+    return State().system != XR_NULL_SYSTEM_ID ? static_cast<unsigned long long>(State().system) : 0ull;
+#else
+    return 0ull;
+#endif
+}
+
+bool VrRuntime::PickPhysicalDevice(VkInstance instance, VkPhysicalDevice& out_device) {
+    out_device = VK_NULL_HANDLE;
+#ifdef EGLANTINE_HAS_OPENXR
+    auto& state = State();
+    if (!state.ready || state.get_vulkan_device == nullptr) {
+        return false;
+    }
+    XrVulkanGraphicsDeviceGetInfoKHR info{XR_TYPE_VULKAN_GRAPHICS_DEVICE_GET_INFO_KHR};
+    info.systemId = state.system;
+    info.vulkanInstance = instance;
+    if (XR_FAILED(state.get_vulkan_device(state.instance, &info, &out_device))) {
+        out_device = VK_NULL_HANDLE;
+        return false;
+    }
+    return out_device != VK_NULL_HANDLE;
+#else
+    (void)instance;
+    return false;
+#endif
+}
+
+} // namespace Vulkan

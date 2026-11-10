@@ -133,6 +133,8 @@ public:
         return configure_func(this, is_indexed);
     }
 
+    bool CanReplayGeometry(bool isolated_storage = false) const;
+
     [[nodiscard]] GraphicsPipeline* Next(const GraphicsPipelineCacheKey& current_key) noexcept {
         if (key == current_key) {
             return this;

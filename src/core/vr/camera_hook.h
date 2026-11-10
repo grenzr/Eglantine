@@ -23,11 +23,9 @@ class System;
 
 namespace Core::VR {
 
-/// Injects a tracked pose into the guest camera each tick.
-///
-/// Stage 1 of VR support: no renderer involvement at all. Once the title's camera struct is
-/// found with MemoryScanner, this overwrites its position and orientation 100 times a second
-/// from the tracker, which makes the game's own first-person camera head-locked.
+/// Experimental guest-memory scanner/writer. Successful writes do not prove camera control:
+/// the title may regenerate the rendered matrices. Render-time camera tests use a separate
+/// private uniform-bank override and do not enable these guest writes.
 class CameraHook {
 public:
     static CameraHook& Instance();
@@ -80,6 +78,7 @@ public:
 
     /// Hex plus float dump of a guest range, for reading the struct around a found address.
     bool DumpMemory(u64 address, u32 length, std::string* out);
+    bool ReadGuest(u64 address, void* data, std::size_t size);
 
     /// Default config location, resolved from the process working directory.
     static std::string DefaultConfigPath();

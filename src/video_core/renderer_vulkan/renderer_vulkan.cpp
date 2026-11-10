@@ -115,11 +115,18 @@ std::string BuildCommaSeparatedExtensions(
 Device CreateDevice(const vk::Instance& instance, const vk::InstanceDispatch& dld, VkSurfaceKHR surface) {
     const std::vector<VkPhysicalDevice> devices = instance.EnumeratePhysicalDevices();
     const u32 device_index = Settings::values.vulkan_device.GetValue();
-    if (device_index >= u32(devices.size())) {
-        LOG_ERROR(Render_Vulkan, "Invalid device index {}!", device_index);
-        throw vk::Exception(VK_ERROR_INITIALIZATION_FAILED);
+
+    VkPhysicalDevice chosen = VK_NULL_HANDLE;
+    if (VrRuntime::Instance().PickPhysicalDevice(*instance, chosen)) {
+        LOG_INFO(Render_Vulkan, "VR: using the OpenXR runtime's Vulkan device");
+    } else {
+        if (device_index >= u32(devices.size())) {
+            LOG_ERROR(Render_Vulkan, "Invalid device index {}!", device_index);
+            throw vk::Exception(VK_ERROR_INITIALIZATION_FAILED);
+        }
+        chosen = devices[device_index];
     }
-    const vk::PhysicalDevice physical_device(devices[device_index], dld);
+    const vk::PhysicalDevice physical_device(chosen, dld);
     return Device(*instance, physical_device, surface, dld);
 }
 
@@ -141,7 +148,8 @@ try
                             dld,
                             VK_API_VERSION_1_1,
                             render_window.GetWindowInfo().type,
-                            Settings::values.renderer_debug.GetValue()))
+                            Settings::values.renderer_debug.GetValue(),
+                            /*allow_xr_runtime=*/true))
     // Create debug messenger if debug is enabled
     , debug_messenger(Settings::values.renderer_debug ? CreateDebugUtilsCallback(instance)
                                                     : vk::DebugUtilsMessenger{})
@@ -242,6 +250,16 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
         present_manager.Present(generated);
     }
 #endif
+
+    VideoCommon::VR::camera_override.FinishFrame();
+    vr_presenter.SetAllocator(&memory_allocator);
+    if (VrPresenter::Requested() &&
+        vr_presenter.EnsureStarted(device, scheduler, swapchain.GetImageViewFormat(),
+                                   VkExtent2D{frame->width, frame->height})) {
+        // The desktop blit above left the frame in the wrapped image this presenter samples.
+        vr_presenter.SubmitEye(*frame->image, swapchain.GetImageViewFormat(),
+                               VkExtent2D{frame->width, frame->height});
+    }
 
     scheduler.Flush(*frame->render_ready);
 

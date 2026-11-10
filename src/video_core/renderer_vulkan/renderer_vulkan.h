@@ -18,6 +18,7 @@
 #endif
 #include "video_core/renderer_vulkan/vk_blit_screen.h"
 #include "video_core/renderer_vulkan/vk_present_manager.h"
+#include "video_core/renderer_vulkan/vk_vr_presenter.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_state_tracker.h"
@@ -110,6 +111,7 @@ private:
     std::optional<TurboMode> turbo_mode;
 
     Frame applet_frame;
+    VrPresenter vr_presenter;
 };
 
 } // namespace Vulkan

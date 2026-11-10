@@ -32,6 +32,7 @@
 #include "video_core/gpu_logging/gpu_logging.h"
 #include "common/settings.h"
 #include "video_core/nx2_profile.h"
+#include "video_core/vr_camera_override.h"
 
 #if defined(__clang__) && defined(NDEBUG)
 #define LAMBDA_FORCEINLINE __attribute__((always_inline))
@@ -384,6 +385,34 @@ void GraphicsPipeline::RunBuild() {
 void GraphicsPipeline::AddTransition(GraphicsPipeline* transition) {
     transition_keys.push_back(transition->key);
     transitions.push_back(transition);
+}
+
+bool GraphicsPipeline::CanReplayGeometry(bool isolated_storage) const {
+    for (const auto& info : stage_infos) {
+        // Lowered NVN global stores go through storage descriptors. An untracked global write
+        // is never replayed, even when the known descriptor buffers can be snapshotted.
+        if ((info.stores_global_memory &&
+             (!isolated_storage || info.storage_buffers_descriptors.empty())) ||
+            info.uses_typeless_image_writes || info.uses_atomic_image_u32) {
+            return false;
+        }
+        for (const auto& desc : info.storage_buffers_descriptors) {
+            if (desc.is_written && !isolated_storage) {
+                return false;
+            }
+        }
+        for (const auto& desc : info.image_descriptors) {
+            if (desc.is_written) {
+                return false;
+            }
+        }
+        for (const auto& desc : info.image_buffer_descriptors) {
+            if (desc.is_written) {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 template <typename Spec>

@@ -20,6 +20,8 @@ namespace Vulkan::vk {
 
 namespace {
 
+DeviceCreateOverride device_create_override{};
+
 template <typename Func>
 void SortPhysicalDevices(std::vector<VkPhysicalDevice>& devices, const InstanceDispatch& dld,
                          Func&& func) {
@@ -689,10 +691,17 @@ Device Device::Create(VkPhysicalDevice physical_device, Span<VkDeviceQueueCreate
         .ppEnabledExtensionNames = enabled_extensions.data(),
         .pEnabledFeatures = nullptr,
     };
-    VkDevice device;
-    Check(dispatch.vkCreateDevice(physical_device, &ci, nullptr, &device));
+    VkDevice device = VK_NULL_HANDLE;
+    if (device_create_override == nullptr ||
+        !device_create_override(physical_device, ci, dispatch.vkGetInstanceProcAddr, device)) {
+        Check(dispatch.vkCreateDevice(physical_device, &ci, nullptr, &device));
+    }
     Load(device, dispatch);
     return Device(device, dispatch);
+}
+
+void SetDeviceCreateOverride(DeviceCreateOverride override) noexcept {
+    device_create_override = override;
 }
 
 Queue Device::GetQueue(u32 family_index) const noexcept {

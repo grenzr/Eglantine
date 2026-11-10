@@ -64,6 +64,7 @@ public:
     [[nodiscard]] u64 ShaderHash() const noexcept {
         return shader_hash;
     }
+    [[nodiscard]] bool CanReplayImages() const;
 
     /// Native constant buffer pointer slots taken as storage buffers, and the ones left out
     /// because they held null when this pipeline was built (rebuilt once one is filled).

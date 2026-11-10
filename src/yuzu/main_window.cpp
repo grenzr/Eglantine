@@ -1969,7 +1969,11 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
 
     if (title_id == Settings::MarioKartWorldProgramId && !asked_recommended_mkw_settings) {
         asked_recommended_mkw_settings = true;
-        use_recommended_mkw_settings =
+        const QByteArray test_preset = qgetenv("EDEN_VR_TEST_MKW_PRESET");
+        if (test_preset == "0" || test_preset == "1") {
+            use_recommended_mkw_settings = test_preset == "1";
+        } else {
+            use_recommended_mkw_settings =
             QMessageBox::question(
                 this, tr("Recommended Mario Kart World settings"),
                 tr("Use the recommended settings for Mario Kart World?\n\n"
@@ -1979,6 +1983,7 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
                    "They apply to Mario Kart World until Eglantine is closed. Your saved settings "
                    "are not changed."),
                 QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes;
+        }
         LOG_INFO(Config, "MKW recommended settings accepted: {}", use_recommended_mkw_settings);
     }
     if (Settings::ApplyMarioKartWorldPreset(Settings::values, title_id,
@@ -2007,6 +2012,23 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
         QtCommon::system->ApplySettings();
         Settings::UpdateGPUAccuracy();
         LOG_INFO(Config, "Applied recommended OOT settings after per-game configuration");
+    }
+
+    const bool vr_fast = qEnvironmentVariableIntValue("EDEN_VR_GPU_FAST") == 1;
+    const bool vr_native_resolution = qEnvironmentVariableIntValue("EDEN_VR_RESOLUTION_1X") == 1;
+    if (title_id == Settings::MarioKartWorldProgramId && (vr_fast || vr_native_resolution)) {
+        if (vr_fast) {
+            Settings::values.gpu_accuracy.SetGlobal(false);
+            Settings::values.gpu_accuracy.SetValue(Settings::GpuAccuracy::Low);
+        }
+        if (vr_native_resolution) {
+            Settings::values.resolution_setup.SetGlobal(false);
+            Settings::values.resolution_setup.SetValue(Settings::ResolutionSetup::Res1X);
+        }
+        QtCommon::system->ApplySettings();
+        Settings::UpdateGPUAccuracy();
+        LOG_INFO(Config, "VR test launch: Fast={}, 1x={} (session overrides)", vr_fast,
+                 vr_native_resolution);
     }
 
     Settings::LogSettings();

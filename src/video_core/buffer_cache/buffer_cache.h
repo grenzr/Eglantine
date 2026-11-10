@@ -23,6 +23,7 @@
 #include "video_core/nx2.h"
 #include "video_core/nx2_profile.h"
 #include "video_core/texture_cache/util.h"
+#include "video_core/vr_camera_override.h"
 
 namespace VideoCommon {
 
@@ -1223,6 +1224,28 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
     const Binding& binding = channel_state->uniform_buffers[stage][index];
     const DAddr device_addr = binding.device_addr;
     const u32 size = (std::min)(binding.size, (*channel_state->uniform_buffer_sizes)[stage][index]);
+    if constexpr (!IS_OPENGL) {
+        if (VR::camera_override.Scanning() && size >= 64 && size <= 4096 && gpu_memory != nullptr &&
+            gpu_memory->UsesNativeTiling() && !memory_tracker.IsRegionGpuModified(device_addr, size)) {
+            std::array<u8, 4096> scan_data;
+            device_memory.ReadBlockUnsafe(device_addr, scan_data.data(), size);
+            VR::camera_override.Scan(std::span<const u8>{scan_data.data(), size}, index);
+        }
+        if ((index == 3 || index == 4 || index == 8) && size >= 0xb0 && size <= 4096 &&
+            VR::camera_override.Enabled() && gpu_memory != nullptr && gpu_memory->UsesNativeTiling() &&
+            !memory_tracker.IsRegionGpuModified(device_addr, size)) {
+            std::array<u8, 4096> data{};
+            device_memory.ReadBlockUnsafe(device_addr, data.data(), size);
+            const std::span<u8> candidate{data.data(), size};
+            if (VR::camera_override.Apply(candidate, index, false, stage != 4)) {
+                const auto destination = runtime.BindMappedUniformBuffer(stage, binding_index, size);
+                std::memcpy(destination.data(), data.data(), size);
+                channel_state->fast_bound_uniform_buffers[stage] |= 1u << binding_index;
+                channel_state->uniform_buffer_binding_sizes[stage][binding_index] = size;
+                return;
+            }
+        }
+    }
     Buffer& buffer = slot_buffers[binding.buffer_id];
     TouchBuffer(buffer, binding.buffer_id);
     const bool has_host_buffer = binding.buffer_id != NULL_BUFFER_ID;
@@ -1522,6 +1545,19 @@ void BufferCache<P>::BindHostComputeUniformBuffers() {
         TouchBuffer(buffer, binding.buffer_id);
         const u32 size =
             (std::min)(binding.size, (*channel_state->compute_uniform_buffer_sizes)[index]);
+        if constexpr (!IS_OPENGL) {
+            if (index == 3 && size >= 0x260 && size <= 4096 &&
+                VR::camera_override.Enabled() && gpu_memory != nullptr && gpu_memory->UsesNativeTiling() &&
+                !memory_tracker.IsRegionGpuModified(binding.device_addr, size)) {
+                std::array<u8, 4096> data{};
+                device_memory.ReadBlockUnsafe(binding.device_addr, data.data(), size);
+                if (VR::camera_override.Apply(std::span<u8>{data.data(), size}, index, true)) {
+                    const auto destination = runtime.BindMappedUniformBuffer(0, binding_index, size);
+                    std::memcpy(destination.data(), data.data(), size);
+                    return;
+                }
+            }
+        }
         const bool has_host_buffer = binding.buffer_id != NULL_BUFFER_ID;
         const u32 offset = has_host_buffer ? buffer.Offset(binding.device_addr) : 0;
         const bool needs_alignment_stream = [&]() {

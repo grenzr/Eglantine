@@ -378,6 +378,12 @@ bool Load(VkInstance, InstanceDispatch&) noexcept;
 void Destroy(VkInstance, const InstanceDispatch&) noexcept;
 void Destroy(VkDevice, const InstanceDispatch&) noexcept;
 
+/// Optional replacement for vkCreateDevice, used when an OpenXR runtime must create the device.
+/// Returns true when it created the device.
+using DeviceCreateOverride = bool (*)(VkPhysicalDevice, const VkDeviceCreateInfo&,
+                                      PFN_vkGetInstanceProcAddr, VkDevice&);
+void SetDeviceCreateOverride(DeviceCreateOverride override) noexcept;
+
 void Destroy(VkDevice, VkBuffer, const DeviceDispatch&) noexcept;
 void Destroy(VkDevice, VkBufferView, const DeviceDispatch&) noexcept;
 void Destroy(VkDevice, VkCommandPool, const DeviceDispatch&) noexcept;

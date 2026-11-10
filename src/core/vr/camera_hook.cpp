@@ -18,6 +18,8 @@
 #include "core/memory.h"
 #include "core/vr/camera_hook.h"
 #include "core/vr/control_server.h"
+#include "video_core/vr_camera_override.h"
+#include "video_core/vr_geometry_probe.h"
 
 namespace Core::VR {
 
@@ -78,6 +80,8 @@ const char* RotLayoutName(const RotLayout layout) {
         return "quat_xyzw";
     case RotLayout::EulerXYZRad:
         return "euler_xyz_rad";
+    case RotLayout::ForwardXYZ:
+        return "forward_xyz";
     }
     return "disabled";
 }
@@ -86,7 +90,7 @@ bool ParseRotLayout(const char* text, RotLayout* out) {
     if (text == nullptr || out == nullptr) {
         return false;
     }
-    for (u32 i = 0; i <= static_cast<u32>(RotLayout::EulerXYZRad); ++i) {
+    for (u32 i = 0; i <= static_cast<u32>(RotLayout::ForwardXYZ); ++i) {
         if (std::strcmp(text, RotLayoutName(static_cast<RotLayout>(i))) == 0) {
             *out = static_cast<RotLayout>(i);
             return true;
@@ -152,6 +156,9 @@ void CameraHook::ArmTick() {
 }
 
 void CameraHook::Shutdown() {
+    VideoCommon::VR::camera_override.Set(false);
+    VideoCommon::VR::camera_override.SetDetect(false);
+    VideoCommon::VR::geometry_probe.Set({});
     if (system == nullptr) {
         return;
     }
@@ -255,11 +262,43 @@ void CameraHook::Tick() {
 
     bool wrote = false;
     if (current.apply_pos) {
-        const f32 xyz[3] = {
+        f32 offset[3] = {
             pose.x * current.pos_scale,
             pose.y * current.pos_scale,
             pose.z * current.pos_scale,
         };
+        f32 xyz[3] = {offset[0], offset[1], offset[2]};
+        if (current.pos_relative) {
+            xyz[0] += current.pos_origin[0];
+            xyz[1] += current.pos_origin[1];
+            xyz[2] += current.pos_origin[2];
+        }
+        if (current.pos_camera_space) {
+            f32 forward[3] = {0.0f, 0.0f, 1.0f};
+            memory.ReadBlock(base + current.rot_off, forward, sizeof(forward));
+            const f32 length = std::sqrt(forward[0] * forward[0] + forward[1] * forward[1] +
+                                         forward[2] * forward[2]);
+            if (length > 1e-5f) {
+                forward[0] /= length;
+                forward[1] /= length;
+                forward[2] /= length;
+            }
+            f32 right[3] = {forward[2], 0.0f, -forward[0]};
+            const f32 right_length = std::sqrt(right[0] * right[0] + right[2] * right[2]);
+            if (right_length > 1e-5f) {
+                right[0] /= right_length;
+                right[2] /= right_length;
+            }
+            const f32 up[3] = {
+                forward[1] * right[2] - forward[2] * right[1],
+                forward[2] * right[0] - forward[0] * right[2],
+                forward[0] * right[1] - forward[1] * right[0],
+            };
+            for (u32 axis = 0; axis < 3; ++axis) {
+                xyz[axis] = current.pos_origin[axis] + right[axis] * offset[0] +
+                            up[axis] * offset[1] + forward[axis] * offset[2];
+            }
+        }
         wrote |= memory.WriteBlock(base + current.pos_off, xyz, sizeof(xyz));
     }
 
@@ -294,6 +333,12 @@ void CameraHook::Tick() {
         }
         case RotLayout::EulerXYZRad: {
             const f32 value[3] = {yaw, pitch, roll};
+            wrote |= memory.WriteBlock(base + current.rot_off, value, sizeof(value));
+            break;
+        }
+        case RotLayout::ForwardXYZ: {
+            const f32 cp = std::cos(pitch);
+            const f32 value[3] = {std::sin(yaw) * cp, std::sin(pitch), std::cos(yaw) * cp};
             wrote |= memory.WriteBlock(base + current.rot_off, value, sizeof(value));
             break;
         }
@@ -408,6 +453,11 @@ bool CameraHook::Load(const std::string& path) {
     std::ostringstream buffer;
     buffer << file.rdbuf();
     return Deserialize(buffer.str());
+}
+
+bool CameraHook::ReadGuest(const u64 address, void* data, const std::size_t size) {
+    return system != nullptr &&
+           system->ApplicationMemory().ReadBlock(Common::ProcessAddress(address), data, size);
 }
 
 bool CameraHook::DumpMemory(const u64 address, const u32 length, std::string* out) {
