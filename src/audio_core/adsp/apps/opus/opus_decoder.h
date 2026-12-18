@@ -7,6 +7,7 @@
 #pragma once
 
 #include <memory>
+#include <mutex>
 #include <thread>
 
 #include "audio_core/adsp/apps/opus/shared_memory.h"
@@ -63,8 +64,12 @@ public:
     void Send(Direction dir, u32 message);
     u32 Receive(Direction dir, std::stop_token stop_token = {});
 
-    void SetSharedMemory(SharedMemory& shared_memory_) {
-        shared_memory = &shared_memory_;
+    [[nodiscard]] std::unique_lock<std::mutex> LockRequest() {
+        return std::unique_lock{request_mutex};
+    }
+
+    SharedMemory& GetSharedMemory() {
+        return shared_memory;
     }
 
 private:
@@ -81,15 +86,16 @@ private:
     Core::System& system;
     /// Mailbox to communicate messages with the host, drives the main thread
     Mailbox mailbox;
+    // Both Opus services use this mailbox. Hold the lock from writing a request
+    // through reading its reply.
+    std::mutex request_mutex;
+    SharedMemory shared_memory;
     /// Init thread
     std::jthread init_thread{};
     /// Main thread
     std::jthread main_thread{};
     /// The current state
     bool running{};
-    /// Structure shared with the host, input data set by the host before sending a mailbox message,
-    /// and the responses are written back by the OpusDecoder.
-    SharedMemory* shared_memory{};
 };
 
 } // namespace AudioCore::ADSP::OpusDecoder

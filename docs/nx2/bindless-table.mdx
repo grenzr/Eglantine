@@ -1,0 +1,69 @@
+---
+title: NX2 Emulated Bindless Table
+---
+
+# Emulated bindless texture table
+
+Some Switch 2 fragment shaders read a texture handle from a buffer at run time, for example a
+light's shadow map handle in a light record that a per-pixel light loop walks. No per-draw
+handle program can name that texture. Without a table, the shader falls back to a constant
+buffer word, which is the wrong texture. In *Ocarina of Time* that wrong texture caused the
+80 px squares in the Zora's River waterfall mist (each cell sampled a wrong shadow map).
+
+On the emulated GPU path, the renderer keeps a descriptor table (set 1) with the layout of
+VTX-HLE's table (`src/shader_recompiler/bindless_table.h`). Shaders index it with the guest's
+handle as it is: the texture id in bits 0-19 and the sampler id in bits 20-31. Ids are not
+rebased. The table layout comes from VTX-HLE by Vortex727
+(https://github.com/Vortex727/FUKKO); see `vtx-hle/README.md`. The set holds only the bindings
+depth-compare samples use: the sampler array and the depth arrays of the four types below.
+
+## What goes through it
+
+This first version covers depth-compare samples only:
+
+- Fragment shaders only.
+- `TEX.DC` and `TLD4.DC` (implicit, explicit LOD and gather) on 2D, 2D array, cube and cube
+  array textures, when the handle is not computable per draw.
+- Colour and integer samples, other stages and storage images keep the earlier constant buffer
+  fallback.
+
+Once per frame, the table scans the bound texture header pool for depth formats and the sampler
+pool for samplers that enable the comparison. Only headers whose bytes changed are classified
+again. An entry is resolved to a view only when the texture cache already holds its image (a
+shadow map is rendered before it is sampled), so stale headers never create images. Every
+other entry is a stand-in: a depth image with an `ALWAYS` compare sampler, which reads as lit.
+Stand-in entries are looked up again in turn, 64 per frame, since a shadow map's header is often
+written before its first render.
+
+When samplers are bound through the texture header (linked mode), the handle has no separate
+sampler id. Lookups then read as lit, and a warning is logged once.
+
+## Requirements and switch
+
+- The device needs descriptor indexing with update-after-bind, partially bound arrays and
+  non-uniform sampled-image indexing, plus limits for the table's four depth arrays: 132,096
+  sampled images (4 x 32,768, plus 1,024 for the draw's own textures) and 4,096 samplers per
+  stage and set. VTX-HLE's table needs 786,432 sampled images, since it holds all 24 arrays.
+- When the device falls short, the boot log says
+  `Emulated bindless texture table: off (device lacks ...)` with the device's limits.
+- On for Switch 2 titles when VTX-HLE is off. `EDEN_NX2_BINDLESS_TABLE=0` turns it off (then
+  shaders use the constant buffer fallback as before).
+- The log states `Emulated bindless texture table: on (depth-compare samples)` at boot. With
+  `Render.Vulkan:Debug` in the log filter it also logs its cost every 600 frames:
+  `Emulated bindless table: <ms> per frame (<ms> scanning, ...)`. With
+  `Render.Vulkan:Trace` it logs each header it resolves, with the view's size and format.
+
+## Cost
+
+Measured in *Ocarina of Time* at Zora's River (NVIDIA, 2026-12-07). The pool holds about 2,000
+depth headers and two compare samplers. The table costs 0.12-0.15 ms per frame on the GPU thread,
+about 0.1 ms of it the pool scan. VRAM use was the same with the table on and off (3,307 and
+3,305 MiB in back-to-back runs).
+
+## Known limits
+
+- Images sampled only through the table are not part of the draw's render-target feedback
+  checks. They are also not re-prepared each frame, so a depth image the CPU rewrites is not
+  uploaded again until its header changes.
+- Descriptor entries are updated in place while earlier frames may still read them
+  (update-after-bind). An entry changes only when its header or view changes.

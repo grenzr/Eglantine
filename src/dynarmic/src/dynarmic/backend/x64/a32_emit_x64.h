@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -53,11 +56,11 @@ public:
      * Emit host machine code for a basic block with intermediate representation `block`.
      * @note block is modified.
      */
-    BlockDescriptor Emit(IR::Block& block);
+    [[nodiscard]] int Emit(IR::Block& block, CodePtr& output);
 
     void ClearCache() override;
 
-    void InvalidateCacheRanges(const boost::icl::interval_set<u32>& ranges);
+    [[nodiscard]] int InvalidateCacheRanges(const boost::icl::interval_set<u32>& ranges);
 
 //protected:
     void EmitCondPrelude(const A32EmitContext& ctx);
@@ -117,8 +120,8 @@ public:
 
     // Terminal instruction emitters
     void EmitSetUpperLocationDescriptor(IR::LocationDescriptor new_location, IR::LocationDescriptor old_location);
-    bool EmitLeafTerminal(IR::Term::LeafTerminal const& terminal, IR::LocationDescriptor initial_location, bool is_single_step) noexcept override;
-    bool EmitTerminal(IR::Term::Terminal const& terminal, IR::LocationDescriptor initial_location, bool is_single_step) noexcept override;
+    bool EmitLeafTerminal(IR::Term::LeafTerminal const& terminal, IR::LocationDescriptor initial_location, bool is_single_step) override;
+    bool EmitTerminal(IR::Term::Terminal const& terminal, IR::LocationDescriptor initial_location, bool is_single_step) override;
 
     // Patching
     void Unpatch(const IR::LocationDescriptor& target_desc) override;

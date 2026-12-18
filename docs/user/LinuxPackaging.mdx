@@ -1,0 +1,53 @@
+---
+title: Linux Downloads and Packaging
+sidebar_label: Linux Packaging
+---
+
+# Linux Downloads and Packaging
+
+Eglantine's official Linux downloads are published on the [GitHub Releases page](https://github.com/Eglantine-Community/Eglantine/releases). Choose the artifact for your CPU architecture and preferred format.
+
+| Artifact | What it is | Notes |
+|---|---|---|
+| `.AppImage` | A self-contained application image | Convenient for downloading and running without installing through a package manager. Requires glibc 2.39 or newer. |
+| `.tar.gz` | A compressed archive of the Linux build | Extract it and run the application from the extracted directory. It uses system Qt and may need compatible system libraries. |
+
+Linux builds are published for **x86_64** (Intel/AMD 64-bit) and **aarch64** (ARM 64-bit). Use the build matching the machine that will run Eglantine; see [Architectures and Platforms](./Architectures.mdx) for platform and hardware notes.
+
+Some releases include both a standard build and a **PGO** variant. PGO means Profile-Guided Optimization: it uses collected runtime profiles during compilation. It is an alternative optimized build, not a different emulator feature set, and availability can vary by release. Release filenames name the release and architecture and may include `-pgo`, such as `eglantine_v1.0.1_linux-x86_64.AppImage`; check the release assets before downloading.
+
+:::warning[AppImage is not the same as portable data]
+
+Running an AppImage does not by itself put saves, settings, keys, or caches beside the downloaded file. On Linux, Eglantine normally stores user data in XDG directories. For portable data, create a directory named `user` in Eglantine's current working directory before launching it. See [Data, Savefiles and Storage](./Storage.mdx) for paths and backup guidance.
+
+:::
+
+:::tip[Steam Deck]
+
+The Steam Deck is an x86_64 Linux device, so use the x86_64 AppImage. The [Quick Start](./QuickStart.mdx) covers launching and initial setup in Desktop Mode. To add Eglantine or games to the Steam library using Steam ROM Manager, see [Steam ROM Manager](./SteamROM.mdx); Steam ROM Manager and EmuDeck are separate community tools, not part of the Eglantine download.
+
+:::
+
+## AppImage appearance
+
+The AppImage uses built-in Qt widgets and provides the same four [theme choices](./Settings.mdx#theme) as the archive build. The themes use rounded controls inspired by Breeze and GNOME and work without desktop Qt style plugins.
+
+## Distribution packages
+
+The official Linux release artifacts are the `.AppImage` and `.tar.gz` downloads listed above. Two packaging options ship in the source tree; neither replaces those downloads.
+
+**Nix flake.** `flake.nix` at the repository root builds Eglantine from source for `x86_64-linux`, `aarch64-linux`, and `aarch64-darwin`:
+
+```sh
+nix build                 # default package
+nix build .#eglantine-pgo # profile-guided build
+./result/bin/eglantine
+```
+
+`nix develop` opens the development shell on Linux; the flake does not define one for macOS. On NixOS, the flake's `nixosModules.eglantine` installs the emulator together with the udev rules that raw controller access needs; `nix run` cannot register those rules on its own. The package also references the RenHDrum library, so HD Rumble works without pointing `RENHDRUM_LIBRARY` at a copy.
+
+**Arch Linux (draft).** `dist/packaging/arch/eglantine-git/PKGBUILD` builds the `nx2` branch against Arch's system Qt, SDL3, and FFmpeg, and disables the built-in updater so pacman or an AUR helper owns updates. It is a reviewed starting point under `dist/packaging/arch/eglantine-git/`, not a published AUR package. [Issue #167](https://github.com/Eglantine-Community/Eglantine/issues/167) tracks AUR packaging.
+
+There is no Flatpak: [issue #612](https://github.com/Eglantine-Community/Eglantine/issues/612) tracks the request. Community packages outside this repository are maintained by their own packagers and may lag the release builds.
+
+Before installing any third-party package, check who maintains it, which release it packages, and where it stores user data. For installation and first-run instructions using official builds, start with [Quick Start](./QuickStart.mdx).

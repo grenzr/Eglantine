@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <array>
@@ -90,12 +93,14 @@ TEST_CASE("Repeated image deletion cannot reuse stale descriptor view IDs", "[de
     }
     for (unsigned generation = 0; generation < 32; ++generation) {
         ++live_generation;
+        const u64 previous_generation = channels[0].binding_generation;
         for (unsigned deletion = 0; deletion < 50; ++deletion) {
             for (auto& table : channels) {
                 table.Invalidate();
             }
         }
         for (size_t channel = 0; channel < channels.size(); ++channel) {
+            REQUIRE(channels[channel].binding_generation != previous_generation);
             for (u32 index = 0; index < 128; ++index) {
                 REQUIRE(visit(channel, index) == live_generation);
                 REQUIRE_FALSE(channels[channel].Read(memory, index).second);

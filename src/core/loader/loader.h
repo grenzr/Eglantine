@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -48,6 +51,7 @@ enum class FileType {
     NAX,
     KIP,
     NUP,
+    NX,
     DeconstructedRomDirectory,
 };
 
@@ -74,6 +78,17 @@ bool IsContainerType(FileType type);
  */
 bool IsBootableGameContainer(FileSys::VirtualFile file, FileType type = FileType::Unknown,
                              u64 program_id = 0, std::size_t program_index = 0);
+
+/**
+ * Whether the application in `file` is a Switch 2 title, i.e. its NPDM uses the Switch 2 ACID
+ * layout.
+ *
+ * @param file open file
+ * @param program_id optional program id hint for multi-program containers
+ * @param program_index optional program index hint for multi-program containers
+ */
+bool IsSwitch2Program(FileSys::VirtualFile file, u64 program_id = 0,
+                      std::size_t program_index = 0);
 
 /**
  * Guess the type of a bootable file from its name
@@ -287,6 +302,20 @@ public:
     }
 
     /**
+     * Get the RomFS of another program of the same application (multi-program titles), with
+     * that program's updates applied. Containers holding several programs implement this so
+     * OpenDataStorageWithProgramIndex finds programs that are not in the content provider.
+     *
+     * @param program_id The program to open, one of ReadProgramIds
+     * @param[out] out_file The RomFS
+     *
+     * @return ResultStatus result of function
+     */
+    virtual ResultStatus ReadProgramRomFS(u64 program_id, FileSys::VirtualFile& out_file) {
+        return ResultStatus::ErrorNotImplemented;
+    }
+
+    /**
      * Get the raw update of the application, should it come packed with one
      *
      * @param[out] out_file The raw update NCA file (Program-type)
@@ -294,6 +323,17 @@ public:
      * @return ResultStatus result of function
      */
     virtual ResultStatus ReadUpdateRaw(FileSys::VirtualFile& out_file) {
+        return ResultStatus::ErrorNotImplemented;
+    }
+
+    /**
+     * Get the add-on content (DLC) the application ships with inside its own file
+     *
+     * @param[out] out_content Pairs of each entry's title ID and version
+     *
+     * @return ResultStatus result of function
+     */
+    virtual ResultStatus ReadAddOnContent(std::vector<std::pair<u64, u32>>& out_content) {
         return ResultStatus::ErrorNotImplemented;
     }
 

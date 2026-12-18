@@ -51,6 +51,7 @@ endif()
 if ("x86_64" IN_LIST ARCHITECTURE)
     target_link_libraries(dynarmic_tests PRIVATE xbyak::xbyak)
     target_architecture_specific_sources(dynarmic_tests "x86_64"
+        jit_creation.cpp
         x64_cpu_info.cpp
         native/preserve_xmm.cpp
     )

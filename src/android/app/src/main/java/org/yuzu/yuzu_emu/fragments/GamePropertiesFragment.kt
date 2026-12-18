@@ -6,6 +6,7 @@ package org.yuzu.yuzu_emu.fragments
 import android.content.Intent
 import android.content.pm.ShortcutInfo
 import android.content.pm.ShortcutManager
+import android.net.Uri
 import android.os.Bundle
 import android.provider.DocumentsContract
 import android.view.LayoutInflater
@@ -51,6 +52,8 @@ import org.yuzu.yuzu_emu.utils.GameHelper
 import org.yuzu.yuzu_emu.utils.GameIconUtils
 import org.yuzu.yuzu_emu.utils.GpuDriverHelper
 import org.yuzu.yuzu_emu.utils.MemoryUtil
+import org.yuzu.yuzu_emu.utils.NupTools
+import org.yuzu.yuzu_emu.utils.PathUtil
 import org.yuzu.yuzu_emu.utils.ViewUtils.marquee
 import org.yuzu.yuzu_emu.utils.ViewUtils.updateMargins
 import org.yuzu.yuzu_emu.utils.collect
@@ -351,6 +354,17 @@ class GamePropertiesFragment : Fragment() {
                 )
             }
 
+            if (gameIsNup()) {
+                add(
+                    SubmenuProperty(
+                        R.string.nup_tools,
+                        R.string.nup_tools_description,
+                        R.drawable.ic_folder_open,
+                        action = { showNupTools() }
+                    )
+                )
+            }
+
             if (GpuDriverHelper.supportsCustomDriverLoading()) {
                 add(
                     SubmenuProperty(
@@ -592,6 +606,166 @@ class GamePropertiesFragment : Fragment() {
             )
 
             windowInsets
+        }
+
+    private fun gameIsNup(): Boolean =
+        FileUtil.getExtension(Uri.parse(args.game.path)) == "nup"
+
+    private fun showNupMessage(descriptionId: Int) {
+        MessageDialogFragment.newInstance(
+            requireActivity(),
+            titleId = R.string.nup_tools,
+            descriptionId = descriptionId
+        ).show(parentFragmentManager, MessageDialogFragment.TAG)
+    }
+
+    private fun showNupTools() {
+        val archive = PathUtil.getRealPathFromDocumentUri(Uri.parse(args.game.path))
+        if (archive == null) {
+            showNupMessage(R.string.nup_unwritable_location)
+            return
+        }
+        if (!NupTools.isNupFile(archive)) {
+            showNupMessage(R.string.nup_not_an_archive)
+            return
+        }
+        if (NativeLibrary.isRunning()) {
+            showNupMessage(R.string.nup_stop_emulation)
+            return
+        }
+
+        val labels = arrayOf(
+            getString(R.string.nup_extract),
+            getString(R.string.nup_edit_metadata),
+            getString(R.string.nup_pack_dump)
+        )
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(requireContext())
+            .setTitle(R.string.nup_tools)
+            .setItems(labels) { _, which ->
+                when (which) {
+                    0 -> extractNup(archive)
+                    1 -> editNupMetadata(archive)
+                    else -> nupPackSource.launch(null)
+                }
+            }
+            .show()
+    }
+
+    /**
+     * Unpacks every package next to the archive, one folder per archive name. The archive itself
+     * is left untouched.
+     */
+    private fun extractNup(archive: String) {
+        val output = NupTools.defaultExtractPath(archive)
+        ProgressDialogFragment.newInstance(
+            requireActivity(),
+            R.string.nup_extracting,
+            true
+        ) { progress, message ->
+            NupTools.runJob(
+                getString(R.string.nup_extracted),
+                getString(R.string.nup_busy),
+                getString(R.string.nup_cancelled),
+                getString(R.string.nup_failed),
+                { NupTools.startExtract(archive, output) },
+                progress,
+                message
+            ) { gamesViewModel.reloadGames(false) }
+        }.show(parentFragmentManager, ProgressDialogFragment.TAG)
+    }
+
+    /** Writes the title, publisher and display version the game list reads from the archive. */
+    private fun editNupMetadata(archive: String) {
+        val metadata = NupTools.probeArchiveMetadata(archive) ?: return
+        val dialogView = layoutInflater.inflate(R.layout.dialog_nup_edit, null)
+        val titleInput = dialogView.findViewById<com.google.android.material.textfield.TextInputEditText>(
+            R.id.input_nup_title
+        )
+        val publisherInput =
+            dialogView.findViewById<com.google.android.material.textfield.TextInputEditText>(
+                R.id.input_nup_publisher
+            )
+        val versionInput =
+            dialogView.findViewById<com.google.android.material.textfield.TextInputEditText>(
+                R.id.input_nup_version
+            )
+
+        titleInput.setText(metadata[NupTools.METADATA_TITLE])
+        publisherInput.setText(metadata[NupTools.METADATA_PUBLISHER])
+        versionInput.setText(metadata[NupTools.METADATA_VERSION])
+
+        val dialog = com.google.android.material.dialog.MaterialAlertDialogBuilder(requireContext())
+            .setTitle(R.string.nup_edit_metadata)
+            .setView(dialogView)
+            .setPositiveButton(android.R.string.ok, null)
+            .setNegativeButton(android.R.string.cancel, null)
+            .create()
+
+        dialog.setOnShowListener {
+            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val title = titleInput.text.toString().trim()
+                val publisher = publisherInput.text.toString().trim()
+                val version = versionInput.text.toString().trim()
+                dialog.dismiss()
+
+                ProgressDialogFragment.newInstance(
+                    requireActivity(),
+                    R.string.nup_editing,
+                    true
+                ) { progress, message ->
+                    NupTools.runJob(
+                        getString(R.string.nup_edited),
+                        getString(R.string.nup_busy),
+                        getString(R.string.nup_cancelled),
+                        getString(R.string.nup_failed),
+                        { NupTools.startEditMetadata(archive, title, publisher, version) },
+                        progress,
+                        message
+                    ) { gamesViewModel.reloadGames(false) }
+                }.show(parentFragmentManager, ProgressDialogFragment.TAG)
+            }
+        }
+        dialog.show()
+    }
+
+    /** Packs the dump folder picked here into a .nup next to it. */
+    private val nupPackSource =
+        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            if (uri == null) {
+                return@registerForActivityResult
+            }
+
+            val dumpRoot = PathUtil.getRealPathFromDocumentUri(uri)
+            if (dumpRoot == null) {
+                showNupMessage(R.string.nup_unwritable_location)
+                return@registerForActivityResult
+            }
+            if (!NupTools.isLooseDump(dumpRoot)) {
+                showNupMessage(R.string.nup_not_a_dump)
+                return@registerForActivityResult
+            }
+
+            val archive = NupTools.defaultArchivePath(dumpRoot)
+            if (File(archive).exists()) {
+                showNupMessage(R.string.nup_pack_exists)
+                return@registerForActivityResult
+            }
+
+            ProgressDialogFragment.newInstance(
+                requireActivity(),
+                R.string.nup_packing,
+                true
+            ) { progress, message ->
+                NupTools.runJob(
+                    getString(R.string.nup_packed),
+                    getString(R.string.nup_busy),
+                    getString(R.string.nup_cancelled),
+                    getString(R.string.nup_failed),
+                    { NupTools.startPack(dumpRoot, archive) },
+                    progress,
+                    message
+                ) { gamesViewModel.reloadGames(false) }
+            }.show(parentFragmentManager, ProgressDialogFragment.TAG)
         }
 
     private val importSaves =

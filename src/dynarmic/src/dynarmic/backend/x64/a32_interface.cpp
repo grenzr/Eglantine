@@ -13,6 +13,7 @@
 #include <boost/icl/interval_set.hpp>
 #include <fmt/format.h>
 #include "common/assert.h"
+#include "common/logging.h"
 #include <bit>
 #include "common/common_types.h"
 #include "dynarmic/common/llvm_disassemble.h"
@@ -63,7 +64,7 @@ static Optimization::PolyfillOptions GenPolyfillOptions(const BlockOfCode& code)
 }
 
 struct Jit::Impl {
-    Impl(Jit* jit, A32::UserConfig conf) noexcept
+    Impl(Jit* jit, A32::UserConfig conf)
         : block_of_code(GenRunCodeCallbacks(conf.callbacks, &GetCurrentBlockThunk, this, conf), JitStateInfo{jit_state}, conf.code_cache_size, GenRCP(conf))
         , emitter(block_of_code, conf, jit)
         , polyfill_options(GenPolyfillOptions(block_of_code))
@@ -74,33 +75,29 @@ struct Jit::Impl {
     ~Impl() = default;
 
     HaltReason Run() {
-        ASSERT(!jit_interface->is_executing);
-        PerformRequestedCacheInvalidation(static_cast<HaltReason>(Atomic::Load(&jit_state.halt_reason)));
-        jit_interface->is_executing = true;
-        const CodePtr current_codeptr = [this] {
+        if (!PrepareExecution()) {
+            return HaltReason::CodeGenerationFailure;
+        }
+        const CodePtr current_code_ptr = [this] {
             // RSB optimization
             const u32 new_rsb_ptr = (jit_state.rsb_ptr - 1) & A32JitState::RSB_PTR_MASK;
             if (jit_state.GetUniqueHash() == jit_state.rsb_location_descriptors[new_rsb_ptr]) {
                 jit_state.rsb_ptr = new_rsb_ptr;
                 return reinterpret_cast<CodePtr>(jit_state.rsb_codeptrs[new_rsb_ptr]);
             }
-
             return GetCurrentBlock();
         }();
-        const HaltReason hr = block_of_code.RunCode(&jit_state, current_codeptr);
-        PerformRequestedCacheInvalidation(hr);
-        jit_interface->is_executing = false;
-        return hr;
+        return FinishExecution(current_code_ptr ? block_of_code.RunCode(&jit_state, current_code_ptr)
+                                                : HaltReason::CodeGenerationFailure);
     }
 
     HaltReason Step() {
-        ASSERT(!jit_interface->is_executing);
-        PerformRequestedCacheInvalidation(static_cast<HaltReason>(Atomic::Load(&jit_state.halt_reason)));
-        jit_interface->is_executing = true;
-        const HaltReason hr = block_of_code.StepCode(&jit_state, GetCurrentSingleStep());
-        PerformRequestedCacheInvalidation(hr);
-        jit_interface->is_executing = false;
-        return hr;
+        if (!PrepareExecution()) {
+            return HaltReason::CodeGenerationFailure;
+        }
+        const CodePtr current_code_ptr = GetCurrentSingleStep();
+        return FinishExecution(current_code_ptr ? block_of_code.StepCode(&jit_state, current_code_ptr)
+                                                : HaltReason::CodeGenerationFailure);
     }
 
     void ClearCache() {
@@ -171,9 +168,41 @@ struct Jit::Impl {
     }
 
 private:
-    static CodePtr GetCurrentBlockThunk(void* this_voidptr) {
-        Jit::Impl& this_ = *static_cast<Jit::Impl*>(this_voidptr);
-        return this_.GetCurrentBlock();
+    bool PrepareExecution() {
+        if (code_generation_failed) {
+            return false;
+        }
+        ASSERT(!jit_interface->is_executing);
+        if (!PerformRequestedCacheInvalidation(
+                static_cast<HaltReason>(Atomic::Load(&jit_state.halt_reason)))) {
+            return false;
+        }
+        jit_interface->is_executing = true;
+        return true;
+    }
+
+    HaltReason FinishExecution(HaltReason reason) {
+        if (!code_generation_failed && !PerformRequestedCacheInvalidation(reason)) {
+            reason |= HaltReason::CodeGenerationFailure;
+        }
+        jit_interface->is_executing = false;
+        return reason;
+    }
+
+    static CodePtr GetCurrentBlockThunk(void* state) {
+        auto& self = *static_cast<Jit::Impl*>(state);
+        if (const CodePtr entrypoint = self.GetCurrentBlock()) {
+            return entrypoint;
+        }
+        self.HaltExecution(HaltReason::CodeGenerationFailure);
+        return self.block_of_code.GetForceReturnFromRunCodeAddress();
+    }
+
+    void MarkCodeGenerationFailure(int error) {
+        // A failed emission can have partially patched the code cache.
+        code_generation_failed = true;
+        LOG_CRITICAL(Core_ARM, "Dynarmic A32 code generation failed at PC {:#x}: {}",
+                     jit_state.Reg[15], Xbyak::ConvertErrorToString(error));
     }
 
     IR::LocationDescriptor GetCurrentLocation() const {
@@ -181,52 +210,64 @@ private:
     }
 
     CodePtr GetCurrentBlock() {
-        return GetBasicBlock(GetCurrentLocation()).entrypoint;
+        return GetBlock(GetCurrentLocation());
     }
 
     CodePtr GetCurrentSingleStep() {
-        return GetBasicBlock(A32::LocationDescriptor{GetCurrentLocation()}.SetSingleStepping(true)).entrypoint;
+        return GetBlock(A32::LocationDescriptor{GetCurrentLocation()}.SetSingleStepping(true));
     }
 
-    A32EmitX64::BlockDescriptor GetBasicBlock(IR::LocationDescriptor descriptor) {
+    CodePtr GetBlock(IR::LocationDescriptor descriptor) {
         if (auto block = emitter.GetBasicBlock(descriptor))
-            return *block;
+            return block->entrypoint;
 
         constexpr size_t MINIMUM_REMAINING_CODESIZE = 1 * 1024 * 1024;
         if (block_of_code.SpaceRemaining() < MINIMUM_REMAINING_CODESIZE) {
             invalidate_entire_cache = true;
-            PerformRequestedCacheInvalidation(HaltReason::CacheInvalidation);
+            if (!PerformRequestedCacheInvalidation(HaltReason::CacheInvalidation)) {
+                return nullptr;
+            }
         }
-        block_of_code.EnsureMemoryCommitted(MINIMUM_REMAINING_CODESIZE);
+        if (!block_of_code.EnsureMemoryCommitted(MINIMUM_REMAINING_CODESIZE)) {
+            MarkCodeGenerationFailure(Xbyak::ERR_CANT_ALLOC);
+            return nullptr;
+        }
 
         // LocationDescriptor ctor() does important ops (like tflags) do not skip
         auto const arch_descriptor = A32::LocationDescriptor{descriptor};
         ir_block.Reset(arch_descriptor);
         A32::Translate(ir_block, arch_descriptor, conf.callbacks, {conf.arch_version, conf.define_unpredictable_behaviour, conf.hook_hint_instructions});
         Optimization::Optimize(ir_block, conf, polyfill_options);
-        return emitter.Emit(ir_block);
+        CodePtr entrypoint{};
+        if (const int error = emitter.Emit(ir_block, entrypoint)) {
+            MarkCodeGenerationFailure(error);
+            return nullptr;
+        }
+        return entrypoint;
     }
 
-    void PerformRequestedCacheInvalidation(HaltReason hr) {
+    bool PerformRequestedCacheInvalidation(HaltReason hr) {
         if (Has(hr, HaltReason::CacheInvalidation)) {
             std::unique_lock lock{invalidation_mutex};
 
             ClearHalt(HaltReason::CacheInvalidation);
 
             if (!invalidate_entire_cache && invalid_cache_ranges.empty()) {
-                return;
+                return true;
             }
 
             jit_state.ResetRSB();
             if (invalidate_entire_cache) {
                 block_of_code.ClearCache();
                 emitter.ClearCache();
-            } else {
-                emitter.InvalidateCacheRanges(invalid_cache_ranges);
+            } else if (const int error = emitter.InvalidateCacheRanges(invalid_cache_ranges)) {
+                MarkCodeGenerationFailure(error);
+                return false;
             }
             invalid_cache_ranges.clear();
             invalidate_entire_cache = false;
         }
+        return true;
     }
 
     IR::Block ir_block = {LocationDescriptor(0, PSR(0), FPSCR(0), false)};
@@ -240,6 +281,7 @@ private:
 
     // Requests made during execution to invalidate the cache are queued up here.
     bool invalidate_entire_cache = false;
+    bool code_generation_failed = false;
     boost::icl::interval_set<u32> invalid_cache_ranges;
     std::mutex invalidation_mutex;
 };

@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <optional>
 #include <vector>
 #include "common/common_types.h"
 
@@ -30,7 +31,7 @@ public:
     void Seek(s32 offset, SeekOrigin origin);
 
     /// Reads next byte in the stream buffer and increments position
-    u8 ReadByte();
+    [[nodiscard]] std::optional<u8> ReadByte();
 
     /// Writes byte at current position
     void WriteByte(u8 byte);

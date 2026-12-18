@@ -4,8 +4,10 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <span>
 #include <string>
@@ -43,10 +45,15 @@ struct Section {
     bool Ctr() const { return crypto_type == 3 || crypto_type == 4; }
 };
 
+struct Block {
+    u64 offset;
+    u32 size;
+};
+
 struct BlockHeader {
-    u32 exponent;
+    u64 block_size;
     u64 decompressed_size;
-    std::vector<u32> sizes;
+    std::vector<Block> blocks;
 };
 
 u64 Le(const u8* p, std::size_t n) {
@@ -85,6 +92,12 @@ std::optional<std::pair<std::vector<Section>, std::optional<BlockHeader>>> Parse
         Section s{};
         s.offset = static_cast<s64>(Le(e, 8));
         s.size = static_cast<s64>(Le(e + 8, 8));
+        if (s.offset < 0 || s.size < 0 ||
+            s.size > (std::numeric_limits<s64>::max)() - s.offset ||
+            static_cast<u64>(s.offset + s.size) > (std::numeric_limits<std::size_t>::max)()) {
+            LOG_ERROR(Crypto, "Invalid NCZ extent in section {}", i);
+            return std::nullopt;
+        }
         s.crypto_type = Le(e + 16, 8);
         std::memcpy(s.key.data(), e + 32, 16);
         std::memcpy(s.counter.data(), e + 48, 16);
@@ -97,15 +110,35 @@ std::optional<std::pair<std::vector<Section>, std::optional<BlockHeader>>> Parse
     if (fixed.size() == BlockFixed &&
         std::equal(fixed.begin(), fixed.begin() + 8, BlockMagic.begin())) {
         BlockHeader b{};
-        b.exponent = fixed[11];
+        const u32 exponent = fixed[11];
         const s32 n = static_cast<s32>(Le(fixed.data() + 12, 4));
-        if (n <= 0) return std::nullopt;
+        if (exponent < 14 || exponent > 32 || n <= 0) {
+            LOG_ERROR(Crypto, "Invalid NCZBLOCK header (block exponent {}, count {})", exponent, n);
+            return std::nullopt;
+        }
+        b.block_size = 1ULL << exponent;
         b.decompressed_size = Le(fixed.data() + 16, 8);
-        const auto sizes = f->ReadBytes(static_cast<u64>(n) * 4, block_start + BlockFixed);
-        if (sizes.size() != static_cast<u64>(n) * 4) return std::nullopt;
-        b.sizes.resize(n);
-        for (s32 i = 0; i < n; ++i) b.sizes[i] = static_cast<u32>(Le(sizes.data() + i * 4, 4));
-        payload_start = block_start + BlockFixed + static_cast<u64>(n) * 4;
+        const u64 table_start = block_start + BlockFixed;
+        const u64 table_size = static_cast<u64>(n) * 4;
+        if (table_start > fsize || table_size > fsize - table_start ||
+            static_cast<u64>(n) > b.blocks.max_size()) {
+            LOG_ERROR(Crypto, "Truncated NCZBLOCK size table ({} blocks)", n);
+            return std::nullopt;
+        }
+        const auto sizes = f->ReadBytes(table_size, table_start);
+        if (sizes.size() != table_size) return std::nullopt;
+        payload_start = table_start + table_size;
+        u64 offset = payload_start;
+        b.blocks.reserve(n);
+        for (s32 i = 0; i < n; ++i) {
+            const u32 size = static_cast<u32>(Le(sizes.data() + static_cast<u64>(i) * 4, 4));
+            if (size > fsize - offset) {
+                LOG_ERROR(Crypto, "NCZBLOCK payload ends inside block {}", i);
+                return std::nullopt;
+            }
+            b.blocks.push_back({offset, size});
+            offset += size;
+        }
         bh = std::move(b);
     } else {
         payload_start = block_start;
@@ -123,27 +156,23 @@ std::optional<std::pair<std::vector<Section>, std::optional<BlockHeader>>> Parse
 // Sequential reader over independently-compressed blocks, one block cached (like nsz_rs).
 class BlockReader {
 public:
-    BlockReader(FileSys::VirtualFile f, const BlockHeader& bh, u64 payload_start)
-        : source{std::move(f)}, block_size{1ULL << bh.exponent}, sizes{bh.sizes},
-          decompressed_size{bh.decompressed_size} {
-        if (bh.exponent < 14 || bh.exponent > 32 || sizes.empty())
-            throw std::runtime_error("bad NCZBLOCK header");
-        u64 off = payload_start;
-        offsets.reserve(sizes.size());
-        for (u32 s : sizes) { offsets.push_back(off); off += s; }
-    }
+    BlockReader(FileSys::VirtualFile f, BlockHeader bh)
+        : source{std::move(f)}, block_size{bh.block_size}, blocks{std::move(bh.blocks)},
+          decompressed_size{bh.decompressed_size} {}
 
     // Fills `out` from `position`; returns bytes written.
     std::size_t ReadAt(u64 position, std::span<u8> out) {
         std::size_t done = 0;
         while (done < out.size() && position < decompressed_size) {
             const u64 id = position / block_size;
-            if (id >= sizes.size()) break;
+            if (id >= blocks.size()) break;
             if (cache_id != id && !Load(id)) break;
             const u64 in = position - id * block_size;
-            const std::size_t n = static_cast<std::size_t>(
-                std::min<u64>(out.size() - done, cache.size() - in));
-            std::memcpy(out.data() + done, cache.data() + in, n);
+            if (in >= cache_size) break;
+            const std::size_t n = static_cast<std::size_t>(std::min(
+                {static_cast<u64>(out.size() - done), cache_size - in,
+                 decompressed_size - position}));
+            std::memcpy(out.data() + done, cache.get() + in, n);
             done += n;
             position += n;
         }
@@ -153,31 +182,51 @@ public:
 private:
     bool Load(u64 id) {
         u64 want = block_size;
-        if (id + 1 == sizes.size()) {
+        if (id + 1 == blocks.size()) {
             const u64 rem = decompressed_size % block_size;
             if (rem > 0) want = rem; // avoid the 0-size bug from the original nsz
         }
-        try { cache.resize(static_cast<std::size_t>(want)); }
-        catch (const std::bad_alloc&) { return false; }
-        const u32 csize = sizes[id];
+        if (want > cache_capacity) {
+            if (want > static_cast<u64>((std::numeric_limits<std::ptrdiff_t>::max)())) {
+                LOG_ERROR(Crypto, "NCZBLOCK {} needs an unrepresentable {}-byte buffer", id, want);
+                return false;
+            }
+            std::unique_ptr<u8[]> buffer{new (std::nothrow) u8[static_cast<std::size_t>(want)]};
+            if (!buffer) {
+                LOG_ERROR(Crypto, "Could not allocate {} bytes for NCZBLOCK {}", want, id);
+                return false;
+            }
+            cache = std::move(buffer);
+            cache_capacity = want;
+        }
+        // A failed decode may overwrite the buffer. The previous block must be loaded again.
+        cache_id = ~0ULL;
+        const auto [offset, csize] = blocks[id];
+        const std::span<u8> output{cache.get(), static_cast<std::size_t>(want)};
         if (csize < want) {
-            const auto comp = source->ReadBytes(csize, offsets[id]);
+            const auto comp = source->ReadBytes(csize, offset);
             if (comp.size() != csize ||
-                Common::Compression::DecompressDataZSTD(comp, cache) != want) return false;
-        } else if (source->Read(cache.data(), cache.size(), offsets[id]) != cache.size()) {
+                Common::Compression::DecompressDataZSTD(comp, output) != want) {
+                LOG_ERROR(Crypto, "Could not decode NCZBLOCK {} at offset {:#x}", id, offset);
+                return false;
+            }
+        } else if (source->Read(output.data(), output.size(), offset) != output.size()) {
+            LOG_ERROR(Crypto, "Could not read raw NCZBLOCK {} at offset {:#x}", id, offset);
             return false;
         }
+        cache_size = want;
         cache_id = id;
         return true;
     }
 
     FileSys::VirtualFile source;
     u64 block_size;
-    std::vector<u64> offsets;
-    std::vector<u32> sizes;
+    std::vector<Block> blocks;
     u64 decompressed_size;
     u64 cache_id = ~0ULL;
-    std::vector<u8> cache;
+    std::unique_ptr<u8[]> cache;
+    u64 cache_capacity{};
+    u64 cache_size{};
 };
 
 class BlockNczFile final : public FileSys::VfsFile {
@@ -257,13 +306,9 @@ private:
 class SolidNczFile final : public FileSys::VfsFile {
 public:
     SolidNczFile(std::string name_, FileSys::VirtualFile source_,
-                 std::vector<Section> sections_, u64 payload_start_)
+                 std::vector<Section> sections_, u64 payload_start_, std::vector<u8> header)
         : name{std::move(name_)}, source{std::move(source_)}, sections{std::move(sections_)},
-          payload_start{payload_start_} {
-        const auto raw_header = source->ReadBytes(HeaderSize, 0);
-        data.assign(raw_header.begin(), raw_header.end());
-        frontier = HeaderSize;
-    }
+          payload_start{payload_start_}, data{std::move(header)}, frontier{HeaderSize} {}
 
     ~SolidNczFile() override {
         if (stream != nullptr) ZSTD_freeDStream(stream);
@@ -391,10 +436,9 @@ FileSys::VirtualFile OpenNcz(const FileSys::VirtualFile& f, std::string_view nam
     if (block) {
         auto hdr = f->ReadBytes(HeaderSize, 0);
         if (hdr.size() != HeaderSize) return nullptr;
-        std::unique_ptr<BlockReader> body;
-        try { body = std::make_unique<BlockReader>(f, *block, ps); }
-        catch (const std::exception& e) {
-            LOG_ERROR(Crypto, "Failed to open NCZBLOCK: {}", e.what());
+        std::unique_ptr<BlockReader> body{new (std::nothrow) BlockReader(f, std::move(*block))};
+        if (!body) {
+            LOG_ERROR(Crypto, "Could not allocate a block reader for NCZ {}", name);
             return nullptr;
         }
         return std::make_shared<BlockNczFile>(std::string{name}, std::move(hdr),
@@ -402,7 +446,10 @@ FileSys::VirtualFile OpenNcz(const FileSys::VirtualFile& f, std::string_view nam
     }
 
     if (allow_solid) {
-        return std::make_shared<SolidNczFile>(std::string{name}, f, std::move(sections), ps);
+        auto header = f->ReadBytes(HeaderSize, 0);
+        if (header.size() != HeaderSize) return nullptr;
+        return std::make_shared<SolidNczFile>(std::string{name}, f, std::move(sections), ps,
+                                              std::move(header));
     }
 
     LOG_DEBUG(Crypto, "Solid NCZ {} skipped (only NCZBLOCK is supported for play)", name);

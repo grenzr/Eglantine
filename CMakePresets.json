@@ -1,0 +1,54 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 31,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": true,
+        "USE_CCACHE": true
+      }
+    },
+    {
+      "name": "release",
+      "displayName": "Release (generic x86-64)",
+      "inherits": "base"
+    },
+    {
+      "name": "release-native",
+      "displayName": "Release, -march=native (local only)",
+      "inherits": "base",
+      "cacheVariables": {
+        "YUZU_BUILD_PRESET": "native"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "release",
+      "configurePreset": "release",
+      "targets": [
+        "yuzu",
+        "eden-cli",
+        "tests"
+      ]
+    },
+    {
+      "name": "release-native",
+      "configurePreset": "release-native",
+      "targets": [
+        "yuzu",
+        "eden-cli",
+        "tests"
+      ]
+    }
+  ]
+}

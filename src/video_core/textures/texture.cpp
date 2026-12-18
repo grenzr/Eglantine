@@ -8,6 +8,7 @@
 #include <cmath>
 
 #include "common/cityhash.h"
+#include "common/game_ids.h"
 #include "common/settings.h"
 #include "video_core/textures/texture.h"
 
@@ -65,6 +66,11 @@ float TSCEntry::MaxAnisotropy() const noexcept {
     }
     }
     return float(1U << (max_anisotropy + added_anisotropic));
+}
+
+bool UsesHeaderByteOffsetHandles(bool native_tiling) {
+    return native_tiling &&
+           Settings::GetCurrentProgramID() == Common::GameIds::SwitchSportsResortProgramId;
 }
 
 } // namespace Tegra::Texture

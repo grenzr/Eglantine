@@ -53,6 +53,10 @@ public:
         return device.GetVendorName();
     }
 
+    [[nodiscard]] std::string GetDeviceName() const override {
+        return device.GetRendererName();
+    }
+
 private:
     void AddTelemetryFields();
 

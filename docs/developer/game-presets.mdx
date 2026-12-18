@@ -1,0 +1,51 @@
+# Recommended game settings
+
+`src/common/game_presets.h` contains the `Settings::game_presets` catalogue, keyed
+by program ID. The IDs themselves live in `src/common/game_ids.h`, in
+`Common::GameIds`; `Settings` re-exports the ones with presets under the same
+names. Each entry supplies a display name and the settings to recommend:
+
+```cpp title="src/common/game_presets.h"
+{Common::GameIds::OcarinaOfTimeProgramId,
+ {"The Legend of Zelda: Ocarina of Time",
+  {{"renderer_backend", RendererBackend::Vulkan},
+    {"resolution_setup", ResolutionSetup::Res1X},
+    {"use_asynchronous_shaders", true}}}},
+```
+
+Each recommendation is a setting label and a value encoded like a configuration
+file: enum values are stored by their underlying integer, booleans as `true` or
+`false`, and arithmetic values as numbers. Use the registered labels from
+`src/common/settings.h` (for example, `renderer_backend`, not `backend`).
+
+| Step | What to do |
+| --- | --- |
+| 1 | Add the program ID to `Common::GameIds` in `src/common/game_ids.h` if it is not there yet. |
+| 2 | Add its `GamePreset` to `Settings::game_presets` in `src/common/game_presets.h`, using that constant. |
+| 3 | List only settings that need recommendations; unlisted settings are unchanged. |
+| 4 | Run `./build/bin/tests "[game_presets]"` to validate keys and values. |
+
+:::warning[Requirements]
+
+Every key must be a registered setting label and refer to a switchable setting.
+The tests check both conditions. Switchable settings allow recommendations to
+override the active game's settings without replacing the user's global preference.
+
+:::
+
+Adding a catalogue entry enables the existing prompt, setting descriptions,
+application, and save behavior; no game-specific frontend function, session flag,
+or configuration key is needed.
+
+The Qt frontend asks once per program ID per session. **Apply Selected** applies
+the checked recommendations for that launch. The dialog's separate save option
+saves the selected values to the game's per-game configuration when one is
+available. **Keep Current Settings** launches without applying recommendations.
+**Don't ask again for this game** stores the program ID in the UI configuration;
+future launches then use saved settings, including manual edits. Closing the
+dialog cancels that launch. Command-line launches use saved settings without
+showing this Qt prompt.
+
+On first load, legacy `skip_mkw_settings_prompt` and `skip_oot_settings_prompt`
+preferences are migrated to the program-ID skip list, but only if the new
+`skipped_recommended_settings` array is absent.

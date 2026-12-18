@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 # SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 # SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -39,6 +42,12 @@ add_executable(yuzu-cmd
 )
 
 target_link_libraries(yuzu-cmd PRIVATE common core input_common frontend_common video_core)
+
+if (ENABLE_MCP_SERVER)
+    target_sources(yuzu-cmd PRIVATE mcp_host_cli.cpp mcp_host_cli.h)
+    target_link_libraries(yuzu-cmd PRIVATE mcp hid_core)
+    target_compile_definitions(yuzu-cmd PRIVATE YUZU_ENABLE_MCP)
+endif()
 if (ENABLE_OPENGL)
     target_link_libraries(yuzu-cmd PRIVATE glad)
 endif()
@@ -48,6 +57,16 @@ create_resource("../../dist/eden.bmp" "yuzu_cmd/yuzu_icon.h" "yuzu_icon")
 target_include_directories(yuzu-cmd PRIVATE ${RESOURCES_DIR})
 
 target_link_libraries(yuzu-cmd PRIVATE SDL3::SDL3)
+
+if(ENABLE_QT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_sources(yuzu-cmd PRIVATE
+        ../yuzu/render/performance_overlay.cpp ../yuzu/render/performance_overlay.h
+        ../yuzu/render/perf_overlay_layout.h
+        ../yuzu/render/perf_sampler.cpp ../yuzu/render/perf_sampler.h)
+    target_link_libraries(yuzu-cmd PRIVATE Qt6::Widgets)
+    target_compile_definitions(yuzu-cmd PRIVATE EGLANTINE_BENCHMARK_OVERLAY)
+    set_target_properties(yuzu-cmd PROPERTIES AUTOMOC ON)
+endif()
 
 if(UNIX AND NOT APPLE)
     install(TARGETS yuzu-cmd)
@@ -78,4 +97,8 @@ if (NOT MSVC)
         $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-unused-variable>
         $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-unused-parameter>
         $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-missing-field-initializers>)
+endif()
+
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$")
+    target_compile_options(yuzu-cmd PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>)
 endif()

@@ -1,0 +1,48 @@
+---
+title: Getting Help
+sidebar_label: Getting Help
+---
+
+# Getting Help
+
+Before asking for help, check the [known game issues](./KnownGameIssues.mdx) and search the [issue tracker](https://github.com/Eglantine-Community/Eglantine/issues). Your problem may already have a report with useful details or a workaround.
+
+## Choose a build
+
+Download Eglantine builds from [GitHub Releases](https://github.com/Eglantine-Community/Eglantine/releases):
+
+- **Stable** releases are the recommended choice for general use.
+- **Nightly** builds include newer, experimental changes and may introduce regressions.
+- **Branch builds** are for testing specific development work. Use the Version Manager or a branch release when a developer asks you to test one; see [Update Management](./UpdateManagement.mdx).
+
+If you are troubleshooting, start with the latest stable release. An older build may contain bugs that have since been fixed, so first check whether the problem still occurs on the latest release. If it does, report the version you tested and, if useful, compare against the build where you first noticed the issue.
+
+## Search before reporting
+
+Search the issue tracker using the game title and a few terms describing the symptom, such as “crash”, “black screen”, or “controller”. Check both open and closed reports; a closed issue may still describe your problem or explain why it was closed. If you find a matching report, add relevant details there rather than creating a duplicate. If not, open a new issue and describe one problem clearly.
+
+You can also ask the community on the [Eglantine Discord](https://discord.gg/XkS5NVPTUY). Do not post console keys, firmware, copyrighted game files, or private user data.
+
+## Include useful details
+
+For a bug report, include:
+
+- **Build:** stable, nightly, or branch; the version shown in the window title; and the commit hash for a branch build, if shown.
+- **Operating system:** name and version, and whether you are using a desktop, handheld, or Android device.
+- **GPU and driver:** GPU model and graphics driver version. Include the selected graphics API if relevant.
+- **Game:** title, game version/update, and content format (for example, NSP, XCI, or a folder dump).
+- **Settings:** any changed graphics, performance, or compatibility settings, plus mods or cheats relevant to the issue.
+- **Steps and result:** what you did, what you expected, and what happened. For visual problems, include a screenshot; for crashes, say whether the app or only the game closed.
+- **Log:** attach the relevant log after checking it for sensitive information. See [How to Access Logs](./HowToAccessLogs.mdx).
+
+Reproduce the issue once on the latest stable release before reporting, if practical. If you are testing a nightly or branch build, include that too when it helps identify when the regression began. Do not attach game files, keys, firmware, or save files unless a project maintainer has specifically arranged a safe way to share them.
+
+## Collect logs and crash information
+
+The main log is `eden_log.txt` in the application's `log` directory. The location depends on your platform and installation; the [How to Access Logs guide](./HowToAccessLogs.mdx) explains where to find it and how to share Android logs. Attach the log from the run that showed the problem. If the app exits before creating a log, say so and include any relevant operating-system error details instead.
+
+If your operating system or crash reporter created a crash dump, you may mention that it exists and attach it only if the issue tracker accepts it or a maintainer gives you a suitable upload location. Crash dumps can be large and may contain private data; do not upload them publicly without reviewing their contents and considering privacy. A log is usually the more useful first attachment.
+
+:::warning[Protect private information]
+Logs and crash dumps can contain usernames, file paths, or other sensitive information. Review attachments and remove private details before posting. Never share encryption keys or other secrets.
+:::

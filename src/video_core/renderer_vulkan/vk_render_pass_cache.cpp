@@ -4,10 +4,9 @@
 // SPDX-FileCopyrightText: Copyright 2021 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include "common/container/unordered_map.h"
+#include <array>
 
-#include <boost/container/static_vector.hpp>
-
+#include "common/scope_exit.h"
 #include "video_core/renderer_vulkan/maxwell_to_vk.h"
 #include "video_core/renderer_vulkan/vk_render_pass_cache.h"
 #include "video_core/surface.h"
@@ -133,15 +132,22 @@ bool SupportsDepthStencilResolve(const Device& device, PixelFormat depth_format)
 
 RenderPassCache::RenderPassCache(const Device& device_) : device{&device_} {}
 
-VkRenderPass RenderPassCache::Get(const RenderPassKey& key) {
+VkResult RenderPassCache::TryGet(const RenderPassKey& key, VkRenderPass& render_pass) {
     std::scoped_lock lock{mutex};
     const auto [pair, is_new] = cache.try_emplace(key);
     if (!is_new) {
-        return *pair->second;
+        render_pass = *pair->second;
+        return VK_SUCCESS;
     }
+    SCOPE_EXIT {
+        if (!pair->second) {
+            cache.erase(pair);
+        }
+    };
     static constexpr size_t MAX_ATTACHMENTS =
         2 * std::tuple_size_v<decltype(RenderPassKey::color_formats)> + 2;
-    boost::container::static_vector<VkAttachmentDescription, MAX_ATTACHMENTS> descriptions;
+    std::array<VkAttachmentDescription, MAX_ATTACHMENTS> descriptions;
+    u32 description_count{};
     std::array<VkAttachmentReference, 8> references{};
     u32 num_attachments{};
     u32 num_colors{};
@@ -159,8 +165,8 @@ VkRenderPass RenderPassCache::Get(const RenderPassKey& key) {
             const VkAttachmentStoreOp store_op = (key.color_discard_mask & (1u << index)) != 0
                                                      ? VK_ATTACHMENT_STORE_OP_DONT_CARE
                                                      : VK_ATTACHMENT_STORE_OP_STORE;
-            descriptions.push_back(
-                AttachmentDescription(*device, format, key.samples, load_op, store_op));
+            descriptions[description_count++] =
+                AttachmentDescription(*device, format, key.samples, load_op, store_op);
             num_attachments = static_cast<u32>(index + 1);
             ++num_colors;
         }
@@ -178,8 +184,8 @@ VkRenderPass RenderPassCache::Get(const RenderPassKey& key) {
         const VkAttachmentStoreOp depth_store_op = key.depth_stencil_discard
                                                        ? VK_ATTACHMENT_STORE_OP_DONT_CARE
                                                        : VK_ATTACHMENT_STORE_OP_STORE;
-        descriptions.push_back(AttachmentDescription(*device, key.depth_format, key.samples,
-                                                     depth_load_op, depth_store_op));
+        descriptions[description_count++] = AttachmentDescription(
+            *device, key.depth_format, key.DepthSamples(), depth_load_op, depth_store_op);
     }
     std::array<VkAttachmentReference, 8> resolve_references{};
     const bool do_resolve_color =
@@ -189,7 +195,7 @@ VkRenderPass RenderPassCache::Get(const RenderPassKey& key) {
             const PixelFormat format{key.color_formats[index]};
             const bool is_valid{format != PixelFormat::Invalid};
             resolve_references[index] = VkAttachmentReference{
-                .attachment = is_valid ? static_cast<u32>(descriptions.size()) : VK_ATTACHMENT_UNUSED,
+                .attachment = is_valid ? description_count : VK_ATTACHMENT_UNUSED,
                 .layout = VK_IMAGE_LAYOUT_GENERAL,
             };
             if (is_valid) {
@@ -198,24 +204,24 @@ VkRenderPass RenderPassCache::Get(const RenderPassKey& key) {
                                           VK_ATTACHMENT_LOAD_OP_DONT_CARE,
                                           VK_ATTACHMENT_STORE_OP_STORE);
                 resolve_desc.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-                descriptions.push_back(resolve_desc);
+                descriptions[description_count++] = resolve_desc;
             }
         }
     }
     const bool do_resolve_depth_stencil = key.resolve_depth_stencil && has_depth &&
-                                          key.samples != VK_SAMPLE_COUNT_1_BIT &&
+                                          key.DepthSamples() != VK_SAMPLE_COUNT_1_BIT &&
                                           SupportsDepthStencilResolve(*device, key.depth_format);
     VkAttachmentReference depth_resolve_reference{};
     if (do_resolve_depth_stencil) {
         depth_resolve_reference = VkAttachmentReference{
-            .attachment = static_cast<u32>(descriptions.size()),
+            .attachment = description_count,
             .layout = VK_IMAGE_LAYOUT_GENERAL,
         };
         VkAttachmentDescription resolve_desc =
             AttachmentDescription(*device, key.depth_format, VK_SAMPLE_COUNT_1_BIT,
                                   VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_STORE);
         resolve_desc.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        descriptions.push_back(resolve_desc);
+        descriptions[description_count++] = resolve_desc;
     }
     const VkSubpassDescription subpass{
         .flags = 0,
@@ -243,9 +249,10 @@ VkRenderPass RenderPassCache::Get(const RenderPassKey& key) {
     };
 
     if (device->IsKhrCreateRenderPass2Supported()) {
-        boost::container::static_vector<VkAttachmentDescription2, MAX_ATTACHMENTS> descriptions2;
-        for (const VkAttachmentDescription& description : descriptions) {
-            descriptions2.push_back(VkAttachmentDescription2{
+        std::array<VkAttachmentDescription2, MAX_ATTACHMENTS> descriptions2;
+        for (u32 index = 0; index < description_count; ++index) {
+            const auto& description = descriptions[index];
+            descriptions2[index] = {
                 .sType = VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_2,
                 .pNext = nullptr,
                 .flags = description.flags,
@@ -257,7 +264,7 @@ VkRenderPass RenderPassCache::Get(const RenderPassKey& key) {
                 .stencilStoreOp = description.stencilStoreOp,
                 .initialLayout = description.initialLayout,
                 .finalLayout = description.finalLayout,
-            });
+            };
         }
         const auto promote = [](const VkAttachmentReference& reference) {
             return VkAttachmentReference2{
@@ -311,34 +318,40 @@ VkRenderPass RenderPassCache::Get(const RenderPassKey& key) {
             .dependencyFlags = dependency.dependencyFlags,
             .viewOffset = 0,
         };
-        pair->second = device->GetLogical().CreateRenderPass2({
+        const VkResult result = device->GetLogical().CreateRenderPass2({
             .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO_2,
             .pNext = nullptr,
             .flags = 0,
-            .attachmentCount = static_cast<u32>(descriptions2.size()),
-            .pAttachments = descriptions2.empty() ? nullptr : descriptions2.data(),
+            .attachmentCount = description_count,
+            .pAttachments = description_count == 0 ? nullptr : descriptions2.data(),
             .subpassCount = 1,
             .pSubpasses = &subpass2,
             .dependencyCount = 1,
             .pDependencies = &dependency2,
             .correlatedViewMaskCount = 0,
             .pCorrelatedViewMasks = nullptr,
-        });
-        return *pair->second;
+        }, pair->second);
+        if (result == VK_SUCCESS) {
+            render_pass = *pair->second;
+        }
+        return result;
     }
 
-    pair->second = device->GetLogical().CreateRenderPass({
+    const VkResult result = device->GetLogical().CreateRenderPass({
         .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
         .pNext = nullptr,
         .flags = 0,
-        .attachmentCount = static_cast<u32>(descriptions.size()),
-        .pAttachments = descriptions.empty() ? nullptr : descriptions.data(),
+        .attachmentCount = description_count,
+        .pAttachments = description_count == 0 ? nullptr : descriptions.data(),
         .subpassCount = 1,
         .pSubpasses = &subpass,
         .dependencyCount = 1,
         .pDependencies = &dependency,
-    });
-    return *pair->second;
+    }, pair->second);
+    if (result == VK_SUCCESS) {
+        render_pass = *pair->second;
+    }
+    return result;
 }
 
 } // namespace Vulkan

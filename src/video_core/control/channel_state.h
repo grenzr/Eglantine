@@ -57,11 +57,12 @@ struct ChannelState {
         DmaPusher dma_pusher;
     };
     std::optional<Payload> payload;
-    MemoryManager* memory_manager = nullptr;
+    std::shared_ptr<MemoryManager> memory_manager;
 
     s32 bind_id = -1;
     u64 program_id = 0;
     bool initialized = false;
+    bool closing = false;
 };
 
 } // namespace Control

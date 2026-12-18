@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -89,6 +92,8 @@ public:
     void SetPatch(Patch patch, const F32& value);
 
     [[nodiscard]] U32 IsbeRead(const U32& address);
+    /// ISBERD.O: the program's own output region read back (a task's payload, a mesh's attributes).
+    [[nodiscard]] U32 IsbeReadOutput(const U32& address);
     void IsbeWriteAttribute(const U32& address, const U32& value);
     void IsbeWriteMapU8(const U32& address, const U32& value);
     void IsbeWriteMapU32(const U32& address, const U32& value);
@@ -290,6 +295,8 @@ public:
     [[nodiscard]] U32U64 GlobalAtomicOr(const U64& pointer_offset, const U32U64& value);
     [[nodiscard]] U32U64 GlobalAtomicXor(const U64& pointer_offset, const U32U64& value);
     [[nodiscard]] U32U64 GlobalAtomicExchange(const U64& pointer_offset, const U32U64& value);
+    [[nodiscard]] U32 GlobalAtomicCompareExchange(const U64& pointer_offset, const U32& comparator,
+                                                  const U32& value);
 
     [[nodiscard]] F32 GlobalAtomicF32Add(const U64& pointer_offset, const Value& value,
                                          const FpControl control = {});

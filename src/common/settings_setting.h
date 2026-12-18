@@ -7,15 +7,16 @@
 #pragma once
 
 #include <algorithm>
+#include <cstdlib>
 #include <limits>
 #include <optional>
-#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <fmt/ranges.h>
 #include "common/common_types.h"
 #include "common/settings_common.h"
 #include "common/settings_enums.h"
+#include "common/string_util.h"
 
 namespace Settings {
 
@@ -195,22 +196,27 @@ public:
             this->SetValue(this->GetDefault());
             return;
         }
-        try {
-            if constexpr (std::is_same_v<Type, std::string>) {
-                this->SetValue(input);
-            } else if constexpr (std::is_same_v<Type, std::optional<u32>>) {
-                this->SetValue(u32(std::stoul(input)));
-            } else if constexpr (std::is_same_v<Type, bool>) {
-                this->SetValue(input == "true");
-            } else if constexpr (std::is_same_v<Type, float>) {
-                this->SetValue(std::stof(input));
+        const auto load_number = [this, &input](auto parsed, auto parse, auto... args) {
+            if (Common::ParseNumberPrefix(input.c_str(), parsed, parse, args...) == std::errc{}) {
+                if constexpr (std::is_same_v<Type, std::optional<u32>>) {
+                    this->SetValue(static_cast<u32>(parsed));
+                } else {
+                    this->SetValue(static_cast<Type>(parsed));
+                }
             } else {
-                this->SetValue(Type(std::stoll(input)));
+                this->SetValue(this->GetDefault());
             }
-        } catch (std::invalid_argument&) {
-            this->SetValue(this->GetDefault());
-        } catch (std::out_of_range&) {
-            this->SetValue(this->GetDefault());
+        };
+        if constexpr (std::is_same_v<Type, std::string>) {
+            this->SetValue(input);
+        } else if constexpr (std::is_same_v<Type, std::optional<u32>>) {
+            load_number(0UL, std::strtoul, 10);
+        } else if constexpr (std::is_same_v<Type, bool>) {
+            this->SetValue(input == "true");
+        } else if constexpr (std::is_same_v<Type, float>) {
+            load_number(0.0f, std::strtof);
+        } else {
+            load_number(0LL, std::strtoll, 10);
         }
     }
 

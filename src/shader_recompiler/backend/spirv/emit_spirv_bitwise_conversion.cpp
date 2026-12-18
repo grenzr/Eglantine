@@ -6,28 +6,28 @@
 
 namespace Shader::Backend::SPIRV {
 
-void EmitBitCastU16F16(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+void EmitBitCastU16F16(EmitContext& ctx) {
+    ctx.RejectUnsupportedInstruction();
 }
 
 Id EmitBitCastU32F32(EmitContext& ctx, Id value) {
     return ctx.OpBitcast(ctx.U32[1], value);
 }
 
-void EmitBitCastU64F64(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+void EmitBitCastU64F64(EmitContext& ctx) {
+    ctx.RejectUnsupportedInstruction();
 }
 
-void EmitBitCastF16U16(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+void EmitBitCastF16U16(EmitContext& ctx) {
+    ctx.RejectUnsupportedInstruction();
 }
 
 Id EmitBitCastF32U32(EmitContext& ctx, Id value) {
     return ctx.OpBitcast(ctx.F32[1], value);
 }
 
-void EmitBitCastF64U64(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+void EmitBitCastF64U64(EmitContext& ctx) {
+    ctx.RejectUnsupportedInstruction();
 }
 
 Id EmitPackUint2x32(EmitContext& ctx, Id value) {

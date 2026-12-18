@@ -1,0 +1,178 @@
+---
+sidebar_label: Development
+---
+
+# Development guidelines
+
+## Contributing workflow
+
+1. Check open issues and pull requests before starting. Discuss larger features and refactors first.
+2. Fork the repository, create a focused branch from `nx2`, and follow the [coding guidelines](./policies/Coding).
+3. Build and test the affected behavior. For platform setup and dependencies, see [Building](./Build).
+4. Review your diff, then open a pull request to `Djihads80/Eglantine` with `nx2` as its base. Use the default PR template to explain the problem, the change, and how you tested it. Link related issues.
+5. Keep the branch up to date with `nx2` and respond to review feedback. Maintainers may modify submitted patches.
+
+:::warning[AI-assisted contributions]
+Follow the [AI policy](./policies/AI). You may ask an agent to commit, open a pull request using the default template, or file an issue. Disclose AI use in the pull request description. Commit attribution follows your system settings. Review and test code changes yourself, be prepared to explain and revise every line, and add your own sign-off where required.
+:::
+
+## Build and test
+
+Configure and build a release configuration with CMake and Ninja:
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+```
+
+For a change that affects tests, enable test targets when configuring. `YUZU_TESTS` defaults to `BUILD_TESTING`; building production binaries in CI disables both.
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+cmake --build build --target tests --parallel
+ctest --test-dir build --output-on-failure
+```
+
+Configure with `-DDYNARMIC_TESTS=ON` to include the Dynarmic tests and replay tools in the default build.
+
+To run a Catch2 test by tag directly:
+
+```sh
+./build/bin/tests "[ampere]"
+```
+
+:::note
+Choose tests that exercise the changed code, and manually verify behavior that automated tests do not cover. CI builds binaries for supported platforms; it does not replace testing the affected behavior.
+:::
+
+## Check shader arithmetic with UCAS
+
+[UCAS](https://github.com/scarletnx/ucas) is an optional standalone tool for proving equivalence between fixed-width expressions, finding counterexamples, and inspecting SPIR-V rewrites. Build it in a sibling checkout with a C compiler and BSD make (`bmake` on Linux). The examples below were verified against [UCAS revision `c79d9b5`](https://github.com/scarletnx/ucas/commit/c79d9b582a043869f4b707c2578b636e0ac050fb).
+
+```sh
+git clone https://github.com/scarletnx/ucas ../ucas
+cd ../ucas
+make BMAKEFLAGS=-j4
+./ucas --sat-selftest
+cd -
+```
+
+From the Eglantine root, check the multiply-and-shift UNORM16 rounding in `src/video_core/host_shaders/astc_decode.glsl`. UCAS checks all 65,536 inputs and also shows where taking the high byte differs from rounding to nearest.
+
+```sh
+../ucas/ucas /dev/stdin <<'UCAS'
+reference(c: u16) = (u32(c) * 255 + 32767) / 65535
+shader(c: u16) = (u32(c) * 255 + 32895) >> 16
+truncate(c: u16) = u32(c) >> 8
+equiv reference shader
+equiv reference truncate
+UCAS
+```
+
+Give each expression the operand widths, signedness, and input ranges used by the shader. For `equiv`, put the reference first so the proof covers its domain. Look for an exhaustive check or a proof by SAT or algebra. A sampled result covers only the tuples tested.
+
+To analyze a complete GLSL shader, install `glslangValidator` and SPIRV-Tools alongside UCAS. This example reports candidates for the Vulkan plain unswizzle shader and keeps generated files off disk.
+
+```sh
+jq -cRs '{cmd:"spirv_simplify",args:{code:.,lang:"glsl",exact:true}}' \
+    src/video_core/host_shaders/vulkan_plain_unswizzle.comp |
+    UCAS_SPIRV_CROSS=none ../ucas/ucas --json --files none |
+    jq -r 'if .ok then .text else error(.error.message) end'
+```
+
+Treat reported costs as estimates for the selected cost model. Use Eglantine's shader tests and GPU benchmarks to check a candidate in the emulator.
+
+## Exception boundaries
+
+Use the error type of the subsystem that owns the failure. Return `VkResult` from Vulkan operations, preserve guest `Result` codes across service calls, and use typed errors for shader translation and archive operations. Preserve the information a caller needs to retry, fall back, or report a failure. Only update output values once the operation succeeds.
+
+Catch exceptions from dependencies inside a small adapter compiled with exception support, before returning to code compiled with `-fno-exceptions`. Use a dependency's status-returning API when it exists. During migration, compatibility adapters may translate a status back into an exception for callers still compiled with exceptions.
+
+Report success, failure, or cancellation through the same completion path for asynchronous work so waiters wake and resources are released. Use `noexcept` only when the function can uphold the contract or an interface requires it. Follow the project's assertion policy for broken internal invariants.
+
+Log unexpected failures where the code decides how to handle them. Include the operation, original status, and enough context to identify the work that failed. Vulkan presentation logs fatal results with the frame dimensions and pacing mode. It logs retries at debug level and warns once per stretch of dropped frames. Swapchain recreation retries an out-of-date or lost surface or an incomplete enumeration. A swapchain with no usable extent or missing resources cannot be acquired.
+
+Vulkan timeline callers waiting on the same GPU tick share the result of the wait. Fence-backed waits wake on a fence failure and preserve the last completed tick for diagnosis.
+
+Vulkan graphics, compute, and NVN pipeline builds use the SPIR-V emitter's result API. Unsupported SPIR-V instructions stop emission before another instruction can read their result. The pipeline cache associates the error category and message with the shader. Shader module creation returns the driver's status to the Vulkan guest pipeline cache and NVN compute and standalone graphics builders.
+
+A rejected guest shader leaves its pipeline unavailable. Graphics and compute workers publish completion and wake callers even on rejection. Draws and dispatches skip the unavailable pipeline. Shader dumps are best-effort and validate the captured code range before reading it.
+
+The NVN renderer can skip draws while their shaders compile when their render targets have been used across frames. Draws with no render target or with a new target wait. Draws that write to guest memory also wait, and an eligible draw renders once its pipeline is available.
+
+ASTC decode displays malformed nonzero blocks as opaque magenta. Zero-filled blocks decode as transparent black. The NVN smart BC classifier keeps the color channels for malformed void-extent blocks, even when their encoded endpoints are grey.
+
+Render-pass creation uses attachment arrays sized for the color and depth/stencil targets and their resolves. A driver rejection returns its Vulkan status to the graphics worker, completes the failed pipeline build, and leaves no cache entry so a later lookup can retry. Graphics pipeline creation sizes vertex and blend state from the guest limits and accommodates all supported combinations of dynamic state.
+
+If the driver rejects the optional packed depth/stencil conversion shader, the texture cache logs the reason once and uses its direct copy path for the rest of the session.
+
+The NCZ loader rejects invalid extents and block tables at open time. A failed block read returns a short read through the VFS and logs the block index and source offset when decoding or reading the payload fails.
+
+Dynarmic's portable decode, IR, arithmetic, and selected host backend support compile without C++ exceptions. The x64 emitter catches Xbyak errors at block emission and cache invalidation and returns their status. The host x64 exclusive-monitor lock uses atomics without generating startup code. A failed block lookup halts execution and prevents reuse of the partially modified code cache. Xbyak remains exception-enabled because its status-mode byte emitter can continue after automatic buffer growth fails.
+
+Dynarmic catches initialization failures while creating its code cache and startup code. A guest process whose CPU interfaces cannot all initialize fails to load. The log records the architecture, affected core, and original error.
+
+The capture service skips screenshot filenames it cannot parse, and NvMap lookups return their usual missing-handle values directly. Firmware key copy failures return the frontend's copy error and log the filesystem error.
+
+On GCC and Clang, the core target defaults to `-fno-exceptions`. Its CMake source list records the exception-enabled adapters for debugger transport and RPC handlers, archive writing and journaling, release-note dependencies, JSON reports, and launch-cache serialization. The NX loader still compiles with exceptions because the vendored header-only reader catches allocation and worker startup failures internally. The loader maps host path errors to NX I/O results, and a catalog source allocation failure yields no catalog. Save-profile cleanup skips a profile when it cannot verify that the directory is empty.
+
+Music and NUP extraction use status codes for cancellation and file errors. The progress adapter turns a callback exception into an I/O failure. NUP extraction removes partial output on failure and preserves a pre-existing empty output directory. Failed NUP metadata edits remove their temporary archive and preserve the original.
+
+The GDB transport reports failed socket operations through status codes. The packet reader discards an unfinished packet if the client disconnects. The NX2 debug server returns an error response for invalid requests and leaves exceptions from tool handlers inside the RPC boundary.
+
+The shared frontend target defaults to `-fno-exceptions` and uses filesystem error codes for data directory operations. Vulkan instance creation returns the driver status to the Qt startup and device probes, while the renderer constructor retains its compatibility adapter.
+
+Qt's device probe handles Vulkan enumeration failures with result codes. If one device cannot report its present modes, the probe logs the error and continues querying the other devices. The Qt Ryujinx save-link utility uses filesystem error codes and reports a failed unlink or copy to the user.
+
+Web-service JSON adapters handle malformed room replies, profiles, and JWT claims locally. A room registration updates local room state only after the full reply has decoded. HTTP client exceptions map to the existing web-service error result. The MCP game-state store uses the parser's status mode and treats malformed JSON as an empty store.
+
+## Formatting and spelling
+
+The Qt frontend formatting helper formats C++ files under `src/qt_common` and `src/yuzu` using `src/.clang-format`. Run it from the repository root:
+
+```sh
+tools/clang-format.sh
+```
+
+For a single C++ file, use clang-format with the project style:
+
+```sh
+clang-format -i -style=file:src/.clang-format path/to/file.cpp
+```
+
+The repository has `.codespellrc` configuration, but current GitHub workflows do not define a codespell check or a project-wide linter command. Do not treat the formatting helper as a whole-repository formatter.
+
+## Commits and pull request review
+
+Use a concise commit subject that describes the intent. The legacy examples below show the project's optional namespace and type-prefix convention; keep namespaces focused and generally no deeper than two levels (with `hle` as the stated exception).
+
+```text
+[desktop] feat: implement firmware install from ZIP
+[core] test: raise maximum CPU cores to 6
+[cmake, core] Unbreak FreeBSD building process
+```
+
+Commit messages inside a pull request are not required to use namespaces, but it is recommended. Maintainers may change namespaces. Follow your system settings for commit attribution and disclose AI assistance in the pull request description.
+
+:::tip[Before requesting review]
+Review the complete diff, check for unrelated changes, and include concise reproduction or verification steps in the pull request. Test the changes yourself; reviewers may ask for revisions, and maintainers may update patches.
+:::
+
+## Adding settings
+
+When adding a setting, use `tr("Setting:")` for a field label and `tr("Setting")` for a yes/no or checkbox label. Prefer sensible defaults, keep debug settings off by default, set reasonable bounds, and use a short description. Consider whether the behavior can be detected automatically before adding a setting.
+
+## Assets
+
+Before adding assets, consider optimizing them:
+
+| Format | Suggested tool |
+| --- | --- |
+| PNG | [optipng](https://optipng.sourceforge.net/) |
+| SVG | [svgo](https://github.com/svg/svgo) |
+| OGG | [OptiVorbis](https://github.com/OptiVorbis/OptiVorbis) |
+| Video | `ffmpeg` (AV1 is preferred where suitable) |
+
+## NX2 benchmarking
+
+Use the [NX2 benchmark runner](./nx2/benchmarks) to replay save-based workloads across graphics settings.

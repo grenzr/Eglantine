@@ -1,0 +1,53 @@
+---
+title: Eglantine on macOS
+sidebar_label: macOS
+---
+
+# Eglantine on macOS
+
+See [Quick Start](./QuickStart.mdx) for installation and setup, and [GPU Troubleshooting](./GpuTroubleshooting.mdx) for general graphics troubleshooting.
+
+## Current status
+
+Eglantine runs on Apple Silicon using Vulkan through MoltenVK, which translates Vulkan calls to Apple's Metal graphics API. This is not the same as running on a native Vulkan driver: MoltenVK does not expose every Vulkan feature that games or Eglantine may request. Compatibility and performance therefore vary by game, macOS version, MoltenVK version, and build. A game launching successfully does not mean all of its graphics effects will render correctly.
+
+In particular, MoltenVK does not provide the mesh-shader extension required for native task/mesh draws. `EDEN_NX2_NO_MESH=1` is **not a fix on MoltenVK**: it does not select a fallback; it skips task/mesh draws, including the compute fallback that MoltenVK's missing extension already forces games onto, so it only omits geometry and visual effects. It is not a general macOS workaround.
+
+## Known reports
+
+The following are confirmed user reports, not claims that every Mac or game will have these problems:
+
+| Symptom | What has been reported |
+| --- | --- |
+| Pipeline creation crash | Mario Kart World crashed inside MoltenVK while creating a graphics pipeline on Apple M4 in builds 158/168 ([#370](https://github.com/Eglantine-Community/Eglantine/issues/370)). A later report says the same class of crash was no longer seen after updating to build 204, but the game then froze at a loading screen ([#275](https://github.com/Eglantine-Community/Eglantine/issues/275)). Another MoltenVK pipeline-build crash was reported in MKW ([#388](https://github.com/Eglantine-Community/Eglantine/issues/388)). |
+| Device lost, freeze, or black screen | MKW device loss was reported on an M5 Mac on macOS 27 ([#275](https://github.com/Eglantine-Community/Eglantine/issues/275)); a separate M2 Max Ocarina of Time report ended in `VK_ERROR_DEVICE_LOST` ([#589](https://github.com/Eglantine-Community/Eglantine/issues/589)). Pokopia also had a macOS black-screen report with missing Vulkan features and device loss ([#579](https://github.com/Eglantine-Community/Eglantine/issues/579)). These reports do not establish one cause common to all such failures. |
+| Missing geometry | Donkey Kong Bananza walls were missing on an Apple M5; the log said geometry-shader pipelines were skipped because the device lacked geometry shaders ([#651](https://github.com/Eglantine-Community/Eglantine/issues/651)). |
+| Native ASTC pink tint | Pink-tinted or overexposed terrain with native ASTC was reported on macOS in Mario Kart World ([#616](https://github.com/Eglantine-Community/Eglantine/issues/616)). The report was reproduced on another native-ASTC implementation, so it is not confirmed to be MoltenVK-specific. |
+| Low or unstable performance | An M1 Max report measured about 11 FPS in Mario Kart World and also described pink tint / blown-out visuals ([#647](https://github.com/Eglantine-Community/Eglantine/issues/647)). This is a game- and configuration-specific report, not a performance guarantee for other Macs. |
+
+The issue tracker has an ongoing record of macOS-specific reports; see [all macOS issue reports](https://github.com/Eglantine-Community/Eglantine/issues?q=is%3Aissue+macOS).
+
+## First steps
+
+1. Try the latest available Eglantine build. Reports can be tied to a particular build, and updating has resolved some individual failures.
+2. If a crash or hang began after a build or renderer change, clear that game's shader/pipeline cache and try again. This is a diagnostic step, not a guaranteed fix. In-app migration tools may offer **Clear Shader Cache**; see [GPU Troubleshooting](./GpuTroubleshooting.mdx).
+3. Restart the game once after clearing the cache and allow shader/pipeline compilation to finish. If the same failure repeats, stop retrying rather than repeatedly rebuilding the cache.
+4. If macOS blocks the app from opening, use the macOS privacy/security prompt for the app you intentionally downloaded, and only proceed if you trust its source. Do not disable Gatekeeper system-wide or bypass warnings for an untrusted app. If there is no option to allow the app, consult Apple's current instructions for opening a verified app from an unidentified developer.
+
+### Pipeline-cache startup crashes
+
+A crash during a loading screen or pipeline creation can be associated with MoltenVK or the game's pipeline workload; a stale or damaged cache is also a possible cause. Clearing the cache is worth trying, but it did not help every reporter, and it should not be treated as proof that the cache caused the crash. For example, a MoltenVK pipeline-build report notes that deleting the transferable pipeline cache did not initially help, while a later comment reports success on another build ([#388](https://github.com/Eglantine-Community/Eglantine/issues/388)).
+
+If clearing the cache does not change the result, do not keep deleting it. Record the Eglantine build, Mac model/chip, macOS version, game, and whether the failure happens on a fresh cache or after a restart. Attach the emulator log and, if macOS provides one, the crash report. See [how to access logs](./HowToAccessLogs.mdx).
+
+### Device lost or black screen
+
+`VK_ERROR_DEVICE_LOST`, a frozen frame, and a black screen are symptoms, not a diagnosis. They can arise from different game, emulator, or MoltenVK/driver issues. Try a current build and a single cache-clear test; if it still happens, stop and report it rather than cycling through unrelated settings or assuming that a workaround for another GPU applies.
+
+Include the exact game and version, build identifier, Apple chip, macOS version, MoltenVK version if shown in the log, steps to reproduce, and the complete relevant log/crash report. Do not post console keys, firmware files, or private account information.
+
+## Expected performance and visual quality
+
+There is no reliable single FPS expectation for macOS. Performance varies substantially by game and Apple Silicon model, and user reports include both playable results and very low or unstable frame rates. MoltenVK translation overhead and unsupported features can also affect performance or rendering. Lowering resolution may be useful as a test, but is not a confirmed fix for a specific issue.
+
+Pink tint or blown-out terrain has been reported with native ASTC enabled ([#616](https://github.com/Eglantine-Community/Eglantine/issues/616)); missing geometry has also been reported on MoltenVK ([#651](https://github.com/Eglantine-Community/Eglantine/issues/651)). These are known reports, not evidence that all visual problems share one cause. Report the game, location, graphics settings, and whether the issue changes with native ASTC enabled or disabled. Avoid presenting an untested setting change as a fix.

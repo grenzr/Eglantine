@@ -794,6 +794,8 @@ ConfigureInputPlayer::ConfigureInputPlayer(QWidget* parent, std::size_t player_i
 
     connect(ui->comboDevices, qOverload<int>(&QComboBox::activated), this,
             &ConfigureInputPlayer::UpdateMappingWithDefaults);
+    connect(ui->comboDevices, &QComboBox::currentTextChanged, ui->comboDevices,
+            &QWidget::setToolTip);
     ui->comboDevices->installEventFilter(this);
 
     ui->comboDevices->setCurrentIndex(-1);
@@ -1172,7 +1174,9 @@ void ConfigureInputPlayer::UpdateInputDevices() {
     input_devices = input_subsystem->GetInputDevices();
     ui->comboDevices->clear();
     for (const auto& device : input_devices) {
-        ui->comboDevices->addItem(QString::fromStdString(device.Get("display", "Unknown")), {});
+        const auto name = QString::fromStdString(device.Get("display", "Unknown"));
+        ui->comboDevices->addItem(name);
+        ui->comboDevices->setItemData(ui->comboDevices->count() - 1, name, Qt::ToolTipRole);
     }
 }
 

@@ -50,7 +50,7 @@ bool H264::IsInterlaced() {
            current_context.h264_parameter_set.luma_bot_offset.Address() != 0;
 }
 
-std::span<const u8> H264::ComposeFrame() {
+std::optional<std::span<const u8>> H264::ComposeFrame() {
     host1x.gmmu_manager.ReadBlock(regs.picture_info_offset.Address(), &current_context, sizeof(H264DecoderContext));
     const auto& params = current_context.h264_parameter_set;
     SetFrameDimensions(static_cast<s32>(params.pic_width_in_mbs) * 16,
@@ -60,7 +60,7 @@ std::span<const u8> H264::ComposeFrame() {
     if (!is_first_frame && frame_number != 0) {
         frame_scratch.resize_destructive(current_context.stream_len);
         host1x.gmmu_manager.ReadBlock(regs.frame_bitstream_offset.Address(), frame_scratch.data(), frame_scratch.size());
-        return frame_scratch;
+        return std::span<const u8>{frame_scratch};
     }
 
     is_first_frame = false;
@@ -182,7 +182,7 @@ std::span<const u8> H264::ComposeFrame() {
     frame_scratch.resize(encoded_header.size() + current_context.stream_len);
     std::memcpy(frame_scratch.data(), encoded_header.data(), encoded_header.size());
     host1x.gmmu_manager.ReadBlock(regs.frame_bitstream_offset.Address(), frame_scratch.data() + encoded_header.size(), current_context.stream_len);
-    return frame_scratch;
+    return std::span<const u8>{frame_scratch};
 }
 
 H264BitWriter::H264BitWriter() = default;

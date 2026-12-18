@@ -142,15 +142,8 @@ static u32 DecodeAdpcm(Core::Memory::Memory& memory, std::span<s16> out_buffer, 
 
     auto yn0 = context->yn0;
     auto yn1 = context->yn1;
-    auto const get_step = [](u32 index) {
-        // Emulates the following table
-        // 0, 1, 2, 3, 4, 5, 6, 7, -8, -7, -6, -5, -4, -3, -2, -1,
-        constexpr u64 steps_table = 0x1234567876543210ull;
-        constexpr u64 steps_sign = 0b1111111100000000ull;
-        auto const r = s32((steps_table >> (index * 4)) & 0xf);
-        return ((steps_sign >> index) & 1) == 0 ? -r : r;
-    };
-    auto const decode_sample = [&](const s32 code) -> s16 {
+    auto const decode_sample = [&](const s32 nibble) -> s16 {
+        const s32 code = nibble < 8 ? nibble : nibble - 16;
         const auto xn = code * (1 << scale);
         const auto prediction = coeff0 * yn0 + coeff1 * yn1;
         const auto sample = ((xn << 11) + 0x400 + prediction) >> 11;
@@ -174,10 +167,9 @@ static u32 DecodeAdpcm(Core::Memory::Memory& memory, std::span<s16> out_buffer, 
             if (samples_to_read >= SamplesPerFrame) {
                 // Can grab all samples until the next header
                 for (u32 i = 0; i < SamplesPerFrame / 2; i++) {
-                    auto code0 = get_step((wavebuffer[read_index + i] >> 4) & 0xF);
-                    auto code1 = get_step(wavebuffer[read_index + i] & 0xF);
-                    out_buffer[write_index++] = decode_sample(code0);
-                    out_buffer[write_index++] = decode_sample(code1);
+                    const u8 byte = wavebuffer[read_index + i];
+                    out_buffer[write_index++] = decode_sample(byte >> 4);
+                    out_buffer[write_index++] = decode_sample(byte & 0xF);
                 }
                 read_index += SamplesPerFrame / 2;
                 position_in_frame += SamplesPerFrame;
@@ -187,14 +179,14 @@ static u32 DecodeAdpcm(Core::Memory::Memory& memory, std::span<s16> out_buffer, 
         }
 
         // Decode a single sample
-        auto code = wavebuffer[read_index];
+        auto nibble = wavebuffer[read_index];
         if (position_in_frame & 1) {
-            code &= 0xF;
+            nibble &= 0xF;
             read_index++;
         } else {
-            code >>= 4;
+            nibble >>= 4;
         }
-        out_buffer[write_index++] = decode_sample(get_step(code));
+        out_buffer[write_index++] = decode_sample(nibble);
 
         position_in_frame++;
         samples_to_read--;

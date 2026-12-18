@@ -229,7 +229,12 @@ void PlayerControlPreview::paintEvent(QPaintEvent* event) {
     QFrame::paintEvent(event);
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
-    const QPointF center = rect().center();
+    constexpr qreal preview_width = 500.0;
+    constexpr qreal preview_height = 330.0;
+    const qreal scale = std::min({1.0, width() / preview_width, height() / preview_height});
+    p.translate(QRectF(rect()).center());
+    p.scale(scale, scale);
+    const QPointF center{};
 
     switch (controller_type) {
     case Core::HID::NpadStyleIndex::Handheld:

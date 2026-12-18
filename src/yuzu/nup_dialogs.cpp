@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -35,6 +38,7 @@
 #include <array>
 
 #include "common/fs/path_util.h"
+#include "qt_common/icons.h"
 #include "yuzu/util/icon_search.h"
 
 namespace {
@@ -242,12 +246,21 @@ NupMetadataDialog::NupMetadataDialog(const std::filesystem::path& source,
     icon_hint->setWordWrap(true);
     icon_hint->setEnabled(false);
     auto* choose_icon = new QPushButton(tr("Choose Icon..."));
+    find_icon = new QPushButton(tr("Find Icon Online..."));
     reset_icon = new QPushButton(tr("Use Detected"));
+    icon_search = new IconSearch(this);
     connect(choose_icon, &QPushButton::clicked, this, &NupMetadataDialog::ChooseIcon);
+    connect(find_icon, &QPushButton::clicked, this, &NupMetadataDialog::FindIcon);
+    connect(icon_search, &IconSearch::RunningChanged, this, [this](bool running) {
+        find_icon->setEnabled(!running);
+        find_icon->setText(running ? tr("Searching...") : tr("Find Icon Online..."));
+    });
+    connect(icon_search, &IconSearch::IconSelected, this, &NupMetadataDialog::OnIconFound);
     connect(reset_icon, &QPushButton::clicked, this, &NupMetadataDialog::ResetIcon);
 
     auto* icon_buttons = new QVBoxLayout;
     icon_buttons->addWidget(choose_icon);
+    icon_buttons->addWidget(find_icon);
     if (!detected.icon.empty()) {
         icon_buttons->addWidget(reset_icon);
     } else {
@@ -293,6 +306,7 @@ NupMetadataDialog::NupMetadataDialog(const std::filesystem::path& source,
     form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     form->setHorizontalSpacing(16);
     form->setVerticalSpacing(14);
+    form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     form->addRow(tr("Icon"), icon_row);
     form->addRow(tr("Name"), name_edit);
     form->addRow(tr("Publisher"), publisher_edit);
@@ -390,6 +404,23 @@ void NupMetadataDialog::SetIconFromFile(const QString& path) {
         return;
     }
     custom_icon = encoded;
+    UpdateIconPreview();
+}
+
+void NupMetadataDialog::FindIcon() {
+    icon_search->Start(name_edit->text());
+}
+
+void NupMetadataDialog::OnIconFound(const QByteArray& png, const QString& resolved_title) {
+    const auto encoded = EncodeIconData(png);
+    if (encoded.isEmpty()) {
+        icon_hint->setText(tr("The icon that was found could not be read."));
+        return;
+    }
+    custom_icon = encoded;
+    if (!resolved_title.isEmpty()) {
+        name_edit->setText(resolved_title);
+    }
     UpdateIconPreview();
 }
 
@@ -503,6 +534,23 @@ void NupProgressDialog::SetProgress(const FileSys::Nup::PackProgress& progress) 
     details->setText(text);
 }
 
+void NupProgressDialog::SetByteProgress(u64 done, u64 total, const QString& timing) {
+    if (cancelling) {
+        return;
+    }
+    const double fraction = total == 0 ? 0.0 : double(done) / total;
+    bar->setRange(0, total == 0 || done >= total ? 0 : 1000);
+    bar->setValue(static_cast<int>(std::min(999.0, fraction * 1000)));
+    status->setText(total == 0 ? tr("Preparing...")
+                              : done >= total ? tr("Finishing...")
+                                              : tr("%1%").arg(fraction * 100, 0, 'f', 1));
+    QString text = timing;
+    if (total != 0) {
+        text.prepend(tr("%1 / %2 MB\n").arg(Megabytes(done), Megabytes(total)));
+    }
+    details->setText(text);
+}
+
 void NupProgressDialog::SetCancelling() {
     cancelling = true;
     cancel->setEnabled(false);
@@ -588,10 +636,7 @@ NupEditDialog::NupEditDialog(const std::filesystem::path& archive, QWidget* pare
     localized_toggle = new QToolButton;
     localized_toggle->setCheckable(true);
     localized_toggle->setAutoRaise(true);
-    localized_toggle->setIcon(QIcon::fromTheme(
-        QStringLiteral("preferences-desktop-locale"),
-        QIcon::fromTheme(QStringLiteral("applications-education-language"),
-                         style()->standardIcon(QStyle::SP_FileDialogDetailedView))));
+    localized_toggle->setIcon(QtCommon::Icons::Get(QStringLiteral("languages")));
     auto* name_row = new QHBoxLayout;
     name_row->setSpacing(6);
     name_row->addWidget(name_edit, 1);

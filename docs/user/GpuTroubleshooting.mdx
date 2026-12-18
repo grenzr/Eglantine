@@ -1,0 +1,182 @@
+---
+title: GPU Troubleshooting
+sidebar_label: GPU Troubleshooting
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+# GPU troubleshooting
+
+Use this page for rendering problems and GPU-related crashes. Try the latest release first: workarounds below are reports for particular games and configurations, not universal fixes. Change one option at a time and restart the game to compare.
+
+For platform-specific information, see [Driver Bugs](../DriverBugs.mdx) and [Platform Caveats](../Caveats.mdx).
+
+## Set an environment variable
+
+The `EDEN_NX2_*` examples below are environment variables. They can be placed in `nx2_switches.txt` as `NAME=value`; variables corresponding to supported Performance-tab switches can also be set there. The **Performance > GPU** page writes its switches to this file; the **Shaders** and **RAM** pages save ordinary settings to the configuration file instead. For one-launch testing, an environment variable overrides the corresponding file setting. Not every variable has a Performance-tab control.
+
+## Device lost, GPU hang, or freeze
+
+First update the GPU driver from the vendor's official source, restart the emulator, and check whether the problem occurs in the latest release. A `VK_ERROR_DEVICE_LOST` message or a frozen frame does not by itself identify the cause. Note the game, GPU, driver, operating system, and the point where it happens; include a log if asking for help ([access logs](./HowToAccessLogs.mdx)).
+
+For a Vulkan crash, check `eden_log.txt` for critical `Render.Vulkan` messages near the crash report. Presentation and queue failures can include the Vulkan result, frame slot and dimensions, or GPU tick. The last lines may still be in the log file when redirected terminal output ends abruptly.
+
+<Tabs>
+<TabItem value="amd" label="AMD">
+
+**Reported workarounds; game-specific and may remove effects:**
+
+- Start with **Performance > Shaders > Task/mesh shaders**. **Auto** (the default) uses the compute fallback on AMD drivers, which lose the device with Switch 2 task shaders, and the GPU's own stages elsewhere. **Compute fallback** forces the emulated path on a driver that draws that geometry wrong; **Task/mesh shaders** forces the native path for A/B testing. GPUs without `VK_EXT_mesh_shader` always use the compute fallback and the control is disabled for them. The choice applies when a game starts.
+- For crashes, hangs, or black screens associated with task/mesh draws in some games, try `EDEN_NX2_NO_MESH=1`. This skips task/mesh draws; there is no fallback draw, so some mesh effects and objects will be missing. Reports include *Ocarina of Time*, *Pokopia*, and *Mario Kart World*.
+- If shadows or shadowed lights look wrong in a Switch 2 game on the emulated GPU path (VTX-HLE off), compare with `EDEN_NX2_BINDLESS_TABLE=0`. This turns off the [emulated bindless table](../nx2/bindless-table), which resolves run-time shadow map handles; with it off, *Ocarina of Time* shows squares in the Zora's River mist again.
+- For *Donkey Kong Bananza* crashes, try `EDEN_NX2_EXPERIMENTAL_GEOMETRY=0`. This disables experimental geometry and may remove geometry effects. Reports include AMD RDNA1/2/3 and Windows AMD configurations; see [#511](https://github.com/Eglantine-Community/Eglantine/issues/511) and [#536](https://github.com/Eglantine-Community/Eglantine/issues/536).
+- If *Splatoon Raiders* freezes or *Mario Kart World* deadlocks, try **Performance > GPU > Wait for the frame fence on the host**, offered only on AMD, or `EDEN_NX2_FENCE_WAIT=host`. This changes fence waiting behavior; it is a workaround to test, not a general stability setting.
+- For a *Fire Emblem* boot crash reporting `VK_ERROR_DEVICE_LOST`, try `EDEN_NX2_DLSS_REPLACEMENT=fsr`. This forces the FSR replacement instead of the game's DLSS path; it changes image scaling and is not a fix for unrelated device losses. See [#509](https://github.com/Eglantine-Community/Eglantine/issues/509), [#528](https://github.com/Eglantine-Community/Eglantine/issues/528), [#581](https://github.com/Eglantine-Community/Eglantine/issues/581), [#831](https://github.com/Eglantine-Community/Eglantine/issues/831), and [#850](https://github.com/Eglantine-Community/Eglantine/issues/850).
+- If instability appears related to GPU command threading, `EDEN_NX2_SPLIT=0` runs GPU work on one thread. It may reduce performance; one *Ocarina of Time* report found it more stable.
+
+</TabItem>
+<TabItem value="nvidia" label="NVIDIA">
+
+No vendor-wide workaround is established here. Update the driver, confirm the emulator is using the intended GPU, and test the latest release. For *Fire Emblem* DLSS boot failures, the `EDEN_NX2_DLSS_REPLACEMENT=fsr` workaround above has been reported, but is not NVIDIA-specific.
+
+</TabItem>
+<TabItem value="intel" label="Intel">
+
+On Intel's proprietary Windows driver, VTX-HLE saves the Vulkan driver pipeline cache at game shutdown, after pipeline compilation workers have stopped. This avoids a driver crash when the cache is read during compilation. VTX-HLE chooses two to four runtime pipeline workers based on CPU thread count when asynchronous compilation or graphics prefetch is enabled. The `EDEN_NX2_NVN_ASYNC_WORKERS` override has been removed.
+
+Eglantine disables fast-linked Vulkan graphics pipelines on this driver when native task and mesh shaders are enabled.
+
+On devices that support selecting the subgroup size for a graphics stage, VTX-HLE requests 32 lanes when the guest shader uses warp operations. Native mesh shaders discard primitives with out-of-range vertex indices, and VTX-HLE checks indirect mesh draws against the device's workgroup limits.
+
+Update the driver from Intel and check [Driver Bugs](../DriverBugs.mdx) for known Vulkan issues.
+
+</TabItem>
+<TabItem value="macos" label="macOS">
+
+No vendor-wide workaround is established here. Check [Platform Caveats](../Caveats.mdx), use the latest supported build, and include the macOS version and GPU details when reporting the issue.
+
+</TabItem>
+</Tabs>
+
+## Black or white screen
+
+Check whether the game is running behind the blank window, then restart it and test the latest release. If only one game is affected, note when the screen becomes blank and whether audio continues. A missing image can be a game-specific rendering issue; it does not necessarily mean the GPU is damaged.
+
+<Tabs>
+<TabItem value="amd" label="AMD">
+
+As a **reported workaround** for some AMD game crashes and black screens, test `EDEN_NX2_NO_MESH=1`. Mesh-drawn objects or effects can disappear. For a *Donkey Kong Bananza* issue, test `EDEN_NX2_EXPERIMENTAL_GEOMETRY=0`; geometry effects may be lost. See the AMD notes under [Device lost, GPU hang, or freeze](#device-lost-gpu-hang-or-freeze).
+
+</TabItem>
+<TabItem value="nvidia" label="NVIDIA">
+
+No general black/white-screen workaround is verified here. Check the selected GPU and driver, then compare with the latest release.
+
+</TabItem>
+<TabItem value="intel" label="Intel">
+
+No general black/white-screen workaround is verified here. Check the driver and [Driver Bugs](../DriverBugs.mdx).
+
+</TabItem>
+<TabItem value="macos" label="macOS">
+
+Check [Platform Caveats](../Caveats.mdx). If the issue persists on a supported build, attach a log and describe whether audio/gameplay continue.
+
+</TabItem>
+</Tabs>
+
+## Flicker or missing effects
+
+Record what flickers or disappears (for example, shadows, geometry, or the whole scene), and whether it changes with a game restart. Avoid stacking workarounds: compare one change at a time.
+
+<Tabs>
+<TabItem value="amd" label="AMD">
+
+`EDEN_NX2_NO_MESH=1` skips mesh draws, so it can itself cause missing mesh-based objects or effects. Use it only as a diagnostic workaround for a crash or rendering failure. `EDEN_NX2_EXPERIMENTAL_GEOMETRY=0` similarly disables experimental geometry and may reduce effects; it is reported for *Donkey Kong Bananza* crashes, not general flicker.
+
+</TabItem>
+<TabItem value="nvidia" label="NVIDIA">
+
+No vendor-wide flicker workaround is verified here. Check [Driver Bugs](../DriverBugs.mdx) and include a screenshot or short description of the affected effect.
+
+</TabItem>
+<TabItem value="intel" label="Intel">
+
+No vendor-wide flicker workaround is verified here. Check [Driver Bugs](../DriverBugs.mdx) for known driver issues.
+
+</TabItem>
+<TabItem value="macos" label="macOS">
+
+Check [Platform Caveats](../Caveats.mdx). Note whether the problem is limited to a particular game or rendering API.
+
+</TabItem>
+</Tabs>
+
+## VRAM pressure or out-of-memory errors
+
+Close other GPU-heavy applications and lower the game's resolution or graphics load if available. Restarting may temporarily release allocations, but does not establish the cause. After changing renderer or shader behavior, clear the shader/pipeline cache (see [Cache clearing](#cache-clearing)).
+
+On systems with limited VRAM, the texture-cache thresholds can be adjusted with `EDEN_NX2_TC_EXPECTED_MIB` and `EDEN_NX2_TC_CRITICAL_MIB`. These are advanced, experimental tuning controls: issue reports mention them for 8 GB and 12 GB cards, but raising thresholds too far can make out-of-memory conditions worse. Change cautiously and revert if memory pressure increases; no universal values are recommended. The log prints the values in effect as `Texture cache thresholds: expected N MiB, critical N MiB, minimum N MiB`; use that line as the baseline, and for a device-loss report lower the two overrides below it instead of raising them.
+
+Two advanced graphics settings also decide how much video memory the emulator asks for. **VRAM Usage Mode** chooses between **Conservative** (the default) and **Aggressive**; Aggressive lets the emulator use more of the available video memory for performance, and can affect other GPU applications such as recording software. **VRAM Reserve (MiB)** keeps memory free of what the driver allows the emulator: `-1` (the default) reserves an eighth of the budget, at most 1024 MiB. A lower reserve leaves more room for textures, but the driver or other programs may then have to page memory. Change one of them at a time and compare the same scene.
+
+A *Fire Emblem* report of `VK_ERROR_DEVICE_LOST` on a scene transition ([#986](https://github.com/Eglantine-Community/Eglantine/issues/986)) showed the device heap at `20174/16368 MiB` with a 15.2 GiB texture cache, so the test there is less texture memory, not more: keep **VRAM Usage Mode** on **Conservative**, keep **VRAM Reserve (MiB)** at `1024` instead of lowering it, and set `EDEN_NX2_TC_EXPECTED_MIB` and `EDEN_NX2_TC_CRITICAL_MIB` below the automatic values from the log. `EDEN_NX2_TRY_VMA_DEVICE_STRICT=1` is a candidate switch for the VTX-HLE replay: its device-local images and buffers then require device-local memory, and over budget they are placed there anyway so the driver may page. Treat it as a diagnostic and include the log.
+
+<Tabs>
+<TabItem value="amd" label="AMD">
+
+There is no verified AMD-specific threshold value. If testing the texture-cache variables, change them conservatively and monitor memory use.
+
+</TabItem>
+<TabItem value="nvidia" label="NVIDIA">
+
+There is no verified NVIDIA-specific threshold value. If testing the texture-cache variables, change them conservatively and monitor memory use.
+
+</TabItem>
+<TabItem value="intel" label="Intel">
+
+There is no verified Intel-specific threshold value. Check available GPU memory and avoid raising cache thresholds without a measured need.
+
+</TabItem>
+<TabItem value="macos" label="macOS">
+
+No macOS-specific threshold values are verified here. Check [Platform Caveats](../Caveats.mdx) and monitor system memory as well as graphics memory.
+
+</TabItem>
+</Tabs>
+
+## Shader rejection or shader-related startup failure
+
+Some titles use GPU features that may not be available or supported on every device. Capture the exact error, game, GPU, driver, and emulator build. Clear the shader cache after updating or changing renderer options before concluding that the failure persists.
+
+<Tabs>
+<TabItem value="amd" label="AMD">
+
+For *Fire Emblem* startup failures tied to its DLSS path, test `EDEN_NX2_DLSS_REPLACEMENT=fsr` as described above. `EDEN_NX2_TENSOR=1` or `EDEN_NX2_TENSOR=stub` can emulate native tensor/matrix-multiply programs in some cases, but these options are **experimental**; `stub` is cheaper and does not produce the same tensor result. They are not general shader fixes.
+
+</TabItem>
+<TabItem value="nvidia" label="NVIDIA">
+
+`EDEN_NX2_TENSOR=1` and `EDEN_NX2_TENSOR=stub` are experimental alternatives for some native tensor programs, not general shader fixes. For a game failing on its DLSS path, the reported `EDEN_NX2_DLSS_REPLACEMENT=fsr` option may be worth testing.
+
+</TabItem>
+<TabItem value="intel" label="Intel">
+
+No vendor-specific shader workaround is verified here. Check [Driver Bugs](../DriverBugs.mdx); include the full shader rejection message when reporting.
+
+</TabItem>
+<TabItem value="macos" label="macOS">
+
+No vendor-specific shader workaround is verified here. Check [Platform Caveats](../Caveats.mdx) and include the build and GPU details.
+
+</TabItem>
+</Tabs>
+
+## Cache clearing
+
+Clear the game's shader cache using the migration dialog's **Clear Shader Cache** option when available. This is a useful first step after a crash, renderer change, or shader-related update; the game may take longer to compile shaders on its next run. Cache clearing does not repair an incompatible driver or guarantee a fix.
+
+## When to stop and report
+
+If the problem remains after testing the latest release and one relevant workaround, restore experimental settings to their defaults and report the issue rather than piling on more changes. Include the game and version, emulator build, operating system, GPU model and driver, graphics API, steps to reproduce, exact error text, and a log. See [How to Access Logs](./HowToAccessLogs.mdx).

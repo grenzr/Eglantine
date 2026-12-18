@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -149,4 +152,16 @@ TEST_CASE("CalibrationConfigurationJob cancellation joins its worker", "[input_c
         }
         REQUIRE(observer.expired());
     }
+}
+
+TEST_CASE("CalibrationConfigurationJob reports an invalid UDP address", "[input_common]") {
+    using Job = InputCommon::CemuhookUDP::CalibrationConfigurationJob;
+    auto status = Job::Status::Initialized;
+    bool calibrated = false;
+    {
+        Job job("invalid", 26760, [&](Job::Status value) { status = value; },
+                [&](u16, u16, u16, u16) { calibrated = true; });
+    }
+    REQUIRE(status == Job::Status::Failed);
+    REQUIRE_FALSE(calibrated);
 }

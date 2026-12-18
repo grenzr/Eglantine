@@ -59,7 +59,12 @@ template <typename Readable, typename Buffer>
 static std::span<const u8> ReceiveInto(Readable& r, Buffer& buffer) {
     static_assert(std::is_trivial_v<Buffer>);
     auto boost_buffer{boost::asio::buffer(&buffer, sizeof(Buffer))};
-    size_t bytes_read = r.read_some(boost_buffer);
+    boost::system::error_code error;
+    const size_t bytes_read = r.read_some(boost_buffer, error);
+    if (error) {
+        LOG_DEBUG(Debug_GDBStub, "Client read ended: {}", error.message());
+        return {};
+    }
     const u8* buffer_start = reinterpret_cast<const u8*>(&buffer);
     std::span<const u8> received_data{buffer_start, buffer_start + bytes_read};
     return received_data;
@@ -106,7 +111,14 @@ public:
         state->info = signal_info;
 
         // Write a single byte into the pipe to wake up the debug interface.
-        boost::asio::write(state->signal_pipe, boost::asio::buffer(&stopped, sizeof(stopped)));
+        boost::system::error_code error;
+        boost::asio::write(state->signal_pipe, boost::asio::buffer(&stopped, sizeof(stopped)),
+                           error);
+        if (error) {
+            stopped = false;
+            LOG_ERROR(Debug_GDBStub, "Could not signal the debugger: {}", error.message());
+            return false;
+        }
 
         return true;
     }
@@ -119,8 +131,12 @@ public:
     }
 
     void WriteToClient(std::span<const u8> data) override {
+        boost::system::error_code error;
         boost::asio::write(state->client_socket,
-                           boost::asio::buffer(data.data(), data.size_bytes()));
+                           boost::asio::buffer(data.data(), data.size_bytes()), error);
+        if (error) {
+            LOG_DEBUG(Debug_GDBStub, "Client write failed: {}", error.message());
+        }
     }
 
     void SetActiveThread(Kernel::KThread* thread) override {
@@ -219,8 +235,9 @@ private:
             debug_process.Reset(nullptr);
 
             // Wait for emulation to shut down gracefully now.
+            boost::system::error_code error;
+            state->client_socket.shutdown(boost::asio::socket_base::shutdown_both, error);
             state->signal_pipe.close();
-            state->client_socket.shutdown(boost::asio::socket_base::shutdown_both);
             LOG_INFO(Debug_GDBStub, "Shut down server");
 
             break;

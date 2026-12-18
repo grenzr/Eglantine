@@ -1,0 +1,111 @@
+# Graphics
+
+Graphical enhancements and visual quality improvements. This doesn't cover texture mods.
+
+In the desktop app, the Graphics tab scrolls when the settings exceed the available window height.
+
+## Visual Enhancements
+
+### Anti-aliasing
+
+Enhancements aimed at removing jagged lines/sharp edges and/or masking artifacts.
+
+- **None**: Provides no post-process anti-aliasing.
+- **FXAA**: Fast approximate anti-aliasing. Generally fast, with some possible image-softening artifacts. See [NVIDIA's FXAA overview](https://web.archive.org/web/20110831051323/http://timothylottes.blogspot.com/2011/03/nvidia-fxaa.html).
+- **SMAA**: Subpixel Morphological Anti-Aliasing. See the [SMAA project](https://www.iryoku.com/smaa/).
+
+### Filters
+
+The scaling filter controls how the rendered image is adapted to the window. Available options are:
+
+| Filter | Description |
+| --- | --- |
+| Nearest Neighbor | No interpolation; useful for debugging or pixel-art sources. |
+| Bilinear | Standard bilinear interpolation. |
+| Bicubic | Catmull–Rom-style bicubic interpolation. |
+| Gaussian | Gaussian-weighted scaling; can appear soft. |
+| Lanczos | Sharper reconstruction with a relatively high sampling cost. |
+| ScaleForce | Experimental scaling filter. See [ScaleFish](https://github.com/BreadFish64/ScaleFish). |
+| AMD FidelityFX Super Resolution 1 (FSR 1) | Spatial upscaling with sharpening; may look overly sharp. |
+| FSR 1, softer sharpening | FSR 1 with softer sharpening. |
+| Area | Area-based interpolation, suited to downscaling. |
+| Zero-Tangent, B-Spline, Mitchell | Bicubic weighting variants. Vulkan cubic-weight support may accelerate these variants. |
+| Spline-1 | Bicubic-style filter with an alternative sampling approach. |
+| MMPX | Nearest-neighbor-based filter intended for pixel-art. |
+| Snapdragon Game Super Resolution (SGSR) | Snapdragon Game Super Resolution scaling filter. |
+| Snapdragon Game Super Resolution EdgeDir | SGSR variant with edge-direction handling. |
+
+:::note
+NVIDIA DLSS is a separate option that can replace a game's DLSS, anti-aliasing, or upscaling path. It needs NVIDIA's Streamline loader and DLSS files; Eglantine does not ship those files. The current UI describes support for The Legend of Zelda: Ocarina of Time. DLAA is one of its quality choices. Frame generation is separate and offers Lossless Scaling (LSFG) or built-in optical-flow interpolation.
+:::
+
+### Resolution and aspect ratio
+
+Resolution scaling ranges from 0.25x to 8x; the UI marks 0.25x, 0.5x, 0.75x, 1.25x, and 1.5x as experimental. Lower-than-native settings can cause artifacts, and higher settings need more VRAM and bandwidth. Aspect ratio choices are Default (16:9), Force 4:3, Force 21:9, Force 16:10, and Stretch to Window.
+
+### Anisotropy values
+
+Anisotropy is an advanced renderer setting. **Default** keeps the game's requested value; **Automatic** adds anisotropy according to the internal resolution scale. You can also choose 2x, 4x, 8x, or 16x, which add to the game's requested value. The resulting value is limited by the device.
+
+### External
+
+While stock shaders offer a basic subset of options for most users, programs such as [ReShade](https://github.com/crosire/reshade) offer a more flexible experience. In addition to that users can also seek out modifications (mods) for enhancing visual experience (60 FPS mods, HDR, etc).
+
+**Installing ReShade (Windows)**
+1. [Download ReShade](https://reshade.me/#download) with add-on support.
+    - [ReShade Setup 6.6.2 (Windows 64-bit) with add-on support](https://reshade.me/downloads/ReShade_Setup_6.6.2_Addon.exe)
+    - SHA512 checksum: `1f09a73afa160480c13ffdd73cc04b1dc82943dddea58ad3bb9375f26b48c2787d0a85197e46b6fce32a4fd3472465520a3355ed3436241e17fba7ebaff7ffec`.
+2. Open ReShade and browse to the folder containing `eglantine.exe`, then hit next.
+3. Select Vulkan as the rendering API, hit next.
+4. In "Select effects to install" screen: hit next don't change anything.
+5. In "Select add on" screen: click the box for `Shader Toggler by Otis` ([GitHub](https://github.com/FransBouma/ShaderToggler)) and hit next.
+
+**Using the Shader Toggler**
+1. Launch a game, you must see a ReShade pop up afterwards.
+2. Progress to a point with a flickering shader.
+3. Hit the Home key on keyboard (or change binds if you don't have one).
+4. Navigate to the add on tab at the top of the ReShade menu.
+5. At the bottom where Shader Toggler is at open the drop down and max out the slider that says "# of fames collected" then select change shaders while staring at the flickering shader.
+6. When the Shader Toggler finishes collecting frames in the top left hit Numpad 2 till it turns off the flickering lines.
+7. Hit Numpad 3 to add it the group of shaders to turn off and hit done and save all toggle groups.
+8. Hit the edit button and select "active at startup" for the shader to be turned off on every game launch.
+9. Caps lock to manually turn on and off the shader (default key you can change it with the previous edit button) 
+
+## Driver-specific notes
+
+:::warning[Driver version overrides]
+Do not set Mesa version-override variables merely to bypass an application's version check. They can make software request features the installed driver does not implement and can cause instability. Use only when diagnosing a known compatibility issue and follow Mesa's documentation.
+:::
+
+### NVIDIA OpenGL environment variables
+
+:::warning[Advanced driver option]
+The proprietary NVIDIA driver exposes `__GL_THREADED_OPTIMIZATIONS` for OpenGL on X11. Its effects depend on the driver and workload; do not assume it improves performance or stability. See [NVIDIA's environment-variable documentation](https://web.archive.org/web/20250115162518/https://download.nvidia.com/XFree86/Linux-x86_64/435.17/README/openglenvvariables.html).
+:::
+
+### swrast/LLVMpipe crashes under high load
+
+The OpenGL backend could trigger crashes in swrast/LLVMpipe on older Mesa versions. A workaround script is available at [tools/llvmpipe-run.sh](https://github.com/Eglantine-Community/Eglantine/blob/nx2/tools/llvmpipe-run.sh).
+
+### HaikuOS compatibility
+
+HaikuOS's bundled Mesa may not provide the OpenGL version required by the emulator. Vulkan may therefore be the available backend; using OpenGL would require a Mesa build that provides the required version. For debugging, `lavapipe` can help distinguish software-renderer issues from GPU-driver issues.
+
+### Fixes for Windows 10 and above having "Device loss"
+
+The following legacy compatibility script writes a Windows application-compatibility setting for `eden.exe`. Review it before running and adjust the executable path if needed:
+```bat
+@echo off
+pushd "%~dp0"
+if exist "%temp%\FixFullScreen.reg" (
+  del %temp%\FixFullScreen.reg
+)
+set str_path="%cd:\=\\%\\eden.exe"
+echo Windows Registry Editor Version 5.00 >> %temp%\FixFullScreen.reg
+echo. >> %temp%\FixFullScreen.reg
+echo [HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers] >> %temp%\FixFullScreen.reg
+echo %str_path%="~ DISABLEDXMAXIMIZEDWINDOWEDMODE HIGHDPIAWARE" >> %temp%\FixFullScreen.reg
+regedit /s %temp%\FixFullScreen.reg
+del %temp%\FixFullScreen.reg
+exit /b
+```

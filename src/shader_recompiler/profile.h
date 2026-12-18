@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -15,6 +18,7 @@ enum class Stage : u32;
 struct Profile {
     u32 supported_spirv{0x00010000};
     bool unified_descriptor_binding{};
+    bool runtime_rectangle_sampling{};
     bool support_descriptor_aliasing{};
     bool support_int8{};
     bool support_uniform_and_storage_buffer_8bit{};
@@ -61,6 +65,7 @@ struct Profile {
     bool support_scaled_attributes{};
     bool support_multi_viewport{};
     bool support_geometry_streams{};
+    bool support_spirv_variable_image_offsets{};
     bool support_sampled_image_array_nonuniform_indexing{};
     bool support_storage_image_array_nonuniform_indexing{};
     bool support_uniform_texel_buffer_array_nonuniform_indexing{};
@@ -91,6 +96,9 @@ struct Profile {
     bool has_broken_fp16_float_controls{};
     /// Declaring fp32 denorm flush to zero miscompiles on some drivers
     bool has_broken_fp32_denorm_flush{};
+    /// Non-inlined task and mesh global-memory loads may return incorrect values.
+    bool has_broken_mesh_global_memory_calls{};
+    bool mesh_global_load_output_parameters{};
     /// Dynamic vec4 indexing is broken on some OpenGL drivers
     bool has_gl_component_indexing_bug{};
     /// The precise type qualifier is broken in the fragment stage of some drivers
@@ -104,6 +112,8 @@ struct Profile {
     /// Some drivers have broken support for OpVectorExtractDynamic on subgroup mask inputs
     bool has_broken_spirv_subgroup_mask_vector_extract_dynamic{};
     bool has_broken_spirv_subgroup_shuffle{};
+    /// The guest's HMMA.16816.F16 runs on a cooperative matrix, in compute shaders
+    bool support_cooperative_hmma{};
     bool has_broken_spirv_fragment_shuffle{};
     u32 max_subgroup_size{};
 
@@ -114,6 +124,31 @@ struct Profile {
 
     u64 min_ssbo_alignment{};
     u32 max_user_clip_distances{};
+
+    /// VTX-HLE only: emit untracked global memory accesses through VK_KHR_buffer_device_address
+    /// (PhysicalStorageBuffer64). The device addresses come from a table of
+    /// {guest address, device address, size} entries (sorted by guest address, never overlapping)
+    /// in device memory; the driver bank (c0) holds the entry count (u32) at
+    /// RAW_GLOBAL_TABLE_OFFSET and the table's device address (u64) at
+    /// RAW_GLOBAL_TABLE_ADDRESS_OFFSET, past every word NVN2 defines in that bank (the mesh
+    /// stage's storage table ends at 0x870, the mesh-task dimensions at 0x8ec). A program
+    /// translated with HostTranslateInfo::nvn_raw_global_table_ssbo reads the table from its last
+    /// storage buffer instead: u32 words, the entry count at word 0 and the entries from
+    /// RAW_GLOBAL_TABLE_SSBO_ENTRIES_WORD. Needs int64 and the buffer device address feature.
+    bool support_raw_global_memory{};
+    static constexpr u32 RAW_GLOBAL_TABLE_OFFSET{0xF00};
+    static constexpr u32 RAW_GLOBAL_TABLE_ADDRESS_OFFSET{0xF08};
+    static constexpr u32 RAW_GLOBAL_TABLE_ENTRY_SIZE{24};
+    static constexpr u32 RAW_GLOBAL_TABLE_SSBO_ENTRIES_WORD{4};
+    /// HostTranslateInfo::raw_global_store_alias (driver bank table only): ranges raw stores
+    /// also write through to. Same entry layout and order as the raw table; c0 holds its entry
+    /// count (u32), device address (u64) and guest bounds [low, high) of its entries (u64 each;
+    /// count 0 leaves them 0, so no address is inside). After the raw coverage ring's address
+    /// (RawCoverage::BANK_RING_OFFSET, 0xF10).
+    static constexpr u32 RAW_GLOBAL_ALIAS_COUNT_OFFSET{0xF18};
+    static constexpr u32 RAW_GLOBAL_ALIAS_ADDRESS_OFFSET{0xF20};
+    static constexpr u32 RAW_GLOBAL_ALIAS_LOW_OFFSET{0xF28};
+    static constexpr u32 RAW_GLOBAL_ALIAS_HIGH_OFFSET{0xF30};
 
     bool SupportsSubgroupStage(Stage stage) const {
         return (supported_subgroup_stages & (1u << static_cast<u32>(stage))) != 0;

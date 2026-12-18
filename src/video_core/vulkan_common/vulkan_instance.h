@@ -10,6 +10,12 @@
 
 namespace Vulkan {
 
+[[nodiscard]] VkResult TryCreateInstance(
+    const Common::DynamicLibrary& library, vk::InstanceDispatch& dld, u32 required_version,
+    vk::Instance& instance,
+    Core::Frontend::WindowSystemType window_type = Core::Frontend::WindowSystemType::Headless,
+    bool enable_validation = false, bool allow_xr_runtime = false);
+
 /**
  * Create a Vulkan instance
  *
@@ -23,9 +29,14 @@ namespace Vulkan {
  * @return A new Vulkan instance
  * @throw vk::Exception on failure
  */
-[[nodiscard]] vk::Instance CreateInstance(
+[[nodiscard]] inline vk::Instance CreateInstance(
     const Common::DynamicLibrary& library, vk::InstanceDispatch& dld, u32 required_version,
     Core::Frontend::WindowSystemType window_type = Core::Frontend::WindowSystemType::Headless,
-    bool enable_validation = false, bool allow_xr_runtime = false);
+    bool enable_validation = false, bool allow_xr_runtime = false) {
+    vk::Instance instance;
+    vk::Check(TryCreateInstance(library, dld, required_version, instance, window_type,
+                                enable_validation, allow_xr_runtime));
+    return instance;
+}
 
 } // namespace Vulkan

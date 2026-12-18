@@ -33,7 +33,7 @@ std::tuple<u64, u64, u64, u64> VP8::GetInterlacedOffsets() {
     return {luma_top, luma_bottom, chroma_top, chroma_bottom};
 }
 
-std::span<const u8> VP8::ComposeFrame() {
+std::optional<std::span<const u8>> VP8::ComposeFrame() {
     host1x.gmmu_manager.ReadBlock(regs.picture_info_offset.Address(), &current_context, sizeof(VP8PictureInfo));
     SetFrameDimensions(current_context.frame_width, current_context.frame_height);
 
@@ -68,7 +68,7 @@ std::span<const u8> VP8::ComposeFrame() {
 
     const u64 bitstream_offset = regs.frame_bitstream_offset.Address();
     host1x.gmmu_manager.ReadBlock(bitstream_offset, frame_scratch.data() + header_size, bitstream_size);
-    return frame_scratch;
+    return std::span<const u8>{frame_scratch};
 }
 
 } // namespace Tegra::Decoders

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 # SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 # SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -39,6 +42,11 @@ endif()
 if (NOT TARGET enet::enet)
     add_library(enet::enet ALIAS enet)
 endif()
+
+# nxformat reader, header-only
+add_library(nxformat_reader INTERFACE)
+target_include_directories(nxformat_reader SYSTEM INTERFACE ./nxformat)
+target_compile_features(nxformat_reader INTERFACE cxx_std_17)
 
 # stb
 add_library(stb stb/stb_dxt.cpp)
@@ -94,20 +102,6 @@ AddDependentPackages(vulkan-headers vulkan-utility-libraries)
 # frozen
 AddJsonPackage(frozen)
 
-# DiscordRPC
-if (USE_DISCORD_PRESENCE)
-    if (ARCHITECTURE_arm64)
-        add_compile_definitions(RAPIDJSON_ENDIAN=RAPIDJSON_LITTLEENDIAN)
-    endif()
-
-    AddJsonPackage(discord-rpc)
-
-    if (DiscordRPC_ADDED)
-        target_include_directories(discord-rpc INTERFACE ${DiscordRPC_SOURCE_DIR}/include)
-        add_library(DiscordRPC::discord-rpc ALIAS discord-rpc)
-    endif()
-endif()
-
 # SimpleIni
 AddJsonPackage(simpleini)
 
@@ -162,7 +156,16 @@ if (NOT YUZU_USE_BUNDLED_SDL3)
         set(SDL_FILE ON)
     endif()
 
-    AddJsonPackage(sdl3)
+    if (RENHDRUM_SDL_PATCHES)
+        # SDL 3.4.8 with RenHDrum's HD Rumble transport modes (no-queue / write-after-input).
+        # SDL_HDRumbleSet* is not in SDL's export headers, so a shared patched SDL hides the
+        # transport functions and the link fails: the patched SDL is always static.
+        set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+        set(SDL_STATIC ON CACHE BOOL "" FORCE)
+        AddJsonPackage(NAME sdl3-hdrumble FORCE_BUNDLED_PACKAGE ON)
+    else()
+        AddJsonPackage(sdl3)
+    endif()
 else()
     message(STATUS "Using bundled SDL3")
     AddJsonPackage(sdl3-ci)
@@ -326,6 +329,18 @@ endif()
 # TODO(crueter): Breakpad needs additional fetches
 # https://github.com/google/breakpad/blob/main/DEPS
 # https://github.com/microsoft/vcpkg/blob/master/ports/breakpad/CMakeLists.txt
+# On Linux, prefer the system client library (google-breakpad package) over the download below.
+if (YUZU_CRASH_DUMPS AND LINUX AND NOT TARGET libbreakpad_client)
+    find_package(PkgConfig QUIET)
+    if (PkgConfig_FOUND)
+        pkg_check_modules(BREAKPAD_CLIENT IMPORTED_TARGET breakpad-client)
+    endif()
+    if (BREAKPAD_CLIENT_FOUND)
+        add_library(libbreakpad_client INTERFACE)
+        target_link_libraries(libbreakpad_client INTERFACE PkgConfig::BREAKPAD_CLIENT)
+    endif()
+endif()
+
 if (YUZU_CRASH_DUMPS AND NOT TARGET libbreakpad_client)
     set(BREAKPAD_WIN32_DEFINES
         NOMINMAX

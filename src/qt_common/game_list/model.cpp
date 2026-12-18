@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -230,6 +233,7 @@ void GameListModel::RetranslateUI() {
     setHeaderData(COLUMN_FILE_TYPE, Qt::Horizontal, tr("File type"));
     setHeaderData(COLUMN_SIZE, Qt::Horizontal, tr("Size"));
     setHeaderData(COLUMN_PLAY_TIME, Qt::Horizontal, tr("Play time"));
+    setHeaderData(COLUMN_PATH, Qt::Horizontal, tr("Path"));
 }
 
 QFileSystemWatcher* GameListModel::GetWatcher() const {

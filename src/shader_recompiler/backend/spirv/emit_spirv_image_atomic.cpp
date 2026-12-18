@@ -92,92 +92,92 @@ Id EmitImageAtomicExchange32(EmitContext& ctx, IR::Inst* inst, const IR::Value& 
     return ImageAtomicU32(ctx, inst, index, coords, value, &Sirit::Module::OpAtomicExchange);
 }
 
-Id EmitBindlessImageAtomicIAdd32(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+Id EmitBindlessImageAtomicIAdd32(EmitContext& ctx) {
+    return ctx.RejectUnsupportedInstruction();
 }
 
-Id EmitBindlessImageAtomicSMin32(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+Id EmitBindlessImageAtomicSMin32(EmitContext& ctx) {
+    return ctx.RejectUnsupportedInstruction();
 }
 
-Id EmitBindlessImageAtomicUMin32(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+Id EmitBindlessImageAtomicUMin32(EmitContext& ctx) {
+    return ctx.RejectUnsupportedInstruction();
 }
 
-Id EmitBindlessImageAtomicSMax32(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+Id EmitBindlessImageAtomicSMax32(EmitContext& ctx) {
+    return ctx.RejectUnsupportedInstruction();
 }
 
-Id EmitBindlessImageAtomicUMax32(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+Id EmitBindlessImageAtomicUMax32(EmitContext& ctx) {
+    return ctx.RejectUnsupportedInstruction();
 }
 
-Id EmitBindlessImageAtomicInc32(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+Id EmitBindlessImageAtomicInc32(EmitContext& ctx) {
+    return ctx.RejectUnsupportedInstruction();
 }
 
-Id EmitBindlessImageAtomicDec32(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+Id EmitBindlessImageAtomicDec32(EmitContext& ctx) {
+    return ctx.RejectUnsupportedInstruction();
 }
 
-Id EmitBindlessImageAtomicAnd32(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+Id EmitBindlessImageAtomicAnd32(EmitContext& ctx) {
+    return ctx.RejectUnsupportedInstruction();
 }
 
-Id EmitBindlessImageAtomicOr32(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+Id EmitBindlessImageAtomicOr32(EmitContext& ctx) {
+    return ctx.RejectUnsupportedInstruction();
 }
 
-Id EmitBindlessImageAtomicXor32(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+Id EmitBindlessImageAtomicXor32(EmitContext& ctx) {
+    return ctx.RejectUnsupportedInstruction();
 }
 
-Id EmitBindlessImageAtomicExchange32(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+Id EmitBindlessImageAtomicExchange32(EmitContext& ctx) {
+    return ctx.RejectUnsupportedInstruction();
 }
 
-Id EmitBoundImageAtomicIAdd32(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+Id EmitBoundImageAtomicIAdd32(EmitContext& ctx) {
+    return ctx.RejectUnsupportedInstruction();
 }
 
-Id EmitBoundImageAtomicSMin32(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+Id EmitBoundImageAtomicSMin32(EmitContext& ctx) {
+    return ctx.RejectUnsupportedInstruction();
 }
 
-Id EmitBoundImageAtomicUMin32(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+Id EmitBoundImageAtomicUMin32(EmitContext& ctx) {
+    return ctx.RejectUnsupportedInstruction();
 }
 
-Id EmitBoundImageAtomicSMax32(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+Id EmitBoundImageAtomicSMax32(EmitContext& ctx) {
+    return ctx.RejectUnsupportedInstruction();
 }
 
-Id EmitBoundImageAtomicUMax32(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+Id EmitBoundImageAtomicUMax32(EmitContext& ctx) {
+    return ctx.RejectUnsupportedInstruction();
 }
 
-Id EmitBoundImageAtomicInc32(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+Id EmitBoundImageAtomicInc32(EmitContext& ctx) {
+    return ctx.RejectUnsupportedInstruction();
 }
 
-Id EmitBoundImageAtomicDec32(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+Id EmitBoundImageAtomicDec32(EmitContext& ctx) {
+    return ctx.RejectUnsupportedInstruction();
 }
 
-Id EmitBoundImageAtomicAnd32(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+Id EmitBoundImageAtomicAnd32(EmitContext& ctx) {
+    return ctx.RejectUnsupportedInstruction();
 }
 
-Id EmitBoundImageAtomicOr32(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+Id EmitBoundImageAtomicOr32(EmitContext& ctx) {
+    return ctx.RejectUnsupportedInstruction();
 }
 
-Id EmitBoundImageAtomicXor32(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+Id EmitBoundImageAtomicXor32(EmitContext& ctx) {
+    return ctx.RejectUnsupportedInstruction();
 }
 
-Id EmitBoundImageAtomicExchange32(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+Id EmitBoundImageAtomicExchange32(EmitContext& ctx) {
+    return ctx.RejectUnsupportedInstruction();
 }
 
 } // namespace Shader::Backend::SPIRV

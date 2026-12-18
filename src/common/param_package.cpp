@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <array>
-#include <stdexcept>
+#include <cstdlib>
 #include <utility>
 #include <vector>
 
@@ -92,12 +92,13 @@ int ParamPackage::Get(const std::string& key, int default_value) const {
         return default_value;
     }
 
-    try {
-        return std::stoi(pair->second);
-    } catch (const std::logic_error&) {
+    long value{};
+    if (ParseNumberPrefix(pair->second.c_str(), value, std::strtol, 10) != std::errc{} ||
+        !std::in_range<int>(value)) {
         LOG_ERROR(Common, "failed to convert {} to int", pair->second);
         return default_value;
     }
+    return static_cast<int>(value);
 }
 
 float ParamPackage::Get(const std::string& key, float default_value) const {
@@ -107,12 +108,12 @@ float ParamPackage::Get(const std::string& key, float default_value) const {
         return default_value;
     }
 
-    try {
-        return std::stof(pair->second);
-    } catch (const std::logic_error&) {
+    float value{};
+    if (ParseNumberPrefix(pair->second.c_str(), value, std::strtof) != std::errc{}) {
         LOG_ERROR(Common, "failed to convert {} to float", pair->second);
         return default_value;
     }
+    return value;
 }
 
 void ParamPackage::Set(const std::string& key, std::string value) {

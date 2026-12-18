@@ -1,0 +1,86 @@
+---
+title: Multiplayer Troubleshooting
+sidebar_label: Multiplayer Troubleshooting
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+# Multiplayer Troubleshooting
+
+Use this page when a room connection or in-game local multiplayer is not working. First confirm that the game supports local wireless (LDN) or LAN play; a room does not provide Nintendo's online services. See [Multiplayer](./Multiplayer.mdx) for setup and [Server Hosting](./ServerHosting.mdx) for running a dedicated room server.
+
+## Choose the right connection
+
+| Method | What it does | When to use it |
+| --- | --- | --- |
+| Public room | Room is announced in the public browser; game traffic still connects to its host. | Joining a listed room. A listing does not prove that its room port is reachable. |
+| Direct connect | Connects to a room using its address and port, whether listed or unlisted. | Private rooms, or when a host shares connection details. |
+| LAN / local wireless | Uses a reachable room on the same local network, or virtual LAN. | Players on the same home network, or a VPN that provides peer-to-peer LAN reachability. |
+
+The default room port is **24872/UDP** (`src/network/room.h`). If the host selected another port, use that one instead. The client must enter the host's reachable address and matching port.
+
+## Check the connection
+
+<Tabs groupId="multiplayer-troubleshooting">
+<TabItem value="host" label="Host">
+
+1. Confirm the room is open and note its listening port.
+2. For players outside your home network, allow inbound **UDP** on that port in the computer's firewall and forward the same UDP port on your router to the host computer's local IP address.
+3. Share your public address and forwarded port, or the VPN address and room port when using a virtual LAN.
+4. Test with one player first. A public listing is only an announcement; it does not verify the firewall or port-forwarding setup.
+
+:::warning[Expose only what is needed]
+
+Forward only the room's UDP port, and only while you intend to host. Do not disable your firewall or place the computer in a router DMZ to troubleshoot. A room reachable from the internet can be contacted by others; use a room password and unlisted visibility when appropriate.
+
+:::
+
+:::danger[NAT and exposure risks]
+
+Carrier-grade NAT (CGNAT), double NAT, and ISP filtering can prevent inbound connections even when a router rule appears correct. Do not keep adding broad firewall rules or expose other services to work around this. Use a trusted VPN/virtual-LAN option that supports peer connectivity, or ask your ISP/network administrator about inbound connectivity.
+
+:::
+
+</TabItem>
+<TabItem value="join" label="Join">
+
+1. Try another public room if only one listing fails; the host may not have a reachable port.
+2. For direct connect, check the address, port, password, and that the host is still running the room. The default port is `24872`, but hosts can choose another.
+3. For a VPN room, use the host's VPN-assigned address, not their public or home-LAN address. Confirm that the VPN reports both players connected and permits peer-to-peer access.
+4. If you can join the room but cannot see the other player in-game, confirm the title has local wireless/LAN multiplayer and both players are using the same game version.
+
+</TabItem>
+<TabItem value="lan" label="LAN / VPN">
+
+On the same home network, the host and joiners should use the host's local network address and the room port. Guest Wi-Fi, client isolation, or separate VLANs can prevent devices from reaching one another.
+
+For a virtual LAN such as ZeroTier, each player must join the same trusted virtual network and be able to reach the host over it. Use the host's virtual-network address and room port. VPN products differ: some block peer traffic or only provide a relay, so check the provider's own documentation for connectivity and firewall guidance. Do not share network join codes or grant access to unknown peers.
+
+</TabItem>
+</Tabs>
+
+## Room works, but multiplayer does not
+
+- **Verify versions:** Update to the latest Eglantine release and have all players use the same emulator version and game version. Differences can affect LDN behavior.
+- **Check add-ons:** Make sure every player has compatible game updates and DLC/add-on content for the mode being played. As a diagnostic, compare the installed update/DLC set and try without optional add-ons if the game permits it. Do not download or share copyrighted game content.
+- **Check the game mode:** A room carries local-wireless traffic; it does not make local-only, single-console co-op work across separate emulator instances. Check whether the game offers a wireless/LAN mode.
+- **Allow for latency:** Local-wireless emulation is sensitive to latency and packet loss. If play disconnects or behaves inconsistently, try players nearer the host or a lower-latency network.
+
+### Controller applet hangs or crashes
+
+If the game freezes or crashes while opening the controller configuration applet, first reproduce on the latest release, then check whether the same happens in single-player. Confirm controllers are configured before starting the game and that the expected player slots are enabled.
+
+For the issue reported in [#131](https://github.com/Eglantine-Community/Eglantine/issues/131), one user-reported workaround was to choose the player count immediately after game start and retry the selection; using the same controller type for each player was also suggested. This is an issue-specific workaround, not a general fix, and behavior may differ by game and build. If the applet remains stuck, stop retrying and report it with logs and reproduction steps.
+
+## What to include in a report
+
+Attach the `eden_log.txt` from the emulator's `log` directory; see [How to Access Logs](./HowToAccessLogs.mdx). Include:
+
+- Eglantine version/build and operating system.
+- Game title, game version, and whether updates/DLC are installed (do not attach game files).
+- Whether you can join the room, and the exact point where play fails.
+- Connection type (public room, direct connect, same-LAN, or VPN), which player is hosting, and whether the host uses the default port.
+- Relevant error text or a screenshot, plus steps that reproduce the problem.
+
+Do not post passwords, public IP addresses, VPN join credentials, account tokens, or other private connection details. Redact them from screenshots and logs before sharing.

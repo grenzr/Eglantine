@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 #pragma GCC diagnostic ignored "-Wmissing-declarations"
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -11,6 +14,11 @@
 #include <array>
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_timer.h>
+#ifdef __linux__
+#include <cmath>
+#include <filesystem>
+#include <unistd.h>
+#endif
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 #endif
@@ -23,10 +31,52 @@
 #include "hid_core/hid_core.h"
 #include "input_common/drivers/keyboard.h"
 #include "input_common/drivers/mouse.h"
+#include "input_common/drivers/tas_input.h"
 #include "input_common/drivers/touch_screen.h"
 #include "input_common/main.h"
 #include "yuzu_cmd/emu_window/emu_window_sdl3.h"
 #include "yuzu_cmd/yuzu_icon.h"
+
+#ifdef EGLANTINE_BENCHMARK_OVERLAY
+#include <QApplication>
+#include <QImage>
+#include <QSaveFile>
+
+#include "yuzu/render/performance_overlay.h"
+
+class EmuWindow_SDL3::BenchmarkOverlay {
+public:
+    explicit BenchmarkOverlay(Core::System& system)
+        : application{argc, argv}, overlay{system} {
+        PerfOverlayOptions options;
+        if (const char* layout = std::getenv("EDEN_NX2_BENCHMARK_OVERLAY_LAYOUT")) {
+            options.layout = layout;
+        }
+        if (const char* position = std::getenv("EDEN_NX2_BENCHMARK_OVERLAY_POSITION");
+            position && position[0] >= '0' && position[0] <= '3' && position[1] == '\0') {
+            options.position = static_cast<PerfOverlayPosition>(position[0] - '0');
+        }
+        overlay.SetOptions(std::move(options));
+    }
+
+    void Save(const Core::PerfStatsResults& stats, const std::filesystem::path& path) {
+        QSaveFile file(QString::fromStdString(path.string()));
+        if (!file.open(QIODevice::WriteOnly) || !overlay.RenderImage(stats).save(&file, "PNG") ||
+            !file.commit()) {
+            LOG_ERROR(Frontend, "Cannot write benchmark performance overlay: {}", path.string());
+        }
+    }
+
+private:
+    int argc = 3;
+    char name[9] = "eden-cli";
+    char platform[10] = "-platform";
+    char offscreen[10] = "offscreen";
+    char* argv[4] = {name, platform, offscreen, nullptr};
+    QApplication application;
+    PerformanceOverlay overlay;
+};
+#endif
 
 EmuWindow_SDL3::EmuWindow_SDL3(InputCommon::InputSubsystem* input_subsystem_, Core::System& system_)
     : input_subsystem{input_subsystem_}, system{system_} {
@@ -35,15 +85,19 @@ EmuWindow_SDL3::EmuWindow_SDL3(InputCommon::InputSubsystem* input_subsystem_, Co
         LOG_CRITICAL(Frontend, "Failed to initialize SDL3: {}, Exiting...", SDL_GetError());
         exit(1);
     }
-    titlebar_timer = SDL_AddTimer(2000, [](void *userdata, SDL_TimerID, Uint32) -> Uint32 {
-        auto* this_ = (EmuWindow_SDL3*)userdata;
-        auto const results = this_->system.GetAndResetPerfStats();
-        auto* const title = new std::string(fmt::format("{} | {}-{} | FPS: {:.0f} ({:.0f}%)", Common::g_build_fullname, Common::g_scm_branch, Common::g_scm_desc, results.average_game_fps, results.emulation_speed * 100.0f));
-        // Timers run on their own thread and AppKit throws when a title is set off the main
-        // thread: ApplyPendingTitle sets it from the main loop.
-        delete this_->pending_title.exchange(title);
-        return 2000;
-    }, this);
+    if (benchmark_directory == nullptr) {
+        titlebar_timer = SDL_AddTimer(2000, [](void* userdata, SDL_TimerID, Uint32) -> Uint32 {
+            auto* self = static_cast<EmuWindow_SDL3*>(userdata);
+            const auto results = self->system.GetAndResetPerfStats();
+            auto* const title = new std::string(fmt::format(
+                "{} | {}-{} | FPS: {:.0f} ({:.0f}%)", Common::g_build_fullname,
+                Common::g_scm_branch, Common::g_scm_desc, results.average_game_fps,
+                results.emulation_speed * 100.0f));
+            // AppKit requires title updates on the main thread.
+            delete self->pending_title.exchange(title);
+            return 2000;
+        }, this);
+    }
     mouse_timer = SDL_AddTimer(100, [](void *userdata, SDL_TimerID, Uint32) -> Uint32 {
         auto* this_ = (EmuWindow_SDL3*)userdata;
         // The timer can fire before the input subsystem has created its mouse driver.
@@ -55,7 +109,9 @@ EmuWindow_SDL3::EmuWindow_SDL3(InputCommon::InputSubsystem* input_subsystem_, Co
 }
 
 EmuWindow_SDL3::~EmuWindow_SDL3() {
-    SDL_RemoveTimer(titlebar_timer);
+    if (titlebar_timer != 0) {
+        SDL_RemoveTimer(titlebar_timer);
+    }
     SDL_RemoveTimer(mouse_timer);
     delete pending_title.exchange(nullptr);
     system.HIDCore().UnloadInputDevices();
@@ -158,14 +214,79 @@ bool EmuWindow_SDL3::IsOpen() const {
 }
 
 void EmuWindow_SDL3::ApplyPendingTitle() {
+#ifdef __linux__
+    if (benchmark_directory != nullptr) {
+        SampleBenchmarkPerformance();
+        return;
+    }
+#endif
     if (std::string* const title = pending_title.exchange(nullptr)) {
         SDL_SetWindowTitle(render_window, title->c_str());
         delete title;
     }
 }
 
+#ifdef __linux__
+void EmuWindow_SDL3::SampleBenchmarkPerformance() {
+    const auto now = std::chrono::steady_clock::now();
+    if (!render_window || !system.IsPoweredOn() || now < next_benchmark_sample) {
+        return;
+    }
+    next_benchmark_sample = now + std::chrono::milliseconds{250};
+    if (!benchmark_trace_initialized) {
+        // A hidden window still presents through the NX2 path, so background benchmarks record
+        // samples without a window; a minimized one stops compositing, so its numbers are not
+        // comparable and it is skipped.
+        if (SDL_GetWindowFlags(render_window) & SDL_WINDOW_MINIMIZED) {
+            return;
+        }
+        benchmark_trace_initialized = true;
+        const auto window = SDL_GetNumberProperty(SDL_GetWindowProperties(render_window),
+                                                  SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0);
+        const auto path = std::filesystem::path{benchmark_directory} /
+                          fmt::format("benchmark-perf.{}.csv", getpid());
+        benchmark_trace.open(path);
+        if (!benchmark_trace) {
+            LOG_ERROR(Frontend, "Cannot write benchmark trace: {}", path.string());
+            return;
+        }
+        benchmark_trace << window << '\n'
+                        << "monotonic_seconds,presents,game_fps,speed_percent,frametime_ms\n";
+    }
+    if (!benchmark_trace.is_open()) {
+        return;
+    }
+    const auto stats = system.GetAndResetPerfStats();
+    benchmark_trace << fmt::format(
+        "{:.6f},{},{:.4f},{:.4f},{:.4f}\n",
+        std::chrono::duration<double>(now.time_since_epoch()).count(),
+        Core::g_nx2_present_count.load(std::memory_order_relaxed), stats.average_game_fps,
+        stats.emulation_speed * 100, std::isfinite(stats.frametime) ? stats.frametime * 1000 : 0);
+    benchmark_trace.flush();
+#ifdef EGLANTINE_BENCHMARK_OVERLAY
+    const auto overlay_directory = std::filesystem::path{benchmark_directory} /
+                                   fmt::format("overlay.{}", getpid());
+    std::error_code error;
+    if (std::filesystem::exists(overlay_directory / "active", error)) {
+        if (!benchmark_overlay) {
+            benchmark_overlay = std::make_unique<BenchmarkOverlay>(system);
+        }
+        const auto timestamp = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            now.time_since_epoch()).count();
+        benchmark_overlay->Save(stats, overlay_directory / fmt::format("{}.png", timestamp));
+    }
+#endif
+}
+#endif
+
 bool EmuWindow_SDL3::IsShown() const {
     return is_shown;
+}
+
+/// Called by the renderer on its thread after each presented frame: steps the TAS engine.
+void EmuWindow_SDL3::OnFrameDisplayed() {
+    // Without this TAS scripts never advanced in eden-cli (only the Qt frontend called it).
+    input_subsystem->GetTas()->UpdateThread();
 }
 
 void EmuWindow_SDL3::OnResize() {

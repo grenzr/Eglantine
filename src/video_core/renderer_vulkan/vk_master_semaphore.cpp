@@ -1,124 +1,94 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // SPDX-FileCopyrightText: Copyright 2020 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include <thread>
+#include <array>
+#include <utility>
 
-#include <ranges>
-#include "common/settings.h"
+#include "common/logging.h"
 #include "video_core/renderer_vulkan/vk_master_semaphore.h"
+#include "video_core/vulkan_common/vk_enum_string_helper.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 
 namespace Vulkan {
 
-constexpr u64 FENCE_RESERVE_SIZE = 8;
-
-MasterSemaphore::MasterSemaphore(const Device& device_) : device(device_) {
-    if (!device.HasTimelineSemaphore()) {
-        static constexpr VkFenceCreateInfo fence_ci{
-            .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, .pNext = nullptr, .flags = 0};
-        free_queue.resize(FENCE_RESERVE_SIZE);
-        std::ranges::generate(free_queue,
-                              [&] { return device.GetLogical().CreateFence(fence_ci); });
-        wait_thread = std::jthread([this](std::stop_token token) { WaitThread(token); });
-        return;
-    }
-
-    static constexpr VkSemaphoreTypeCreateInfo semaphore_type_ci{
-        .sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
-        .pNext = nullptr,
-        .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE,
-        .initialValue = 0,
-    };
-    static constexpr VkSemaphoreCreateInfo semaphore_ci{
-        .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
-        .pNext = &semaphore_type_ci,
-        .flags = 0,
-    };
-    semaphore = device.GetLogical().CreateSemaphore(semaphore_ci);
-
-    if (!Settings::values.renderer_debug) {
-        return;
-    }
-    // Validation layers have a bug where they fail to track resource usage when using timeline
-    // semaphores and synchronizing with GetSemaphoreCounterValue. To workaround this issue, have
-    // a separate thread waiting for each timeline semaphore value.
-    debug_thread = std::jthread([this](std::stop_token stop_token) {
-        u64 counter = 0;
-        while (!stop_token.stop_requested()) {
-            if (semaphore.Wait(counter, 10'000'000)) {
-                ++counter;
-            }
-        }
-    });
-}
-
 MasterSemaphore::~MasterSemaphore() = default;
 
-void MasterSemaphore::Refresh() {
+VkResult MasterSemaphore::TryRefresh() {
     if (!semaphore) {
-        // If we don't support timeline semaphores, there's nothing to refresh
-        return;
+        return VK_SUCCESS;
     }
 
     u64 this_tick{};
     u64 counter{};
     do {
         this_tick = gpu_tick.load(std::memory_order_acquire);
-        counter = semaphore.GetCounter();
+        const VkResult result = semaphore.TryGetCounter(counter);
+        if (result != VK_SUCCESS) {
+            LOG_CRITICAL(Render_Vulkan, "Reading GPU timeline at completed tick {} failed: {}",
+                         this_tick, string_VkResult(result));
+            return result;
+        }
         if (counter < this_tick) {
-            return;
+            return VK_SUCCESS;
         }
     } while (!gpu_tick.compare_exchange_weak(this_tick, counter, std::memory_order_release,
                                              std::memory_order_relaxed));
+    return VK_SUCCESS;
 }
 
-void MasterSemaphore::Wait(u64 tick) {
+VkResult MasterSemaphore::TryWait(u64 tick) {
+    if (IsFree(tick)) {
+        return VK_SUCCESS;
+    }
     if (!semaphore) {
-        // Fast check: already reached the requested tick?
-        if (gpu_tick.load(std::memory_order_acquire) >= tick) {
-            return;
+        std::unique_lock lock{wait_mutex};
+        fence_cv.wait(lock, [this, tick] { return IsFree(tick) || fence_failure != VK_SUCCESS; });
+        return IsFree(tick) ? VK_SUCCESS : fence_failure;
+    }
+
+    const auto wait_for_tick = [this](u64 value) {
+        VkResult result;
+        do {
+            result = semaphore.WaitResult(value);
+        } while (result == VK_TIMEOUT);
+        if (result != VK_SUCCESS) {
+            LOG_CRITICAL(Render_Vulkan, "Waiting for GPU tick {} failed: {}", value,
+                         string_VkResult(result));
+            return result;
         }
-
-        u64 last_tick = gpu_tick.load(std::memory_order_relaxed);
-        while (gpu_tick.load(std::memory_order_acquire) < tick) {
-            gpu_tick.wait(last_tick, std::memory_order_acquire);
-            last_tick = gpu_tick.load(std::memory_order_relaxed);
+        // A successful driver wait proves the tick completed even before the next counter read.
+        u64 completed = KnownGpuTick();
+        while (completed < value &&
+               !gpu_tick.compare_exchange_weak(completed, value, std::memory_order_release,
+                                               std::memory_order_relaxed)) {
         }
-        return;
+        return VK_SUCCESS;
+    };
+    if (Nx2Sync::MergeWaits()) {
+        return timeline_waits.Run(tick, [this](u64 value) { return IsFree(value); },
+                                  [this] { return TryRefresh(); }, wait_for_tick);
     }
-
-    // No need to wait if the GPU is ahead of the tick
-    if (IsFree(tick)) {
-        return;
+    const VkResult result = TryRefresh();
+    if (result != VK_SUCCESS || IsFree(tick)) {
+        return result;
     }
-
-    // Update the GPU tick and try again
-    Refresh();
-
-    if (IsFree(tick)) {
-        return;
-    }
-
-    // If none of the above is hit, fallback to a regular wait
-    try {
-        while (!semaphore.Wait(tick)) {
-        }
-    } catch (const vk::Exception& exception) {
-        // The throw ends the process; say why first (a device loss reached nothing else here).
-        LOG_CRITICAL(Render_Vulkan, "Waiting for GPU tick {} failed: {}", tick, exception.what());
-        throw;
-    }
-
-    Refresh();
+    const VkResult wait_result = wait_for_tick(tick);
+    return wait_result == VK_SUCCESS ? TryRefresh() : wait_result;
 }
 
 VkResult MasterSemaphore::SubmitQueue(vk::CommandBuffer& cmdbuf, vk::CommandBuffer& upload_cmdbuf,
                                       VkSemaphore signal_semaphore, VkSemaphore wait_semaphore,
                                       u64 host_tick) {
+    if (Nx2Sync::HostImportChunks()) {
+        import_warmup.Close();
+    }
     if (semaphore) {
         return SubmitQueueTimeline(cmdbuf, upload_cmdbuf, signal_semaphore, wait_semaphore,
                                    host_tick);
@@ -130,6 +100,40 @@ VkResult MasterSemaphore::SubmitQueue(vk::CommandBuffer& cmdbuf, vk::CommandBuff
 static constexpr VkPipelineStageFlags wait_stage_mask = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
                                                         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
 
+namespace {
+constexpr std::pair<std::array<VkCommandBufferSubmitInfo, 2>, u32> MakeCommandBufferSubmitInfos(
+    VkCommandBuffer cmdbuf, VkCommandBuffer upload_cmdbuf) noexcept {
+    std::array<VkCommandBufferSubmitInfo, 2> infos{};
+    u32 count = 0;
+    if (upload_cmdbuf != VK_NULL_HANDLE) {
+        infos[count++] = VkCommandBufferSubmitInfo{
+            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
+            .pNext = nullptr,
+            .commandBuffer = upload_cmdbuf,
+            .deviceMask = 0,
+        };
+    }
+    infos[count++] = VkCommandBufferSubmitInfo{
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
+        .pNext = nullptr,
+        .commandBuffer = cmdbuf,
+        .deviceMask = 0,
+    };
+    return {infos, count};
+}
+
+constexpr std::pair<std::array<VkCommandBuffer, 2>, u32> MakeCommandBuffers(
+    VkCommandBuffer cmdbuf, VkCommandBuffer upload_cmdbuf) noexcept {
+    std::array<VkCommandBuffer, 2> cmdbuffers{};
+    u32 count = 0;
+    if (upload_cmdbuf != VK_NULL_HANDLE) {
+        cmdbuffers[count++] = upload_cmdbuf;
+    }
+    cmdbuffers[count++] = cmdbuf;
+    return {cmdbuffers, count};
+}
+} // Anonymous namespace
+
 VkResult MasterSemaphore::SubmitQueueTimeline(vk::CommandBuffer& cmdbuf,
                                               vk::CommandBuffer& upload_cmdbuf,
                                               VkSemaphore signal_semaphore,
@@ -137,20 +141,8 @@ VkResult MasterSemaphore::SubmitQueueTimeline(vk::CommandBuffer& cmdbuf,
     const VkSemaphore timeline_semaphore = *semaphore;
 
     if (device.HasSynchronization2()) {
-        const std::array<VkCommandBufferSubmitInfo, 2> cmdbuffer_infos{{
-            {
-                .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
-                .pNext = nullptr,
-                .commandBuffer = *upload_cmdbuf,
-                .deviceMask = 0,
-            },
-            {
-                .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
-                .pNext = nullptr,
-                .commandBuffer = *cmdbuf,
-                .deviceMask = 0,
-            },
-        }};
+        const auto [cmdbuffer_infos, num_cmdbuffers] =
+            MakeCommandBufferSubmitInfos(*cmdbuf, *upload_cmdbuf);
 
         std::array<VkSemaphoreSubmitInfo, 2> signal_infos{{
             {
@@ -192,7 +184,7 @@ VkResult MasterSemaphore::SubmitQueueTimeline(vk::CommandBuffer& cmdbuf,
             .flags = 0,
             .waitSemaphoreInfoCount = num_wait_semaphores,
             .pWaitSemaphoreInfos = num_wait_semaphores ? &wait_info : nullptr,
-            .commandBufferInfoCount = static_cast<u32>(cmdbuffer_infos.size()),
+            .commandBufferInfoCount = num_cmdbuffers,
             .pCommandBufferInfos = cmdbuffer_infos.data(),
             .signalSemaphoreInfoCount = num_signal_semaphores,
             .pSignalSemaphoreInfos = signal_infos.data(),
@@ -204,7 +196,7 @@ VkResult MasterSemaphore::SubmitQueueTimeline(vk::CommandBuffer& cmdbuf,
     const std::array signal_values{host_tick, u64(0)};
     const std::array signal_semaphores{timeline_semaphore, signal_semaphore};
 
-    const std::array cmdbuffers{*upload_cmdbuf, *cmdbuf};
+    const auto [cmdbuffers, num_cmdbuffers] = MakeCommandBuffers(*cmdbuf, *upload_cmdbuf);
 
     const u32 num_wait_semaphores = wait_semaphore ? 1 : 0;
     // Pointers must be null when the count is zero (best-practices)
@@ -229,7 +221,7 @@ VkResult MasterSemaphore::SubmitQueueTimeline(vk::CommandBuffer& cmdbuf,
         .waitSemaphoreCount = num_wait_semaphores,
         .pWaitSemaphores = p_wait_sems,
         .pWaitDstStageMask = p_wait_masks,
-        .commandBufferCount = static_cast<u32>(cmdbuffers.size()),
+        .commandBufferCount = num_cmdbuffers,
         .pCommandBuffers = cmdbuffers.data(),
         .signalSemaphoreCount = num_signal_semaphores,
         .pSignalSemaphores = p_signal_sems,
@@ -243,20 +235,8 @@ VkResult MasterSemaphore::SubmitQueueFence(vk::CommandBuffer& cmdbuf,
                                            VkSemaphore signal_semaphore, VkSemaphore wait_semaphore,
                                            u64 host_tick) {
     if (device.HasSynchronization2()) {
-        const std::array<VkCommandBufferSubmitInfo, 2> cmdbuffer_infos{{
-            {
-                .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
-                .pNext = nullptr,
-                .commandBuffer = *upload_cmdbuf,
-                .deviceMask = 0,
-            },
-            {
-                .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
-                .pNext = nullptr,
-                .commandBuffer = *cmdbuf,
-                .deviceMask = 0,
-            },
-        }};
+        const auto [cmdbuffer_infos, num_cmdbuffers] =
+            MakeCommandBufferSubmitInfos(*cmdbuf, *upload_cmdbuf);
 
         const u32 num_signal_semaphores = signal_semaphore ? 1 : 0;
         const VkSemaphoreSubmitInfo signal_info{
@@ -284,13 +264,16 @@ VkResult MasterSemaphore::SubmitQueueFence(vk::CommandBuffer& cmdbuf,
             .flags = 0,
             .waitSemaphoreInfoCount = num_wait_semaphores,
             .pWaitSemaphoreInfos = num_wait_semaphores ? &wait_info : nullptr,
-            .commandBufferInfoCount = static_cast<u32>(cmdbuffer_infos.size()),
+            .commandBufferInfoCount = num_cmdbuffers,
             .pCommandBufferInfos = cmdbuffer_infos.data(),
             .signalSemaphoreInfoCount = num_signal_semaphores,
             .pSignalSemaphoreInfos = num_signal_semaphores ? &signal_info : nullptr,
         };
 
-        auto fence = GetFreeFence();
+        vk::Fence fence;
+        if (const VkResult result = GetFreeFence(fence); result != VK_SUCCESS) {
+            return result;
+        }
         auto result = device.GetGraphicsQueue().Submit2(submit_info2, *fence);
 
         if (result == VK_SUCCESS) {
@@ -311,7 +294,7 @@ VkResult MasterSemaphore::SubmitQueueFence(vk::CommandBuffer& cmdbuf,
         (num_wait_semaphores > 0) ? &wait_stage_mask : nullptr;
     const VkSemaphore* p_signal_sems =
         (num_signal_semaphores > 0) ? &signal_semaphore : nullptr;
-    const std::array cmdbuffers{*upload_cmdbuf, *cmdbuf};
+    const auto [cmdbuffers, num_cmdbuffers] = MakeCommandBuffers(*cmdbuf, *upload_cmdbuf);
 
     const VkSubmitInfo submit_info{
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
@@ -319,13 +302,16 @@ VkResult MasterSemaphore::SubmitQueueFence(vk::CommandBuffer& cmdbuf,
         .waitSemaphoreCount = num_wait_semaphores,
         .pWaitSemaphores = p_wait_sems,
         .pWaitDstStageMask = p_wait_masks,
-        .commandBufferCount = static_cast<u32>(cmdbuffers.size()),
+        .commandBufferCount = num_cmdbuffers,
         .pCommandBuffers = cmdbuffers.data(),
         .signalSemaphoreCount = num_signal_semaphores,
         .pSignalSemaphores = p_signal_sems,
     };
 
-    auto fence = GetFreeFence();
+    vk::Fence fence;
+    if (const VkResult result = GetFreeFence(fence); result != VK_SUCCESS) {
+        return result;
+    }
     auto result = device.GetGraphicsQueue().Submit(submit_info, *fence);
 
     if (result == VK_SUCCESS) {
@@ -351,29 +337,60 @@ void MasterSemaphore::WaitThread(std::stop_token token) {
             wait_queue.pop();
         }
 
-        fence.Wait();
-        fence.Reset();
+        VkResult result = fence.Wait();
+        const char* operation = "Waiting on";
+        if (result == VK_SUCCESS) {
+            result = fence.TryReset();
+            operation = "Resetting";
+        }
+        if (result != VK_SUCCESS) {
+            LOG_CRITICAL(Render_Vulkan, "{} fence for GPU tick {} failed: {}", operation,
+                         host_tick, string_VkResult(result));
+            {
+                std::scoped_lock lock{wait_mutex};
+                // Keep the fence alive until teardown in case the submission is still in flight.
+                wait_queue.emplace(host_tick, std::move(fence));
+                fence_failure = result;
+            }
+            fence_cv.notify_all();
+            return;
+        }
 
         {
             std::scoped_lock lock{free_mutex};
             free_queue.push_front(std::move(fence));
+        }
+        {
+            std::scoped_lock lock{wait_mutex};
             gpu_tick.store(host_tick, std::memory_order_release);
         }
-        gpu_tick.notify_one();
+        fence_cv.notify_all();
     }
 }
 
-vk::Fence MasterSemaphore::GetFreeFence() {
-    std::scoped_lock lock{free_mutex};
-    if (free_queue.empty()) {
-        static constexpr VkFenceCreateInfo fence_ci{
-            .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, .pNext = nullptr, .flags = 0};
-        return device.GetLogical().CreateFence(fence_ci);
+VkResult MasterSemaphore::GetFreeFence(vk::Fence& fence) {
+    {
+        std::scoped_lock lock{wait_mutex};
+        if (fence_failure != VK_SUCCESS) {
+            return fence_failure;
+        }
     }
-
-    auto fence = std::move(free_queue.back());
-    free_queue.pop_back();
-    return fence;
+    {
+        std::scoped_lock lock{free_mutex};
+        if (!free_queue.empty()) {
+            fence = std::move(free_queue.back());
+            free_queue.pop_back();
+            return VK_SUCCESS;
+        }
+    }
+    static constexpr VkFenceCreateInfo fence_ci{
+        .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, .pNext = nullptr, .flags = 0};
+    const VkResult result = device.GetLogical().CreateFence(fence_ci, fence);
+    if (result != VK_SUCCESS) {
+        LOG_ERROR(Render_Vulkan, "Allocating a GPU submission fence failed: {}",
+                  string_VkResult(result));
+    }
+    return result;
 }
 
 } // namespace Vulkan

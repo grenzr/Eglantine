@@ -98,7 +98,7 @@ void RoomJson::AddPlayer(const AnnounceMultiplayerRoom::Member& member) {
     room.members.push_back(member);
 }
 
-WebService::WebResult RoomJson::Update() {
+WebService::WebResult RoomJson::Update() try {
     if (room_id.empty()) {
         LOG_ERROR(WebService, "Room must be registered to be updated");
         return WebService::WebResult{WebService::WebResult::Code::LibError,
@@ -106,30 +106,41 @@ WebService::WebResult RoomJson::Update() {
     }
     nlohmann::json json{{"players", room.members}};
     return client.PostJson(fmt::format("/lobby/{}", room_id), json.dump(), false);
+} catch (const nlohmann::json::exception& error) {
+    LOG_ERROR(WebService, "Could not encode room update (JSON error {})", error.id);
+    return {WebResult::Code::LibError, "Could not encode room update", ""};
 }
 
-WebService::WebResult RoomJson::Register() {
+WebService::WebResult RoomJson::Register() try {
     nlohmann::json json = room;
     auto result = client.PostJson("/lobby", json.dump(), false);
     if (result.result_code != WebService::WebResult::Code::Success) {
         return result;
     }
     auto reply_json = nlohmann::json::parse(result.returned_data);
-    room = reply_json.get<AnnounceMultiplayerRoom::Room>();
-    room_id = reply_json.at("id").get<std::string>();
+    auto next_room = reply_json.get<AnnounceMultiplayerRoom::Room>();
+    auto next_id = reply_json.at("id").get<std::string>();
+    room = std::move(next_room);
+    room_id = std::move(next_id);
     return WebService::WebResult{WebService::WebResult::Code::Success, "", room.verify_uid};
+} catch (const nlohmann::json::exception& error) {
+    LOG_ERROR(WebService, "Could not process room registration JSON (error {})", error.id);
+    return {WebResult::Code::WrongContent, "Invalid room registration JSON", ""};
 }
 
 void RoomJson::ClearPlayers() {
     room.members.clear();
 }
 
-AnnounceMultiplayerRoom::RoomList RoomJson::GetRoomList() {
+AnnounceMultiplayerRoom::RoomList RoomJson::GetRoomList() try {
     auto reply = client.GetJson("/lobby", true).returned_data;
     if (reply.empty()) {
         return {};
     }
     return nlohmann::json::parse(reply).at("rooms").get<AnnounceMultiplayerRoom::RoomList>();
+} catch (const nlohmann::json::exception& error) {
+    LOG_ERROR(WebService, "Could not decode room list (JSON error {})", error.id);
+    return {};
 }
 
 void RoomJson::Delete() {

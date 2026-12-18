@@ -8,13 +8,31 @@
 #pragma once
 
 #include <algorithm>
+#include <cerrno>
 #include <cstddef>
 #include <span>
 #include <string>
+#include <system_error>
 #include <vector>
 #include "common/common_types.h"
 
 namespace Common {
+
+// Match the numeric prefix accepted by the C conversion function.
+template <typename T, typename Parse, typename... Args>
+[[nodiscard]] std::errc ParseNumberPrefix(const char* text, T& value, Parse parse, Args... args) {
+    char* end{};
+    errno = 0;
+    const T parsed = parse(text, &end, args...);
+    if (end == text) {
+        return std::errc::invalid_argument;
+    }
+    if (errno == ERANGE) {
+        return std::errc::result_out_of_range;
+    }
+    value = parsed;
+    return {};
+}
 
 /// Make a string lowercase
 [[nodiscard]] std::string ToLower(const std::string_view sv);

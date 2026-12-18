@@ -29,6 +29,10 @@ public:
         return "NULL";
     }
 
+    [[nodiscard]] std::string GetDeviceName() const override {
+        return "Software";
+    }
+
 private:
     Tegra::GPU& m_gpu;
     RasterizerNull m_rasterizer;

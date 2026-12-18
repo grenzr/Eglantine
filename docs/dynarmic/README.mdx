@@ -1,0 +1,59 @@
+# Dynarmic
+
+A dynamic recompiler for ARM.
+
+:::warning[Instrumentation caveat]
+
+An adversarial guest program [can determine if it is running under Dynarmic](#disadvantages-of-dynarmic). Preventing this is not a goal of this project.
+
+:::
+
+Dynarmic supports these guest and host architecture targets:
+
+| Target | Architectures |
+| --- | --- |
+| Guest | ARM A32 and A64 |
+| Host | x86-64, AArch64, RISC-V 64-bit, LoongArch 64-bit |
+
+The A32 interface defaults to ARMv8; its [`ArchVersion` enum](https://github.com/Eglantine-Community/Eglantine/blob/nx2/src/dynarmic/src/dynarmic/interface/A32/arch_version.h) exposes earlier versions as well. The build includes RISC-V and LoongArch backends, though CMake marks both frontends as incomplete.
+
+See [an example usage](https://github.com/Eglantine-Community/Eglantine/blob/nx2/src/dynarmic/tests/print_info.cpp).
+
+Design documentation can be found at [Design](./Design.mdx).
+
+## Alternatives to Dynarmic
+
+Here are some projects with the same goals as Dynarmic:
+
+* [Unicorn](https://www.unicorn-engine.org/) - Recompiling multi-architecture CPU emulator, based on QEMU
+* [SkyEye](http://skyeye.sourceforge.net) - Cached interpreter for ARM
+
+## More general alternatives
+
+* [tARMac](https://davidsharp.com/tarmac/) - Tarmac's use of armlets was initial inspiration for us to use an intermediate representation
+* [QEMU](https://www.qemu.org/) - Recompiling multi-architecture system emulator
+* [VisUAL](https://salmanarif.bitbucket.io/visual/index.html) - Visual ARM UAL emulator intended for education
+* A wide variety of other recompilers, interpreters and emulators can be found embedded in other projects, here are some we would recommend looking at:
+  * [firebird's recompiler](https://github.com/nspire-emus/firebird) - Takes more of a call-threaded approach to recompilation
+  * [higan's arm7tdmi emulator](https://github.com/higan-emu/higan/tree/master/higan/component/processor/arm7tdmi) - Very clean code-style
+  * [arm-js by ozaki-r](https://github.com/ozaki-r/arm-js) - Emulates ARMv7A and some peripherals of Versatile Express, in the browser
+
+## Disadvantages of Dynarmic
+
+In the pursuit of speed, some behavior not commonly depended upon is elided. Hence this emulator doesn't match spec.
+Note that this would mean that a guest application can easily determine if it's being ran under instrumentation.
+
+Known examples:
+
+* Only user-mode is emulated, there is no emulation of any other privilege levels.
+* FPSR state is approximate.
+* Misaligned loads/stores are not appropriately trapped in certain cases.
+* Exclusive monitor behavior may not match any known physical processor.
+
+No formal verification has been done, and no security assessment has been made. Use this code base at your own risk.
+
+## Legal
+
+The vendored Dynarmic build files and many project files are marked GPL-3.0-or-later; some upstream files have their own license headers (for example, 0BSD). Check individual file headers for applicable terms.
+
+Dynarmic also uses open-source libraries; consult their respective license terms.

@@ -55,13 +55,6 @@
         "repo": "mozilla/cubeb",
         "version": "fa02160712"
     },
-    "discord-rpc": {
-        "find_args": "MODULE",
-        "hash": "8d680b3a16d6f6bf292ad823cf8635595ff986f2a49f758e3009f505b540a9d75194a8cf44cddea75736a8c3e3b5160166e716a0939ce3f18cc463cf648753fe",
-        "package": "DiscordRPC",
-        "repo": "eden-emulator/discord-rpc",
-        "version": "76616d8675"
-    },
     "enet": {
         "find_args": "MODULE",
         "hash": "a0d2fa8c957704dd49e00a726284ac5ca034b50b00d2b20a94fa1bbfbb80841467834bfdc84aa0ed0d6aab894608fd6c86c3b94eee46343f0e6d9c22e391dbf9",
@@ -94,6 +87,13 @@
         "package": "FFmpeg",
         "repo": "Djihads80/Eglantine",
         "version": "9.0.2-av1-mingw-1"
+    },
+    "ffmpeg-ci-av1-linux": {
+        "ci": true,
+        "name": "ffmpeg",
+        "package": "FFmpeg",
+        "repo": "Eglantine-Community/FFmpeg",
+        "version": "9.0.2-1794581964-946fcce07b"
     },
     "fmt": {
         "hash": "f0da82c545b01692e9fd30fdfb613dbb8dd9716983dcd0ff19ac2a8d36f74beb5540ef38072fdecc1e34191b3682a8542ecbf3a61ef287dbba0a2679d4e023f2",
@@ -264,6 +264,17 @@
         "package": "SDL3",
         "repo": "libsdl-org/SDL",
         "version": "release-3.4.8"
+    },
+    "sdl3-hdrumble": {
+        "hash": "df5a323af7ac366661a3c0e887969c72584d232f3cc211419d59b0487b620b6b2859d4549c9e8df002ee489290062e466fcfddf7edc0872a37b1f2845e81c0f3",
+        "min_version": "3.2.10",
+        "package": "SDL3",
+        "repo": "libsdl-org/SDL",
+        "version": "release-3.4.8",
+        "patches": [
+            "0001-hdrumble.patch",
+            "0002-hdrumble-idle-write.patch"
+        ]
     },
     "sdl3-ci": {
         "ci": true,

@@ -1,0 +1,28 @@
+---
+sidebar_label: Design Overview
+---
+
+# Design Overview
+
+:::warning[HLE Emulation]
+
+The emulator uses high-level emulation (HLE) for many system services: rather than reproducing every underlying device in detail, it implements guest-visible interfaces. For example, filesystem services map guest file operations onto host storage, and audio is processed by the emulator and sent to host audio output. This approach has accuracy and compatibility limits; behavior may differ from the original hardware.
+
+:::
+
+## Subsystems
+
+| Subsystem | Purpose |
+| --- | --- |
+| [`src/android/`](https://github.com/Eglantine-Community/Eglantine/tree/nx2/src/android) | Android frontend, with Kotlin application code and native/JNI integration. |
+| [`src/audio_core/`](https://github.com/Eglantine-Community/Eglantine/tree/nx2/src/audio_core) | Guest audio services, audio input/output, rendering, and host audio sinks. |
+| [`src/common/`](https://github.com/Eglantine-Community/Eglantine/tree/nx2/src/common) | Shared utilities, types, settings, platform helpers, and compatibility support used across the project. |
+| [`src/core/`](https://github.com/Eglantine-Community/Eglantine/tree/nx2/src/core) | Emulator core: CPU management, guest memory, timing, loading, filesystem support, and HLE kernel and services. |
+| [`src/dynarmic/`](https://github.com/Eglantine-Community/Eglantine/tree/nx2/src/dynarmic) | Dynarmic dependency and integration for dynamic recompilation of guest CPU code. See [Dynarmic](./dynarmic). |
+| [`src/hid_core/`](https://github.com/Eglantine-Community/Eglantine/tree/nx2/src/hid_core) | HID services and resources for controllers, buttons, motion, and other input devices. |
+| [`src/mcp/`](https://github.com/Eglantine-Community/Eglantine/tree/nx2/src/mcp) | Built-in Model Context Protocol server and tools for emulator control and inspection. |
+| [`src/shader_recompiler/`](https://github.com/Eglantine-Community/Eglantine/tree/nx2/src/shader_recompiler) | Translates guest Maxwell shaders through an intermediate representation to GLSL, GLASM, or SPIR-V. |
+| [`src/video_core/`](https://github.com/Eglantine-Community/Eglantine/tree/nx2/src/video_core) | GPU emulation, renderer backends, shader and texture caches, and host graphics support. Includes the NVN implementation, including VTX-HLE components. |
+| [`src/yuzu/`](https://github.com/Eglantine-Community/Eglantine/tree/nx2/src/yuzu) | Qt desktop frontend, including the main window, configuration, game management, and frontend integration. |
+
+See [NVIDIA GPU](./NvidiaGpu) for more on graphics.

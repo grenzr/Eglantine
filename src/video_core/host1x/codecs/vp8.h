@@ -41,7 +41,7 @@ public:
     VP8(VP8&&) = delete;
     VP8& operator=(VP8&&) = delete;
 
-    [[nodiscard]] std::span<const u8> ComposeFrame() override;
+    [[nodiscard]] std::optional<std::span<const u8>> ComposeFrame() override;
 
     std::tuple<u64, u64> GetProgressiveOffsets() override;
     std::tuple<u64, u64, u64, u64> GetInterlacedOffsets() override;

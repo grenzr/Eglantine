@@ -1,0 +1,597 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include <algorithm>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+#include <catch2/catch_test_macros.hpp>
+#define SPV_ENABLE_UTILITY_CODE
+#include <spirv/unified1/spirv.hpp11>
+
+#include "shader_recompiler/backend/spirv/emit_spirv.h"
+#include "shader_recompiler/environment.h"
+#include "shader_recompiler/frontend/ir/ir_emitter.h"
+#include "shader_recompiler/host_translate_info.h"
+#include "shader_recompiler/ir_opt/passes.h"
+
+namespace {
+using namespace Shader;
+namespace SPIRV = Shader::Backend::SPIRV;
+
+constexpr u32 OUTPUT_BINDING = 4;
+constexpr u32 PAYLOAD_BINDING = 5;
+constexpr u32 OFFSETS_BINDING = 6;
+constexpr u32 ARGS_BINDING = 7;
+
+struct Instruction {
+    spv::Op op;
+    std::span<const u32> operands;
+};
+
+std::vector<Instruction> Instructions(const std::vector<u32>& code) {
+    std::vector<Instruction> result;
+    for (size_t offset = 5; offset < code.size();) {
+        const u32 count{code[offset] >> 16};
+        REQUIRE(count != 0);
+        REQUIRE(offset + count <= code.size());
+        result.push_back({static_cast<spv::Op>(code[offset] & 0xffff),
+                          std::span<const u32>(code).subspan(offset + 1, count - 1)});
+        offset += count;
+    }
+    return result;
+}
+
+spv::ExecutionModel Model(const std::vector<u32>& code) {
+    for (const Instruction& inst : Instructions(code)) {
+        if (inst.op == spv::Op::OpEntryPoint) {
+            return static_cast<spv::ExecutionModel>(inst.operands[0]);
+        }
+    }
+    FAIL("no entry point");
+    return {};
+}
+
+bool HasCapability(const std::vector<u32>& code, spv::Capability capability) {
+    return std::ranges::any_of(Instructions(code), [&](const Instruction& inst) {
+        return inst.op == spv::Op::OpCapability &&
+               inst.operands[0] == static_cast<u32>(capability);
+    });
+}
+
+bool HasExtension(const std::vector<u32>& code, std::string_view name) {
+    return std::ranges::any_of(Instructions(code), [&](const Instruction& inst) {
+        return inst.op == spv::Op::OpExtension &&
+               std::string_view{reinterpret_cast<const char*>(inst.operands.data())} == name;
+    });
+}
+
+bool HasVariable(const std::vector<u32>& code, spv::StorageClass storage_class) {
+    return std::ranges::any_of(Instructions(code), [&](const Instruction& inst) {
+        return inst.op == spv::Op::OpVariable &&
+               inst.operands[2] == static_cast<u32>(storage_class);
+    });
+}
+
+bool UsesStorageClass(const std::vector<u32>& code, spv::StorageClass storage_class) {
+    return std::ranges::any_of(Instructions(code), [&](const Instruction& inst) {
+        return (inst.op == spv::Op::OpTypePointer &&
+                inst.operands[1] == static_cast<u32>(storage_class)) ||
+               (inst.op == spv::Op::OpVariable &&
+                inst.operands[2] == static_cast<u32>(storage_class));
+    });
+}
+
+std::vector<u32> Bindings(const std::vector<u32>& code) {
+    std::vector<u32> bindings;
+    for (const Instruction& inst : Instructions(code)) {
+        if (inst.op == spv::Op::OpDecorate &&
+            inst.operands[1] == static_cast<u32>(spv::Decoration::Binding)) {
+            bindings.push_back(inst.operands[2]);
+        }
+    }
+    std::ranges::sort(bindings);
+    return bindings;
+}
+
+// EDEN_MESH_FALLBACK_TEST_OUTPUT=<dir>: write the modules for spirv-val.
+void Dump(const std::vector<u32>& code, std::string_view name) {
+    const char* const directory{std::getenv("EDEN_MESH_FALLBACK_TEST_OUTPUT")};
+    if (!directory) {
+        return;
+    }
+    std::filesystem::create_directories(directory);
+    std::ofstream file{std::filesystem::path{directory} / (std::string{name} + ".spv"),
+                       std::ios::binary};
+    file.write(reinterpret_cast<const char*>(code.data()),
+               static_cast<std::streamsize>(code.size() * sizeof(u32)));
+    REQUIRE(file.good());
+}
+
+MeshInfo TriangleMesh() {
+    MeshInfo mesh;
+    mesh.payload_words = 32;
+    mesh.max_vertices = 3;
+    mesh.max_primitives = 1;
+    mesh.topology = 4;
+    for (const IR::Attribute attribute : {IR::Attribute::PositionX, IR::Attribute::PositionY,
+                                          IR::Attribute::PositionZ, IR::Attribute::PositionW}) {
+        mesh.vertex_lines.push_back(static_cast<u32>(attribute));
+    }
+    return mesh;
+}
+
+Profile MakeProfile() {
+    Profile profile;
+    profile.supported_spirv = 0x00010500;
+    return profile;
+}
+
+// A one-triangle mesh program (or the task program launching it), as the frontend lowers them.
+// With lane_id the mesh program writes its lane as the vertex's first attribute word.
+std::vector<u32> EmitProgram(Stage stage, bool as_compute, bool with_task,
+                             Profile profile = MakeProfile(), bool lane_id = false,
+                             bool ballot = false) {
+    ObjectPool<IR::Inst> pool;
+    IR::Block block{pool};
+    IR::Program program;
+    program.stage = stage;
+    program.workgroup_size = {32, 1, 1};
+    program.blocks = {&block};
+    program.post_order_blocks = {&block};
+    program.syntax_list = {{{.block = &block}, IR::AbstractSyntaxNode::Type::Block},
+                           {{}, IR::AbstractSyntaxNode::Type::Return}};
+    program.mesh = TriangleMesh();
+    program.info.is_task = stage == Stage::Task;
+    program.info.is_mesh = stage == Stage::Mesh;
+    program.info.uses_workgroup_id = true;
+    program.info.uses_local_invocation_id = true;
+    IR::IREmitter ir{block};
+    ir.Prologue();
+    if (stage == Stage::Mesh) {
+        const IR::U32 index{ballot    ? ir.SubgroupBallot(ir.Imm1(true))
+                            : lane_id ? ir.LaneId()
+                                      : ir.IsbeRead(ir.Imm32(0))};
+        program.info.uses_subgroup_invocation_id = lane_id;
+        program.info.uses_subgroup_vote = ballot;
+        ir.IsbeWriteAttribute(ir.Imm32(0), index);
+        ir.IsbeWriteMapU8(ir.Imm32(4), ir.Imm32(0));
+        ir.IsbeWriteMapU32(ir.Imm32(3), ir.Imm32(1));
+    } else {
+        ir.IsbeWriteAttribute(ir.Imm32(4), ir.Imm32(1)); // one mesh workgroup
+    }
+    ir.Epilogue();
+
+    RuntimeInfo runtime_info;
+    runtime_info.mesh_as_compute = as_compute;
+    runtime_info.mesh_output_binding = OUTPUT_BINDING;
+    if (with_task) {
+        runtime_info.mesh_task_payload_binding = PAYLOAD_BINDING;
+        runtime_info.mesh_task_offsets_binding = OFFSETS_BINDING;
+        runtime_info.mesh_task_args_binding = ARGS_BINDING;
+        runtime_info.mesh_task_payload_stride = program.mesh.payload_words;
+    }
+    Backend::Bindings bindings;
+    return SPIRV::EmitSPIRV(profile, runtime_info, program, bindings);
+}
+
+class StubEnvironment final : public Environment {
+public:
+    explicit StubEnvironment(Stage program_stage) {
+        stage = program_stage;
+    }
+    u64 ReadInstruction(u32) override { return 0; }
+    u32 ReadCbufValue(u32, u32) override { return 0; }
+    TextureType ReadTextureType(u32) override { return {}; }
+    TexturePixelFormat ReadTexturePixelFormat(u32) override { return {}; }
+    bool IsTexturePixelFormatInteger(u32) override { return false; }
+    u32 ReadViewportTransformState() override { return 0; }
+    u32 TextureBoundBuffer() const override { return 0; }
+    u32 LocalMemorySize() const override { return 0; }
+    u32 SharedMemorySize() const override { return 0; }
+    std::array<u32, 3> WorkgroupSize() const override { return {32, 1, 1}; }
+    bool HasHLEMacroState() const override { return false; }
+    std::optional<ReplaceConstant> GetReplaceConstBuffer(u32, u32) override {
+        return std::nullopt;
+    }
+    void Dump(u64, u64) override {}
+};
+
+std::vector<u32> EmitGlobalLoadPair(Stage stage, bool output_parameters = false,
+                                   bool raw = false, bool as_compute = false) {
+    ObjectPool<IR::Inst> pool;
+    IR::Block block{pool};
+    IR::IREmitter ir{block};
+    const IR::U64 table{ir.PackUint2x32(ir.CompositeConstruct(
+        ir.GetCbuf(ir.Imm32(0), ir.Imm32(0x110)), ir.GetCbuf(ir.Imm32(0), ir.Imm32(0x114))))};
+    const IR::Value pointer{ir.LoadGlobal64(table)};
+    const IR::U64 header{ir.PackUint2x32(ir.CompositeConstruct(
+        IR::U32{ir.CompositeExtract(pointer, 0)}, IR::U32{ir.CompositeExtract(pointer, 1)}))};
+    const IR::Value dims{ir.LoadGlobal128(ir.IAdd(header, ir.Imm64(u64{0x20})))};
+    const IR::Value origin{ir.LoadGlobal128(ir.IAdd(header, ir.Imm64(u64{0x10})))};
+    const IR::U32 cell{ir.IAdd(IR::U32{ir.CompositeExtract(dims, 2)}, ir.Imm32(~0U))};
+    ir.WriteGlobal32(table, ir.IAdd(cell, IR::U32{ir.CompositeExtract(origin, 2)}));
+
+    IR::Program program;
+    program.stage = stage;
+    program.workgroup_size = {32, 1, 1};
+    program.blocks = {&block};
+    program.post_order_blocks = {&block};
+    program.syntax_list = {{{.block = &block}, IR::AbstractSyntaxNode::Type::Block},
+                           {{}, IR::AbstractSyntaxNode::Type::Return}};
+    program.mesh = TriangleMesh();
+    HostTranslateInfo host{};
+    host.min_ssbo_alignment = 16;
+    StubEnvironment env{stage};
+    if (raw) {
+        program.info.nvn_raw_global_memory = true;
+    } else {
+        Optimization::GlobalMemoryToStorageBufferPass(env, program, host);
+        program.info.native_global_bounds = true;
+    }
+    Optimization::CollectShaderInfoPass(env, program);
+    program.info.is_mesh = stage == Stage::Mesh;
+
+    Profile profile{MakeProfile()};
+    profile.support_int64 = true;
+    profile.support_descriptor_aliasing = true;
+    profile.unified_descriptor_binding = true;
+    profile.min_ssbo_alignment = 16;
+    profile.support_raw_global_memory = raw;
+    profile.mesh_global_load_output_parameters = output_parameters && stage != Stage::Compute;
+    RuntimeInfo runtime;
+    runtime.compute_global_load_output_parameters = output_parameters && stage == Stage::Compute;
+    runtime.mesh_as_compute = as_compute;
+    if (as_compute) {
+        runtime.mesh_output_binding = OUTPUT_BINDING;
+    }
+    Backend::Bindings bindings;
+    return SPIRV::EmitSPIRV(profile, runtime, program, bindings);
+}
+
+std::vector<u32> GlobalVectorLoadControls(Stage stage) {
+    const auto code = EmitGlobalLoadPair(stage);
+    Dump(code, stage == Stage::Mesh ? "global-loads-mesh" : "global-loads-compute");
+
+    const auto instructions{Instructions(code)};
+    std::vector<u32> u32x4_types;
+    for (const Instruction& inst : instructions) {
+        if (inst.op == spv::Op::OpTypeVector && inst.operands[2] == 4) {
+            u32x4_types.push_back(inst.operands[0]);
+        }
+    }
+    std::vector<u32> controls;
+    for (const Instruction& inst : instructions) {
+        if (inst.op == spv::Op::OpFunction && std::ranges::find(u32x4_types, inst.operands[0]) != u32x4_types.end()) {
+            controls.push_back(inst.operands[2]);
+        }
+    }
+    return controls;
+}
+
+void RequireNoMeshShading(const std::vector<u32>& code) {
+    REQUIRE(Model(code) == spv::ExecutionModel::GLCompute);
+    REQUIRE_FALSE(HasCapability(code, spv::Capability::MeshShadingEXT));
+    REQUIRE_FALSE(HasExtension(code, "SPV_EXT_mesh_shader"));
+    REQUIRE_FALSE(UsesStorageClass(code, spv::StorageClass::TaskPayloadWorkgroupEXT));
+    REQUIRE_FALSE(HasVariable(code, spv::StorageClass::Output));
+}
+} // Anonymous namespace
+
+TEST_CASE("SPIR-V emission reports rejection without changing its outputs", "[spirv]") {
+    IR::Program fragment{};
+    fragment.stage = Stage::Fragment;
+    fragment.info.stores.Set(IR::Attribute::PointSize);
+    Backend::Bindings bindings{.unified = 19};
+    std::vector<u32> code{42};
+
+    const auto error = SPIRV::TryEmitSPIRV(Profile{}, RuntimeInfo{}, fragment, bindings, code);
+
+    REQUIRE(error);
+    REQUIRE(error->kind == SPIRV::EmitError::Kind::NotImplemented);
+    REQUIRE(error->message.find("PointSize") != std::string::npos);
+    REQUIRE(code == std::vector<u32>{42});
+    REQUIRE(bindings.unified == 19);
+}
+
+TEST_CASE("SPIR-V emission stops at an unsupported instruction", "[spirv]") {
+    ObjectPool<IR::Inst> pool;
+    IR::Block block{pool};
+    block.AppendNewInst(IR::Opcode::UndefU8, {});
+    IR::Program fragment{};
+    fragment.stage = Stage::Fragment;
+    fragment.blocks = {&block};
+    fragment.syntax_list = {{{.block = &block}, IR::AbstractSyntaxNode::Type::Block},
+                            {{}, IR::AbstractSyntaxNode::Type::Return}};
+    Backend::Bindings bindings{.unified = 19};
+    std::vector<u32> code{42};
+
+    const auto error = SPIRV::TryEmitSPIRV(MakeProfile(), RuntimeInfo{}, fragment, bindings, code);
+
+    REQUIRE(error);
+    CHECK(error->kind == SPIRV::EmitError::Kind::NotImplemented);
+    CHECK(error->message.find("UndefU8") != std::string::npos);
+    CHECK(code == std::vector<u32>{42});
+    CHECK(bindings.unified == 19);
+}
+
+TEST_CASE("Mesh fallback leaves native task and mesh programs as mesh shaders",
+          "[video_core][spirv][mesh_fallback]") {
+    const std::vector<u32> mesh{EmitProgram(Stage::Mesh, false, false)};
+    Dump(mesh, "native-mesh");
+    REQUIRE(Model(mesh) == spv::ExecutionModel::MeshEXT);
+    REQUIRE(HasCapability(mesh, spv::Capability::MeshShadingEXT));
+    REQUIRE(Bindings(mesh).empty());
+
+    const std::vector<u32> task{EmitProgram(Stage::Task, false, false)};
+    Dump(task, "native-task");
+    REQUIRE(Model(task) == spv::ExecutionModel::TaskEXT);
+    REQUIRE(UsesStorageClass(task, spv::StorageClass::TaskPayloadWorkgroupEXT));
+}
+
+TEST_CASE("Mesh fallback emits mesh programs as compute shaders writing storage buffers",
+          "[video_core][spirv][mesh_fallback]") {
+    const std::vector<u32> alone{EmitProgram(Stage::Mesh, true, false)};
+    Dump(alone, "fallback-mesh");
+    RequireNoMeshShading(alone);
+    REQUIRE(Bindings(alone) == std::vector<u32>{OUTPUT_BINDING});
+
+    const std::vector<u32> after_task{EmitProgram(Stage::Mesh, true, true)};
+    Dump(after_task, "fallback-mesh-after-task");
+    RequireNoMeshShading(after_task);
+    REQUIRE(Bindings(after_task) ==
+            std::vector<u32>{OUTPUT_BINDING, PAYLOAD_BINDING, OFFSETS_BINDING, ARGS_BINDING});
+}
+
+TEST_CASE("Mesh fallback programs use compute subgroup support",
+          "[video_core][spirv][mesh_fallback]") {
+    // A device without VK_EXT_mesh_shader reports subgroup support for compute, not mesh.
+    Profile profile{MakeProfile()};
+    profile.supported_subgroup_stages = 1U << static_cast<u32>(Stage::Compute);
+    const std::vector<u32> code{EmitProgram(Stage::Mesh, true, false, profile, true)};
+    Dump(code, "fallback-mesh-lane-id");
+    RequireNoMeshShading(code);
+    REQUIRE(HasCapability(code, spv::Capability::GroupNonUniform));
+}
+
+TEST_CASE("Mesh fallback emits task programs as compute shaders writing their payload",
+          "[video_core][spirv][mesh_fallback]") {
+    const std::vector<u32> task{EmitProgram(Stage::Task, true, true)};
+    Dump(task, "fallback-task");
+    RequireNoMeshShading(task);
+    REQUIRE(Bindings(task) == std::vector<u32>{PAYLOAD_BINDING});
+}
+
+TEST_CASE("Mesh fallback vertex shader pulls the compute output",
+          "[video_core][spirv][mesh_fallback]") {
+    const MeshInfo mesh{TriangleMesh()};
+    const std::vector<u32> alone{
+        SPIRV::EmitMeshEmulationVertex(MakeProfile(), mesh, OUTPUT_BINDING, ~0U, false)};
+    Dump(alone, "fallback-vertex");
+    REQUIRE(Model(alone) == spv::ExecutionModel::Vertex);
+    REQUIRE(Bindings(alone) == std::vector<u32>{OUTPUT_BINDING});
+
+    const std::vector<u32> after_task{
+        SPIRV::EmitMeshEmulationVertex(MakeProfile(), mesh, OUTPUT_BINDING, ARGS_BINDING, true)};
+    Dump(after_task, "fallback-vertex-after-task");
+    REQUIRE(Model(after_task) == spv::ExecutionModel::Vertex);
+    REQUIRE(Bindings(after_task) == std::vector<u32>{OUTPUT_BINDING, ARGS_BINDING});
+}
+
+namespace {
+bool HasBuiltIn(const std::vector<u32>& code, spv::BuiltIn builtin) {
+    return std::ranges::any_of(Instructions(code), [&](const Instruction& inst) {
+        return inst.op == spv::Op::OpDecorate &&
+               inst.operands[1] == static_cast<u32>(spv::Decoration::BuiltIn) &&
+               inst.operands[2] == static_cast<u32>(builtin);
+    });
+}
+
+bool HasDecoration(const std::vector<u32>& code, spv::Decoration decoration) {
+    return std::ranges::any_of(Instructions(code), [&](const Instruction& inst) {
+        return inst.op == spv::Op::OpDecorate &&
+               inst.operands[1] == static_cast<u32>(decoration);
+    });
+}
+} // Anonymous namespace
+
+TEST_CASE("Native mesh ballots use host subgroup lanes and export primitive culling",
+          "[video_core][spirv][mesh_fallback]") {
+    Profile profile{MakeProfile()};
+    profile.supported_subgroup_stages = 1U << static_cast<u32>(Stage::Mesh);
+    profile.support_vote = true;
+    profile.warp_size_potentially_larger_than_guest = true;
+    const std::vector<u32> code{EmitProgram(Stage::Mesh, false, false, profile, false, true)};
+    Dump(code, "native-mesh-ballot");
+    const auto instructions = Instructions(code);
+    const auto lane = std::ranges::find_if(instructions, [](const Instruction& inst) {
+        return inst.op == spv::Op::OpDecorate &&
+               inst.operands[1] == static_cast<u32>(spv::Decoration::BuiltIn) &&
+               inst.operands[2] == static_cast<u32>(spv::BuiltIn::SubgroupLocalInvocationId);
+    });
+    REQUIRE(lane != instructions.end());
+    CHECK(std::ranges::any_of(instructions, [&](const Instruction& inst) {
+        return inst.op == spv::Op::OpLoad && inst.operands[2] == lane->operands[0];
+    }));
+    CHECK(HasBuiltIn(code, spv::BuiltIn::CullPrimitiveEXT));
+}
+
+TEST_CASE("Mesh fallback blocks hold one index per point and two per line",
+          "[video_core][spirv][mesh_fallback]") {
+    MeshInfo mesh{TriangleMesh()};
+    mesh.max_primitives = 8;
+    const u32 vertex_words{mesh.max_vertices * static_cast<u32>(mesh.vertex_lines.size())};
+    REQUIRE(SPIRV::MeshEmulationBlockWords(mesh) == vertex_words + 8 * 3);
+    mesh.topology = 1;
+    REQUIRE(SPIRV::MeshEmulationBlockWords(mesh) == vertex_words + 8 * 2);
+    mesh.topology = 0;
+    REQUIRE(SPIRV::MeshEmulationBlockWords(mesh) == vertex_words + 8);
+}
+
+TEST_CASE("Mesh fallback reserves storage for per-primitive attributes", "[video_core][spirv][mesh_fallback]") {
+    MeshInfo mesh{TriangleMesh()};
+    mesh.primitive_lines = {32, 36, 44, 45};
+    const u32 vertex_words{mesh.max_vertices * static_cast<u32>(mesh.vertex_lines.size())};
+    REQUIRE(SPIRV::MeshEmulationBlockWords(mesh) == vertex_words + mesh.max_primitives * 7);
+    const auto code = SPIRV::EmitMeshEmulationVertex(MakeProfile(), mesh, OUTPUT_BINDING, ~0U, false);
+    Dump(code, "fallback-vertex-per-primitive");
+    REQUIRE(Model(code) == spv::ExecutionModel::Vertex);
+}
+
+TEST_CASE("Mesh fallback vertex shader gives points a size and culls unused points and lines",
+          "[video_core][spirv][mesh_fallback]") {
+    MeshInfo mesh{TriangleMesh()};
+    REQUIRE_FALSE(HasBuiltIn(
+        SPIRV::EmitMeshEmulationVertex(MakeProfile(), mesh, OUTPUT_BINDING, ~0U, false),
+        spv::BuiltIn::PointSize));
+    mesh.topology = 1;
+    const std::vector<u32> lines{
+        SPIRV::EmitMeshEmulationVertex(MakeProfile(), mesh, OUTPUT_BINDING, ~0U, false)};
+    Dump(lines, "fallback-vertex-lines");
+    REQUIRE_FALSE(HasBuiltIn(lines, spv::BuiltIn::PointSize));
+    REQUIRE(HasBuiltIn(lines, spv::BuiltIn::ClipDistance));
+    mesh.topology = 0;
+    const std::vector<u32> points{
+        SPIRV::EmitMeshEmulationVertex(MakeProfile(), mesh, OUTPUT_BINDING, ARGS_BINDING, false,
+                                       2.0f)};
+    Dump(points, "fallback-vertex-points");
+    REQUIRE(Model(points) == spv::ExecutionModel::Vertex);
+    REQUIRE(HasBuiltIn(points, spv::BuiltIn::PointSize));
+    REQUIRE(HasBuiltIn(points, spv::BuiltIn::ClipDistance));
+}
+
+TEST_CASE("Mesh fallback distribution pass binds its buffers and constants",
+          "[video_core][spirv][mesh_fallback]") {
+    const std::vector<u32> code{SPIRV::EmitMeshEmulationDistribution(MakeProfile())};
+    Dump(code, "fallback-distribution");
+    REQUIRE(Model(code) == spv::ExecutionModel::GLCompute);
+    REQUIRE(Bindings(code) == std::vector<u32>{0, 1, 2, 3});
+    REQUIRE(UsesStorageClass(code, spv::StorageClass::PushConstant));
+    const auto instructions{Instructions(code)};
+    const bool has_constants{std::ranges::any_of(instructions, [](const Instruction& inst) {
+        return inst.op == spv::Op::OpTypeStruct &&
+               inst.operands.size() == 1 + sizeof(SPIRV::MeshEmulationDistributionConstants) / 4;
+    })};
+    REQUIRE(has_constants);
+}
+
+TEST_CASE("Mesh fallback fragment shader omits PerPrimitiveEXT for emulated mesh draws",
+          "[video_core][spirv][mesh_fallback]") {
+    const auto emit_fragment = [](bool as_compute) {
+        ObjectPool<IR::Inst> pool;
+        IR::Block block{pool};
+        IR::Program program;
+        program.stage = Stage::Fragment;
+        program.blocks = {&block};
+        program.post_order_blocks = {&block};
+        program.syntax_list = {{{.block = &block}, IR::AbstractSyntaxNode::Type::Block},
+                               {{}, IR::AbstractSyntaxNode::Type::Return}};
+        program.info.loads.Set(IR::Attribute::Generic0X, true);
+        program.info.stores_frag_color[0] = true;
+
+        IR::IREmitter ir{block};
+        ir.Prologue();
+        ir.SetFragColor(0, 0, ir.GetAttribute(IR::Attribute::Generic0X));
+        ir.Epilogue();
+
+        RuntimeInfo runtime_info;
+        runtime_info.generic_input_types[0] = AttributeType::Float;
+        runtime_info.previous_stage_stores.Set(IR::Attribute::Generic0X, true);
+        runtime_info.per_primitive_generics.set(0);
+        runtime_info.mesh_as_compute = as_compute;
+        Backend::Bindings bindings;
+        return SPIRV::EmitSPIRV(MakeProfile(), runtime_info, program, bindings);
+    };
+
+    const std::vector<u32> emulated{emit_fragment(true)};
+    Dump(emulated, "fallback-fragment-per-primitive");
+    REQUIRE(Model(emulated) == spv::ExecutionModel::Fragment);
+    REQUIRE_FALSE(HasCapability(emulated, spv::Capability::MeshShadingEXT));
+    REQUIRE_FALSE(HasExtension(emulated, "SPV_EXT_mesh_shader"));
+    REQUIRE_FALSE(HasDecoration(emulated, spv::Decoration::PerPrimitiveEXT));
+    REQUIRE(HasDecoration(emulated, spv::Decoration::Flat));
+
+    const std::vector<u32> native{emit_fragment(false)};
+    Dump(native, "native-fragment-per-primitive");
+    REQUIRE(Model(native) == spv::ExecutionModel::Fragment);
+    REQUIRE(HasCapability(native, spv::Capability::MeshShadingEXT));
+    REQUIRE(HasExtension(native, "SPV_EXT_mesh_shader"));
+    REQUIRE(HasDecoration(native, spv::Decoration::PerPrimitiveEXT));
+}
+
+TEST_CASE("Global memory helpers stay inlined in mesh programs", "[video_core][spirv][mesh_fallback]") {
+    // As calls, NVIDIA mixes up the results of consecutive vector loads in mesh programs (the
+    // Forest Temple ladder was lit black); other stages keep them as calls for compile time.
+    constexpr u32 dont_inline{static_cast<u32>(spv::FunctionControlMask::DontInline)};
+    const std::vector<u32> mesh{GlobalVectorLoadControls(Stage::Mesh)};
+    REQUIRE_FALSE(mesh.empty());
+    for (const u32 control : mesh) {
+        CHECK((control & dont_inline) == 0);
+    }
+    const std::vector<u32> compute{GlobalVectorLoadControls(Stage::Compute)};
+    REQUIRE_FALSE(compute.empty());
+    for (const u32 control : compute) {
+        CHECK((control & dont_inline) != 0);
+    }
+}
+
+
+TEST_CASE("Global loads use distinct caller-owned results",
+          "[video_core][spirv][mesh_fallback]") {
+    struct Configuration {
+        Stage stage;
+        bool raw;
+        bool as_compute;
+        std::string_view dump_name;
+    };
+    constexpr std::array configurations{
+        Configuration{Stage::Mesh, false, false, "descriptor-out-param-mesh"},
+        Configuration{Stage::Mesh, false, true, "descriptor-out-param-fallback"},
+        Configuration{Stage::Mesh, true, false, "raw-out-param-mesh"},
+        Configuration{Stage::Mesh, true, true, "raw-out-param-fallback"},
+        Configuration{Stage::Compute, false, false, "descriptor-out-param-compute"},
+    };
+    for (const auto& [stage, raw, as_compute, dump_name] : configurations) {
+        CAPTURE(stage, raw, as_compute);
+        const auto code = EmitGlobalLoadPair(stage, true, raw, as_compute);
+        Dump(code, dump_name);
+        const auto instructions = Instructions(code);
+        std::vector<u32> targets;
+        for (const auto& inst : instructions) {
+            if (inst.op == spv::Op::OpFunctionCall && inst.operands.size() == 5) {
+                targets.push_back(inst.operands[2]);
+            }
+        }
+        std::ranges::sort(targets);
+        const auto repeated = std::ranges::adjacent_find(targets);
+        REQUIRE(repeated != targets.end());
+        const u32 function = *repeated;
+        std::vector<u32> outputs;
+        for (const auto& inst : instructions) {
+            if (inst.op == spv::Op::OpFunctionCall && inst.operands[2] == function) {
+                REQUIRE(inst.operands.size() == 5);
+                outputs.push_back(inst.operands.back());
+            }
+        }
+        const auto definition = std::ranges::find_if(instructions, [function](const auto& inst) {
+            return inst.op == spv::Op::OpFunction && inst.operands[1] == function;
+        });
+        REQUIRE(definition != instructions.end());
+        CHECK(definition->operands[2] == static_cast<u32>(spv::FunctionControlMask::DontInline));
+        REQUIRE(outputs.size() >= 2);
+        std::ranges::sort(outputs);
+        CHECK(std::ranges::adjacent_find(outputs) == outputs.end());
+        for (const u32 output : outputs) {
+            CHECK(std::ranges::any_of(instructions, [output](const auto& inst) {
+                return inst.op == spv::Op::OpVariable && inst.operands[1] == output &&
+                       inst.operands[2] == static_cast<u32>(spv::StorageClass::Function);
+            }));
+        }
+    }
+}

@@ -6,6 +6,7 @@
 
 #include "core/core.h"
 #include "core/hle/kernel/k_event.h"
+#include "core/hle/kernel/k_process.h"
 #include "core/hle/service/am/applet.h"
 #include "core/hle/service/am/event_observer.h"
 #include "core/hle/service/am/window_system.h"
@@ -60,14 +61,15 @@ EventObserver::~EventObserver() {
     }
 }
 
-void EventObserver::TrackAppletProcess(Applet& applet) {
+void EventObserver::TrackAppletProcess(const std::shared_ptr<Applet>& applet) {
     // Don't observe dummy processes.
-    if (!applet.process->IsInitialized()) {
+    auto* const process = applet->process->GetHandle();
+    if (!process) {
         return;
     }
 
     // Allocate new holder.
-    auto* holder = new ProcessHolder(applet, *applet.process);
+    auto* holder = new ProcessHolder(m_system.Kernel(), applet, process);
     holder->SetUserData(static_cast<uintptr_t>(UserDataTag::AppletProcess));
 
     // Insert into list.
@@ -130,11 +132,15 @@ void EventObserver::OnWakeupEvent(MultiWaitHolder* holder) {
 }
 
 void EventObserver::OnProcessEvent(ProcessHolder* holder) {
-    // Check process state.
-    auto& applet = holder->GetApplet();
-    auto& process = holder->GetProcess();
+    const auto applet = holder->GetApplet();
     {
-        std::scoped_lock lk{m_lock, applet.lock};
+        std::scoped_lock lk{m_lock, applet->lock};
+        auto& process = *applet->process;
+        // Relaunch can replace the kernel process before its last signal is handled.
+        if (holder->GetNativeHandle() != process.GetHandle()) {
+            this->DestroyAppletProcessHolderLocked(holder);
+            return;
+        }
         if (process.IsTerminated()) {
             // Destroy the holder.
             this->DestroyAppletProcessHolderLocked(holder);
@@ -147,7 +153,7 @@ void EventObserver::OnProcessEvent(ProcessHolder* holder) {
         }
 
         // Set running.
-        applet.is_process_running = process.IsRunning();
+        applet->is_process_running = process.IsRunning();
     }
 
     // Perform recalculation.

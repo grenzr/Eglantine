@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -71,6 +74,12 @@ static const std::map<Settings::ConsoleMode, QString> use_docked_mode_texts_map 
 static const std::map<Settings::GpuAccuracy, QString> gpu_accuracy_texts_map = {
     {Settings::GpuAccuracy::Low, QStringLiteral(QT_TRANSLATE_NOOP("MainWindow", "Fast"))},
     {Settings::GpuAccuracy::High, QStringLiteral(QT_TRANSLATE_NOOP("MainWindow", "Accurate"))},
+};
+
+static const std::map<Settings::GraphicsPath, QString> graphics_path_texts_map = {
+    {Settings::GraphicsPath::Emulated,
+     QStringLiteral(QT_TRANSLATE_NOOP("MainWindow", "Emulated GPU"))},
+    {Settings::GraphicsPath::Hle, QStringLiteral(QT_TRANSLATE_NOOP("MainWindow", "NVN"))},
 };
 
 static const std::map<Settings::RendererBackend, QString> renderer_backend_texts_map = {

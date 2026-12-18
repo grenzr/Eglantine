@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -24,6 +27,7 @@
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/memory_manager.h"
 #include "video_core/nx2.h"
+#include "video_core/nx2_perf.h"
 #include "video_core/query_cache/bank_base.h"
 #include "video_core/query_cache/query_base.h"
 #include "video_core/query_cache/query_cache_base.h"
@@ -67,7 +71,11 @@ public:
         if (pending_sync.empty()) {
             return;
         }
-        std::vector<SyncValuesStruct> sync_values;
+        std::vector<SyncValuesStruct> local_values;
+        auto& sync_values = Nx2Perf::On(Nx2Perf::Opt::QueryUploadScratch) && !Nx2Perf::Verify()
+                                ? sync_values_stash
+                                : local_values;
+        sync_values.clear();
         sync_values.reserve(pending_sync.size());
         for (size_t pending_id : pending_sync) {
             auto& query = slot_queries[pending_id];
@@ -90,6 +98,7 @@ public:
 private:
     RuntimeType& runtime;
     std::deque<size_t> pending_sync;
+    std::vector<SyncValuesStruct> sync_values_stash;
 };
 
 template <typename Traits>
@@ -245,6 +254,12 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
                  static_cast<u32>(counter_type), static_cast<u32>(flags), payload, gpu_memory->GetID(),
                  gpu_memory->GpuToCpuAddress(addr).value_or(0));
     }
+    if (!Tegra::g_nx2_writing_mirror &&
+        Tegra::Nx2NoteSemaphoreRelease(
+            addr, True(flags & QueryPropertiesFlags::HasTimeout) ? 16 : sizeof(u32))) {
+        LOG_INFO(HW_GPU, "Switch 2 semaphore {:#x} has releases of its own: no mirror copies into it",
+                 addr);
+    }
     size_t streamer_id = static_cast<size_t>(counter_type);
     auto* streamer = impl->streamers[streamer_id];
     if (streamer == nullptr) [[unlikely]] {
@@ -258,6 +273,23 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
         return;
     }
     DAddr cpu_addr = *cpu_addr_opt;
+    u8* const pointer = impl->device_memory.template GetPointer<u8>(cpu_addr);
+    if constexpr (requires { impl->runtime.InvalidateHostQuery(cpu_addr); }) {
+        impl->runtime.InvalidateHostQuery(cpu_addr);
+    }
+    if (!is_fence && !Settings::IsGPULevelHigh() && counter_type == QueryType::Payload) {
+        if (has_timestamp) {
+            const u64 timestamp = impl->gpu.GetTicks();
+            const u64 value = static_cast<u64>(payload);
+            u8* const pointer_timestamp = impl->device_memory.template GetPointer<u8>(cpu_addr + 8);
+            std::memcpy(pointer_timestamp, &timestamp, sizeof(timestamp));
+            std::memcpy(pointer, &value, sizeof(value));
+        } else {
+            std::memcpy(pointer, &payload, sizeof(payload));
+        }
+        Tegra::Nx2SemaphoreWaiters::Get().OnWrite(cpu_addr, payload);
+        return;
+    }
     const size_t new_query_id = streamer->WriteCounter(cpu_addr, has_timestamp, payload, subreport);
     auto* query = streamer->GetQuery(new_query_id);
     if (is_fence) {
@@ -270,12 +302,31 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
         return std::make_pair<u64, u32>(cur_addr >> Core::DEVICE_PAGEBITS,
                                         static_cast<u32>(cur_addr & Core::DEVICE_PAGEMASK));
     };
-    u8* pointer = impl->device_memory.template GetPointer<u8>(cpu_addr);
-    u8* pointer_timestamp = impl->device_memory.template GetPointer<u8>(cpu_addr + 8);
-    bool is_synced = (Settings::IsGPUFenceBehaviorDefault() ? !Settings::IsGPULevelHigh() : !Settings::IsGPUFenceBehaviorBalanced() && !Settings::IsGPUFenceBehaviorAccurate()) && is_fence;
-    std::function<void()> operation([this, is_synced, streamer, query_base = query, query_location,
-                                     pointer, pointer_timestamp, cpu_addr] {
+    const bool is_synced =
+        (Settings::IsGPUFenceBehaviorDefault()
+             ? !Settings::IsGPULevelHigh()
+             : !Settings::IsGPUFenceBehaviorBalanced() && !Settings::IsGPUFenceBehaviorAccurate()) &&
+        is_fence;
+    // Fits beside query_location and is_synced: the capture stays within the SBO limit below.
+    const u16 settle_slot = static_cast<u16>(Tegra::Nx2AsyncReportSlot(cpu_addr));
+    auto operation_fn = [this, query_base = query, pointer, query_location, is_synced,
+                         settle_slot] {
+        // Whatever path this takes, the slot's result write is done when it returns.
+        struct Settle {
+            u16 slot;
+            ~Settle() {
+                Tegra::g_nx2_async_reports_completed[slot].fetch_add(1,
+                                                                     std::memory_order_release);
+            }
+        } const settle{settle_slot};
+        std::unique_lock result_lock{cache_mutex, std::defer_lock};
+        if (HostQueryReadbackEnabled()) {
+            result_lock.lock();
+        }
         if (True(query_base->flags & QueryFlagBits::IsInvalidated)) {
+            Tegra::Nx2SemaphoreWaiters::Get().Note(
+                query_base->guest_address, static_cast<u32>(query_base->value),
+                Tegra::Nx2SemaphoreWaiters::Event::Dropped);
             if (!is_synced) [[likely]] {
                 impl->pending_unregister.push_back(query_location);
             }
@@ -289,37 +340,43 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
             }
             return;
         }
-        query_base->value += streamer->GetAmendValue();
-        streamer->SetAccumulationValue(query_base->value);
+        auto* const op_streamer = impl->streamers[query_location.stream_id.Value()];
+        query_base->value += op_streamer->GetAmendValue();
+        op_streamer->SetAccumulationValue(query_base->value);
+        const DAddr query_cpu_addr = query_base->guest_address;
+        const bool write_result = !HostQueryReadbackEnabled() ||
+            False(query_base->flags &
+                  (QueryFlagBits::IsHostReadPublished | QueryFlagBits::IsRewritten));
         if (True(query_base->flags & QueryFlagBits::HasTimestamp)) {
-            u64 timestamp = impl->gpu.GetTicks();
+            const u64 timestamp = impl->gpu.GetTicks();
+            u8* const pointer_timestamp =
+                impl->device_memory.template GetPointer<u8>(query_cpu_addr + 8);
             std::memcpy(pointer_timestamp, &timestamp, sizeof(timestamp));
-            std::memcpy(pointer, &query_base->value, sizeof(query_base->value));
-        } else {
-            u32 value = static_cast<u32>(query_base->value);
+            if (write_result) {
+                std::memcpy(pointer, &query_base->value, sizeof(query_base->value));
+            }
+        } else if (write_result) {
+            const u32 value = static_cast<u32>(query_base->value);
             std::memcpy(pointer, &value, sizeof(value));
         }
-        Tegra::Nx2SemaphoreWaiters::Get().OnWrite(cpu_addr, static_cast<u32>(query_base->value));
+        if (!HostQueryReadbackEnabled() ||
+            False(query_base->flags & QueryFlagBits::IsRewritten)) {
+            Tegra::Nx2SemaphoreWaiters::Get().OnWrite(query_cpu_addr,
+                                                      static_cast<u32>(query_base->value));
+        }
         if (!is_synced) [[likely]] {
             impl->pending_unregister.push_back(query_location);
         }
-    });
+    };
+    static_assert(sizeof(operation_fn) <= 32,
+                  "CounterReport operation lambda should fit in std::function SBO");
+    std::function<void()> operation(std::move(operation_fn));
+    Tegra::Nx2SemaphoreWaiters::Get().Note(cpu_addr, payload,
+                                           Tegra::Nx2SemaphoreWaiters::Event::Queued);
+    Tegra::g_nx2_async_reports_issued[settle_slot].fetch_add(1, std::memory_order_release);
     if (is_fence) {
         impl->rasterizer.SignalFence(std::move(operation));
     } else {
-        if (!Settings::IsGPULevelHigh() && counter_type == QueryType::Payload) {
-            if (has_timestamp) {
-                u64 timestamp = impl->gpu.GetTicks();
-                u64 value = static_cast<u64>(payload);
-                std::memcpy(pointer_timestamp, &timestamp, sizeof(timestamp));
-                std::memcpy(pointer, &value, sizeof(value));
-            } else {
-                std::memcpy(pointer, &payload, sizeof(payload));
-            }
-            Tegra::Nx2SemaphoreWaiters::Get().OnWrite(cpu_addr, payload);
-            streamer->Free(new_query_id);
-            return;
-        }
         impl->rasterizer.SyncOperation(std::move(operation));
     }
     if (is_synced) {
@@ -330,20 +387,34 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
     {
         std::scoped_lock lock(cache_mutex);
         auto it1 = cached_queries.try_emplace(cont_addr);
+        page_filter.Mark(cpu_addr, 16);
         auto& sub_container = it1.first->second;
-        auto it_current = sub_container.find(base);
-        if (it_current == sub_container.end()) {
+        static constexpr bool one_probe = true;
+        if (one_probe) {
+            auto [it_current, inserted] = sub_container.try_emplace(base, query_location);
+            if (!inserted) {
+                auto* old_query = impl->ObtainQuery(it_current->second);
+                old_query->flags |= QueryFlagBits::IsRewritten;
+                it_current->second = query_location;
+            }
+        } else {
+            auto it_current = sub_container.find(base);
+            if (it_current == sub_container.end()) {
+                sub_container.insert_or_assign(base, query_location);
+                return;
+            }
+            auto* old_query = impl->ObtainQuery(it_current->second);
+            old_query->flags |= QueryFlagBits::IsRewritten;
             sub_container.insert_or_assign(base, query_location);
-            return;
         }
-        auto* old_query = impl->ObtainQuery(it_current->second);
-        old_query->flags |= QueryFlagBits::IsRewritten;
-        sub_container.insert_or_assign(base, query_location);
     }
 }
 
 template <typename Traits>
 void QueryCacheBase<Traits>::UnregisterPending() {
+    if (impl->pending_unregister.empty()) {
+        return;
+    }
     const auto gen_caching_indexing = [](VAddr cur_addr) {
         return std::make_pair<u64, u32>(cur_addr >> Core::DEVICE_PAGEBITS,
                                         static_cast<u32>(cur_addr & Core::DEVICE_PAGEMASK));
@@ -363,6 +434,9 @@ void QueryCacheBase<Traits>::UnregisterPending() {
             if (it2 != it1->second.end()) {
                 if (it2->second.raw == loc.raw) {
                     it1->second.erase(it2);
+                    if (it1->second.empty()) {
+                        cached_queries.erase(it1);
+                    }
                 }
             }
         }
@@ -537,6 +611,10 @@ bool QueryCacheBase<Traits>::ShouldWaitAsyncFlushes() {
 
 template <typename Traits>
 void QueryCacheBase<Traits>::PopAsyncFlushes() {
+    std::unique_lock result_lock{cache_mutex, std::defer_lock};
+    if (HostQueryReadbackEnabled()) {
+        result_lock.lock();
+    }
     u64 mask;
     {
         std::scoped_lock lk(impl->flush_guard);
@@ -588,6 +666,10 @@ bool QueryCacheBase<Traits>::SemiFlushQueryDirty(QueryCacheBase<Traits>::QueryLo
     if (!query_base) {
         return false;
     }
+    if (HostQueryReadbackEnabled() &&
+        True(query_base->flags & QueryFlagBits::IsHostReadPublished)) {
+        return true;
+    }
     if (True(query_base->flags & QueryFlagBits::IsFinalValueSynced) &&
         False(query_base->flags & QueryFlagBits::IsGuestSynced)) {
         auto* ptr = impl->device_memory.template GetPointer<u8>(query_base->guest_address);
@@ -601,6 +683,98 @@ bool QueryCacheBase<Traits>::SemiFlushQueryDirty(QueryCacheBase<Traits>::QueryLo
     }
     return True(query_base->flags & QueryFlagBits::IsHostManaged) &&
            False(query_base->flags & QueryFlagBits::IsGuestSynced);
+}
+
+template <typename Traits>
+bool QueryCacheBase<Traits>::TryFlushHostQueryRegion(VAddr addr, std::size_t size) {
+    if constexpr (requires { impl->runtime.TryReadHostQuery(DAddr{}, std::span<u8>{}); }) {
+        if (!HostQueryReadbackEnabled() || size == 0 || !IsRegionGpuModified(addr, size)) {
+            return false;
+        }
+        bool needs_sync = false;
+        const auto publish = [&] {
+            if constexpr (requires { impl->runtime.HostQueryWaitTick(DAddr{}); }) {
+                if (impl->runtime.MergeHostQueryWaits()) {
+                    bool ready = true;
+                    u64 tick = 0;
+                    IterateCache<false>(addr, size, [&](QueryLocation location) {
+                        auto* query = impl->ObtainQuery(location);
+                        if (!query) {
+                            ready = false;
+                            return;
+                        }
+                        const size_t value_size =
+                            True(query->flags & QueryFlagBits::HasTimestamp) ? 8 : 4;
+                        if (location.stream_id.Value() !=
+                                static_cast<u32>(QueryType::ZPassPixelCount64) ||
+                            True(query->flags &
+                                 (QueryFlagBits::IsInvalidated | QueryFlagBits::IsRewritten)) ||
+                            (True(query->flags & QueryFlagBits::HasTimestamp) &&
+                             addr + size > query->guest_address + value_size)) {
+                            ready = false;
+                            return;
+                        }
+                        if (False(query->flags & QueryFlagBits::IsHostSynced)) {
+                            needs_sync = true;
+                            ready = false;
+                            return;
+                        }
+                        const auto query_tick =
+                            impl->runtime.HostQueryWaitTick(query->guest_address);
+                        if (query_tick) {
+                            tick = (std::max)(tick, *query_tick);
+                        } else {
+                            ready = false;
+                        }
+                    });
+                    if (!ready) {
+                        return false;
+                    }
+                    impl->runtime.WaitHostQueryTick(tick);
+                }
+            }
+            bool found = false;
+            bool complete = true;
+            IterateCache<false>(addr, size, [&](QueryLocation location) {
+                found = true;
+                auto* query = impl->ObtainQuery(location);
+                if (!query) {
+                    complete = false;
+                    return;
+                }
+                const size_t value_size = True(query->flags & QueryFlagBits::HasTimestamp) ? 8 : 4;
+                if (location.stream_id.Value() != static_cast<u32>(QueryType::ZPassPixelCount64) ||
+                    True(query->flags & (QueryFlagBits::IsInvalidated | QueryFlagBits::IsRewritten)) ||
+                    (True(query->flags & QueryFlagBits::HasTimestamp) &&
+                     addr + size > query->guest_address + value_size)) {
+                    complete = false;
+                    return;
+                }
+                if (False(query->flags & QueryFlagBits::IsHostSynced)) {
+                    needs_sync = true;
+                    complete = false;
+                    return;
+                }
+                auto* pointer = impl->device_memory.template GetPointer<u8>(query->guest_address);
+                if (!impl->runtime.TryReadHostQuery(query->guest_address,
+                                                   std::span<u8>{pointer, value_size})) {
+                    complete = false;
+                    return;
+                }
+                query->flags |= QueryFlagBits::IsHostReadPublished;
+            });
+            return found && complete;
+        };
+        if (publish()) {
+            return true;
+        }
+        if (needs_sync) {
+            NotifyWFI();
+            return publish();
+        }
+        return false;
+    }
+    return false;
 }
 
 template <typename Traits>

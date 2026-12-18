@@ -1,0 +1,38 @@
+# Gyro and Motion Controls on Steam Deck
+
+Use this guide to configure motion input in Eden. Motion input must be provided by a supported controller or a compatible Cemuhook UDP source.
+
+**[See here](https://evilperson1337.notion.site/Getting-Gyro-Motion-Controls-Working-on-Steam-Deck-2b057c2edaf681a1aaade35db6e0fd1b) for an illustrated guide.**
+
+:::note[Prerequisites]
+
+- Eden is set up and configured.
+- A motion-capable controller is connected, or a compatible Cemuhook UDP input source is running and reachable.
+
+:::
+
+## Supported motion sources
+
+| Device or source | Backend | Notes |
+| --- | --- | --- |
+| SDL gamepad with gyro and/or accelerometer sensors | SDL | Sensor availability depends on the controller and SDL detecting its motion capabilities. |
+| Nintendo Joy-Con | Joy-Con input driver | The driver provides motion mappings for Joy-Con devices. |
+| Cemuhook-compatible motion source | CemuhookUDP | Configure its server in **Configure Motion / Touch**. The default server is `127.0.0.1:26760`. |
+
+## Configure CemuhookUDP
+
+1. Start the Cemuhook-compatible UDP input source.
+2. In Eden, open **Configure Motion / Touch** and add the source's server address and port to the CemuhookUDP server list.
+3. Apply the configuration, then assign the desired motion source to the controller's motion input.
+4. Launch a game that uses motion controls and test the input.
+
+The default UDP port is `26760`; use the port configured by your motion source if it differs.
+Use a numeric IPv4 address for the server. An invalid address or a failure to open the local UDP socket skips that server. The connection test and touch calibration report the failure.
+
+## Troubleshooting motion input
+
+If motion controls do not respond, first confirm that the selected controller/source is assigned to the player's motion input and that the source is producing motion data. For SDL gamepads, motion is available only when SDL detects gyro or accelerometer sensors; controller support can differ by connection mode.
+
+On Linux, check whether a sandbox (for example, Firejail) is preventing access to the controller or UDP source. A user reported sandboxing as the cause of motion not working in [issue #914](https://github.com/Eglantine-Community/Eglantine/issues/914); this is a diagnostic possibility, not a confirmed general fix. Test without the sandbox only if that is safe for your setup.
+
+For Switch 2 Pro Controller over USB on Windows, detection and motion may depend on the input backend bundled with that build; see [controller troubleshooting](./Controllers.mdx#troubleshooting).

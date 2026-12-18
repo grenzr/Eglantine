@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -14,6 +17,7 @@
 #include <map>
 
 #include "common/common_types.h"
+#include "shader_recompiler/frontend/ir/opcodes.h"
 #include "shader_recompiler/frontend/ir/type.h"
 #include "shader_recompiler/varying_state.h"
 
@@ -178,9 +182,28 @@ struct StorageBufferDescriptor {
     /// When set, the buffer pointer is read from memory at this offset from the constant buffer
     /// pointer, which is bound as its own descriptor.
     u32 indirect_offset{~0U};
+    /// VTX-HLE: a global atomic reaches the buffer.
+    bool is_atomic_target{};
 
     auto operator<=>(const StorageBufferDescriptor&) const = default;
 };
+
+/// `cbuf_index` of the storage buffer descriptor that carries the raw global memory address table
+/// (HostTranslateInfo::nvn_raw_global_table_ssbo): not a guest storage buffer, bound by the host.
+inline constexpr u32 RAW_GLOBAL_TABLE_CBUF{0xffffffffU};
+
+[[nodiscard]] constexpr bool IsRawGlobalTable(const StorageBufferDescriptor& desc) noexcept {
+    return desc.cbuf_index == RAW_GLOBAL_TABLE_CBUF;
+}
+
+/// The bit of `Info::global_atomics` of a GlobalAtomic* opcode: its position after
+/// GlobalAtomicIAdd32 in the opcode list.
+[[nodiscard]] constexpr u64 GlobalAtomicBit(IR::Opcode opcode) noexcept {
+    return u64{1} << (static_cast<u32>(opcode) - static_cast<u32>(IR::Opcode::GlobalAtomicIAdd32));
+}
+static_assert(static_cast<u32>(IR::Opcode::GlobalAtomicMaxF32x2) -
+                  static_cast<u32>(IR::Opcode::GlobalAtomicIAdd32) < 64,
+              "Info::global_atomics has one bit per GlobalAtomic opcode");
 
 struct TextureBufferDescriptor {
     bool has_secondary;
@@ -234,10 +257,27 @@ struct TextureDescriptor {
     /// Index in Info::handle_programs when the handle is computed at draw time (read from a
     /// storage buffer), ~0 when it is the constant buffer word above.
     u32 handle_program{~0U};
+    /// The shader reads the handle at run time (bindless_table.h): the descriptor names the
+    /// type's table of the replay's bindless set, not a texture of this draw.
+    bool bindless{};
+    /// Bytes between the handles of an array's elements when nonzero, instead of
+    /// 1 << size_shift (a set-bit indexed table, see ConstBufferAddr::element_stride).
+    u32 element_stride{};
 
     auto operator<=>(const TextureDescriptor&) const = default;
 };
 using TextureDescriptors = boost::container::small_vector<TextureDescriptor, 12>;
+
+/// Byte offset of element `index` of a descriptor array from its cbuf_offset.
+template <typename Descriptor>
+[[nodiscard]] constexpr u32 DescriptorElementOffset(const Descriptor& desc, u32 index) {
+    if constexpr (requires { desc.element_stride; }) {
+        if (desc.element_stride != 0) {
+            return index * desc.element_stride;
+        }
+    }
+    return index << desc.size_shift;
+}
 
 struct ImageDescriptor {
     TextureType type;
@@ -269,6 +309,8 @@ struct MeshInfo {
     boost::container::static_vector<u32, 136> vertex_lines;
     boost::container::static_vector<u32, 136> primitive_lines;
 
+    bool operator==(const MeshInfo&) const = default;
+
     /// Vertex indices per primitive, which is also its byte count in the map region.
     [[nodiscard]] u32 PrimitiveVertices() const noexcept {
         return topology == 0 ? 1 : topology == 1 ? 2 : 3;
@@ -278,8 +320,8 @@ struct MeshInfo {
 struct Info {
     static constexpr size_t MAX_INDIRECT_CBUFS{14};
     static constexpr size_t MAX_CBUFS{18};
-    /// Compute programs can bind up to MAX_SSBOS storage buffers; graphics programs and compute
-    /// programs with EDEN_NX2_WIDE_COMPUTE_SSBOS=0 keep the old limit of MAX_GRAPHICS_SSBOS.
+    /// Stages can bind up to MAX_SSBOS storage buffers; EDEN_NX2_WIDE_COMPUTE_SSBOS=0 restores the
+    /// old limit of MAX_GRAPHICS_SSBOS.
     static constexpr size_t MAX_SSBOS{64};
     static constexpr size_t MAX_GRAPHICS_SSBOS{32};
 
@@ -306,9 +348,13 @@ struct Info {
     bool loads_indexed_attributes{};
 
     std::array<bool, 8> stores_frag_color{};
+    /// Components (bit 0 = R ... bit 3 = A) of each render target the fragment shader writes
+    std::array<u8, 8> frag_color_components{};
     bool stores_sample_mask{};
     bool stores_frag_depth{};
 
+    bool loads_tess_level_outer{};
+    bool loads_tess_level_inner{};
     bool stores_tess_level_outer{};
     bool stores_tess_level_inner{};
 
@@ -354,9 +400,39 @@ struct Info {
     bool uses_atomic_s32_max{};
     bool uses_int64_bit_atomics{};
     bool uses_global_memory{};
+    bool requires_coherent_global_memory{};
+    bool requires_coherent_image_memory{};
+    /// Set by the SPIR-V backend when HMMA runs on cooperative matrices, which need full subgroups
+    bool uses_cooperative_matrix{};
     /// Native global accesses whose pointer is chosen at run time: every storage buffer descriptor
     /// is a candidate and its bound length (not an NVN size word) limits the range.
     bool native_global_bounds{};
+    /// VTX-HLE: the program was translated with HostTranslateInfo::nvn_raw_global_memory.
+    bool nvn_raw_global_memory{};
+    /// VTX-HLE: untracked (raw) global memory instructions survive the storage buffer pass.
+    /// `stores_raw_global_memory`: at least one of them writes. Only collected when
+    /// `nvn_raw_global_memory` is set.
+    bool uses_raw_global_memory{};
+    bool stores_raw_global_memory{};
+    /// The GlobalAtomic* opcodes (GlobalAtomicBit) in the program: with raw global memory the
+    /// backend defines one address-to-memory atomic function for each.
+    u64 global_atomics{};
+    /// The raw global memory address table is the storage buffer `raw_global_table_index` (the last
+    /// descriptor), see HostTranslateInfo::nvn_raw_global_table_ssbo. Otherwise it is read from the
+    /// driver bank (c0).
+    bool raw_global_table_ssbo{};
+    u32 raw_global_table_index{};
+    /// Misses of the raw global memory table (either place) are recorded in the coverage ring
+    /// (HostTranslateInfo::raw_coverage), tagged with `raw_coverage_program` (the program hash the
+    /// pipeline cache sets before emission).
+    bool raw_coverage{};
+    u64 raw_coverage_program{};
+    /// The raw global memory translation reuses the invocation's last table entry
+    /// (HostTranslateInfo::raw_global_last_hit).
+    bool raw_global_last_hit{};
+    /// Raw stores also write through to mirror targets in the driver bank table
+    /// (HostTranslateInfo::raw_global_store_alias).
+    bool raw_global_store_alias{};
     bool uses_atomic_image_u32{};
     bool uses_shadow_lod{};
     bool uses_rescaling_uniform{};
@@ -369,8 +445,16 @@ struct Info {
 
     u32 constant_buffer_mask{};
     std::array<u32, MAX_CBUFS> constant_buffer_used_sizes{};
+    /// First byte of the driver bank (c0) buffer descriptor table and its entry count (16 for the
+    /// fixed per-stage tables). `nvn_buffer_used` has one bit per entry. `nvn_buffer_window` is set
+    /// for VTX-HLE's NVN2 compute programs, whose per-shader table is described by
+    /// Environment::NvnComputeBufferWindow(); entries are then found by cbuf_offset, not by index.
+    static constexpr u32 LEGACY_NVN_BUFFERS{16};
+    static constexpr size_t MAX_NVN_BUFFERS{64};
     u32 nvn_buffer_base{};
-    std::bitset<16> nvn_buffer_used{};
+    u32 nvn_buffer_count{LEGACY_NVN_BUFFERS};
+    bool nvn_buffer_window{};
+    std::bitset<MAX_NVN_BUFFERS> nvn_buffer_used{};
 
     bool requires_layer_emulation{};
     IR::Attribute emulated_layer{};
@@ -392,8 +476,10 @@ struct Info {
     [[nodiscard]] bool UsesWarpOps() const noexcept {
         return removed_conditional_barrier || uses_subgroup_vote || uses_subgroup_invocation_id ||
                uses_subgroup_shuffles || uses_subgroup_mask || uses_quad_shuffles ||
-               uses_fswzadd;
+               uses_fswzadd || uses_cooperative_matrix;
     }
+
+    bool operator==(const Info&) const = default;
 };
 
 template <typename Descriptors>
@@ -404,7 +490,6 @@ u32 NumDescriptors(const Descriptors& descriptors) {
     }
     return num;
 }
-
 
 /// Operations of a handle program, a stack machine over 32-bit words. Operands follow the
 /// operation code in the program; values are popped right operand first.

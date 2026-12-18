@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -6,7 +9,9 @@
 
 #pragma once
 
+#include <array>
 #include <deque>
+#include <optional>
 #include <span>
 
 #include "video_core/engines/fermi_2d.h"
@@ -33,6 +38,10 @@ struct BlitImagePipelineKey {
 
     VkRenderPass renderpass;
     Tegra::Engines::Fermi2D::Operation operation;
+    u32 blend_attachment = 0xf;
+    VkCompareOp alpha_compare = VK_COMPARE_OP_ALWAYS;
+    u32 alpha_reference = 0;
+    bool point_sampling{};
 };
 
 struct BlitDepthStencilPipelineKey {
@@ -81,6 +90,11 @@ public:
     void BlitColor(const Framebuffer* dst_framebuffer, VkImageView src_image_view,
                    VkImage src_image, VkSampler src_sampler, const Region2D& dst_region,
                    const Region2D& src_region, const Extent3D& src_size);
+
+    void DrawTexture(const Framebuffer* dst_framebuffer, const ImageView& src_image_view,
+                     VkSampler sampler, const Region2D& dst_region, const Region2D& src_region,
+                     const Extent3D& src_size, u32 blend_attachment, VkCompareOp alpha_compare,
+                     f32 alpha_reference, const std::array<f32, 4>& blend_constants);
 
     /// Temporal upscale (temporal_upscale.frag) into dst_framebuffer: the jittered input colour,
     /// accumulated with the history image reprojected along the motion vectors. The result is also
@@ -170,7 +184,9 @@ private:
     void BlitImpl(const Framebuffer* dst_framebuffer, const ImageView& src_image_view,
                   const Region2D& dst_region, const Region2D& src_region, VkPipeline pipeline,
                   VkSampler sampler, VkImageView src_view, VkImageView src_stencil_view,
-                  bool blit_stencil);
+                  bool blit_stencil, Extent3D src_size = {1, 1, 1},
+                  std::optional<std::array<f32, 4>> blend_constants = std::nullopt,
+                  bool point_sampling = false);
 
     void CopyMSAAImpl(VkRenderPass renderpass, VkPipeline pipeline, VkPipelineLayout layout,
                       VkImage dst_image, VkFormat dst_vk_format, VkImage src_image,
@@ -232,6 +248,7 @@ private:
     DescriptorAllocator two_textures_descriptor_allocator;
     DescriptorAllocator temporal_upscale_descriptor_allocator;
     vk::PipelineLayout one_texture_pipeline_layout;
+    vk::PipelineLayout point_blit_pipeline_layout;
     vk::PipelineLayout two_textures_pipeline_layout;
     vk::PipelineLayout temporal_upscale_pipeline_layout;
     vk::PipelineLayout temporal_sharpen_pipeline_layout;
@@ -240,9 +257,11 @@ private:
     vk::PipelineLayout msaa_copy_depth_stencil_pipeline_layout;
     vk::ShaderModule full_screen_vert;
     vk::ShaderModule blit_color_to_color_frag;
+    vk::ShaderModule blit_color_point_frag;
     vk::ShaderModule temporal_upscale_frag;
     vk::ShaderModule temporal_sharpen_frag;
     vk::ShaderModule blit_color_srgb_to_linear_frag;
+    vk::ShaderModule blit_color_square_frag;
     vk::ShaderModule blit_color_msaa_frag;
     vk::ShaderModule blit_depth_stencil_frag;
     vk::ShaderModule blit_depth_frag;

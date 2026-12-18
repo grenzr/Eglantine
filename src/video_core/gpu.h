@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -22,6 +25,7 @@ class System;
 
 namespace VideoCore {
 class RendererBase;
+class LoadProgressSink;
 class ShaderNotify;
 } // namespace VideoCore
 
@@ -127,6 +131,7 @@ class KeplerCompute;
 } // namespace Engines
 
 namespace Control {
+class Scheduler;
 struct ChannelState;
 }
 
@@ -216,6 +221,10 @@ public:
     /// Returns a const reference to the shader notifier.
     [[nodiscard]] const VideoCore::ShaderNotify& ShaderNotify() const;
 
+    /// Where a disk cache that loads after the frontend's load call (VTX-HLE's pipeline cache)
+    /// reports to the loading screen.
+    [[nodiscard]] VideoCore::LoadProgressSink& LoadProgress();
+
     [[nodiscard]] u64 GetTicks() const;
 
     [[nodiscard]] bool IsAsync() const;
@@ -226,6 +235,9 @@ public:
     [[nodiscard]] bool UseNvdec() const;
 
     void RendererFrameEndNotify();
+
+    void RecordNx2VideoFrame();
+    [[nodiscard]] bool IsNx2VideoPlaying() const;
 
     void RequestComposite(std::vector<Tegra::FramebufferConfig>&& layers,
                           std::vector<Service::Nvidia::NvFence>&& fences);
@@ -279,6 +291,10 @@ public:
     void FlushAndInvalidateRegion(DAddr addr, u64 size);
 
 private:
+    friend class Control::Scheduler;
+
+    void ReleaseDispatchedChannel(s32 channel);
+
     struct Impl;
     mutable std::unique_ptr<Impl> impl;
 };

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -12,7 +15,7 @@
 #include <string_view>
 #include <vector>
 
-#include <nlohmann/json.hpp>
+#include <nlohmann/json_fwd.hpp>
 
 #include "common/common_types.h"
 #include "hid_core/frontend/emulated_controller.h"
@@ -49,6 +52,16 @@ private:
 
 /// A reject_shaders hash: exactly 16 hex digits, optionally after 0x. Throws std::runtime_error.
 [[nodiscard]] u64 ParseShaderHash(std::string_view text);
+
+/// An nvn_draws / nvn_draw_skip / nvn_draw_dump stage hash: 1 to 16 hex digits, optionally after
+/// 0x. Throws std::runtime_error.
+[[nodiscard]] u64 ParseDrawHash(std::string_view text);
+
+/// nvn_stats from log lines, oldest first: the latest `[nvn] memory:`, `[nvn] status:` and
+/// `[nvn] replay stage=` lines, the latest `gpuprof 10 s window` report and the latest storage
+/// census (its first `census_lines` lines).
+[[nodiscard]] nlohmann::json NvnStatsFromLog(std::span<const std::string> lines,
+                                             size_t census_lines);
 
 /// search_memory's pattern: hex digit pairs, optionally after 0x, spaces allowed. Throws
 /// std::runtime_error.
@@ -94,7 +107,8 @@ struct InputStep {
 [[nodiscard]] std::optional<HID::InjectedInput> InputAt(std::span<const InputStep> steps, u64 start,
                                                         u64 now);
 
-/// The service when EDEN_NX2_DEBUG_SERVER is set and it can listen, otherwise null.
+/// The service when EDEN_NX2_DEBUG_SERVER is set (or, without it, the mcp_debug_server setting
+/// is on) and it can listen, otherwise null.
 [[nodiscard]] std::unique_ptr<Service> MaybeStartService(System& system, std::string title,
                                                          u64 program_id);
 

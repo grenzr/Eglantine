@@ -34,6 +34,7 @@ UNIFORM(4) uint x_shift;
 UNIFORM(5) uint block_height;
 UNIFORM(6) uint block_height_mask;
 UNIFORM(7) uint native_tiling;
+UNIFORM(8) uint srgb;
 END_PUSH_CONSTANTS
 
 struct EncodingData {
@@ -79,7 +80,8 @@ uvec4 color_endpoint_data;
 int color_bitsread = 0;
 
 #define MAX_WEIGHT_VALUES 64
-uint result_vector[MAX_WEIGHT_VALUES];
+// Bank-conflict-free per-thread 16-bit storage (8 KiB <= 16 KiB Vulkan/GL minimum, 1 column per thread)
+shared uint s_result[32][64];
 
 int result_index = 0;
 uint result_vector_max_index;
@@ -117,6 +119,34 @@ EncodingData CreateEncodingData(uint encoding, uint num_bits, uint bit_val, uint
                         ((bit_val) << 16u) | ((quint_trit_val) << 24u));
 }
 
+uint GetResultU16(uint idx) {
+    const uint packed = s_result[idx >> 1u][gl_LocalInvocationIndex];
+    return (idx & 1u) != 0u ? (packed >> 16u) : (packed & 0xFFFFu);
+}
+
+void SetResultU16(uint idx, uint val) {
+    const uint slot = idx >> 1u;
+    uint packed = s_result[slot][gl_LocalInvocationIndex];
+    packed = (idx & 1u) != 0u ? ((packed & 0xFFFFu) | ((val & 0xFFFFu) << 16u))
+                              : ((packed & 0xFFFF0000u) | (val & 0xFFFFu));
+    s_result[slot][gl_LocalInvocationIndex] = packed;
+}
+
+uint PackEncoding16(EncodingData val) {
+    const uint enc = Encoding(val);
+    const uint nb = NumBits(val);
+    const uint bv = BitValue(val);
+    const uint qt = QuintTritValue(val);
+    return (enc & 3u) | ((nb & 15u) << 2u) | ((bv & 255u) << 6u) | ((qt & 7u) << 12u);
+}
+
+EncodingData UnpackEncoding16(uint p) {
+    const uint enc = p & 3u;
+    const uint nb = (p >> 2u) & 15u;
+    const uint bv = (enc == JUST_BITS) ? ((p >> 6u) & 255u) : ((p >> 6u) & 63u);
+    const uint qt = (enc == JUST_BITS) ? 0u : ((p >> 12u) & 7u);
+    return CreateEncodingData(enc, nb, bv, qt);
+}
 
 void ResultEmplaceBack(EncodingData val) {
     if (result_index >= result_vector_max_index) {
@@ -124,7 +154,13 @@ void ResultEmplaceBack(EncodingData val) {
         result_limit_reached = true;
         return;
     }
-    result_vector[result_index] = val.data;
+    const uint idx = uint(result_index);
+    const uint packed = PackEncoding16(val);
+    if ((idx & 1u) == 0u) {
+        s_result[idx >> 1u][gl_LocalInvocationIndex] = packed;
+    } else {
+        SetResultU16(idx, packed);
+    }
     ++result_index;
 }
 
@@ -199,12 +235,14 @@ uint Hash52(uint p) {
     return p;
 }
 
-uint Select2DPartition(uint seed, uint x, uint y, uint partition_count) {
-    if ((block_dims.y * block_dims.x) < 32) {
-        x <<= 1;
-        y <<= 1;
-    }
+// What Select2DPartition derives from the seed and the partition count alone, once per block.
+struct PartitionSetup {
+    uvec4 x_scale;
+    uvec4 y_scale;
+    uvec4 offset;
+};
 
+PartitionSetup SetupPartition(uint seed, uint partition_count) {
     seed += (partition_count - 1) * 1024;
 
     const uint rnum = Hash52(uint(seed));
@@ -243,22 +281,35 @@ uint Select2DPartition(uint seed, uint x, uint y, uint partition_count) {
     seed7 >>= sh1;
     seed8 >>= sh2;
 
-    uint a = seed1 * x + seed2 * y + (rnum >> 14);
-    uint b = seed3 * x + seed4 * y + (rnum >> 10);
-    uint c = seed5 * x + seed6 * y + (rnum >> 6);
-    uint d = seed7 * x + seed8 * y + (rnum >> 2);
-
-    a &= 0x3F;
-    b &= 0x3F;
-    c &= 0x3F;
-    d &= 0x3F;
-
+    PartitionSetup setup;
+    setup.x_scale = uvec4(seed1, seed3, seed5, seed7);
+    setup.y_scale = uvec4(seed2, seed4, seed6, seed8);
+    setup.offset = uvec4(rnum >> 14, rnum >> 10, rnum >> 6, rnum >> 2);
+    // The unused partitions always compare as 0.
     if (partition_count < 4) {
-        d = 0;
+        setup.x_scale.w = 0;
+        setup.y_scale.w = 0;
+        setup.offset.w = 0;
     }
     if (partition_count < 3) {
-        c = 0;
+        setup.x_scale.z = 0;
+        setup.y_scale.z = 0;
+        setup.offset.z = 0;
     }
+    return setup;
+}
+
+uint Select2DPartition(PartitionSetup setup, uint x, uint y) {
+    if ((block_dims.y * block_dims.x) < 32) {
+        x <<= 1;
+        y <<= 1;
+    }
+
+    const uvec4 abcd = (setup.x_scale * x + setup.y_scale * y + setup.offset) & 0x3Fu;
+    const uint a = abcd.x;
+    const uint b = abcd.y;
+    const uint c = abcd.z;
+    const uint d = abcd.w;
 
     if (a >= b && a >= c && a >= d) {
         return 0;
@@ -309,8 +360,7 @@ uint StreamColorBits(uint num_bits) {
 }
 
 EncodingData GetEncodingFromVector(uint index) {
-    const uint data = result_vector[index];
-    return EncodingData(data);
+    return UnpackEncoding16(GetResultU16(index));
 }
 
 // Returns the number of bits required to encode n_vals values.
@@ -459,21 +509,28 @@ void DecodeIntegerSequence(uint max_range, uint num_values) {
     }
 }
 
-void DecodeColorValues(uvec4 modes, uint num_partitions, uint color_data_bits, out uint color_values[32]) {
+bool DecodeColorValues(uvec4 modes, uint num_partitions, uint color_data_bits) {
     uint num_values = 0;
     for (uint i = 0; i < num_partitions; i++) {
         num_values += ((modes[i] >> 2) + 1) << 1;
     }
-    // Find the largest encoding that's within color_data_bits
-    // TODO(ameerj): profile with binary search
-    int range = 0;
-    while (++range < encoding_values.length()) {
-        const uint bit_length = GetBitLength(num_values, range);
-        if (bit_length > color_data_bits) {
-            break;
+    const uint min_color_encoding = 5u; // Six levels, the minimum color endpoint precision.
+    if (num_values > 18u || GetBitLength(num_values, min_color_encoding) > color_data_bits) {
+        return false;
+    }
+    // Find the largest encoding that's within color_data_bits. The bit length never decreases
+    // with the encoding index, so the first one past color_data_bits is found by bisection.
+    int range_low = int(min_color_encoding) + 1;
+    int range_high = encoding_values.length();
+    while (range_low < range_high) {
+        const int range_middle = (range_low + range_high) >> 1;
+        if (GetBitLength(num_values, uint(range_middle)) > color_data_bits) {
+            range_high = range_middle;
+        } else {
+            range_low = range_middle + 1;
         }
     }
-    DecodeIntegerSequence(range - 1, num_values);
+    DecodeIntegerSequence(range_low - 1, num_values);
     uint out_index = 0;
     for (int itr = 0; itr < result_index; ++itr) {
         if (out_index >= num_values) {
@@ -487,7 +544,7 @@ void DecodeColorValues(uvec4 modes, uint num_partitions, uint color_data_bits, o
         A = ReplicateBitTo9((bitval & 1));
         switch (encoding) {
         case JUST_BITS:
-            color_values[out_index++] = FastReplicateTo8(bitval, bitlen);
+            SetResultU16(out_index++, FastReplicateTo8(bitval, bitlen));
             break;
         case TRIT: {
             D = QuintTritValue(val);
@@ -566,9 +623,13 @@ void DecodeColorValues(uvec4 modes, uint num_partitions, uint color_data_bits, o
             uint T = (D * C) + B;
             T ^= A;
             T = (A & 0x80) | (T >> 2);
-            color_values[out_index++] = T;
+            SetResultU16(out_index++, T);
         }
     }
+    for (uint z = out_index; z < num_values && z < 32u; ++z) {
+        SetResultU16(z, 0u);
+    }
+    return true;
 }
 
 ivec2 BitTransferSigned(int a, int b) {
@@ -743,17 +804,17 @@ void DecodeHDREndpointMode11(uint v0, uint v1, uint v2, uint v3, uint v4, uint v
     e1 = ivec3(r1, g1, b1);
 }
 
-void ComputeEndpoints(out uvec4 ep1, out uvec4 ep2, uint color_endpoint_mode, uint color_values[32],
+void ComputeEndpoints(out uvec4 ep1, out uvec4 ep2, uint color_endpoint_mode,
                       inout uint colvals_index) {
 #define READ_UINT_VALUES(N)                                                                        \
     uvec4 V[2];                                                                                    \
     for (uint i = 0; i < N; i++) {                                                                 \
-        V[i / 4][i % 4] = color_values[colvals_index++];                      \
+        V[i / 4][i % 4] = GetResultU16(colvals_index++);                                           \
     }
 #define READ_INT_VALUES(N)                                                                         \
     ivec4 V[2];                                                                                    \
     for (uint i = 0; i < N; i++) {                                                                 \
-        V[i / 4][i % 4] = int(color_values[colvals_index++]);                      \
+        V[i / 4][i % 4] = int(GetResultU16(colvals_index++));                                      \
     }
 
     switch (color_endpoint_mode) {
@@ -961,9 +1022,8 @@ void ComputeEndpoints(out uvec4 ep1, out uvec4 ep2, uint color_endpoint_mode, ui
 uint UnquantizeTexelWeight(EncodingData val) {
     uint encoding = Encoding(val), bitlen = NumBits(val), bitval = BitValue(val);
     if (encoding == JUST_BITS) {
-        return (bitlen >= 1 && bitlen <= 5)
-            ? uint(floor(0.5f + float(bitval) * 64.0f / float((1 << bitlen) - 1)))
-            : FastReplicateTo6(bitval, bitlen);
+        const uint weight = FastReplicateTo6(bitval, bitlen);
+        return weight + (weight > 32u ? 1u : 0u);
     } else if (encoding == TRIT || encoding == QUINT) {
         uint B = 0, C = 0, D = 0;
         uint b_mask = (0x3100 >> (bitlen * 4)) & 0xf;
@@ -995,19 +1055,22 @@ void UnquantizeTexelWeights(uvec2 size, bool is_dual_plane) {
     const uint area = size.x * size.y;
     const uint loop_count = min(result_index, area * num_planes);
     for (uint itr = 0; itr < loop_count; ++itr) {
-        result_vector[itr] =
-            UnquantizeTexelWeight(GetEncodingFromVector(itr));
+        SetResultU16(itr, UnquantizeTexelWeight(GetEncodingFromVector(itr)));
     }
 }
 
 uint GetUnquantizedTexelWeight(uint offset_base, uint plane, bool is_dual_plane) {
     const uint offset = is_dual_plane ? 2 * offset_base + plane : offset_base;
-    return result_vector[offset];
+    return GetResultU16(offset);
 }
 
+// Scale from a texel position to the weight grid; they depend only on the block size.
+uint weight_scale_s;
+uint weight_scale_t;
+
 uvec4 GetUnquantizedWeightVector(uint t, uint s, uvec2 size, uint plane_index, bool is_dual_plane) {
-    const uint Ds = uint((block_dims.x * 0.5f + 1024) / (block_dims.x - 1));
-    const uint Dt = uint((block_dims.y * 0.5f + 1024) / (block_dims.y - 1));
+    const uint Ds = weight_scale_s;
+    const uint Dt = weight_scale_t;
     const uint area = size.x * size.y;
 
     const uint cs = Ds * s;
@@ -1096,26 +1159,32 @@ int FindLayout(uint mode) {
 
 
 void FillError(ivec3 coord) {
-    for (uint j = 0; j < block_dims.y; j++) {
-        for (uint i = 0; i < block_dims.x; i++) {
-            imageStore(dest_image, coord + ivec3(i, j, 0), vec4(0.0, 0.0, 0.0, 0.0));
+    const vec4 color = all(equal(local_buff, uvec4(0))) ? vec4(0.0) : vec4(1.0, 0.0, 1.0, 1.0);
+    const ivec2 limit = min(ivec2(block_dims), imageSize(dest_image).xy - coord.xy);
+    for (int j = 0; j < limit.y; j++) {
+        for (int i = 0; i < limit.x; i++) {
+            imageStore(dest_image, coord + ivec3(i, j, 0), color);
         }
     }
 }
 
 void FillVoidExtentLDR(ivec3 coord) {
-    SkipBits(52);
+    const uint low_s = StreamBits(13);
+    const uint high_s = StreamBits(13);
+    const uint low_t = StreamBits(13);
+    const uint high_t = StreamBits(13);
+    if ((low_s & high_s & low_t & high_t) != 0x1fffu && (low_s >= high_s || low_t >= high_t)) {
+        FillError(coord);
+        return;
+    }
     const uint r_u = StreamBits(16);
     const uint g_u = StreamBits(16);
     const uint b_u = StreamBits(16);
     const uint a_u = StreamBits(16);
-    const float a = float(a_u) / 65535.0f;
-    const float r = float(r_u) / 65535.0f;
-    const float g = float(g_u) / 65535.0f;
-    const float b = float(b_u) / 65535.0f;
+    const vec4 color = vec4(uvec4(r_u, g_u, b_u, a_u) >> 8u) / 255.0f;
     for (uint j = 0; j < block_dims.y; j++) {
         for (uint i = 0; i < block_dims.x; i++) {
-            imageStore(dest_image, coord + ivec3(i, j, 0), vec4(r, g, b, a));
+            imageStore(dest_image, coord + ivec3(i, j, 0), color);
         }
     }
 }
@@ -1313,11 +1382,13 @@ void DecompressBlock(ivec3 coord) {
     {
         // This decode phase should at most push 32 elements into the vector
         result_vector_max_index = 32;
-        uint color_values[32];
         uint colvals_index = 0;
-        DecodeColorValues(color_endpoint_mode, num_partitions, color_data_bits, color_values);
+        if (!DecodeColorValues(color_endpoint_mode, num_partitions, color_data_bits)) {
+            FillError(coord);
+            return;
+        }
         for (uint i = 0; i < num_partitions; i++) {
-            ComputeEndpoints(endpoints0[i], endpoints1[i], color_endpoint_mode[i], color_values,
+            ComputeEndpoints(endpoints0[i], endpoints1[i], color_endpoint_mode[i],
                              colvals_index);
         }
     }
@@ -1348,48 +1419,35 @@ void DecompressBlock(ivec3 coord) {
     DecodeIntegerSequence(max_weight, GetNumWeightValues(size_params, dual_plane));
 
     UnquantizeTexelWeights(size_params, dual_plane);
+    weight_scale_s = uint((block_dims.x * 0.5f + 1024) / (block_dims.x - 1));
+    weight_scale_t = uint((block_dims.y * 0.5f + 1024) / (block_dims.y - 1));
+    PartitionSetup partition_setup;
+    if (num_partitions > 1) {
+        partition_setup = SetupPartition(partition_index, num_partitions);
+    }
+    const bool single_partition = num_partitions == 1u;
+    const uint p0_cem = color_endpoint_mode[0];
+    const uvec4 p0_ep0 = endpoints0[0];
+    const uvec4 p0_ep1 = endpoints1[0];
     for (uint j = 0; j < block_dims.y; j++) {
         for (uint i = 0; i < block_dims.x; i++) {
             uint local_partition = 0;
-            if (num_partitions > 1) {
-                local_partition = Select2DPartition(partition_index, i, j, num_partitions);
+            if (!single_partition) {
+                local_partition = Select2DPartition(partition_setup, i, j);
             }
-            const uint local_cem = color_endpoint_mode[local_partition];
-            const uvec4 weight_vec = GetUnquantizedWeightVector(j, i, size_params, plane_index, dual_plane);
-
-            vec4 p;
+            const uint local_cem = single_partition ? p0_cem : color_endpoint_mode[local_partition];
             if (IsHDRColorEndpointMode(local_cem)) {
-                const uvec4 C0 = endpoints0[local_partition] << 4u;
-                const uvec4 C1 = endpoints1[local_partition] << 4u;
-                const uvec4 C = (C0 * (uvec4(64) - weight_vec) + C1 * weight_vec + uvec4(32)) / 64u;
-                const uvec4 E = (C & uvec4(0xF800u)) >> 11u;
-                const uvec4 M = C & uvec4(0x7FFu);
-                const uvec4 Mt_lo = 3u * M;
-                const uvec4 Mt_mid = 4u * M - 512u;
-                const uvec4 Mt_hi = 5u * M - 2048u;
-                const uvec4 Mt =
-                    mix(Mt_lo, mix(Mt_mid, Mt_hi, greaterThanEqual(M, uvec4(1536u))),
-                        greaterThanEqual(M, uvec4(512u)));
-                const uvec4 Cf = (E << 10u) + (Mt >> 3u);
-                const uvec4 half_bits = mix(Cf, uvec4(0x7BFFu), greaterThanEqual(Cf, uvec4(0x7C00u)));
-                p = vec4(unpackHalf2x16(half_bits.x).x, unpackHalf2x16(half_bits.y).x,
-                        unpackHalf2x16(half_bits.z).x, unpackHalf2x16(half_bits.w).x);
-
-                if (local_cem == 14u) {
-                    const uint a0 = ReplicateByteTo16(uvec4(endpoints0[local_partition].x)).x;
-                    const uint a1 = ReplicateByteTo16(uvec4(endpoints1[local_partition].x)).x;
-                    const uint Ca = (a0 * (64u - weight_vec.x) + a1 * weight_vec.x + 32u) / 64u;
-                    p.x = float(Ca) / 65535.0f;
-                }
-            } else {
-                const uvec4 C0 = ReplicateByteTo16(endpoints0[local_partition]);
-                const uvec4 C1 = ReplicateByteTo16(endpoints1[local_partition]);
-                const vec4 Cf =
-                    vec4((C0 * (uvec4(64) - weight_vec) + C1 * weight_vec + uvec4(32)) / 64);
-                p = Cf / 65535.0f;
+                imageStore(dest_image, coord + ivec3(i, j, 0), vec4(1.0, 0.0, 1.0, 1.0));
+                continue;
             }
-
-            imageStore(dest_image, coord + ivec3(i, j, 0), clamp(p, 0.0f, 1.0f).gbar);
+            const uvec4 ep0 = single_partition ? p0_ep0 : endpoints0[local_partition];
+            const uvec4 ep1 = single_partition ? p0_ep1 : endpoints1[local_partition];
+            const uvec4 weight_vec = GetUnquantizedWeightVector(j, i, size_params, plane_index, dual_plane);
+            const uvec4 C0 = srgb != 0u ? (ep0 << 8u) | 0x80u : ReplicateByteTo16(ep0);
+            const uvec4 C1 = srgb != 0u ? (ep1 << 8u) | 0x80u : ReplicateByteTo16(ep1);
+            const uvec4 interpolated = (C0 * (64u - weight_vec) + C1 * weight_vec + 32u) >> 6u;
+            const vec4 color = vec4(interpolated >> 8u) / 255.0f;
+            imageStore(dest_image, coord + ivec3(i, j, 0), color.gbar);
         }
     }
 }

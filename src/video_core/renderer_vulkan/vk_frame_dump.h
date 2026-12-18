@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #pragma once
@@ -8,6 +11,7 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <limits>
 #include <mutex>
 #include <optional>
@@ -124,6 +128,48 @@ public:
         std::vector<u8> guest;
     };
 
+    /// The current draw's arguments as the engine holds them. For an indirect draw, the first
+    /// argument records as guest memory holds them (stale when the GPU wrote them).
+    struct DrawArgs {
+        u32 topology;
+        bool indexed;
+        u32 vertex_first;
+        u32 vertex_count;
+        u32 index_first;
+        u32 index_count;
+        u32 index_format;
+        u32 base_vertex;
+        u32 base_instance;
+        u32 instance_count;
+        bool indirect;
+        bool include_count;
+        bool from_record;
+        bool indirect_gpu_modified;
+        GPUVAddr indirect_addr;
+        GPUVAddr count_addr;
+        u32 max_draws;
+        u32 stride;
+        std::vector<u32> indirect_words;
+        /// Raw vertex_attrib_format and vertex_streams words of the enabled ones.
+        std::vector<std::pair<u32, u32>> attributes;
+        std::vector<std::pair<u32, u32>> streams;
+    };
+
+    /// A bound index (slot -1), indirect argument (slot -2) or vertex buffer. Guest bytes are
+    /// always kept; the cached host
+    /// copy is read back too, so the two can be compared.
+    struct VertexInput {
+        s32 slot;
+        GPUVAddr gpu_addr;
+        u64 device_addr;
+        u32 bound_size;
+        u32 size;
+        bool gpu_modified;
+        VkBuffer host;
+        u32 host_offset;
+        std::vector<u8> guest;
+    };
+
     explicit FrameDump(const Device& device, MemoryAllocator& memory_allocator,
                        Scheduler& scheduler);
     ~FrameDump();
@@ -149,6 +195,14 @@ public:
     /// to run not yet seen for their shader. Returns true when copies were recorded.
     bool NoteBuffers(bool compute, std::span<const u64> shader_hashes,
                      std::span<BoundBuffer> buffers);
+    /// Actual descriptor payload, including stream/imported uniforms. Diagnostic terrain captures
+    /// use this in addition to the buffer cache's guest binding descriptions.
+    bool NoteHostBuffer(u32 descriptor, VkBuffer host, u64 offset, u64 size);
+    /// Records the current draw's arguments ("draw_args") and its index and vertex buffers not yet
+    /// seen this frame, each as guest bytes and, when cached, host bytes. Returns true when copies
+    /// were recorded.
+    bool NoteDrawInputs(std::span<const u64> shader_hashes, const DrawArgs& args,
+                        std::span<VertexInput> inputs);
     /// Records the group counts of the dispatch about to run.
     void NoteLaunch(u64 shader_hash, const std::array<u32, 3>& grid,
                     const std::array<u32, 3>& block, std::optional<GPUVAddr> indirect,
@@ -158,8 +212,13 @@ public:
 
     /// Starts a pass when the framebuffer changes and captures the previous one.
     /// Returns true when copies were recorded, which ends the current render pass.
-    bool BeginPass(const void* framebuffer, std::span<ImageView* const> colors);
-    void NoteDraw(std::span<const u64> shader_hashes);
+    bool BeginPass(const void* framebuffer, std::span<ImageView* const> colors,
+                   ImageView* depth_stencil = nullptr);
+    /// Counts a draw. `pipeline` (null while not built) is listed once per capture as a
+    /// "pipeline" entry saying whether it was linked from library parts, with the JSON fields
+    /// `details` returns (called only for that first listing).
+    void NoteDraw(std::span<const u64> shader_hashes, VkPipeline pipeline, bool linked,
+                  const std::function<std::string()>& details);
     [[nodiscard]] u32 DrawCount() const noexcept {
         return draws;
     }
@@ -180,10 +239,13 @@ public:
     void TickFrame();
     /// Captures the next frame into `directory` for the debug server, which is told `id` once
     /// the manifest is complete. Works without EDEN_NX2_FRAME_DUMP.
-    void Arm(std::filesystem::path directory, bool sampled, bool buffers, u64 id);
+    /// Sampled textures over `sampled_max_bytes` (0: no limit) are listed without readback.
+    void Arm(std::filesystem::path directory, bool sampled, bool buffers, u64 id,
+             size_t sampled_max_bytes = 0, std::vector<u32> sampled_tics = {});
 
 private:
-    enum class DepthEncoding { None, Unorm16, Unorm24, Float32 };
+    /// Stencil8: the stencil aspect of a depth-stencil image, one byte a pixel.
+    enum class DepthEncoding { None, Unorm16, Unorm24, Float32, Stencil8 };
 
     struct Target {
         u32 slot;
@@ -198,6 +260,9 @@ private:
         bool rescaled;
         bool msaa;
         DepthEncoding depth_encoding;
+        std::optional<VideoCore::Surface::PixelFormat> host_blocks{};
+        VkImage view_image{};
+        s32 view_mip_count{1};
     };
 
     /// An image readback, or a buffer one (`raw`) of `bytes` bytes.
@@ -222,12 +287,13 @@ private:
         bool truncated{};
     };
 
-    std::optional<Target> MakeTarget(ImageView& view, u32 slot) const;
+    std::optional<Target> MakeTarget(ImageView& view, u32 slot, bool stencil = false) const;
     /// "shaders":[...],"keys":[...] for these hashes.
     std::string ShaderList(std::span<const u64> hashes) const;
     /// The native program key of a shader hash as 16 hex digits, or "" when unknown.
     std::string KeyOf(u64 shader_hash) const;
     static u32 TexelBytes(const Target& target);
+    static size_t ImageBytes(const Target& target);
     static int Decode(const Target& target, const u8* pixel, std::array<float, 4>& out);
     bool Record(const Target& target, std::string name, std::string tags);
     bool RecordSampled(const Sampled& texture, u32 index, std::string name, std::string tags);
@@ -253,6 +319,8 @@ private:
     std::vector<Readback> readbacks;
     size_t pending_bytes{};
     size_t recorded_bytes{};
+    size_t sampled_max_bytes{};
+    std::vector<u32> sampled_tics;
     size_t written_bytes{};
     u32 sequence{};
     u32 images{};
@@ -264,7 +332,15 @@ private:
     /// (compute shader hash, image address, format/level/layer) already read back this frame.
     std::vector<std::tuple<u64, GPUVAddr, u32>> dispatch_sampled;
     /// (shader hash, storage, binding index, device address, size) already recorded this frame.
-    std::vector<std::tuple<u64, bool, u32, u64, u32>> seen_buffers;
+    /// Shader, storage, index, address and size of a recorded buffer, with the hash of the guest
+    /// bytes last recorded for it (0 for host-read buffers).
+    using SeenBuffer = std::pair<std::tuple<u64, bool, u32, u64, u32>, u64>;
+    std::vector<SeenBuffer> seen_buffers;
+    std::vector<std::tuple<VkBuffer, u64, u64>> seen_host_buffers;
+    /// (device address, size) of the index and vertex buffers already recorded this frame.
+    std::vector<std::pair<u64, u32>> seen_vertex_inputs;
+    /// Host pipelines already listed this capture.
+    std::vector<VkPipeline> seen_pipelines;
     /// Content hashes of the buffer files written; writer thread only.
     std::vector<u64> written_buffers;
     /// (shader hash, native program key) of the shaders seen this capture.

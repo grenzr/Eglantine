@@ -10,6 +10,9 @@ add_library(qt_common STATIC
     gamemode.cpp
     gamemode.h
 
+    icons.cpp
+    icons.h
+
     config/uisettings.cpp
     config/uisettings.h
     config/qt_config.cpp
@@ -27,6 +30,7 @@ add_library(qt_common STATIC
     util/fs.h util/fs.cpp
     util/mod.h util/mod.cpp
     util/vk.h util/vk.cpp
+    util/game_art.h util/game_art.cpp
 
     abstract/frontend.h abstract/frontend.cpp
     abstract/progress.h abstract/progress.cpp
@@ -46,14 +50,22 @@ if (UNIX)
     target_sources(qt_common PRIVATE gui_settings.cpp gui_settings.h)
 endif()
 
+if (NOT MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
+    set_property(SOURCE util/fs.cpp util/vk.cpp APPEND PROPERTY COMPILE_OPTIONS -fno-exceptions)
+endif()
+
 create_target_directory_groups(qt_common)
 
 if (USE_DISCORD_PRESENCE)
     target_sources(qt_common PRIVATE
         discord/discord_impl.cpp
         discord/discord_impl.h
+        discord/ipc/discord_ipc.cpp
+        discord/ipc/discord_ipc.h
+        discord/ipc/discord_socket.cpp
+        discord/ipc/discord_socket.h
     )
-    target_link_libraries(qt_common PUBLIC DiscordRPC::discord-rpc httplib::httplib)
+    target_link_libraries(qt_common PUBLIC httplib::httplib nlohmann_json::nlohmann_json)
 
     if (YUZU_USE_BUNDLED_OPENSSL)
         target_link_libraries(qt_common PUBLIC OpenSSL::SSL OpenSSL::Crypto)
@@ -85,7 +97,7 @@ target_compile_definitions(qt_common PUBLIC
 )
 
 target_link_libraries(qt_common PRIVATE core Qt6::Core Qt6::Concurrent SimpleIni::SimpleIni QuaZip::QuaZip)
-target_link_libraries(qt_common PUBLIC frozen::frozen-headers Vulkan::Headers)
+target_link_libraries(qt_common PUBLIC frozen::frozen-headers Vulkan::Headers Vulkan::UtilityHeaders)
 target_link_libraries(qt_common PRIVATE gamemode::headers frontend_common)
 
 if (ENABLE_OPENGL)

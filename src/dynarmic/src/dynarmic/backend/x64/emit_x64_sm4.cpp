@@ -49,13 +49,12 @@ alignas(64) static constexpr std::array<u8, 256> substitution_box = {
 
 void EmitX64::EmitSM4AccessSubstitutionBox(EmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
-    const Xbyak::Reg64 tmp0 = ctx.reg_alloc.UseScratchGpr(code, args[0]);
-    const Xbyak::Reg tmp1 = ctx.reg_alloc.ScratchGpr(code);
-    // return subtitution_box[index * 1];
-    code.movzx(tmp0.cvt32(), tmp0.cvt8());
-    code.lea(tmp1, code.ptr[std::addressof(substitution_box)]);
-    code.movzx(tmp1, code.byte[tmp1 + tmp0 * 1]);
-    ctx.reg_alloc.DefineValue(code, inst, tmp1);
+    const Xbyak::Reg64 index = ctx.reg_alloc.UseScratchGpr(code, args[0]);
+    const Xbyak::Reg64 table = ctx.reg_alloc.ScratchGpr(code);
+    code.movzx(index.cvt32(), index.cvt8());
+    code.mov(table, reinterpret_cast<u64>(substitution_box.data()));
+    code.movzx(index.cvt32(), code.byte[table + index]);
+    ctx.reg_alloc.DefineValue(code, inst, index);
 }
 
 }  // namespace Dynarmic::Backend::X64

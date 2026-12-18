@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -49,6 +52,9 @@ CalibrationConfigurationDialog::CalibrationConfigurationDialog(QWidget* parent,
                     break;
                 case CalibrationConfigurationJob::Status::Completed:
                     text = tr("Configuration completed!");
+                    break;
+                case CalibrationConfigurationJob::Status::Failed:
+                    text = tr("Could not open the UDP input connection.");
                     break;
                 default:
                     break;

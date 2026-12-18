@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -82,8 +85,16 @@ void SinkStream::AppendBuffer(SinkBuffer& buffer, std::span<s16> samples) {
     ++queued_buffers;
 }
 
-std::vector<s16> SinkStream::ReleaseBuffer(u64 num_samples) {
+std::vector<s16> SinkStream::PopSamples(u64 num_samples) {
     auto samples{samples_buffer.Pop(num_samples)};
+
+    if (samples.size() < num_samples)
+        samples.resize(num_samples, 0);
+    return samples;
+}
+
+std::vector<s16> SinkStream::ReleaseBuffer(u64 num_samples) {
+    auto samples{PopSamples(num_samples)};
 
     // TODO: Up-mix to 6 channels if the game expects it.
     // For audio input this is unlikely to ever be the case though.
@@ -96,8 +107,6 @@ std::vector<s16> SinkStream::ReleaseBuffer(u64 num_samples) {
     for (u32 i = 0; i < samples.size(); i++)
         samples[i] = s16(std::clamp(s32(f32(samples[i]) * volume), min, max));
 
-    if (samples.size() < num_samples)
-        samples.resize(num_samples, 0);
     return samples;
 }
 
@@ -155,6 +164,20 @@ void SinkStream::ProcessAudioIn(std::span<const s16> input_buffer, std::size_t n
 
     if (frames_written > 0) {
         std::memcpy(&last_frame[0], &input_buffer[(frames_written - 1) * frame_size], frame_size_bytes);
+    }
+
+    // EDEN_NX2_AUDIO_IN_LEVEL: log the captured peak about every two seconds (is the mic heard?).
+    if (static const bool meter = std::getenv("EDEN_NX2_AUDIO_IN_LEVEL") != nullptr; meter) {
+        for (size_t i = 0; i < frames_written * frame_size; ++i) {
+            level_peak = std::max<s32>(level_peak, std::abs(static_cast<s32>(input_buffer[i])));
+        }
+        level_frames += frames_written;
+        if (level_frames >= TargetSampleRate * 2) {
+            LOG_INFO(Audio, "Audio input peak over {} frames: {} of 32767", level_frames,
+                     level_peak);
+            level_frames = 0;
+            level_peak = 0;
+        }
     }
 
     // update sample counts fuer audio-ins
@@ -266,6 +289,35 @@ void SinkStream::SignalPause() {
         paused = true;
     }
     release_cv.notify_one();
+}
+
+void SinkStream::StopSilentDevice() {
+    if (silent_device.joinable()) {
+        silent_device.request_stop();
+        silent_device.join();
+    }
+}
+
+void SinkStream::StartSilentDevice() {
+    silent_device = std::jthread([this](std::stop_token stop_token) {
+        Common::SetCurrentThreadName("SilentAudioDevice");
+        std::vector<s16> samples(TargetSampleCount * device_channels);
+        constexpr auto period = std::chrono::nanoseconds{std::chrono::seconds{1}} * TargetSampleCount / TargetSampleRate;
+        auto next = std::chrono::steady_clock::now();
+        while (!stop_token.stop_requested()) {
+            // No burst to catch up after a stall, a real device would not do that either.
+            next = (std::max)(next + period, std::chrono::steady_clock::now());
+            std::this_thread::sleep_until(next);
+            if (paused)
+                continue;
+            if (type == StreamType::In) {
+                std::fill(samples.begin(), samples.end(), s16{0});
+                ProcessAudioIn(samples, TargetSampleCount);
+            } else {
+                ProcessAudioOutAndRender(samples, TargetSampleCount);
+            }
+        }
+    });
 }
 
 } // namespace AudioCore::Sink

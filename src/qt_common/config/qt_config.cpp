@@ -1,9 +1,13 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // SPDX-FileCopyrightText: 2023 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "common/game_presets.h"
 #include "common/logging.h"
 #include "input_common/main.h"
 #include "qt_config.h"
@@ -274,9 +278,8 @@ void QtConfig::ReadShortcutValues() {
 void QtConfig::ReadUIValues() {
     BeginGroup(Settings::TranslateCategory(Settings::Category::Ui));
 
-    UISettings::values.theme = ReadStringSetting(
-        std::string("theme"),
-        std::string(UISettings::themes[static_cast<size_t>(UISettings::default_theme)].second));
+    UISettings::values.theme =
+        UISettings::GetTheme(ReadStringSetting("theme", UISettings::default_theme)).id;
 
     ReadUIGamelistValues();
     ReadUILayoutValues();
@@ -287,6 +290,24 @@ void QtConfig::ReadUIValues() {
 
     ReadCategory(Settings::Category::Ui);
     ReadCategory(Settings::Category::UiGeneral);
+
+    auto& skipped = UISettings::values.skipped_recommended_settings;
+    skipped.clear();
+    // Preserve choices saved before prompts were indexed by program ID.
+    if (!Exists("UI", "skipped_recommended_settings\\size")) {
+        if (ReadBooleanSetting("skip_mkw_settings_prompt", false)) {
+            skipped.insert(Settings::MarioKartWorldProgramId);
+        }
+        if (ReadBooleanSetting("skip_oot_settings_prompt", false)) {
+            skipped.insert(Settings::OcarinaOfTimeProgramId);
+        }
+    }
+    const int skipped_size = BeginArray("skipped_recommended_settings");
+    for (int i = 0; i < skipped_size; ++i) {
+        SetArrayIndex(i);
+        skipped.insert(ReadUnsignedIntegerSetting("program_id"));
+    }
+    EndArray();
 
     EndGroup();
 }
@@ -312,6 +333,15 @@ void QtConfig::ReadUIGamelistValues() {
         u64 program_id = ReadUnsignedIntegerSetting("program_id");
 
         UISettings::values.ryujinx_link_paths.insert(program_id, ryu_dir);
+    }
+    EndArray();
+
+    UISettings::values.recent_home_backgrounds.clear();
+    const int backgrounds_size = BeginArray("recent_home_backgrounds");
+    for (int i = 0; i < backgrounds_size; ++i) {
+        SetArrayIndex(i);
+        UISettings::values.recent_home_backgrounds.append(
+            QString::fromStdString(ReadStringSetting("path")));
     }
     EndArray();
 
@@ -500,10 +530,15 @@ void QtConfig::SaveUIValues() {
     WriteCategory(Settings::Category::Ui);
     WriteCategory(Settings::Category::UiGeneral);
 
-    WriteStringSetting(
-        std::string("theme"), UISettings::values.theme,
-        std::make_optional(std::string(
-            UISettings::themes[static_cast<size_t>(UISettings::default_theme)].second)));
+    BeginArray("skipped_recommended_settings");
+    int skipped_index = 0;
+    for (const u64 program_id : UISettings::values.skipped_recommended_settings) {
+        SetArrayIndex(skipped_index++);
+        WriteIntegerSetting("program_id", program_id);
+    }
+    EndArray();
+
+    WriteStringSetting("theme", UISettings::values.theme, std::string(UISettings::default_theme));
 
     SaveUIGamelistValues();
     SaveUILayoutValues();
@@ -541,6 +576,13 @@ void QtConfig::SaveUIGamelistValues() {
     }
 
     EndArray(); // ryujinx
+
+    BeginArray(std::string("recent_home_backgrounds"));
+    for (int j = 0; j < UISettings::values.recent_home_backgrounds.size(); ++j) {
+        SetArrayIndex(j);
+        WriteStringSetting("path", UISettings::values.recent_home_backgrounds[j].toStdString());
+    }
+    EndArray();
 
     EndGroup();
 }

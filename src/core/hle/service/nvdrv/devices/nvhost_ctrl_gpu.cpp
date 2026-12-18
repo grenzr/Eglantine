@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -10,6 +13,7 @@
 #include <cstring>
 #include "common/assert.h"
 #include "common/logging.h"
+#include "common/settings.h"
 #include "core/core.h"
 #include "core/core_timing.h"
 #include "core/hle/service/nvdrv/devices/ioctl_serialization.h"
@@ -522,7 +526,10 @@ NvResult nvhost_ctrl_gpu::FlushL2(IoctlFlushL2& params) {
 
 NvResult nvhost_ctrl_gpu::GetGpuTime(IoctlGetGpuTime& params) {
     LOG_DEBUG(Service_NVDRV, "called");
-    params.gpu_time = static_cast<u64_le>(system.CoreTiming().GetGlobalTimeNs().count());
+    const auto& timing = system.CoreTiming();
+    params.gpu_time = Settings::CurrentProgramIsSwitch2()
+                          ? static_cast<u64>(timing.GetGlobalTimeNs().count())
+                          : timing.GetGPUTicks();
     return NvResult::Success;
 }
 

@@ -1,0 +1,99 @@
+# Backing Up and Syncing Game Saves
+
+Use this guide to configure automated backup/syncing of your Eden save files using [*Syncthing*](https://syncthing.net/).
+
+**[See here](https://evilperson1337.notion.site/Backing-Up-Syncing-Eden-Game-Saves-2b357c2edaf68000b40cfab2c2c3dc0a) for an illustrated guide.**
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+## Prerequisites
+
+- Eden installed, configured, and functioning.
+- Devices to run Syncthing on.
+- Ability to allow Syncthing through each device's firewall, if prompted.
+
+## Before you begin
+
+:::danger[Back up saves first]
+Make a separate manual backup of your save files before proceeding. Incorrect setup, sync conflicts, or deletions can cause lost progress.
+:::
+
+Syncthing continuously synchronizes files between devices. For initial setup, this guide calls the device containing the saves you want to keep the **Parent** and the other devices **Children**. These are temporary setup roles: after synchronization, devices are peers and can send and receive changes.
+
+Before connecting devices, make sure the intended saves are present on the Parent. If needed, use the *Importing Saves into Eden* guide for that platform; remove or back up conflicting saves on the other devices before sharing the folder.
+
+:::warning[Conflict and deletion risks]
+If the same file changes on multiple devices before they synchronize, Syncthing may create a `*.sync-conflict-<TIMESTAMP>-<DEVICE ID>*` copy. Review both versions and keep the one you want before removing the conflict suffix. Deleting a file on one device can propagate that deletion to the others.
+:::
+
+## Save-folder mapping
+
+Open a game's save folder in Eden using **Open Data Folders → Open Save Data Location**. To sync all per-user game saves together, select the common `user/save` directory above that game's title-ID folder, not the individual title-ID folder.
+
+| Platform / mode | Eden data directory | Folder to share |
+| --- | --- | --- |
+| Windows, portable | `<Eden folder>\user\nand` | `user\nand\user\save` |
+| Windows, standard | `%APPDATA%\eglantine\nand` | `nand\user\save` |
+| Linux, portable | `./user/nand` from the working directory | `user/nand/user/save` |
+| Linux, standard | `$XDG_DATA_HOME/eglantine/nand` (or the system data directory when `XDG_DATA_HOME` is unset) | `nand/user/save` |
+
+The full directory contains title-ID subdirectories, for example `.../nand/user/save/0000000000000000/EC573727F509799675F6E5112C581D7E`. The precise path depends on your installation and portable-mode setup; use Eden's **Open Data Folders → Open Save Data Location** to locate it.
+
+## Set up Syncthing
+
+<Tabs groupId="os">
+<TabItem value="windows" label="Windows">
+
+1. Download [Syncthing Tray](https://martchus.github.io/syncthingtray/#downloads-section); the original guide recommends the 64-bit Intel/AMD build for most PCs.
+2. Extract `syncthingtray.exe` from the archive and run it.
+3. In the guided setup, choose **Start guided setup**, then **Yes, continue configuration** if no existing Syncthing instance is found.
+4. Choose **Start Syncthing application that is built into Syncthing Tray**, then continue.
+5. Choose whether to start Syncthing Tray on login, confirm the selections, and apply.
+6. Allow it through the firewall if prompted. Keep the device ID or QR code available for adding other devices.
+
+:::note
+Windows Defender SmartScreen may appear when launching the downloaded application.
+:::
+
+</TabItem>
+<TabItem value="linux" label="Linux">
+
+The original instructions use Linux Mint; steps may differ between distributions. Steam Deck users should use the platform-specific guide.
+
+1. Install [Syncthing Tray from Flathub](https://flathub.org/en/apps/io.github.martchus.syncthingtray) and launch it.
+2. In the guided setup, choose **Start guided setup**, then **Yes, continue configuration** if no existing Syncthing instance is found.
+3. Choose **Start installed Syncthing application via Syncthing Tray**, confirm the selections, and apply.
+4. Keep the device ID or QR code available for adding other devices, then finish setup.
+
+:::note
+The original guide notes that Flatpak sandboxing may prevent Syncthing Tray from starting automatically on login. See the [Flathub project instructions](https://github.com/flathub/io.github.martchus.syncthingtray).
+:::
+
+</TabItem>
+</Tabs>
+
+## Configure the initial device and connect others
+
+<Tabs groupId="syncthing-role">
+<TabItem value="parent" label="Initial device (Parent)">
+
+1. Open Syncthing from the tray icon. On Linux, if there is no tray icon, open `http://127.0.0.1:8384/` in a browser.
+2. Complete any initial web-interface prompts.
+3. Choose **+ Add Folder**, give the folder a label, and enter the `user/save` path from the mapping above. Save the folder.
+4. Repeat the following steps for each device you want to connect:
+   1. Obtain the other device's ID.
+   2. In the Parent's Syncthing interface, choose **+ Add Remote Device**, enter the ID and a name (or select the nearby device if it appears), then open **Sharing**.
+   3. Select the save folder you added and save.
+
+</TabItem>
+<TabItem value="child" label="Other device (Child)">
+
+1. Install and set up Syncthing Tray on this device using the platform instructions above. Give its device ID to the Parent.
+2. On the Parent, add this device and share the save folder with it, as described in the Parent tab.
+3. On this device, open Syncthing and accept the Parent's connection request using **+ Add Device**, then save.
+4. When prompted to add the shared folder, choose **Add**, set its local folder path to this device's `user/save` directory from the mapping above, and save.
+5. Let the initial synchronization complete. The devices are now peers; changes and deletions can synchronize in either direction.
+
+</TabItem>
+</Tabs>

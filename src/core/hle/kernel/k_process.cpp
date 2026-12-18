@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -311,13 +314,15 @@ Result KProcess::Initialize(KernelCore& kernel, const Svc::CreateProcessParamete
 
     // Setup page table.
     {
-        const auto as_type = params.flags & Svc::CreateProcessFlag::AddressSpaceMask;
+        const auto as_type = params.flags & (Svc::CreateProcessFlag::AddressSpaceMask |
+                                            Svc::CreateProcessFlag::EnableAliasRegionExtraSize);
         const bool enable_aslr = True(params.flags & Svc::CreateProcessFlag::EnableAslr);
         const bool enable_das_merge =
             False(params.flags & Svc::CreateProcessFlag::DisableDeviceAddressSpaceMerge);
         R_TRY(m_page_table.Initialize(as_type, enable_aslr, enable_das_merge, !enable_aslr, pool,
                                       params.code_address, params.code_num_pages * PageSize,
-                                      m_system_resource, res_limit, m_memory, 0));
+                                      m_system_resource, res_limit, m_memory, 0,
+                                      params.program_id));
     }
     ON_RESULT_FAILURE_2 {
         m_page_table.Finalize();
@@ -413,13 +418,14 @@ Result KProcess::Initialize(KernelCore& kernel, const Svc::CreateProcessParamete
 
     // Setup page table.
     {
-        const auto as_type = params.flags & Svc::CreateProcessFlag::AddressSpaceMask;
+        const auto as_type = params.flags & (Svc::CreateProcessFlag::AddressSpaceMask |
+                                            Svc::CreateProcessFlag::EnableAliasRegionExtraSize);
         const bool enable_aslr = True(params.flags & Svc::CreateProcessFlag::EnableAslr);
         const bool enable_das_merge =
             False(params.flags & Svc::CreateProcessFlag::DisableDeviceAddressSpaceMerge);
         R_TRY(m_page_table.Initialize(as_type, enable_aslr, enable_das_merge, !enable_aslr, pool,
                                       params.code_address, code_size, m_system_resource, res_limit,
-                                      m_memory, aslr_space_start));
+                                      m_memory, aslr_space_start, params.program_id));
     }
     ON_RESULT_FAILURE_2 {
         m_page_table.Finalize();
@@ -1224,6 +1230,11 @@ Result KProcess::LoadFromMetadata(KernelCore& kernel, const FileSys::ProgramMeta
         // to point to about 2GiB into the ASLR region.
         flag |= Svc::CreateProcessFlag::AddressSpace64Bit;
         code_address = 0x8000'0000 + aslr_space_offset;
+        // Switch 2 titles reserve large VAMM address regions (XC2 asks for 60 GiB); the extra
+        // alias space backs the svcGetInfo 29/30 region.
+        if (metadata.IsSwitch2()) {
+            flag |= Svc::CreateProcessFlag::EnableAliasRegionExtraSize;
+        }
         break;
     case FileSys::ProgramAddressSpaceType::Is36Bit:
         flag |= Svc::CreateProcessFlag::AddressSpace64BitDeprecated;
@@ -1270,7 +1281,7 @@ Result KProcess::LoadFromMetadata(KernelCore& kernel, const FileSys::ProgramMeta
     }
 
     // Set up emulation context.
-    this->InitializeInterfaces(kernel);
+    R_TRY(this->InitializeInterfaces(kernel));
 
     // We succeeded.
     R_SUCCEED();
@@ -1310,29 +1321,37 @@ void KProcess::LoadModule(KernelCore& kernel, CodeSet code_set, KProcessAddress 
 #endif
 }
 
-void KProcess::InitializeInterfaces(KernelCore& kernel) {
-    m_exclusive_monitor =
+Result KProcess::InitializeInterfaces(KernelCore& kernel) {
+    auto exclusive_monitor =
         Core::MakeExclusiveMonitor(this->GetMemory(), Core::Hardware::NUM_CPU_CORES);
+    decltype(m_arm_interfaces) interfaces{};
 
 #ifdef HAS_NCE
     if (this->IsApplication() && Settings::IsNceEnabled()) {
         for (size_t i = 0; i < Core::Hardware::NUM_CPU_CORES; i++)
-            m_arm_interfaces[i] = std::make_unique<Core::ArmNce>(kernel.System(), true, i);
+            interfaces[i] = std::make_unique<Core::ArmNce>(kernel.System(), true, i);
     } else
 #endif
         if (this->Is64Bit()) {
         for (size_t i = 0; i < Core::Hardware::NUM_CPU_CORES; i++) {
-            m_arm_interfaces[i] = std::make_unique<Core::ArmDynarmic64>(
+            auto interface = std::make_unique<Core::ArmDynarmic64>(
                 kernel.System(), kernel.IsMulticore(), this,
-                static_cast<Core::DynarmicExclusiveMonitor&>(*m_exclusive_monitor), i);
+                static_cast<Core::DynarmicExclusiveMonitor&>(*exclusive_monitor), i);
+            R_UNLESS(interface->IsInitialized(), ResultOutOfResource);
+            interfaces[i] = std::move(interface);
         }
     } else {
         for (size_t i = 0; i < Core::Hardware::NUM_CPU_CORES; i++) {
-            m_arm_interfaces[i] = std::make_unique<Core::ArmDynarmic32>(
+            auto interface = std::make_unique<Core::ArmDynarmic32>(
                 kernel.System(), kernel.IsMulticore(), this,
-                static_cast<Core::DynarmicExclusiveMonitor&>(*m_exclusive_monitor), i);
+                static_cast<Core::DynarmicExclusiveMonitor&>(*exclusive_monitor), i);
+            R_UNLESS(interface->IsInitialized(), ResultOutOfResource);
+            interfaces[i] = std::move(interface);
         }
     }
+    m_exclusive_monitor = std::move(exclusive_monitor);
+    m_arm_interfaces = std::move(interfaces);
+    R_SUCCEED();
 }
 
 bool KProcess::InsertWatchpoint(KernelCore& kernel, KProcessAddress addr, u64 size, DebugWatchpointType type) {

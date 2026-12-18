@@ -1,0 +1,90 @@
+# Settings
+
+Settings change over time, so this page focuses on options with practical trade-offs rather than attempting to list every control. Names below use the current desktop UI labels; availability can vary by platform and graphics driver.
+
+## Foreword
+
+First check whether a game works with the default settings. Change options only when needed, and prefer changing one setting at a time so you can identify its effect.
+
+## General
+
+| Setting | What it does |
+| --- | --- |
+| **Force X11 as Graphics Backend** (Linux) | Forces the Qt application to use the X11 graphics backend instead of the default. |
+| **Enable Gamemode** (Linux) | Enables integration with Feral Interactive's GameMode when available. |
+| **Language** | Changes the emulator interface language, not the emulated game's language. |
+
+Hotkeys can be removed from the hotkey configuration by right-clicking the relevant binding.
+
+## Debug
+
+| Setting | What it does |
+| --- | --- |
+| **Enable Auto-Stub** | Automatically provides stubs for missing services and functions. It may improve compatibility, but can cause crashes or stability problems. |
+| **Disable Macro HLE** | Disables high-level emulation of GPU macro programs. This is a debugging option and may affect performance. |
+| **Flush log output on each line** | Flushes debug log output line by line, which can help preserve logs when troubleshooting crashes or freezes. |
+| **Show Log in Console** | Controls whether the log is shown in the console. |
+
+## Theme
+
+Open **Emulation → Configure → General → UI** and use **Theme** to select **System**, **Default Light**, **Default Dark**, **Eglantine Light**, or **Eglantine Dark**. System uses the light or dark palette and accent exposed by the desktop through Qt, with live updates when the platform reports a palette change. On Linux, if Qt supplies a palette that disagrees with the desktop portal’s light or dark preference, System uses the matching built-in palette. The default themes use a blue accent. The Eglantine themes use the documentation site’s rose palette. Eglantine Dark uses brighter text and clearer control outlines. The application menu bar and Qt widgets follow the selected theme. On KDE Plasma, the app also asks KWin to paint the title bar and window frame with the selected theme; this needs a palette-aware window decoration such as Breeze, Oxygen, or Plastik. SVG-based Aurorae decorations (for example Sweet or Layan) draw fixed artwork and ignore per-application palettes. On other Wayland desktops, the app refreshes Qt’s client-drawn title bar for every open window when the theme changes. Linux desktops that draw the title bar themselves choose its colors. When the home screen background is a solid colour, changing the theme replaces it with a colour that suits the new theme. The configuration window opens at up to 1150 × 780 logical pixels by default, depending on available screen space. Configuration pages scroll when space is tight. Checkboxes show a filled indicator when selected, and the settings footer and library panels follow the active theme. The status bar uses color to distinguish the renderer, GPU accuracy, and console mode controls, with compact spacing between its elements.
+
+The loading screen blends custom banner artwork into the active theme near its bottom edge. Game-provided startup animations with a black background are drawn transparently when the background can be identified.
+
+The interface uses the system interface font. On Linux, GNOME and KDE font settings are read at startup when available, including in the AppImage. Toolbar actions prefer symbolic desktop icons with fallbacks. New settings use System, so a first run follows the desktop’s light or dark preference. Existing Default and Default Colorful selections map to Default Light. Dark and Midnight Blue selections, including their Colorful variants, map to Default Dark.
+
+## Session timer
+
+The desktop status bar shows `Run: HH:MM:SS` beside the FPS counter while a game is open. The timer counts through pauses and resets on each boot. It is enabled by default and is present in builds newer than `daily-20261130`; that build and older ones do not have it. To hide it, turn off **Show Session Timer in Status Bar** under **Emulation → Configure → General → UI**. You can change this setting during a session.
+
+## Graphics path button
+
+The desktop status bar has a button between the GPU accuracy (**FAST**/**ACCURATE**) and console mode (**DOCKED**/**HANDHELD**) buttons that switches the **Graphics path** setting between **EMULATED GPU** and **NVN** (VTX-HLE). Click it to toggle, or right-click to pick one. The change takes effect at the next game start, so the button is disabled while a game is running. Switch 1 games always use the emulated GPU.
+
+## Performance overlay
+
+The **UI** page has a **Performance Overlay** section for the **EGL PERF** panel opened with **View → Show Performance Overlay** (default `Ctrl+V`). The **Items** list checks the blocks to draw and reorders them by dragging; optional blocks include CPU/GPU names, temperatures, host resources, and per-thread rows. **Position** selects the starting corner. See [Performance](./Performance.mdx#performance-overlay) for details.
+
+## System and network
+
+| Setting | What it does |
+| --- | --- |
+| **RNG Seed** | Sets the random-number-generator seed; the seed control has a separate enable toggle. It is mainly intended for speedrunning. |
+| **Enable Airplane Mode** | Disables network connectivity for emulated software. |
+
+## CPU
+
+| Setting | What it does |
+| --- | --- |
+| **Enable Host MMU Emulation (fastmem)** | Uses host memory management for guest memory accesses. See [fast memory (fastmem)](../dynarmic/Design.mdx#fast-memory-fastmem). |
+| **Unfuse FMA (improve performance on CPUs without FMA)** | Trades fused-multiply-add accuracy for performance on CPUs without native FMA support. |
+| **Faster FRSQRTE and FRECPE** | Uses less accurate native approximations for some floating-point operations. |
+| **Faster ASIMD instructions (32 bits only)** | Improves speed of 32-bit ASIMD floating-point operations by using incorrect rounding modes. |
+| **Disable address space checks** | Removes a safety check before memory operations. |
+| **Ignore global monitor** | Relies on compare-and-exchange semantics for exclusive accesses; it may cause deadlocks or race conditions. |
+
+:::warning[Unsafe CPU options]
+Options that trade accuracy or safety for speed can cause incorrect results, instability, or other unexpected behavior. Change them only when troubleshooting and revert them if they do not help.
+:::
+
+Performance effects vary by game and workload; an optimization has no benefit in code paths that do not use it.
+
+## Graphics
+
+See also [an extended breakdown of graphics options](./Graphics.mdx).
+
+| Setting | What it does |
+| --- | --- |
+| **Extended Dynamic State** | Selects how many Vulkan extended dynamic state features to use. Higher levels expose more features and may improve performance, but can cause graphical issues. |
+| **Vertex Input Dynamic State** | Enables Vulkan vertex input dynamic state. |
+| **Use persistent pipeline cache** | Saves shaders to storage to speed up later game launches. The UI describes disabling it as intended for debugging. |
+| **Use Vulkan pipeline cache** | Enables a GPU-vendor-specific Vulkan pipeline cache, which may improve shader loading when the driver does not save pipeline cache files itself. |
+| **Force Maxwell lowering for vertex shaders** | Translates Switch 2 vertex shaders through the Maxwell lowering instead of the direct Ampere frontend. The same lowering is used automatically when a vertex shader's direct translation is rejected or its pipeline fails to build. It is slower to translate, so leave it off unless the direct path misbehaves. |
+
+:::warning[Graphics extensions]
+Dynamic-state options depend on Vulkan driver support. If enabling them causes rendering issues, restore their default values.
+:::
+
+## Controls
+
+See [controllers](./Controllers.mdx).

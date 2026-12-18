@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -9,9 +12,48 @@
 #include "common/settings.h"
 #include "video_core/dirty_flags.h"
 #include "video_core/engines/maxwell_3d.h"
+#include "video_core/nx2_diag.h"
 #include "video_core/rasterizer_interface.h"
 
 namespace Tegra::Engines {
+namespace {
+
+void TraceDrawIntake(const Maxwell3D& maxwell, bool indexed, u32 instances, bool execute,
+                     const Maxwell3D::DrawManager::IndirectParams* indirect = nullptr) {
+    namespace Diag = VideoCommon::Nx2Diag;
+    if (!Diag::DrawIntakeEnabled()) {
+        return;
+    }
+    auto& diag = Diag::Diagnostics::Get();
+    if (!diag.Capturing()) {
+        return;
+    }
+    const auto& regs = maxwell.regs;
+    const auto& state = maxwell.draw_manager.draw_state;
+    const auto shader_address = [&regs](size_t stage) {
+        const auto& pipeline = regs.pipelines[stage];
+        return (u64{pipeline.reserved[0] & 0xff} << 32) | pipeline.reserved[1];
+    };
+    const auto first = indexed ? state.index_buffer.first : state.vertex_buffer.first;
+    const auto count = indexed ? state.index_buffer.count : state.vertex_buffer.count;
+    const char* result = !execute ? "render-disabled"
+                        : !indirect && (count == 0 || instances == 0) ? "empty"
+                                                                     : "rasterizer";
+    diag.DrawIntake(fmt::format(
+        "{}\t{:#x}\t{:#x}\t{:#x}\t{}\t{:#x}\t{:#x}\t{}\t{}\t{}\t{:#x}\t"
+        "{:#x}\t{:#x}\t{}\t{}\t{}\t{}\t{}\t{:#x}\t{:#x}\t{}",
+        indirect ? "indirect" : indexed ? "indexed" : "array", shader_address(1),
+        shader_address(3), shader_address(5), result, regs.rt[0].Address(),
+        regs.zeta_enable ? regs.zeta.Address() : 0, regs.depth_write_enabled,
+        static_cast<u32>(regs.render_enable_override), static_cast<u32>(regs.render_enable.mode),
+        regs.render_enable.Address(), indexed ? regs.index_buffer.StartAddress() : 0,
+        regs.vertex_streams[0].Address(), first, count, static_cast<s32>(state.base_index),
+        state.base_instance, instances, indirect ? indirect->indirect_start_address : 0,
+        indirect && indirect->include_count ? indirect->count_start_address : 0,
+        indirect ? indirect->max_draw_counts : 0));
+}
+
+} // namespace
 
 void Maxwell3D::DrawManager::ProcessMethodCall(Maxwell3D& maxwell3d, u32 method, u32 argument) {
     switch (method) {
@@ -107,8 +149,6 @@ bool Maxwell3D::DrawManager::IsInstanceLoopMethod(u32 method) noexcept {
     case MAXWELL3D_REG_INDEX(inline_index_2x16.even):
     case MAXWELL3D_REG_INDEX(inline_index_4x8.count):
     case MAXWELL3D_REG_INDEX(inline_index_4x8.index0):
-    case MAXWELL3D_REG_INDEX(vertex_array_instance_first):
-    case MAXWELL3D_REG_INDEX(vertex_array_instance_subsequent):
         return true;
     default:
         return false;
@@ -124,17 +164,16 @@ void Maxwell3D::DrawManager::DrawArray(Maxwell3D& maxwell3d, Maxwell3D::Regs::Pr
 }
 
 void Maxwell3D::DrawManager::DrawArrayInstanced(Maxwell3D& maxwell3d, Maxwell3D::Regs::PrimitiveTopology topology, u32 vertex_first, u32 vertex_count, bool subsequent) {
+    DrawDeferred(maxwell3d);
     draw_state.topology = topology;
     draw_state.vertex_buffer.first = vertex_first;
     draw_state.vertex_buffer.count = vertex_count;
-    if (!subsequent) {
-        draw_state.instance_count = 1;
-        draw_state.drawn_instances = 0;
-    }
-    draw_state.base_instance = draw_state.instance_count - 1;
-    draw_state.draw_mode = DrawMode::Instance;
-    draw_state.instance_count++;
+    draw_state.array_instance = subsequent ? draw_state.array_instance + 1 : 0;
+    draw_state.base_instance = draw_state.array_instance;
+    draw_state.draw_mode = DrawMode::General;
+    draw_state.use_array_instance_id = draw_state.array_instance != 0;
     ProcessDraw(maxwell3d, false, 1);
+    draw_state.use_array_instance_id = false;
 }
 
 void Maxwell3D::DrawManager::DrawIndex(Maxwell3D& maxwell3d, Maxwell3D::Regs::PrimitiveTopology topology, u32 index_first, u32 index_count, u32 base_index, u32 base_instance, u32 num_instances) {
@@ -218,6 +257,13 @@ void Maxwell3D::DrawManager::DrawBegin(Maxwell3D& maxwell3d) {
         draw_state.draw_mode = DrawMode::Instance;
     }
     draw_state.topology = maxwell3d.regs.draw.topology;
+}
+
+void Maxwell3D::DrawManager::AddInstances(Maxwell3D& maxwell3d, u32 repeats) {
+    // The front counts only Subsequent begins (an instance loop): each adds one instance.
+    if (maxwell3d.regs.draw.instance_id == Maxwell3D::Regs::Draw::InstanceId::Subsequent) {
+        draw_state.instance_count += repeats;
+    }
 }
 
 void Maxwell3D::DrawManager::DrawEnd(Maxwell3D& maxwell3d, u32 instance_count, bool force_draw) {
@@ -317,7 +363,31 @@ void Maxwell3D::DrawManager::ProcessDraw(Maxwell3D& maxwell3d, bool draw_indexed
         draw_indexed ? draw_state.index_buffer.count : draw_state.vertex_buffer.count;
     LOG_TRACE(HW_GPU, "called, topology={}, count={}", draw_state.topology, draw_indexed ? draw_state.index_buffer.count : draw_state.vertex_buffer.count);
     UpdateTopology(maxwell3d);
-    if (maxwell3d.ShouldExecute()) {
+    // EDEN_NX2_DRAW_STATS=1: how many draws reach the rasterizer, and how many of them are empty
+    // (no elements or no instances) or skipped by a render-enable condition (diagnostic).
+    static const bool stats_enabled = std::getenv("EDEN_NX2_DRAW_STATS") != nullptr;
+    const bool execute = maxwell3d.ShouldExecute();
+    TraceDrawIntake(maxwell3d, draw_indexed, instance_count, execute);
+    if (stats_enabled) [[unlikely]] {
+        static std::atomic<u64> total{0}, skipped{0}, empty{0}, executed{0};
+        static std::atomic<u64> next_log{5000};
+        total.fetch_add(1, std::memory_order_relaxed);
+        if (!execute) {
+            skipped.fetch_add(1, std::memory_order_relaxed);
+        } else if (draw_state.draw_element_count == 0 || instance_count == 0) {
+            empty.fetch_add(1, std::memory_order_relaxed);
+        } else {
+            executed.fetch_add(1, std::memory_order_relaxed);
+        }
+        if (const u64 n = total.load(std::memory_order_relaxed); n >= next_log.load()) {
+            next_log.store(n + 100000);
+            LOG_INFO(HW_GPU,
+                     "nx2 draws: {} so far, {} skipped by a render-enable condition, {} empty, {} "
+                     "real",
+                     n, skipped.load(), empty.load(), executed.load());
+        }
+    }
+    if (execute) {
         maxwell3d.rasterizer->Draw(draw_indexed, instance_count);
     }
 }
@@ -326,7 +396,9 @@ void Maxwell3D::DrawManager::ProcessDrawIndirect(Maxwell3D& maxwell3d) {
     draw_state.draw_element_count = 0;
     LOG_TRACE(HW_GPU, "called, topology={}, is_indexed={}, includes_count={}, buffer_size={}, max_draw_count={}", draw_state.topology, indirect_state.is_indexed, indirect_state.include_count, indirect_state.buffer_size, indirect_state.max_draw_counts);
     UpdateTopology(maxwell3d);
-    if (maxwell3d.ShouldExecute()) {
+    const bool execute = maxwell3d.ShouldExecute();
+    TraceDrawIntake(maxwell3d, indirect_state.is_indexed, 0, execute, &indirect_state);
+    if (execute) {
         maxwell3d.rasterizer->DrawIndirect();
     }
 }

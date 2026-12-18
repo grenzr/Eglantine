@@ -1,0 +1,126 @@
+name: build-android
+
+# Reusable: builds the arm64 mainline APK and uploads it as one artifact. The APK is signed with
+# the repository's debug key unless a release keystore is configured, so it installs over previous
+# builds of the same package name but cannot publish to the Play Store.
+on:
+  workflow_call:
+    inputs:
+      sha:
+        type: string
+        required: true
+      display:
+        description: Human-facing build identity, written into the build like the other platforms
+        type: string
+        default: ""
+      refspec:
+        type: string
+        required: true
+      tag:
+        type: string
+        required: true
+      release:
+        type: boolean
+        default: false
+      nightly:
+        type: boolean
+        default: true
+      save_cache:
+        description: Force-save the compiler and CPM caches at the end of the job
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: android-arm64
+    runs-on: ubuntu-24.04
+    env:
+      PLATFORM: android-arm64
+      SHA: ${{ inputs.sha }}
+      # The APK's versionName. Gradle otherwise falls back to `git describe`, which a shallow
+      # checkout answers with a bare commit hash.
+      GIT_TAG_NAME: ${{ inputs.tag }}
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+
+      # Same identity files, ccache environment and caches (CPM downloads, compiler objects) the
+      # desktop jobs use; only the platform in the cache key differs.
+      - name: Setup build from checked-out source
+        if: hashFiles('.github/actions/setup-build/action.yml') != ''
+        uses: ./.github/actions/setup-build
+        with:
+          platform: ${{ env.PLATFORM }}
+          sha: ${{ inputs.sha }}
+          refspec: ${{ inputs.refspec }}
+          tag: ${{ inputs.tag }}
+          release: ${{ inputs.release }}
+          save-cache: ${{ inputs.save_cache }}
+          display: ${{ inputs.display }}
+
+      - name: Setup build from compatibility pin
+        if: hashFiles('.github/actions/setup-build/action.yml') == ''
+        uses: Djihads80/Eglantine/.github/actions/setup-build@583b125d5a2a330bc3e04fed213b908db5f6a8f2
+        with:
+          platform: ${{ env.PLATFORM }}
+          sha: ${{ inputs.sha }}
+          refspec: ${{ inputs.refspec }}
+          tag: ${{ inputs.tag }}
+          release: ${{ inputs.release }}
+          save-cache: ${{ inputs.save_cache }}
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      # The runner image carries an SDK, but not necessarily the platform, build tools, NDK and
+      # CMake version the project pins, so install those the Gradle build asks for.
+      - name: Install Android dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ccache glslang-tools spirv-tools > /dev/null
+          sdkmanager="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses > /dev/null || true
+          "$sdkmanager" --install \
+            "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.31.5"
+
+      - name: Build APK
+        shell: bash
+        working-directory: src/android
+        run: |
+          set -euo pipefail
+          args=(
+            --no-daemon
+            -PappId=dev.eglantine.eglantine_emulator
+            -PYUZU_ANDROID_ARGS=-DUSE_CCACHE=ON
+          )
+          if [ '${{ inputs.nightly }}' = 'true' ]; then
+            args+=(-Pnightly=true)
+          fi
+          ./gradlew "${args[@]}" assembleMainlineRelease
+
+          apk=$(find app/build/outputs/apk/mainline/release -name '*.apk' -print -quit)
+          [ -n "$apk" ] || { echo "Gradle produced no APK" >&2; exit 1; }
+          cp "$apk" "${GITHUB_WORKSPACE}/eglantine-${PLATFORM}-${SHA}.apk"
+          ccache --show-stats || true
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: eglantine-${{ env.PLATFORM }}-${{ inputs.sha }}
+          path: eglantine-${{ env.PLATFORM }}-${{ inputs.sha }}.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+
+# SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+# SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 import base64
@@ -42,10 +45,22 @@ class FakeEmulator:
             return {"result": {"width": 1280, "height": 720, "png_base64": PNG}}
         if method == "capture_frame":
             return {"result": {"directory": self.capture_dir, "entries_total": 1}}
+        if method == "astc_fusion":
+            return {"result": {"supported": True, "enabled": request["params"].get("enable", True),
+                               "applied": True, "marked_for_refresh": 0}}
         if method == "read_memory":
             return {"result": {"address": request["params"]["address"], "hex": "0000803f"}}
         if method == "read_gpu_memory":
             return {"error": "GPU address 0x5000 is not mapped"}
+        if method == "nvn_draw_skip":
+            return {"result": {"mode": request["params"].get("mode", "skip"),
+                               "hashes": request["params"].get("hashes", [])}}
+        if method == "nvn_draw_dump":
+            params = request["params"]
+            return {"result": {"hash": params["hash"], "kind": "dispatch",
+                               "count": params.get("count", 1),
+                               "written": params.get("count", 1),
+                               "path": "dumps/nvn-dispatch-dump-fd1176a6c7fe62ce-p7.txt"}}
         if method in ("input", "input_sequence"):
             return {"result": {"controller": "player1", "frames": 3}}
         if method == "write_memory":
@@ -103,9 +118,10 @@ class AdapterTest(unittest.TestCase):
         names = [tool["name"] for tool in self.adapter.handle({"id": 2, "method": "tools/list"})
                  ["result"]["tools"]]
         self.assertEqual(names, ["status", "screenshot", "log_tail", "log_filter", "capture_frame",
-                                 "capture_image", "reject_shaders", "sample", "read_memory",
+                                 "capture_image", "reject_shaders", "astc_fusion", "sample", "read_memory",
                                  "search_memory", "write_memory", "read_gpu_memory", "input",
-                                 "input_sequence"])
+                                 "input_sequence", "nvn_draws", "nvn_draw_skip", "nvn_draw_dump",
+                                 "nvn_stats"])
         self.assertEqual(self.adapter.handle({"id": 3, "method": "bogus"})["error"]["code"], -32601)
 
     def test_status_is_forwarded(self):
@@ -113,6 +129,13 @@ class AdapterTest(unittest.TestCase):
         self.assertFalse(result["isError"])
         self.assertEqual(json.loads(result["content"][0]["text"])["title"], "Test")
         self.assertEqual(self.fake.requests[-1]["params"], {"fps_window_ms": 0})
+
+    def test_astc_fusion_query_and_disable_are_forwarded(self):
+        for params, enabled in (({}, True), ({"enable": False, "timeout_s": 3}, False)):
+            result = self.call("astc_fusion", params)
+            self.assertFalse(result["isError"])
+            self.assertEqual(json.loads(result["content"][0]["text"])["enabled"], enabled)
+            self.assertEqual(self.fake.requests[-1]["params"], params)
 
     def test_memory_reads_are_forwarded(self):
         arguments = {"address": "0x8000001000", "size": 4, "as": "hex"}
@@ -136,9 +159,28 @@ class AdapterTest(unittest.TestCase):
         sequence = {"steps": [{"frames": 300}, {"frames": 300, "buttons": ["A"]}]}
         self.assertEqual(debug_mcp.default_timeout("input_sequence", sequence), 40)
         self.assertEqual(debug_mcp.default_timeout("status", {}), 5)
+        self.assertEqual(debug_mcp.default_timeout("nvn_draw_dump", {"wait_ms": 10000}), 15)
         result = self.call("input_sequence", sequence)
         self.assertFalse(result["isError"])
         self.assertEqual(self.fake.requests[-1]["params"], sequence)
+
+    def test_nvn_draw_skip_is_forwarded(self):
+        arguments = {"action": "set", "hashes": ["3ddfb1d7621c4755"], "mode": "only"}
+        result = self.call("nvn_draw_skip", arguments)
+        self.assertFalse(result["isError"])
+        self.assertEqual(json.loads(result["content"][0]["text"])["mode"], "only")
+        self.assertEqual(self.fake.requests[-1]["params"], arguments)
+
+    def test_nvn_draw_dump_of_dispatches_is_forwarded(self):
+        tool = next(tool for tool in debug_mcp.TOOLS if tool["name"] == "nvn_draw_dump")
+        self.assertIn("dispatches of the compute program", tool["description"])
+        self.assertEqual(tool["inputSchema"]["properties"]["count"]["maximum"], 8)
+        arguments = {"hash": "fd1176a6c7fe62ce", "count": 4}
+        result = self.call("nvn_draw_dump", arguments)
+        self.assertFalse(result["isError"])
+        reply = json.loads(result["content"][0]["text"])
+        self.assertEqual((reply["kind"], reply["written"]), ("dispatch", 4))
+        self.assertEqual(self.fake.requests[-1]["params"], arguments)
 
     def test_screenshot_becomes_image_content(self):
         result = self.call("screenshot")
@@ -154,7 +196,9 @@ class AdapterTest(unittest.TestCase):
     def test_capture_image_only_reads_this_sessions_captures(self):
         self.assertTrue(self.call("capture_image", {"directory": self.capture_dir,
                                                     "name": "0001_present"})["isError"])
-        self.assertFalse(self.call("capture_frame")["isError"])
+        params = {"sampled": True, "sampled_tics": [705, 706], "sampled_max_mib": 2}
+        self.assertFalse(self.call("capture_frame", params)["isError"])
+        self.assertEqual(self.fake.requests[-1]["params"], params)
         image = self.call("capture_image", {"directory": self.capture_dir, "name": "0001_present"})
         self.assertFalse(image["isError"])
         self.assertEqual(base64.b64decode(image["content"][0]["data"]), b"\x89PNG present")

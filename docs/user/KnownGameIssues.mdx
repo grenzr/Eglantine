@@ -1,0 +1,102 @@
+---
+title: Known Game Issues
+sidebar_label: Known Game Issues
+---
+
+# Known Game Issues
+
+These are reports from particular builds and hardware configurations, not guarantees that you will see the same behavior or that a workaround will fix it. Test the latest release first; issues may have changed since the reports below.
+
+:::tip[Before reporting]
+
+Use the latest release, restart after changing a setting, and clear the shader cache after a crash or renderer change. In the migration dialog, enable **Clear Shader Cache**. Reproduce once with default settings before trying workarounds, and change one thing at a time.
+
+:::
+
+For environment-variable workarounds, set the variable only for a single test launch, then remove it to return to normal behavior. These options can reduce visual effects or performance and are not guaranteed fixes.
+
+## Mario Kart World
+
+| Reports | What to try |
+| --- | --- |
+| Reported problems include AMD GPU crashes or hangs, freezes during loading or races, stutter/performance drops, and rendering issues such as dark, missing, flickering, or corrupted graphics. Some symptoms are specific to a build, GPU, driver, or scene. | On AMD, if the game crashes, hangs, or has mesh-related rendering problems, try `EDEN_NX2_NO_MESH=1` for one launch. It skips task/mesh draws, so some mesh effects will be missing. For deadlocks/freezes, try **Performance > GPU > Wait for the frame fence on the host** (or `EDEN_NX2_FENCE_WAIT=host`); that control is only offered on AMD. If the symptom is freezes every 10–15 minutes, the semaphore-mirror fix [#979](https://github.com/Eglantine-Community/Eglantine/issues/979), present in builds newer than `daily-20261130`, is the current candidate for them; it is unconditional, with no setting or environment variable involved. For VRAM pressure on 8/12 GB cards, the texture-cache thresholds `EDEN_NX2_TC_EXPECTED_MIB` and `EDEN_NX2_TC_CRITICAL_MIB` have been reported as useful, but increase cautiously: overly high values can make out-of-memory problems worse. On AMD's proprietary Windows driver the fused ASTC transcode produced dark grid/UV-seam corruption ([#969](https://github.com/Eglantine-Community/Eglantine/issues/969)); builds newer than `daily-20261130` skip it automatically on that driver, and `EDEN_NX2_ASTC_FUSED=1` forces it back for testing, with the two-pass path used otherwise. `daily-20261130` itself still uses the fused path. |
+
+**GPU thread split:** The split stays on for this title. A scheduler ownership fix keeps it from wedging when free-roam content streams; races measured about 39 FPS and Crown City free roam about 20 FPS on an RTX 4060 Laptop (1×, Low accuracy). No setting is needed.
+
+**Recommended settings:** On Vulkan, try **VSync: Mailbox** if races hover around 20 FPS with FIFO. The Mario Kart World recommended-settings preset offers Mailbox, which falls back to FIFO when the display surface does not support it. In a docked Mario Bros. Circuit replay on a Linux RTX 4060 Laptop GPU, the same 780-frame input route ran at 19.3 presents/s with FIFO and 36.9 with Mailbox. If you already applied recommended settings, reapply them or change VSync in the game's graphics properties. Keep mesh draws enabled unless testing the AMD workaround above, and change texture-cache thresholds only when investigating VRAM pressure.
+
+**Attach to an issue:** Eglantine version/build, game update version, GPU and driver, OS, graphics backend, GPU accuracy/upscaling and texture-cache settings, scene and steps to reproduce, whether the issue follows a cache clear, and an emulator log from a fresh reproduction. For visual issues attach a screenshot; for stutter/crashes include whether it happens at the same point each time.
+
+Representative reports: [AMD boot crash (#341)](https://github.com/Eglantine-Community/Eglantine/issues/341), [mesh-shader GPU hang (#266)](https://github.com/Eglantine-Community/Eglantine/issues/266), [texture-cache pressure and crashes (#244)](https://github.com/Eglantine-Community/Eglantine/issues/244), [ASTC visual corruption (#969)](https://github.com/Eglantine-Community/Eglantine/issues/969).
+
+## Fire Emblem: Fortune's Weave
+
+| Reports | What to try |
+| --- | --- |
+| Reports include startup or transition crashes/device loss, black screens, texture/rendering faults, DLSS not starting, and substantial slowdowns in large battles or the main city. The reports span different builds and operating systems. | If boot crashes with `VK_ERROR_DEVICE_LOST`, try `EDEN_NX2_DLSS_REPLACEMENT=fsr` for one launch; it replaces the DLSS path and is a reported workaround, not a universal fix. `EDEN_NX2_TENSOR=1` or `EDEN_NX2_TENSOR=stub` are experimental ways to emulate native tensor/matrix programs; `stub` is cheaper but may reduce rendering correctness. One device-loss report on a scene transition showed the device heap over budget (`20174/16368 MiB`) with a 15.2 GiB texture cache ([#986](https://github.com/Eglantine-Community/Eglantine/issues/986)); for that pattern keep **VRAM Usage Mode** on **Conservative** and **VRAM Reserve (MiB)** at `1024`, and lower `EDEN_NX2_TC_EXPECTED_MIB` / `EDEN_NX2_TC_CRITICAL_MIB` below the automatic values printed in the log. See [GPU troubleshooting](./GpuTroubleshooting.mdx#vram-pressure-or-out-of-memory-errors). |
+
+**Recommended settings:** Begin with Vulkan, default GPU accuracy and upscaling settings, and no experimental tensor override. Try the FSR replacement only for a matching DLSS-related boot failure. Use tensor emulation only as a diagnostic experiment and report which value was tested.
+
+**Attach to an issue:** Build, game update, GPU/driver, OS, backend, upscaler and GPU accuracy, whether DLSS is enabled, the exact point of failure, reproducible steps, and a fresh emulator log. For rendering faults include screenshots; for performance reports include the scene and approximate frame rate.
+
+Representative reports: [DLSS replacement boot-crash reports (#509)](https://github.com/Eglantine-Community/Eglantine/issues/509), [DLSS startup status (#760)](https://github.com/Eglantine-Community/Eglantine/issues/760), [black screen (#582)](https://github.com/Eglantine-Community/Eglantine/issues/582), [large-battle performance drops (#801)](https://github.com/Eglantine-Community/Eglantine/issues/801).
+
+## Ocarina of Time
+
+A brief burst of noise near the end of the Song of Time was traced to reversed
+ADPCM sample signs. The burst disappeared when the same save was replayed with
+the corrected decoder.
+
+| Reports | What to try |
+| --- | --- |
+| Reported symptoms include black screens after the intro or during gameplay, crashes or GPU hangs on AMD, missing mesh geometry, freezes during transitions, and occasional texture defects. Reports vary by renderer, GPU, and build. | For AMD crashes, black screens, or GPU hangs, try `EDEN_NX2_NO_MESH=1` for one launch. This skips task/mesh draws and can remove mesh effects. For improved stability at a performance cost, try `EDEN_NX2_SPLIT=0` for one launch; it runs GPU work on one thread. `EDEN_NX2_TENSOR=1` or `stub` are experimental options reported for native matrix-multiply programs; use only when testing a matching shader-related failure. Leave `EDEN_NX2_FRAMES_AHEAD` unset: this title is pinned to `0` when the variable is unset, which waits for the current frame, and a value starting with `1` runs a frame ahead, which produced one-frame white or overexposed flashes in this game. |
+
+**Recommended settings:** Start with Vulkan and defaults. On a reproducible AMD mesh-related failure test `EDEN_NX2_NO_MESH=1`; on crashes/freezes without that match, test `EDEN_NX2_SPLIT=0` separately. Do not combine workarounds initially, so the result is interpretable.
+
+**Attach to an issue:** Build, game update, GPU/driver, OS, backend, whether `EDEN_NX2_SPLIT` or `EDEN_NX2_NO_MESH` was set, the last scene/action before failure, steps to reproduce, and a fresh emulator log. Include screenshots for missing geometry or visual artifacts.
+
+Representative reports: [AMD gameplay GPU hang (#749)](https://github.com/Eglantine-Community/Eglantine/issues/749), [black screen on AMD (#658)](https://github.com/Eglantine-Community/Eglantine/issues/658), [missing mesh geometry (#730)](https://github.com/Eglantine-Community/Eglantine/issues/730), [GPU command-stream instability (#679)](https://github.com/Eglantine-Community/Eglantine/issues/679).
+
+## Yoshi and the Mysterious Book
+
+Memory corruption after the first movie — abort `2162-0001`, a crash on a null read, or garbage geometry — is fixed in code by [#979](https://github.com/Eglantine-Community/Eglantine/issues/979), with no setting to change. Builds newer than `daily-20261130` carry the fix; if it still happens there, report the build string from **Help → About**, the scene, and a fresh emulator log.
+
+## Donkey Kong Bananza
+
+| Reports | What to try |
+| --- | --- |
+| Reported problems include crashes during boot or level loading, freezes after entering gameplay or during heavy effects, poor performance, and missing or corrupted terrain/geometry. Some older reports identify dump layout/version or build-specific failures, so confirm the latest release and game files before treating these as current emulator defects. | On AMD crashes, try `EDEN_NX2_EXPERIMENTAL_GEOMETRY=0` for one launch. It disables experimental geometry and can remove geometry effects. The setting is a reported workaround on AMD, including RDNA generations, not a general fix. The experimental indirect-reset handling is on by default; `EDEN_NX2_RESETFIX=0` turns it off, and any other value, including `1`, leaves it on. It has been reported for terrain issues, but evidence is limited; because it is already on, the only lever is turning it off with `EDEN_NX2_RESETFIX=0`, so do that only if terrain is the specific symptom. Clearing the shader cache after a renderer change or crash is a useful first step. |
+
+**Recommended settings:** Start with Vulkan and the default geometry behavior. Test the geometry workaround only for AMD crashes; for terrain corruption, separately try turning the reset handling off with `EDEN_NX2_RESETFIX=0`. Make sure the game update and its matching files are being loaded consistently before investigating a launch failure.
+
+**Attach to an issue:** Build, exact game/update version and how it is loaded, GPU/driver, OS, backend, geometry-related environment setting if tested, exact scene/action, steps to reproduce, and a fresh emulator log. Attach a screenshot for terrain/geometry problems and state whether audio continues during a freeze.
+
+Representative reports: [AMD crashes while loading the world (#511)](https://github.com/Eglantine-Community/Eglantine/issues/511), [AMD crash after diving underground (#536)](https://github.com/Eglantine-Community/Eglantine/issues/536), [terrain and minimap corruption (#372)](https://github.com/Eglantine-Community/Eglantine/issues/372), [freeze during heavy particle effects (#369)](https://github.com/Eglantine-Community/Eglantine/issues/369).
+
+## Pokémon Pokopia
+
+| Reports | What to try |
+| --- | --- |
+| Reports include launch failures, a filesystem-interface panic when starting from a base executable path, and washed-out/purple colors at the normal camera angle. These reports concern particular builds and may no longer reproduce. | For AMD crashes, black screens, or missing mesh-related rendering, try `EDEN_NX2_NO_MESH=1` for one launch; it skips task/mesh draws and may remove mesh effects. A reported filesystem-path issue was avoided by launching the update executable with its matching update RomFS, rather than the base executable path. Treat this as a workaround for that reported layout, not a requirement for all installs. Clear the shader cache after changing renderer or updating builds. |
+
+**Recommended settings:** Start with Vulkan and defaults. Confirm the game update and matching files are selected. Test the no-mesh workaround only if the issue is an AMD crash, black screen, or missing geometry; it is not a known remedy for color tint.
+
+**Attach to an issue:** Build, game/update version, GPU/driver, OS, backend, exact executable/update path used (do not attach game files), scene and camera angle for color issues, steps to reproduce, and a fresh emulator log. Include screenshots for color or geometry issues.
+
+Representative reports: [filesystem interface failure from base executable (#414)](https://github.com/Eglantine-Community/Eglantine/issues/414), [washed-out purple haze (#387)](https://github.com/Eglantine-Community/Eglantine/issues/387), [launch failure (#102)](https://github.com/Eglantine-Community/Eglantine/issues/102).
+
+## Splatoon Raiders
+
+| Reports | What to try |
+| --- | --- |
+| Reported symptoms include freezes or instability over longer play, reduced performance, rendering artifacts or color/bloom issues, and intermittent ink/visual-effect problems. Several older reports were later marked fixed, so retest the latest release before reporting a regression. | For freezes, try **Performance > GPU > Wait for the frame fence on the host** (or `EDEN_NX2_FENCE_WAIT=host`) for one launch; that control is only offered on AMD, and reports also associate this setting with MKW deadlocks. Clear the shader cache after changing builds or renderer. Do not assume the older ink, brightness, or effect reports still apply: verify them on the latest release first. |
+
+**First-entry bake:** A raid entered for the first time after clearing the shader cache could load with a blown-out, tinted scene and ink that would not stick until the level was left and re-entered. The emulator now waits for the level's one-time bake pipelines on the first entry, so that entry can take longer; later entries use the shader cache.
+
+**Blocky water:** On NVIDIA, the water could show pale blocks where refraction read the water's own depth. The emulated Vulkan renderer preserves scene depth for the shared water rendering passes, including when raids use different water materials from the hub.
+
+**Recommended settings:** Start with Vulkan and defaults. Keep resolution, GPU mode, and other performance options unchanged for a baseline; test host fence wait only for a reproducible freeze, then retest without it.
+
+**Attach to an issue:** Build, game update, GPU/driver, OS, backend, resolution and GPU mode, exact level/action and duration before the issue appears, whether a restart changes it, and a fresh emulator log. Include screenshots or a short capture for visual/inking problems.
+
+Representative reports: [regression in performance and rendering (#896)](https://github.com/Eglantine-Community/Eglantine/issues/896), [instability over successive levels (#797)](https://github.com/Eglantine-Community/Eglantine/issues/797), [visual bloom/coloring (#642)](https://github.com/Eglantine-Community/Eglantine/issues/642), [ink not landing properly (#324)](https://github.com/Eglantine-Community/Eglantine/issues/324).

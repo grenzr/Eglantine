@@ -42,7 +42,7 @@ public:
 protected:
     explicit Decoder(Host1x::Host1x& host1x, s32 id, const Host1x::NvdecCommon::NvdecRegisters& regs);
 
-    virtual std::span<const u8> ComposeFrame() = 0;
+    virtual std::optional<std::span<const u8>> ComposeFrame() = 0;
     virtual std::tuple<u64, u64> GetProgressiveOffsets() = 0;
     virtual std::tuple<u64, u64, u64, u64> GetInterlacedOffsets() = 0;
     virtual bool IsInterlaced() = 0;

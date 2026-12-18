@@ -1,0 +1,112 @@
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+# Quick Start
+
+Use this guide to get started using the Eden emulator.
+
+**[See here](https://evilperson1337.notion.site/Eden-Quick-Start-2b057c2edaf6817b9859d8bcdb474017) for an illustrated guide.**
+
+<Tabs groupId="os">
+<TabItem value="windows" label="Windows">
+
+## Prerequisites
+
+- The [latest C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170#latest-supported-redistributable-version) from Microsoft.
+  - Eden may not launch without it; see [Eden Fails to Launch](./Troubleshoot.mdx) for more information.
+- Firmware dumped from your console
+- Keys extracted from your console
+- Games dumped from your console
+- Internet connection
+
+## Steps
+
+1. Download either the *Stable* or *Nightly* Eden application.
+
+   :::tip
+   If you have questions about the requirements, architectures, or general information surrounding what release you need, see the [Basics Guide](./Basics.mdx) and [Architectures Guide](./Architectures.mdx).
+   :::
+
+2. Extract the contents to wherever you want to store the program on your computer.
+
+   :::tip
+   To run Eden completely portable (everything is stored in the extracted folder), create a folder called **user** if it is not there by default.
+   :::
+
+3. Run **eglantine.exe** to launch the program.
+
+   :::info
+   You may get a “Windows protected your PC” SmartScreen message. Click **More info** and then **Run anyway** to dismiss it.
+   :::
+
+4. Eden will notify you about missing decryption keys. Close the dialog box by hitting **OK**.
+5. Navigate to **Tools > Install Decryption Keys**, open the folder containing your key files, and select the key file.
+6. Navigate to **Tools > Install Firmware** and choose **From Folder** or **From ZIP**, depending on how your firmware is stored. Both options support paths with Unicode characters.
+7. Double-click the main window to add the folder containing your games.
+8. Go to **Emulation > Configure > Input** and set up your controller. Click **OK** to close the dialog.
+9. Double-click a game to run it.
+
+</TabItem>
+<TabItem value="steam-deck" label="Steam Deck">
+
+## Prerequisites
+
+- Firmware dumped from your console
+- Keys extracted from your console
+- Games dumped from your console
+- Internet connection
+
+## Steps
+
+1. Access Steam Desktop Mode.
+2. Download either the *Stable* or *Nightly* Eden AppImage onto your Steam Deck and save it somewhere accessible.
+
+   :::tip
+   If you have questions about the requirements, architectures, or general information surrounding what release you need, see the [Basics Guide](./Basics.mdx) and [Architectures Guide](./Architectures.mdx).
+   :::
+
+3. Double-click the Eden AppImage to launch the program.
+
+   :::note
+   The first time you run the AppImage you may get a notification asking you to confirm you want to launch the program. Hit **Continue**.
+   :::
+
+4. If you have had a different Switch emulator installed, it may detect and ask if you want to import those settings. Make your selection to close the screen.
+5. Eden will notify you about missing encryption keys. Close the dialog box by hitting **OK**.
+6. Navigate to **Tools > Install Decryption Keys**, navigate to the folder containing your **prod.keys** file, select it, and hit **Open**.
+7. Navigate to **Tools > Install Firmware** and choose **From Folder** or **From ZIP**, depending on how your firmware is stored.
+8. Double-click the main window to add the folder containing your games.
+9. Go to **Emulation > Configure > Input** and set up your controller. Click **OK** to close the dialog.
+10. Double-click a game to run it.
+
+</TabItem>
+<TabItem value="macos" label="macOS">
+
+Current source builds the Qt app as a macOS application bundle and requires MoltenVK. Specific release availability and the remaining macOS limitations described in older guides are not verified here.
+
+### Allowing Eden to Run on macOS
+
+Use this guide when you need to allow Eden to run on a Mac system, but are being blocked by Apple Security policy.
+
+**[See here](https://evilperson1337.notion.site/Allowing-Eden-to-Run-on-MacOS-2b057c2edaf681fea63dc81027efeffd) for an illustrated guide.**
+
+#### Prerequisites
+
+- Permissions to modify settings in macOS
+
+#### Why am I Seeing This?
+
+Recent versions of macOS (Catalina & newer) introduced the **Gatekeeper** security functionality, requiring software to be signed by Apple or a trusted developer. If the signature isn't on the list of trusted ones, it will stop the program from executing and display the message above.
+
+#### Steps
+
+1. Open the *System Settings* panel.
+2. Navigate to *Privacy & Security*.
+3. Scroll down and observe the message under the **Security** settings.
+4. Select **Open Anyway** to tell your Mac that you trust the application.
+5. Select **Open Anyway** in the confirmation window.
+6. Enter the credentials of an account that has permission to modify settings and press **OK**.
+7. Eden will now open and subsequent launches will not prompt this.
+
+</TabItem>
+</Tabs>

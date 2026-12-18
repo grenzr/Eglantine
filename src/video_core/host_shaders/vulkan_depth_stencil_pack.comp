@@ -1,0 +1,69 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#version 450
+
+layout(local_size_x = 64) in;
+
+layout(std430, binding = 0) buffer PackedBuffer {
+    uint packed_words[];
+};
+layout(std430, binding = 1) buffer PlanarBuffer {
+    uint planar_words[];
+};
+layout(push_constant) uniform CopyParameters {
+    uint packed_offset;
+    uint row_texels;
+    uint slice_texels;
+    uint width;
+    uint height;
+    uint texels;
+    uint layout_mode;
+    uint pack;
+} copy;
+
+void main() {
+    uint group = gl_GlobalInvocationID.x +
+                 gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+    uint first = 4u * group;
+    if (first >= copy.texels) {
+        return;
+    }
+
+    const bool depth32 = (copy.layout_mode & 1u) != 0u;
+    const bool depth_high = (copy.layout_mode & 2u) != 0u;
+    const bool has_stencil = (copy.layout_mode & 4u) != 0u;
+    const bool host_float = (copy.layout_mode & 8u) != 0u;
+    uint stencil_word = copy.pack != 0u && has_stencil ? planar_words[copy.texels + group] : 0u;
+    for (uint lane = 0u; lane < min(4u, copy.texels - first); ++lane) {
+        uint index = first + lane;
+        uint row = index / copy.width;
+        uint texel = index % copy.width + (row % copy.height) * copy.row_texels +
+                     (row / copy.height) * copy.slice_texels;
+        uint packed = copy.packed_offset + texel * (depth32 ? 2u : 1u);
+        if (copy.pack != 0u) {
+            uint depth = planar_words[index];
+            uint stencil = (stencil_word >> (8u * lane)) & 0xffu;
+            if (depth32) {
+                packed_words[packed] = depth;
+                packed_words[packed + 1u] = stencil;
+            } else {
+                if (host_float) {
+                    depth = uint(roundEven(clamp(uintBitsToFloat(depth), 0.0, 1.0) * 16777215.0));
+                }
+                packed_words[packed] = depth_high ? ((depth << 8) | stencil)
+                                                  : ((depth & 0xffffffu) | (stencil << 24));
+            }
+        } else {
+            uint word = packed_words[packed];
+            uint depth = depth32 ? word : (depth_high ? word >> 8 : word & 0xffffffu);
+            uint stencil = depth32 ? packed_words[packed + 1u] : (depth_high ? word : word >> 24);
+            planar_words[index] = !depth32 && host_float ? floatBitsToUint(float(depth) / 16777215.0)
+                                                        : depth;
+            stencil_word |= (stencil & 0xffu) << (8u * lane);
+        }
+    }
+    if (copy.pack == 0u && has_stencil) {
+        planar_words[copy.texels + group] = stencil_word;
+    }
+}

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -5,6 +8,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <future>
 #include <optional>
 #include <span>
 #include <string>
@@ -24,6 +28,9 @@ struct CaptureRequest {
     bool sampled;
     /// The uniform and storage buffers of every draw and dispatch, and dispatch group counts.
     bool buffers;
+    /// Sampled textures larger than this are listed but not read back; 0 reads back all.
+    u64 sampled_max_bytes{};
+    std::vector<u32> sampled_tics;
 };
 
 struct CaptureResult {
@@ -49,12 +56,27 @@ struct RejectChange {
     bool unrejected;
 };
 
+struct AstcFusionResult {
+    bool supported;
+    bool enabled;
+    size_t marked_for_refresh;
+};
+
+struct AstcFusionRequest {
+    std::optional<bool> enable;
+    std::promise<AstcFusionResult> result;
+};
+
 /// Opens a debug server session (clears requests and rejections) or ends it (wakes waiters).
 void BeginSession();
 void EndSession();
 
-/// Rasterizer thread: whether a capture or a reject change is waiting.
+/// Rasterizer thread: whether a debug request is waiting.
 [[nodiscard]] bool HasRequests() noexcept;
+
+/// Query or change fusion on the rasterizer thread at a frame boundary.
+[[nodiscard]] std::future<AstcFusionResult> RequestAstcFusion(std::optional<bool> enable);
+[[nodiscard]] std::optional<AstcFusionRequest> TakeAstcFusion();
 
 /// Server thread: queues a frame capture; the rasterizer takes it at the next frame end.
 void RequestCapture(CaptureRequest request);
@@ -91,6 +113,11 @@ u64 SetRejected(std::span<const u64> hashes, bool rejected);
 [[nodiscard]] std::optional<RejectChange> TakeRejectChange();
 /// Rasterizer thread: the cached programs of this generation were dropped.
 void NoteRejectApplied(u64 generation);
+/// Rasterizer thread: an applied change took hashes off the list (bumps UnrejectEpoch).
+void NoteUnrejectApplied();
+/// Changes after every applied change that took hashes off the list: caches of programs that
+/// failed to dispatch must forget them, the debug server may have caused the failure.
+[[nodiscard]] u64 UnrejectEpoch() noexcept;
 /// Server thread: waits until the rasterizer applied the generation.
 [[nodiscard]] bool WaitRejectApplied(u64 generation, std::chrono::milliseconds timeout);
 

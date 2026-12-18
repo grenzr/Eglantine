@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -283,13 +286,13 @@ FormatInfo SurfaceFormat(const Device& device, FormatType format_type, bool with
     } else if (!device.IsOptimalEtc2Supported() && VideoCore::Surface::IsPixelFormatETC2(pixel_format)) {
         // Transcode on hardware that doesn't support ETC2 natively
         if (pixel_format == PixelFormat::EAC_R11_SNORM) {
-            tuple.format = VK_FORMAT_R8_SNORM;
+            tuple.format = VK_FORMAT_R16_SNORM;
         } else if (pixel_format == PixelFormat::EAC_R11_UNORM) {
-            tuple.format = VK_FORMAT_R8_UNORM;
+            tuple.format = VK_FORMAT_R16_UNORM;
         } else if (pixel_format == PixelFormat::EAC_R11G11_SNORM) {
-            tuple.format = VK_FORMAT_R8G8_SNORM;
+            tuple.format = VK_FORMAT_R16G16_SNORM;
         } else if (pixel_format == PixelFormat::EAC_R11G11_UNORM) {
-            tuple.format = VK_FORMAT_R8G8_UNORM;
+            tuple.format = VK_FORMAT_R16G16_UNORM;
         } else {
             tuple.format = is_srgb ? VK_FORMAT_A8B8G8R8_SRGB_PACK32 : VK_FORMAT_A8B8G8R8_UNORM_PACK32;
         }
@@ -350,7 +353,6 @@ VkPrimitiveTopology PrimitiveTopology([[maybe_unused]] const Device& device,
     case Maxwell::PrimitiveTopology::Lines:
         return VK_PRIMITIVE_TOPOLOGY_LINE_LIST;
     case Maxwell::PrimitiveTopology::LineLoop:
-        return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     case Maxwell::PrimitiveTopology::LineStrip:
         return VK_PRIMITIVE_TOPOLOGY_LINE_STRIP;
     case Maxwell::PrimitiveTopology::Triangles:
@@ -384,7 +386,13 @@ VkPrimitiveTopology PrimitiveTopology([[maybe_unused]] const Device& device,
 }
 
 VkFormat VertexFormat(const Device& device, Maxwell::VertexAttribute::Type type,
-                      Maxwell::VertexAttribute::Size size) {
+                      Maxwell::VertexAttribute::Size size, bool bgra) {
+    if (bgra && type == Maxwell::VertexAttribute::Type::UNorm &&
+        size == Maxwell::VertexAttribute::Size::Size_R8_G8_B8_A8 &&
+        device.IsFormatSupported(VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT,
+                                 FormatType::Buffer)) {
+        return VK_FORMAT_B8G8R8A8_UNORM;
+    }
     if (device.MustEmulateScaledFormats()) {
         if (type == Maxwell::VertexAttribute::Type::SScaled) {
             type = Maxwell::VertexAttribute::Type::SInt;
@@ -888,6 +896,35 @@ VkSampleCountFlagBits MsaaMode(Tegra::Texture::MsaaMode msaa_mode) {
         ASSERT_MSG(false, "Invalid msaa_mode={}", static_cast<int>(msaa_mode));
         return VK_SAMPLE_COUNT_1_BIT;
     }
+}
+
+Tegra::Texture::MsaaMode RasterSampleMode(const Device& device, Tegra::Texture::MsaaMode color,
+                                         Maxwell::AntiAliasRaster raster, bool depth) {
+    using Mode = Tegra::Texture::MsaaMode;
+    Mode mode;
+    switch (raster) {
+    case Maxwell::AntiAliasRaster::Mode2x1_D3D:
+        mode = Mode::Msaa2x1_D3D;
+        break;
+    case Maxwell::AntiAliasRaster::Mode2x2:
+        mode = Mode::Msaa2x2;
+        break;
+    case Maxwell::AntiAliasRaster::Mode4x2_D3D:
+        mode = Mode::Msaa4x2_D3D;
+        break;
+    case Maxwell::AntiAliasRaster::Mode4x4:
+        mode = Mode::Msaa4x4;
+        break;
+    default:
+        return color;
+    }
+    const auto supported = depth ? device.GetFramebufferDepthSampleCounts()
+                                 : device.GetFramebufferRasterSampleCounts();
+    const auto samples = MsaaMode(mode);
+    return device.IsNvFramebufferMixedSamplesSupported() && samples > MsaaMode(color) &&
+                   (supported & samples) != 0
+               ? mode
+               : color;
 }
 
 } // namespace Vulkan::MaxwellToVK

@@ -147,7 +147,9 @@
     <addaction name="action_Enable_Overlay_Applet"/>
     <addaction name="action_Show_Filter_Bar"/>
     <addaction name="action_Show_Status_Bar"/>
+    <addaction name="action_Customize_Home_Screen"/>
     <addaction name="action_Show_Performance_Overlay"/>
+    <addaction name="action_Show_Shader_Status_Overlay"/>
     <addaction name="action_Post_Processing_Shaders"/>
     <addaction name="separator"/>
     <addaction name="menu_Reset_Window_Size"/>
@@ -236,8 +238,11 @@
     <addaction name="action_Open_Mods_Page"/>
     <addaction name="action_Open_UserHandbook"/>
     <addaction name="separator"/>
+    <addaction name="action_Check_For_Updates"/>
+    <addaction name="action_Version_Manager"/>
     <addaction name="action_About"/>
     <addaction name="action_Eden_Dependencies"/>
+    <addaction name="action_Restore_Previous_Version"/>
    </widget>
    <addaction name="menu_File"/>
    <addaction name="menu_Emulation"/>
@@ -330,6 +335,11 @@
     <string>Show &amp;Filter Bar</string>
    </property>
   </action>
+  <action name="action_Customize_Home_Screen">
+   <property name="text">
+    <string>&amp;Customize Home Screen...</string>
+   </property>
+  </action>
   <action name="action_Show_Status_Bar">
    <property name="checkable">
     <bool>true</bool>
@@ -405,6 +415,24 @@
   <action name="action_Open_Mods_Page">
    <property name="text">
     <string>Open &amp;Mods Page</string>
+   </property>
+  </action>
+  <action name="action_Check_For_Updates">
+   <property name="text">
+    <string>Check for &amp;Updates</string>
+   </property>
+  </action>
+  <action name="action_Version_Manager">
+   <property name="text">
+    <string>&amp;Version Manager...</string>
+   </property>
+  </action>
+  <action name="action_Restore_Previous_Version">
+   <property name="text">
+    <string>Restore Previous Version...</string>
+   </property>
+   <property name="visible">
+    <bool>false</bool>
    </property>
   </action>
   <action name="action_Open_UserHandbook">
@@ -603,6 +631,14 @@
    </property>
    <property name="text">
     <string>Show &amp;Performance Overlay</string>
+   </property>
+  </action>
+  <action name="action_Show_Shader_Status_Overlay">
+   <property name="checkable">
+    <bool>true</bool>
+   </property>
+   <property name="text">
+    <string>Show Shader Status Overlay</string>
    </property>
   </action>
   <action name="action_Post_Processing_Shaders">

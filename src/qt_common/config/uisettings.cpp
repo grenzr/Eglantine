@@ -1,9 +1,13 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // SPDX-FileCopyrightText: 2016 Citra Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <QSettings>
 #include "common/fs/fs.h"
 #include "common/fs/path_util.h"
@@ -66,19 +70,30 @@ const std::array<Shortcut, 32> default_hotkeys{{
 }};
 // clang-format on
 
-const Themes themes{{
-    {"Default", "default"},
-    {"Default Colorful", "colorful"},
-    {"Dark", "qdarkstyle"},
-    {"Dark Colorful", "colorful_dark"},
-    {"Midnight Blue", "qdarkstyle_midnight_blue"},
-    {"Midnight Blue Colorful", "colorful_midnight_blue"},
+const std::array<Theme, 5> themes{{
+    {QT_TRANSLATE_NOOP("ConfigureUi", "System"), system_theme, false, false},
+    {QT_TRANSLATE_NOOP("ConfigureUi", "Default Light"), "default_light", false, false},
+    {QT_TRANSLATE_NOOP("ConfigureUi", "Default Dark"), "default_dark", true, false},
+    {QT_TRANSLATE_NOOP("ConfigureUi", "Eglantine Light"), "eglantine_light", false, true, 0xffb2b8,
+     0xe6bdbe},
+    {QT_TRANSLATE_NOOP("ConfigureUi", "Eglantine Dark"), "eglantine_dark", true, true, 0x561d25,
+     0x44292b},
 }};
 
-bool IsDarkTheme() {
-    const auto& theme = UISettings::values.theme;
-    return theme == std::string("qdarkstyle") || theme == std::string("qdarkstyle_midnight_blue") ||
-           theme == std::string("colorful_dark") || theme == std::string("colorful_midnight_blue");
+const Theme& GetTheme(std::string_view id) {
+    if (id == "default" || id == "colorful") {
+        id = "default_dark";
+    } else if (id == "qdarkstyle" || id == "colorful_dark" || id == "qdarkstyle_midnight_blue" ||
+               id == "colorful_midnight_blue") {
+        id = "default_dark";
+    }
+
+    for (const auto& theme : themes) {
+        if (id == theme.id) {
+            return theme;
+        }
+    }
+    return themes.front();
 }
 
 Values values = {};
@@ -97,6 +112,28 @@ u32 CalculateWidth(u32 height, Settings::AspectRatio ratio) {
         break;
     }
     return height * 16 / 9;
+}
+
+Settings::Setting<u32, true>& GameIconSizeSetting(Settings::GameListMode mode) {
+    switch (mode) {
+    case Settings::GameListMode::GridView:
+        return values.grid_icon_size;
+    case Settings::GameListMode::CarouselView:
+        return values.carousel_icon_size;
+    default:
+        return values.game_icon_size;
+    }
+}
+
+u32 GameIconSize(Settings::GameListMode mode) {
+    const u32 size = std::clamp(GameIconSizeSetting(mode).GetValue(), MinGameIconSize,
+                                MaxGameIconSize);
+    return MinGameIconSize +
+           (size - MinGameIconSize + GameIconSizeStep / 2) / GameIconSizeStep * GameIconSizeStep;
+}
+
+u32 GameIconSize() {
+    return GameIconSize(values.game_list_mode.GetValue());
 }
 
 void SaveWindowState() {

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cctype>
 
+#include "common/game_ids.h"
 #include "common/logging.h"
 #include "common/settings.h"
 #include "video_core/renderer_base.h"
@@ -122,12 +123,12 @@ EnvironmentInfo DetectEnvironment(const VideoCore::RendererBase& renderer) {
 void LoadOverrides(std::uint64_t program_id, const VideoCore::RendererBase& renderer) {
     const auto env = DetectEnvironment(renderer);
 
-    switch (static_cast<TitleID>(program_id)) {
-        case TitleID::NinjaGaidenRagebound:
-            Settings::values.use_squashed_iterated_blend = true;
-            break;
-        default:
-            break;
+    switch (program_id) {
+    case Common::GameIds::NinjaGaidenRageboundProgramId:
+        Settings::values.use_squashed_iterated_blend = true;
+        break;
+    default:
+        break;
     }
 
     LOG_INFO(Core, "Applied game settings for title ID {:016X} on OS {}, GPU vendor {} ({})",

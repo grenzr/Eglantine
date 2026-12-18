@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -14,7 +17,7 @@ Id SubgroupScope(EmitContext& ctx) {
 }
 
 bool StageSupportsSubgroups(EmitContext& ctx) {
-    return ctx.profile.SupportsSubgroupStage(ctx.stage);
+    return ctx.SupportsSubgroups();
 }
 
 Id GetThreadId(EmitContext& ctx) {
@@ -136,11 +139,19 @@ Id BroadcastLane(EmitContext& ctx, Id value, u32 lane) {
 } // Anonymous namespace
 
 Id EmitLaneId(EmitContext& ctx) {
+    if ((ctx.stage == Stage::Task || ctx.stage == Stage::Mesh) &&
+        !ctx.runtime_info.mesh_as_compute && StageSupportsSubgroups(ctx) &&
+        Sirit::ValidId(ctx.local_invocation_id)) {
+        const Id local_id_x{ctx.OpLoad(
+            ctx.U32[1],
+            ctx.OpAccessChain(ctx.input_u32, ctx.local_invocation_id, ctx.u32_zero_value))};
+        return GuestLane(ctx, local_id_x);
+    }
     const Id id{GetThreadId(ctx)};
     if (!ctx.profile.warp_size_potentially_larger_than_guest) {
         return id;
     }
-    return ctx.OpBitwiseAnd(ctx.U32[1], id, ctx.Const(31U));
+    return GuestLane(ctx, id);
 }
 
 Id EmitVoteAll(EmitContext& ctx, Id pred) {
@@ -312,7 +323,10 @@ Id EmitShuffleButterfly(EmitContext& ctx, IR::Inst* inst, Id value, Id index, Id
     const Id in_range{ctx.OpSLessThanEqual(ctx.U1, src_thread_id, max_thread_id)};
 
     SetInBoundsFlag(inst, in_range);
-    const Id shuffled{ctx.OpGroupNonUniformShuffleXor(ctx.U32[1], SubgroupScope(ctx), value, mask)};
+    const Id shuffled{UseShuffleFallback(ctx)
+                          ? ShuffleAbsolute(ctx, value, HostThreadId(ctx, src_thread_id))
+                          : ctx.OpGroupNonUniformShuffleXor(ctx.U32[1], SubgroupScope(ctx), value,
+                                                            mask)};
     return ctx.OpSelect(ctx.U32[1], in_range, shuffled, value);
 }
 

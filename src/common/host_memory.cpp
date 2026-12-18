@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -51,9 +54,17 @@
 
 #endif // ^^^ POSIX ^^^
 
+#include <algorithm>
 #include <cstdlib>
 #include <mutex>
 #include <random>
+#include <utility>
+#include <thread>
+#include <string_view>
+#include <string>
+#include <cstring>
+#include <cstdio>
+#include <chrono>
 
 #include "common/alignment.h"
 #include "common/assert.h"
@@ -61,6 +72,7 @@
 #include "common/free_region_manager.h"
 #include "common/host_memory.h"
 #include "common/logging.h"
+#include "common/settings.h"
 
 #if defined(__ANDROID__) && __ANDROID_API__ < 30
 #include <sys/syscall.h>
@@ -122,6 +134,19 @@ static void GetFuncAddress(Common::DynamicLibrary& dll, const char* name, T& pfn
     }
 }
 
+/// Calls fn(offset, length) for the part of [offset, offset + length) in each backing view.
+template <typename F>
+static void ForEachBackingView(size_t offset, size_t length, F&& fn) {
+    const size_t end = offset + length;
+    while (offset < end) {
+        const size_t view_end =
+            (offset / HostMemory::BackingViewSize + 1) * HostMemory::BackingViewSize;
+        const size_t part_end = (std::min)(view_end, end);
+        fn(offset, part_end - offset);
+        offset = part_end;
+    }
+}
+
 class HostMemory::Impl {
 public:
     explicit Impl(size_t backing_size_, size_t virtual_size_)
@@ -159,11 +184,12 @@ public:
             LOG_CRITICAL(HW_Memory, "Failed to reserve {} MiB of virtual memory", backing_size >> 20);
             return false;
         }
-        // Map backing placeholder
-        void* const ret = pfn_MapViewOfFile3(backing_handle, process, backing_base, 0, backing_size, MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, nullptr, 0);
-        if (ret != backing_base) {
+        // Map the backing as views of BackingViewSize back to back (one contiguous range): see
+        // HostMemory::BackingViewSize.
+        if (!MapBackingViews()) {
+            LOG_CRITICAL(HW_Memory, "Failed to map {} MiB of virtual memory, error {}",
+                         backing_size >> 20, GetLastError());
             Release();
-            LOG_CRITICAL(HW_Memory, "Failed to map {} MiB of virtual memory", backing_size >> 20);
             return false;
         }
         // Allocate virtual address placeholder
@@ -245,6 +271,34 @@ public:
     u8* virtual_base{};
 
 private:
+    /// Maps the backing placeholder as views of BackingViewSize. If Windows cannot split the
+    /// placeholder, the backing is one view as before.
+    bool MapBackingViews() {
+        backing_view_size = BackingViewSize;
+        for (size_t offset = 0; offset + BackingViewSize < backing_size; offset += BackingViewSize) {
+            if (!VirtualFreeEx(process, backing_base + offset, BackingViewSize,
+                               MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER)) {
+                LOG_WARNING(HW_Memory, "Failed to split the backing placeholder (error {}); "
+                                       "mapping the backing as one view", GetLastError());
+                VirtualFreeEx(process, backing_base, backing_size,
+                              MEM_RELEASE | MEM_COALESCE_PLACEHOLDERS);
+                backing_view_size = backing_size;
+                break;
+            }
+        }
+        for (size_t offset = 0; offset < backing_size; offset += backing_view_size) {
+            const size_t length = (std::min)(backing_view_size, backing_size - offset);
+            void* const ret = pfn_MapViewOfFile3(backing_handle, process, backing_base + offset,
+                                                 offset, length, MEM_REPLACE_PLACEHOLDER,
+                                                 PAGE_READWRITE, nullptr, 0);
+            if (ret != backing_base + offset) {
+                return false;
+            }
+            backing_mapped_end = offset + length;
+        }
+        return true;
+    }
+
     /// Release all resources in the object
     void Release() {
         if (!placeholders.empty()) {
@@ -262,10 +316,19 @@ private:
             }
         }
         if (backing_base) {
-            if (!pfn_UnmapViewOfFile2(process, backing_base, MEM_PRESERVE_PLACEHOLDER)) {
-                LOG_CRITICAL(HW_Memory, "Failed to unmap backing memory placeholder");
+            u8* const address = std::exchange(backing_base, nullptr);
+            for (size_t offset = 0; offset < backing_mapped_end; offset += backing_view_size) {
+                if (!pfn_UnmapViewOfFile2(process, address + offset, MEM_PRESERVE_PLACEHOLDER)) {
+                    LOG_CRITICAL(HW_Memory, "Failed to unmap backing memory view");
+                }
             }
-            if (!VirtualFreeEx(process, backing_base, 0, MEM_RELEASE)) {
+            backing_mapped_end = 0;
+            // One placeholder again (fails harmlessly when it was never split).
+            if (backing_size > BackingViewSize) {
+                VirtualFreeEx(process, address, backing_size,
+                              MEM_RELEASE | MEM_COALESCE_PLACEHOLDERS);
+            }
+            if (!VirtualFreeEx(process, address, 0, MEM_RELEASE)) {
                 LOG_CRITICAL(HW_Memory, "Failed to free backing memory");
             }
         }
@@ -391,6 +454,8 @@ private:
 
     HANDLE process{};        ///< Current process handle
     HANDLE backing_handle{}; ///< File based backing memory
+    size_t backing_view_size{};  ///< BackingViewSize, or backing_size if it is one view
+    size_t backing_mapped_end{}; ///< The backing views are mapped over [0, backing_mapped_end)
 
     DynamicLibrary kernelbase_dll;
     PFN_CreateFileMapping2 pfn_CreateFileMapping2{};
@@ -802,25 +867,175 @@ void HostMemory::Protect(size_t virtual_offset, size_t length, MemoryPermission 
 #endif
 }
 
-void HostMemory::HintCold(size_t physical_offset, size_t length,
-                          std::optional<size_t> virtual_offset) const {
-    if (length == 0 || backing_base == nullptr) {
-        return;
+namespace {
+// -1: follow the setting; otherwise the overriding Settings::ColdHintMode.
+std::atomic<int> g_cold_hint_override{[] {
+    const char* const value = std::getenv("EDEN_NX2_COLD_HINT");
+    if (value == nullptr || value[0] == '\0') {
+        return -1;
     }
-    const auto hint = [length](u8* address) {
+    const std::string_view mode{value};
+    if (mode == "0" || mode == "off") {
+        return static_cast<int>(Settings::ColdHintMode::Off);
+    }
+    if (mode == "low" || mode == "2") {
+        return static_cast<int>(Settings::ColdHintMode::WhenRamIsLow);
+    }
+    return static_cast<int>(Settings::ColdHintMode::Always);
+}()};
+
+const char* ColdHintModeName(Settings::ColdHintMode mode) {
+    switch (mode) {
+    case Settings::ColdHintMode::Off:
+        return "off";
+    case Settings::ColdHintMode::WhenRamIsLow:
+        return "when RAM is low";
+    case Settings::ColdHintMode::Always:
+        return "always";
+    }
+    return "?";
+}
+
+bool ReadMemoryIsLow() {
 #ifdef _WIN32
-        // Unlocking pages that are not locked takes them out of the working set.
-        VirtualUnlock(address, length);
-#elif defined(__linux__) && defined(MADV_PAGEOUT)
-        madvise(address, length, MADV_PAGEOUT);
-#else
-        static_cast<void>(address);
-#endif
-    };
-    hint(backing_base + physical_offset);
-    if (virtual_offset && virtual_base != nullptr && *virtual_offset + length <= virtual_size) {
-        hint(virtual_base + *virtual_offset);
+    MEMORYSTATUSEX status{};
+    status.dwLength = sizeof(status);
+    if (!GlobalMemoryStatusEx(&status)) {
+        return false;
     }
+    const u64 floor = std::max<u64>(u64{1} << 30, status.ullTotalPhys / 10);
+    return status.ullAvailPhys < floor;
+#elif defined(__linux__)
+    const auto read_file = [](const char* path) {
+        std::string text;
+        if (FILE* const file = std::fopen(path, "r")) {
+            char buffer[4096];
+            const size_t size = std::fread(buffer, 1, sizeof(buffer) - 1, file);
+            std::fclose(file);
+            text.assign(buffer, size);
+        }
+        return text;
+    };
+    // Some task stalled on memory for over 5% of the last 10 s: the kernel is reclaiming. Our
+    // own cgroup first (a memory limit there, as in a container or systemd scope, shows in it
+    // and not system-wide), then the whole system.
+    const auto stalled = [&](const std::string& path) {
+        const std::string pressure = read_file(path.c_str());
+        const size_t at = pressure.find("some avg10=");
+        return at != std::string::npos && std::strtod(pressure.c_str() + at + 11, nullptr) > 5.0;
+    };
+    static const std::string cgroup_pressure = [&] {
+        // cgroup v2: "0::/path".
+        const std::string self = read_file("/proc/self/cgroup");
+        const size_t at = self.find("0::");
+        if (at == std::string::npos) {
+            return std::string{};
+        }
+        const size_t end = self.find('\n', at);
+        return "/sys/fs/cgroup" + self.substr(at + 3, end - at - 3) + "/memory.pressure";
+    }();
+    if ((!cgroup_pressure.empty() && stalled(cgroup_pressure)) ||
+        stalled("/proc/pressure/memory")) {
+        return true;
+    }
+    const std::string meminfo = read_file("/proc/meminfo");
+    const auto field = [&](const char* name) -> u64 {
+        const size_t at = meminfo.find(name);
+        return at == std::string::npos
+                   ? 0
+                   : std::strtoull(meminfo.c_str() + at + std::strlen(name), nullptr, 10) * 1024;
+    };
+    const u64 total = field("MemTotal:");
+    const u64 available = field("MemAvailable:");
+    if (total == 0 || available == 0) {
+        return false;
+    }
+    const u64 low_floor = std::clamp<u64>(total / 5, u64{2} << 30, u64{4} << 30);
+    return available < low_floor;
+#else
+    return false;
+#endif
+}
+} // Anonymous namespace
+
+Settings::ColdHintMode ColdHintModeInEffect() {
+    const int override_value = g_cold_hint_override.load(std::memory_order_relaxed);
+    return override_value < 0 ? Settings::values.cold_hint_mode.GetValue()
+                              : static_cast<Settings::ColdHintMode>(override_value);
+}
+
+void OverrideColdHintMode(Settings::ColdHintMode mode) {
+    g_cold_hint_override.store(static_cast<int>(mode), std::memory_order_relaxed);
+    LOG_INFO(Common_Memory, "Cold hints: {}", ColdHintModeName(mode));
+}
+
+bool MemoryIsLow() {
+    using Clock = std::chrono::steady_clock;
+    static std::atomic<s64> checked_at{};
+    static std::atomic<bool> low{};
+    const s64 now = Clock::now().time_since_epoch().count();
+    const s64 last = checked_at.load(std::memory_order_relaxed);
+    if (last == 0 || now - last >= std::chrono::nanoseconds{std::chrono::seconds{1}}.count()) {
+        checked_at.store(now, std::memory_order_relaxed);
+        const bool is_low = ReadMemoryIsLow();
+        if (is_low != low.exchange(is_low, std::memory_order_relaxed)) {
+            LOG_INFO(Common_Memory, "System memory {}", is_low ? "low" : "no longer low");
+        }
+    }
+    return low.load(std::memory_order_relaxed);
+}
+
+ColdHintAction HostMemory::HintCold(size_t physical_offset, size_t length,
+                                    std::optional<size_t> virtual_offset) const {
+    if (length == 0 || backing_base == nullptr) {
+        return ColdHintAction::None;
+    }
+    const Settings::ColdHintMode mode = ColdHintModeInEffect();
+    if (mode == Settings::ColdHintMode::Off) {
+        return ColdHintAction::None;
+    }
+    const bool page_out = mode == Settings::ColdHintMode::Always || MemoryIsLow();
+#if defined(_WIN32)
+    // Windows has no cheap mark: leave the memory alone until it is short.
+    if (!page_out) {
+        return ColdHintAction::None;
+    }
+#elif !defined(__linux__) || !defined(MADV_COLD) || !defined(MADV_PAGEOUT)
+    return ColdHintAction::None;
+#endif
+    // Paging out reclaims synchronously (compressing into zram, writing swap, unmapping), which
+    // also slows the threads touching nearby memory: work in pieces and pause between them.
+    static constexpr size_t Piece = size_t{8} << 20;
+    static constexpr auto Budget = std::chrono::milliseconds{2};
+    const auto hint = [page_out](u8* address, size_t bytes) {
+        auto slice_start = std::chrono::steady_clock::now();
+        for (size_t done = 0; done < bytes;) {
+            const size_t size = std::min(Piece, bytes - done);
+#ifdef _WIN32
+            // Unlocking pages that are not locked takes them out of the working set.
+            VirtualUnlock(address + done, size);
+#elif defined(__linux__) && defined(MADV_COLD) && defined(MADV_PAGEOUT)
+            madvise(address + done, size, page_out ? MADV_PAGEOUT : MADV_COLD);
+#endif
+            done += size;
+            if (page_out && std::chrono::steady_clock::now() - slice_start >= Budget) {
+                std::this_thread::sleep_for(std::chrono::milliseconds{2});
+                slice_start = std::chrono::steady_clock::now();
+            }
+        }
+    };
+#ifdef _WIN32
+    // VirtualUnlock works within one view of the backing.
+    ForEachBackingView(physical_offset, length, [&](size_t offset, size_t part) {
+        hint(backing_base + offset, part);
+    });
+#else
+    hint(backing_base + physical_offset, length);
+#endif
+    if (virtual_offset && virtual_base != nullptr && *virtual_offset + length <= virtual_size) {
+        hint(virtual_base + *virtual_offset, length);
+    }
+    return page_out ? ColdHintAction::PagedOut : ColdHintAction::MarkedCold;
 }
 
 void HostMemory::ClearBackingRegion(size_t physical_offset, size_t length, u32 fill_value) {

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -6,12 +9,14 @@
  * SPDX-License-Identifier: 0BSD
  */
 
+#include <chrono>
 #include <cstring>
 #include <memory>
 #include <mutex>
 
 #include <boost/icl/interval_set.hpp>
 #include "common/assert.h"
+#include "common/logging.h"
 #include "dynarmic/common/fp/fpcr.h"
 #include "dynarmic/common/llvm_disassemble.h"
 #include <bit>
@@ -24,6 +29,7 @@
 #include "dynarmic/common/atomic.h"
 #include "dynarmic/frontend/A64/translate/a64_translate.h"
 #include "dynarmic/interface/A64/a64.h"
+#include "dynarmic/interface/jit_stats.h"
 #include "dynarmic/ir/basic_block.h"
 #include "dynarmic/ir/opt_passes.h"
 
@@ -72,33 +78,29 @@ public:
     ~Impl() = default;
 
     HaltReason Run() {
-        ASSERT(!is_executing);
-        PerformRequestedCacheInvalidation(static_cast<HaltReason>(Atomic::Load(&jit_state.halt_reason)));
-        is_executing = true;
-        // TODO: Check code alignment
+        if (!PrepareExecution()) {
+            return HaltReason::CodeGenerationFailure;
+        }
         const CodePtr current_code_ptr = [this] {
             // RSB optimization
             const u32 new_rsb_ptr = (jit_state.rsb_ptr - 1) & A64JitState::RSB_PTR_MASK;
             if (jit_state.GetUniqueHash() == jit_state.rsb_location_descriptors[new_rsb_ptr]) {
                 jit_state.rsb_ptr = new_rsb_ptr;
-                return CodePtr(jit_state.rsb_codeptrs[new_rsb_ptr]);
+                return reinterpret_cast<CodePtr>(jit_state.rsb_codeptrs[new_rsb_ptr]);
             }
-            return CodePtr((uintptr_t(GetCurrentBlock()) + 15) & ~uintptr_t(15));
+            return GetCurrentBlock();
         }();
-        const HaltReason hr = block_of_code.RunCode(&jit_state, current_code_ptr);
-        PerformRequestedCacheInvalidation(hr);
-        is_executing = false;
-        return hr;
+        return FinishExecution(current_code_ptr ? block_of_code.RunCode(&jit_state, current_code_ptr)
+                                                : HaltReason::CodeGenerationFailure);
     }
 
     HaltReason Step() {
-        ASSERT(!is_executing);
-        PerformRequestedCacheInvalidation(static_cast<HaltReason>(Atomic::Load(&jit_state.halt_reason)));
-        is_executing = true;
-        const HaltReason hr = block_of_code.StepCode(&jit_state, GetCurrentSingleStep());
-        PerformRequestedCacheInvalidation(hr);
-        is_executing = false;
-        return hr;
+        if (!PrepareExecution()) {
+            return HaltReason::CodeGenerationFailure;
+        }
+        const CodePtr current_code_ptr = GetCurrentSingleStep();
+        return FinishExecution(current_code_ptr ? block_of_code.StepCode(&jit_state, current_code_ptr)
+                                                : HaltReason::CodeGenerationFailure);
     }
 
     void ClearCache() {
@@ -224,9 +226,41 @@ public:
     }
 
 private:
-    static CodePtr GetCurrentBlockThunk(void* thisptr) {
-        Jit::Impl* this_ = static_cast<Jit::Impl*>(thisptr);
-        return this_->GetCurrentBlock();
+    bool PrepareExecution() {
+        if (code_generation_failed) {
+            return false;
+        }
+        ASSERT(!is_executing);
+        if (!PerformRequestedCacheInvalidation(
+                static_cast<HaltReason>(Atomic::Load(&jit_state.halt_reason)))) {
+            return false;
+        }
+        is_executing = true;
+        return true;
+    }
+
+    HaltReason FinishExecution(HaltReason reason) {
+        if (!code_generation_failed && !PerformRequestedCacheInvalidation(reason)) {
+            reason |= HaltReason::CodeGenerationFailure;
+        }
+        is_executing = false;
+        return reason;
+    }
+
+    static CodePtr GetCurrentBlockThunk(void* state) {
+        auto& self = *static_cast<Jit::Impl*>(state);
+        if (const CodePtr entrypoint = self.GetCurrentBlock()) {
+            return entrypoint;
+        }
+        self.HaltExecution(HaltReason::CodeGenerationFailure);
+        return self.block_of_code.GetForceReturnFromRunCodeAddress();
+    }
+
+    void MarkCodeGenerationFailure(int error) {
+        // A failed emission can have partially patched the code cache.
+        code_generation_failed = true;
+        LOG_CRITICAL(Core_ARM, "Dynarmic A64 code generation failed at PC {:#x}: {}",
+                     jit_state.pc, Xbyak::ConvertErrorToString(error));
     }
 
     IR::LocationDescriptor GetCurrentLocation() const {
@@ -249,40 +283,59 @@ private:
         if (block_of_code.SpaceRemaining() < MINIMUM_REMAINING_CODESIZE) {
             // Immediately evacuate cache
             invalidate_entire_cache = true;
-            PerformRequestedCacheInvalidation(HaltReason::CacheInvalidation);
+            if (!PerformRequestedCacheInvalidation(HaltReason::CacheInvalidation)) {
+                return nullptr;
+            }
         }
-        block_of_code.EnsureMemoryCommitted(MINIMUM_REMAINING_CODESIZE);
+        if (!block_of_code.EnsureMemoryCommitted(MINIMUM_REMAINING_CODESIZE)) {
+            MarkCodeGenerationFailure(Xbyak::ERR_CANT_ALLOC);
+            return nullptr;
+        }
 
         // JIT Compile
+        const auto compile_start = std::chrono::steady_clock::now();
         const auto get_code = [this](u64 vaddr) { return conf.callbacks->MemoryReadCode(vaddr); };
         // LocationDescriptor ctor() does important ops (like tflags) do not skip
         auto const arch_descriptor = A64::LocationDescriptor{descriptor};
         ir_block.Reset(arch_descriptor);
         A64::Translate(ir_block, arch_descriptor, get_code, {conf.define_unpredictable_behaviour, conf.wall_clock_cntpct});
         Optimization::Optimize(ir_block, conf, polyfill_options);
-        return emitter.Emit(ir_block).entrypoint;
+        CodePtr entrypoint{};
+        if (const int error = emitter.Emit(ir_block, entrypoint)) {
+            MarkCodeGenerationFailure(error);
+            return nullptr;
+        }
+        g_jit_stats.blocks_compiled.fetch_add(1, std::memory_order_relaxed);
+        g_jit_stats.compile_ns.fetch_add(
+            std::uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                              std::chrono::steady_clock::now() - compile_start)
+                              .count()),
+            std::memory_order_relaxed);
+        return entrypoint;
     }
 
-    void PerformRequestedCacheInvalidation(HaltReason hr) {
+    bool PerformRequestedCacheInvalidation(HaltReason hr) {
         if (Has(hr, HaltReason::CacheInvalidation)) {
             std::unique_lock lock{invalidation_mutex};
 
             ClearHalt(HaltReason::CacheInvalidation);
 
             if (!invalidate_entire_cache && invalid_cache_ranges.empty()) {
-                return;
+                return true;
             }
 
             jit_state.ResetRSB();
             if (invalidate_entire_cache) {
                 block_of_code.ClearCache();
                 emitter.ClearCache();
-            } else {
-                emitter.InvalidateCacheRanges(invalid_cache_ranges);
+            } else if (const int error = emitter.InvalidateCacheRanges(invalid_cache_ranges)) {
+                MarkCodeGenerationFailure(error);
+                return false;
             }
             invalid_cache_ranges.clear();
             invalidate_entire_cache = false;
         }
+        return true;
     }
 
     IR::Block ir_block = {LocationDescriptor(0, FP::FPCR(0), false)};
@@ -293,6 +346,7 @@ private:
     Optimization::PolyfillOptions polyfill_options;
     bool is_executing = false;
     bool invalidate_entire_cache = false;
+    bool code_generation_failed = false;
     boost::icl::interval_set<u64> invalid_cache_ranges;
     std::mutex invalidation_mutex;
 };

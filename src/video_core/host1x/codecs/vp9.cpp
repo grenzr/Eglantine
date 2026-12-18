@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -455,7 +458,7 @@ Vp9FrameContainer VP9::GetCurrentFrame() {
     return current_frame;
 }
 
-std::vector<u8> VP9::ComposeCompressedHeader() {
+std::optional<std::vector<u8>> VP9::ComposeCompressedHeader() {
     VpxRangeEncoder writer{};
     const bool update_probs = !current_frame_info.is_key_frame && current_frame_info.show_frame;
     if (!current_frame_info.lossless) {
@@ -629,8 +632,10 @@ std::vector<u8> VP9::ComposeCompressedHeader() {
             prev_frame_probs.high_precision = current_frame_info.entropy.high_precision;
         }
     }
-    writer.End();
-    return writer.GetBuffer();
+    if (!writer.End()) {
+        return std::nullopt;
+    }
+    return std::move(writer.GetBuffer());
 }
 
 VpxBitStreamWriter VP9::ComposeUncompressedHeader() {
@@ -839,7 +844,7 @@ std::tuple<u64, u64, u64, u64> VP9::GetInterlacedOffsets() {
     return {luma_top, luma_bottom, chroma_top, chroma_bottom};
 }
 
-std::span<const u8> VP9::ComposeFrame() {
+std::optional<std::span<const u8>> VP9::ComposeFrame() {
     vp9_hidden_frame = false;
 
     std::vector<u8> bitstream;
@@ -851,7 +856,12 @@ std::span<const u8> VP9::ComposeFrame() {
     }
     // The uncompressed header routine sets PrevProb parameters needed for the compressed header
     auto uncomp_writer = ComposeUncompressedHeader();
-    std::vector<u8> compressed_header = ComposeCompressedHeader();
+    auto compressed = ComposeCompressedHeader();
+    if (!compressed) {
+        LOG_ERROR(Service_NVDRV, "Could not compose the VP9 compressed header");
+        return std::nullopt;
+    }
+    const auto& compressed_header = *compressed;
 
     uncomp_writer.WriteU(static_cast<s32>(compressed_header.size()), 16);
     uncomp_writer.Flush();
@@ -883,6 +893,9 @@ void VpxRangeEncoder::Write(bool bit) {
 }
 
 void VpxRangeEncoder::Write(bool bit, s32 probability) {
+    if (failed) {
+        return;
+    }
     u32 local_range = range;
     const u32 split = 1 + (((local_range - 1) * static_cast<u32>(probability)) >> 8);
     local_range = split;
@@ -907,7 +920,12 @@ void VpxRangeEncoder::Write(bool bit, s32 probability) {
 
                 base_stream.Seek(-2, Common::SeekOrigin::FromCurrentPos);
             }
-            base_stream.WriteByte(static_cast<u8>((PeekByte() + 1)));
+            const auto carry = PeekByte();
+            if (!carry) {
+                failed = true;
+                return;
+            }
+            base_stream.WriteByte(static_cast<u8>(*carry + 1));
             base_stream.Seek(current_pos, Common::SeekOrigin::SetOrigin);
         }
         base_stream.WriteByte(static_cast<u8>((low_value >> (24 - offset))));
@@ -922,15 +940,18 @@ void VpxRangeEncoder::Write(bool bit, s32 probability) {
     range = local_range;
 }
 
-void VpxRangeEncoder::End() {
+bool VpxRangeEncoder::End() {
     for (std::size_t index = 0; index < 32; ++index) {
         Write(false);
     }
+    return !failed;
 }
 
-u8 VpxRangeEncoder::PeekByte() {
-    const u8 value = base_stream.ReadByte();
-    base_stream.Seek(-1, Common::SeekOrigin::FromCurrentPos);
+std::optional<u8> VpxRangeEncoder::PeekByte() {
+    const auto value = base_stream.ReadByte();
+    if (value) {
+        base_stream.Seek(-1, Common::SeekOrigin::FromCurrentPos);
+    }
 
     return value;
 }

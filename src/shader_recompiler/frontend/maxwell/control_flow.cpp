@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2025 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -289,7 +292,12 @@ CFG::AnalysisState CFG::AnalyzeInst(Block* block, FunctionId function_id, Locati
             AnalyzeBRA(block, function_id, pc, inst, IsAbsoluteJump(opcode));
             break;
         case Opcode::RET:
-            block->end_class = EndClass::Return;
+            if (block->stack.Peek(Token::PRET)) {
+                const auto [target, stack]{block->stack.Pop(Token::PRET)};
+                block->branch_true = AddLabel(block, stack, target, function_id);
+            } else {
+                block->end_class = EndClass::Return;
+            }
             break;
         default:
             break;
@@ -328,7 +336,11 @@ CFG::AnalysisState CFG::AnalyzeInst(Block* block, FunctionId function_id, Locati
     case Opcode::EXIT:
         return AnalyzeEXIT(block, function_id, pc, inst);
     case Opcode::PRET:
-        throw NotImplementedException("PRET flow analysis");
+        if (inst.branch.is_cbuf) {
+            throw NotImplementedException("PRET with constant buffer offset");
+        }
+        block->stack.Push(Token::PRET, BranchOffset(pc, inst));
+        return AnalysisState::Continue;
     case Opcode::CAL:
     case Opcode::JCAL: {
         const bool is_absolute{IsAbsoluteJump(opcode)};
@@ -458,7 +470,8 @@ CFG::AnalysisState CFG::AnalyzeBRX(Block* block, Location pc, Instruction inst, 
 
     block->indirect_branches.reserve(targets.size());
     for (const u32 target : targets) {
-        Block* const branch{AddLabel(block, block->stack, env.TranslateProgramAddress(target), function_id)};
+        Block* const branch{
+            AddLabel(block, block->stack, env.TranslateProgramAddress(target), function_id)};
         block->indirect_branches.push_back({
             .block = branch,
             .address = target,

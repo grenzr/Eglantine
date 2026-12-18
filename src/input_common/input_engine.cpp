@@ -16,34 +16,49 @@ void InputEngine::PreSetController(const PadIdentifier& identifier) {
 
 void InputEngine::PreSetButton(const PadIdentifier& identifier, int button) {
     std::scoped_lock lock{mutex};
-    ControllerData& controller = controller_list.at(identifier);
-    controller.buttons.try_emplace(button, false);
+    const auto controller = controller_list.find(identifier);
+    if (controller == controller_list.end()) {
+        return;
+    }
+    controller->second.buttons.try_emplace(button, false);
 }
 
 void InputEngine::PreSetHatButton(const PadIdentifier& identifier, int button) {
     std::scoped_lock lock{mutex};
-    ControllerData& controller = controller_list.at(identifier);
-    controller.hat_buttons.try_emplace(button, u8{0});
+    const auto controller = controller_list.find(identifier);
+    if (controller == controller_list.end()) {
+        return;
+    }
+    controller->second.hat_buttons.try_emplace(button, u8{0});
 }
 
 void InputEngine::PreSetAxis(const PadIdentifier& identifier, int axis) {
     std::scoped_lock lock{mutex};
-    ControllerData& controller = controller_list.at(identifier);
-    controller.axes.try_emplace(axis, 0.0f);
+    const auto controller = controller_list.find(identifier);
+    if (controller == controller_list.end()) {
+        return;
+    }
+    controller->second.axes.try_emplace(axis, 0.0f);
 }
 
 void InputEngine::PreSetMotion(const PadIdentifier& identifier, int motion) {
     std::scoped_lock lock{mutex};
-    ControllerData& controller = controller_list.at(identifier);
-    controller.motions.try_emplace(motion);
+    const auto controller = controller_list.find(identifier);
+    if (controller == controller_list.end()) {
+        return;
+    }
+    controller->second.motions.try_emplace(motion);
 }
 
 void InputEngine::SetButton(const PadIdentifier& identifier, int button, bool value) {
     {
         std::scoped_lock lock{mutex};
-        ControllerData& controller = controller_list.at(identifier);
+        const auto controller = controller_list.find(identifier);
+        if (controller == controller_list.end()) {
+            return;
+        }
         if (!configuring) {
-            controller.buttons.insert_or_assign(button, value);
+            controller->second.buttons.insert_or_assign(button, value);
         }
     }
     TriggerOnButtonChange(identifier, button, value);
@@ -52,9 +67,12 @@ void InputEngine::SetButton(const PadIdentifier& identifier, int button, bool va
 void InputEngine::SetHatButton(const PadIdentifier& identifier, int button, u8 value) {
     {
         std::scoped_lock lock{mutex};
-        ControllerData& controller = controller_list.at(identifier);
+        const auto controller = controller_list.find(identifier);
+        if (controller == controller_list.end()) {
+            return;
+        }
         if (!configuring) {
-            controller.hat_buttons.insert_or_assign(button, value);
+            controller->second.hat_buttons.insert_or_assign(button, value);
         }
     }
     TriggerOnHatButtonChange(identifier, button, value);
@@ -63,9 +81,12 @@ void InputEngine::SetHatButton(const PadIdentifier& identifier, int button, u8 v
 void InputEngine::SetAxis(const PadIdentifier& identifier, int axis, f32 value) {
     {
         std::scoped_lock lock{mutex};
-        ControllerData& controller = controller_list.at(identifier);
+        const auto controller = controller_list.find(identifier);
+        if (controller == controller_list.end()) {
+            return;
+        }
         if (!configuring) {
-            controller.axes.insert_or_assign(axis, value);
+            controller->second.axes.insert_or_assign(axis, value);
         }
     }
     TriggerOnAxisChange(identifier, axis, value);
@@ -74,9 +95,12 @@ void InputEngine::SetAxis(const PadIdentifier& identifier, int axis, f32 value) 
 void InputEngine::SetBattery(const PadIdentifier& identifier, Common::Input::BatteryLevel value) {
     {
         std::scoped_lock lock{mutex};
-        ControllerData& controller = controller_list.at(identifier);
+        const auto controller = controller_list.find(identifier);
+        if (controller == controller_list.end()) {
+            return;
+        }
         if (!configuring) {
-            controller.battery = value;
+            controller->second.battery = value;
         }
     }
     TriggerOnBatteryChange(identifier, value);
@@ -85,9 +109,12 @@ void InputEngine::SetBattery(const PadIdentifier& identifier, Common::Input::Bat
 void InputEngine::SetColor(const PadIdentifier& identifier, Common::Input::BodyColorStatus value) {
     {
         std::scoped_lock lock{mutex};
-        ControllerData& controller = controller_list.at(identifier);
+        const auto controller = controller_list.find(identifier);
+        if (controller == controller_list.end()) {
+            return;
+        }
         if (!configuring) {
-            controller.color = value;
+            controller->second.color = value;
         }
     }
     TriggerOnColorChange(identifier, value);
@@ -96,9 +123,12 @@ void InputEngine::SetColor(const PadIdentifier& identifier, Common::Input::BodyC
 void InputEngine::SetMotion(const PadIdentifier& identifier, int motion, const BasicMotion& value) {
     {
         std::scoped_lock lock{mutex};
-        ControllerData& controller = controller_list.at(identifier);
+        const auto controller = controller_list.find(identifier);
+        if (controller == controller_list.end()) {
+            return;
+        }
         if (!configuring) {
-            controller.motions.insert_or_assign(motion, value);
+            controller->second.motions.insert_or_assign(motion, value);
         }
     }
     TriggerOnMotionChange(identifier, motion, value);
@@ -108,9 +138,12 @@ void InputEngine::SetCamera(const PadIdentifier& identifier,
                             const Common::Input::CameraStatus& value) {
     {
         std::scoped_lock lock{mutex};
-        ControllerData& controller = controller_list.at(identifier);
+        const auto controller = controller_list.find(identifier);
+        if (controller == controller_list.end()) {
+            return;
+        }
         if (!configuring) {
-            controller.camera = value;
+            controller->second.camera = value;
         }
     }
     TriggerOnCameraChange(identifier, value);
@@ -119,9 +152,12 @@ void InputEngine::SetCamera(const PadIdentifier& identifier,
 void InputEngine::SetNfc(const PadIdentifier& identifier, const Common::Input::NfcStatus& value) {
     {
         std::scoped_lock lock{mutex};
-        ControllerData& controller = controller_list.at(identifier);
+        const auto controller = controller_list.find(identifier);
+        if (controller == controller_list.end()) {
+            return;
+        }
         if (!configuring) {
-            controller.nfc = value;
+            controller->second.nfc = value;
         }
     }
     TriggerOnNfcChange(identifier, value);
@@ -211,7 +247,12 @@ BasicMotion InputEngine::GetMotion(const PadIdentifier& identifier, int motion) 
         return {};
     }
     const ControllerData& controller = controller_iter->second;
-    return controller.motions.at(motion);
+    const auto motion_iter = controller.motions.find(motion);
+    if (motion_iter == controller.motions.cend()) {
+        LOG_ERROR(Input, "Invalid motion {}", motion);
+        return {};
+    }
+    return motion_iter->second;
 }
 
 Common::Input::CameraStatus InputEngine::GetCamera(const PadIdentifier& identifier) const {

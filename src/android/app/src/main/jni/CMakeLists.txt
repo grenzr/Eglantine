@@ -18,6 +18,7 @@ add_library(yuzu-android SHARED
     android_config.h
     native_input.cpp
     native_post_processing.cpp
+    native_nup.cpp
 )
 
 set_property(TARGET yuzu-android PROPERTY IMPORTED_LOCATION ${FFmpeg_LIBRARY_DIR})
@@ -31,6 +32,12 @@ endif()
 target_link_libraries(yuzu-android PRIVATE ${FFmpeg_LIBRARIES} OpenSSL::SSL cpp-jwt::cpp-jwt)
 if (ENABLE_UPDATE_CHECKER)
     target_compile_definitions(yuzu-android PUBLIC ENABLE_UPDATE_CHECKER)
+endif()
+
+# The only code that reads NIGHTLY_BUILD as a definition. Keeping it off the global command line
+# lets nightly and release builds share compiler-cache objects (see src/CMakeLists.txt).
+if (NIGHTLY_BUILD)
+    target_compile_definitions(yuzu-android PRIVATE NIGHTLY_BUILD)
 endif()
 
 set(CPACK_PACKAGE_EXECUTABLES ${CPACK_PACKAGE_EXECUTABLES} yuzu-android)

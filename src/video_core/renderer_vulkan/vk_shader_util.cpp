@@ -10,14 +10,20 @@
 
 namespace Vulkan {
 
-vk::ShaderModule BuildShader(const Device& device, std::span<const u32> code) {
+VkResult BuildShader(const Device& device, std::span<const u32> code, vk::ShaderModule& module) {
     return device.GetLogical().CreateShaderModule({
         .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
         .pNext = nullptr,
         .flags = 0,
-        .codeSize = static_cast<u32>(code.size_bytes()),
+        .codeSize = code.size_bytes(),
         .pCode = code.data(),
-    });
+    }, module);
+}
+
+vk::ShaderModule BuildShader(const Device& device, std::span<const u32> code) {
+    vk::ShaderModule module;
+    vk::Check(BuildShader(device, code, module));
+    return module;
 }
 
 } // namespace Vulkan

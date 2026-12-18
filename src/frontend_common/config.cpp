@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -6,17 +9,15 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include "common/fs/fs.h"
 #include "common/fs/path_util.h"
 #include "common/logging.h"
 #include "common/settings.h"
 #include "common/settings_common.h"
 #include "common/settings_enums.h"
-#include "config.h"
-
-#ifdef _WIN32
 #include "common/string_util.h"
-#endif
+#include "config.h"
 
 #include <boost/algorithm/string/replace.hpp>
 
@@ -26,6 +27,35 @@ namespace FS = Common::FS;
 
 Config::Config(const ConfigType config_type)
     : type(config_type), global{config_type == ConfigType::GlobalConfig} {}
+
+void Config::ReadGlobalSettingEarly(const std::string& config_name,
+                                    Settings::BasicSetting& setting) {
+    const auto path = FS::GetEdenPath(FS::EdenPath::ConfigDir) / fmt::format("{}.ini", config_name);
+    FILE* fp = nullptr;
+#ifdef _WIN32
+    _wfopen_s(&fp, path.c_str(), L"rb, ccs=UTF-8");
+#else
+    fp = fopen(path.c_str(), "rb");
+#endif
+    if (fp == nullptr) {
+        return;
+    }
+    CSimpleIniA ini;
+    ini.SetUnicode(true);
+    const SI_Error rc = ini.LoadFile(fp);
+    fclose(fp);
+    if (rc < 0) {
+        return;
+    }
+    const char* const section = Settings::TranslateCategory(setting.GetCategory());
+    const std::string key = AdjustKey(setting.GetLabel());
+    if (ini.GetBoolValue(section, std::string(key).append("\\default").c_str(), true)) {
+        return;
+    }
+    if (const char* const value = ini.GetValue(section, key.c_str())) {
+        setting.LoadString(value);
+    }
+}
 
 void Config::Initialize(const std::string& config_name) {
     const std::filesystem::path fs_config_loc = FS::GetEdenPath(FS::EdenPath::ConfigDir);
@@ -369,9 +399,41 @@ void Config::ReadRendererValues() {
     ReadCategory(Settings::Category::RendererAdvanced);
     ReadCategory(Settings::Category::RendererHacks);
     ReadCategory(Settings::Category::RendererExtensions);
+    ReadCategory(Settings::Category::RendererMemory);
     ReadCategory(Settings::Category::RendererDebug);
+    MigrateMeshShaderSetting();
 
     EndGroup();
+}
+
+void Config::MigrateMeshShaderSetting() {
+    // use_mesh_shaders (on/off) became mesh_shader_mode: on maps to Auto, off to the compute
+    // fallback. Only while the file has no mesh_shader_mode yet; the old keys are dropped after.
+    const std::string old_key{"use_mesh_shaders"};
+    const std::string new_key{"mesh_shader_mode"};
+    const std::string section = GetSection();
+    const auto has = [&](const std::string& key) {
+        return config->GetValue(section.c_str(), GetFullKey(key, false).c_str()) != nullptr;
+    };
+    const std::array old_keys{old_key, old_key + "\\default", old_key + "\\use_global"};
+    if (std::ranges::none_of(old_keys, has)) {
+        return;
+    }
+    if (!has(new_key) && !has(new_key + "\\use_global")) {
+        const bool use_global =
+            global || ReadBooleanSetting(old_key + "\\use_global", std::make_optional(true));
+        if (!use_global) {
+            Settings::values.mesh_shader_mode.SetGlobal(false);
+        }
+        if (global || !use_global) {
+            const bool on = ReadBooleanSetting(old_key, std::make_optional(true));
+            Settings::values.mesh_shader_mode.SetValue(
+                on ? Settings::MeshShaderMode::Auto : Settings::MeshShaderMode::ComputeFallback);
+        }
+    }
+    for (const std::string& key : old_keys) {
+        config->Delete(section.c_str(), GetFullKey(key, false).c_str());
+    }
 }
 
 void Config::ReadScreenshotValues() {
@@ -674,6 +736,7 @@ void Config::SaveRendererValues() {
     WriteCategory(Settings::Category::RendererAdvanced);
     WriteCategory(Settings::Category::RendererHacks);
     WriteCategory(Settings::Category::RendererExtensions);
+    WriteCategory(Settings::Category::RendererMemory);
     WriteCategory(Settings::Category::RendererDebug);
 
     EndGroup();
@@ -730,51 +793,32 @@ bool Config::ReadBooleanSetting(const std::string& key, const std::optional<bool
 }
 
 s64 Config::ReadIntegerSetting(const std::string& key, const std::optional<s64> default_value) {
-    std::string full_key = GetFullKey(key, false);
-    if (!default_value.has_value()) {
-        try {
-            return std::stoll(std::string(config->GetValue(GetSection().c_str(), full_key.c_str(), "0")));
-        } catch (...) {
-            return 0;
-        }
+    const std::string full_key = GetFullKey(key, false);
+    if (default_value &&
+        config->GetBoolValue(GetSection().c_str(), (full_key + "\\default").c_str(), true)) {
+        return *default_value;
     }
 
-    s64 result = 0;
-    if (config->GetBoolValue(GetSection().c_str(), std::string(full_key).append("\\default").c_str(), true)) {
-        result = default_value.value();
-    } else {
-        try {
-            result = std::stoll(std::string(config->GetValue(GetSection().c_str(), full_key.c_str(), ToString(default_value.value()).c_str())));
-        } catch (...) {
-            result = default_value.value();
-        }
+    s64 result{};
+    const char* text = config->GetValue(GetSection().c_str(), full_key.c_str(), "");
+    if (Common::ParseNumberPrefix(text, result, std::strtoll, 10) != std::errc{}) {
+        return default_value.value_or(0);
     }
     return result;
 }
 
 u64 Config::ReadUnsignedIntegerSetting(const std::string& key,
                                        const std::optional<u64> default_value) {
-    std::string full_key = GetFullKey(key, false);
-    if (!default_value.has_value()) {
-        try {
-            return std::stoull(
-                std::string(config->GetValue(GetSection().c_str(), full_key.c_str(), "0")));
-        } catch (...) {
-            return 0;
-        }
+    const std::string full_key = GetFullKey(key, false);
+    if (default_value &&
+        config->GetBoolValue(GetSection().c_str(), (full_key + "\\default").c_str(), true)) {
+        return *default_value;
     }
 
-    u64 result = 0;
-    if (config->GetBoolValue(GetSection().c_str(),
-                             std::string(full_key).append("\\default").c_str(), true)) {
-        result = default_value.value();
-    } else {
-        try {
-            result = std::stoull(std::string(config->GetValue(
-                GetSection().c_str(), full_key.c_str(), ToString(default_value.value()).c_str())));
-        } catch (...) {
-            result = default_value.value();
-        }
+    u64 result{};
+    const char* text = config->GetValue(GetSection().c_str(), full_key.c_str(), "");
+    if (Common::ParseNumberPrefix(text, result, std::strtoull, 10) != std::errc{}) {
+        return default_value.value_or(0);
     }
     return result;
 }
@@ -906,6 +950,7 @@ void Config::WriteCategory(const Settings::Category category) {
     std::ranges::for_each(settings, [&](const auto& setting) { WriteSettingGeneric(setting); });
 }
 
+/// Loads one setting from the config file, honoring its global and default flags.
 void Config::ReadSettingGeneric(Settings::BasicSetting* const setting) {
     if (!setting->Save() || (!setting->Switchable() && !global)) {
         return;
@@ -913,6 +958,14 @@ void Config::ReadSettingGeneric(Settings::BasicSetting* const setting) {
 
     const std::string key = AdjustKey(setting->GetLabel());
     const std::string default_value(setting->DefaultToString());
+
+    if (setting->Id() == Settings::values.mcp_token.Id()) {
+        // Read as stored, ignoring the \default flag: a token in the file must never be dropped
+        // (the server would then run without authentication), and the path adjustments of the
+        // default read would change it.
+        setting->LoadString(ReadStringSetting(key));
+        return;
+    }
 
     bool use_global = true;
     if (setting->Switchable() && !global) {
@@ -931,6 +984,7 @@ void Config::ReadSettingGeneric(Settings::BasicSetting* const setting) {
     }
 }
 
+/// Writes one setting to the config file with its global and default flags.
 void Config::WriteSettingGeneric(const Settings::BasicSetting* const setting) {
     if (!setting->Save()) {
         return;
@@ -950,7 +1004,12 @@ void Config::WriteSettingGeneric(const Settings::BasicSetting* const setting) {
     } else if (global) {
         WriteBooleanSetting(std::string(key).append("\\default"),
                             setting->ToString() == setting->DefaultToString());
-        WriteStringSetting(key, setting->ToString());
+        if (setting->Id() == Settings::values.mcp_token.Id()) {
+            // Stored as is: the path adjustments of WriteStringSetting would change a token.
+            WritePreparedSetting(key, setting->ToString(), std::nullopt, std::nullopt);
+        } else {
+            WriteStringSetting(key, setting->ToString());
+        }
     }
 }
 

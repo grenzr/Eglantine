@@ -1,10 +1,15 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // SPDX-FileCopyrightText: 2016 Citra Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <array>
 #include <functional>
+#include <map>
 #include <vector>
 #include <QBoxLayout>
 #include <QCheckBox>
@@ -34,9 +39,11 @@
 #include "qt_common/util/vk.h"
 #include "ui_configure_graphics.h"
 #include "yuzu/configuration/configuration_shared.h"
+#include "yuzu/configuration/configure_frame_generation.h"
 #include "yuzu/configuration/configure_graphics.h"
 #include "yuzu/configuration/nvidia_dlss_panel.h"
 #include "yuzu/configuration/shared_widget.h"
+#include "yuzu/configuration/vtx_hle_grey.h"
 
 #ifdef HAS_RESHADE
 #include "yuzu/configuration/configure_post_processing.h"
@@ -53,6 +60,7 @@ ConfigureGraphics::ConfigureGraphics(
       records{records_}, expose_compute_option{expose_compute_option_},
       update_aspect_ratio{update_aspect_ratio_}, system{system_},
       combobox_translations{builder.ComboboxTranslations()} {
+    vtx_hle = &builder.VtxHle();
     vulkan_device = Settings::values.vulkan_device.GetValue();
     RetrieveVulkanDevices();
 
@@ -206,6 +214,12 @@ void ConfigureGraphics::UpdateDeviceSelection(int device) {
 
 ConfigureGraphics::~ConfigureGraphics() = default;
 
+void ConfigureGraphics::showEvent(QShowEvent* event) {
+    // A running game's path settles a moment after its boot.
+    vtx_hle->Refresh();
+    QWidget::showEvent(event);
+}
+
 void ConfigureGraphics::SetConfiguration() {}
 
 void ConfigureGraphics::Setup(const ConfigurationShared::Builder& builder) {
@@ -218,10 +232,27 @@ void ConfigureGraphics::Setup(const ConfigurationShared::Builder& builder) {
     QLayout& graphics_layout = *ui->graphics_widget->layout();
 
     std::map<u32, QWidget*> hold_graphics;
+    std::map<u32, QWidget*> hold_display;
     std::vector<QWidget*> hold_api;
     QCheckBox* frame_gen_checkbox = nullptr;
+    // The 'Graphics path' group: the path and VTX-HLE's own options.
+    std::map<u32, ConfigurationShared::Widget*> hold_path;
+    const auto is_path_setting = [](u32 id) {
+        return id == Settings::values.graphics_path.Id() ||
+               id == Settings::values.nvn_in_pass_queries.Id() ||
+               id == Settings::values.nvn_pipeline_library.Id() ||
+               id == Settings::values.nvn_sync_diet.Id() ||
+               id == Settings::values.nvn_shader_refresh.Id();
+    };
+    QCheckBox* dlss_checkbox = nullptr;
+    ConfigurationShared::Widget* dlss_quality_widget = nullptr;
+    ConfigurationShared::Widget* scaling_filter_widget = nullptr;
+    ConfigurationShared::Widget* anti_aliasing_widget = nullptr;
 
     for (const auto setting : Settings::values.linkage.by_category[Settings::Category::Renderer]) {
+        if (ConfigureFrameGeneration::IsFrameGenerationSetting(setting->Id())) {
+            continue;
+        }
 #ifndef HAS_RESHADE
         if (setting->Id() == Settings::values.post_shader_enabled.Id()) {
             continue;
@@ -229,7 +260,8 @@ void ConfigureGraphics::Setup(const ConfigurationShared::Builder& builder) {
 #endif
 #ifndef EGLANTINE_STREAMLINE
         // Only builds with NVIDIA Streamline (Windows) can use it.
-        if (setting->Id() == Settings::values.nvidia_dlss.Id()) {
+        if (setting->Id() == Settings::values.nvidia_dlss.Id() ||
+            setting->Id() == Settings::values.nvidia_dlss_quality.Id()) {
             continue;
         }
 #endif
@@ -332,6 +364,7 @@ void ConfigureGraphics::Setup(const ConfigurationShared::Builder& builder) {
 #endif
 #ifdef EGLANTINE_STREAMLINE
         } else if (setting->Id() == Settings::values.nvidia_dlss.Id()) {
+            dlss_checkbox = widget->checkbox;
             // NVIDIA's files and a download button under the checkbox.
             QWidget* group = new QWidget(this);
             QVBoxLayout* group_layout = new QVBoxLayout(group);
@@ -343,32 +376,112 @@ void ConfigureGraphics::Setup(const ConfigurationShared::Builder& builder) {
             panel->setVisible(widget->checkbox->isChecked());
             connect(widget->checkbox, &QCheckBox::toggled, panel, &QWidget::setVisible);
             hold_graphics.emplace(setting->Id(), group);
-#endif
-        } else if (setting->Id() == Settings::values.frame_gen.Id()) {
-            frame_gen_checkbox = widget->checkbox;
+        } else if (setting->Id() == Settings::values.nvidia_dlss_quality.Id()) {
+            dlss_quality_widget = widget;
             hold_graphics.emplace(setting->Id(), widget);
+#endif
+        } else if (setting->Id() == Settings::values.fullscreen_mode.Id() ||
+                   setting->Id() == Settings::values.fullscreen_on_launch.Id()) {
+            hold_display.emplace(setting->Id(), widget);
+        } else if (setting->Id() == Settings::values.scaling_filter.Id()) {
+            scaling_filter_widget = widget;
+            hold_graphics.emplace(setting->Id(), widget);
+        } else if (setting->Id() == Settings::values.anti_aliasing.Id()) {
+            anti_aliasing_widget = widget;
+            hold_graphics.emplace(setting->Id(), widget);
+        } else if (is_path_setting(setting->Id())) {
+            hold_path.emplace(setting->Id(), widget);
         } else {
             hold_graphics.emplace(setting->Id(), widget);
+        }
+    }
+
+    {
+        QLayout& path_layout = *ui->graphics_path_widget->layout();
+        for (const auto& [id, widget] : hold_path) {
+            path_layout.addWidget(widget);
+        }
+        // VTX-HLE's options only show while it is selected (hidden rather than disabled: a
+        // disabled widget would read as using the global value).
+        const auto path_it = hold_path.find(Settings::values.graphics_path.Id());
+        QComboBox* const path_box = path_it != hold_path.end() ? path_it->second->combobox : nullptr;
+        if (path_box != nullptr) {
+            const auto find_path_widget = [&](const Settings::BasicSetting& setting) -> QWidget* {
+                const auto it = hold_path.find(setting.Id());
+                return it != hold_path.end() ? it->second : nullptr;
+            };
+            const std::array<QWidget*, 4> hle_only{
+                find_path_widget(Settings::values.nvn_in_pass_queries),
+                find_path_widget(Settings::values.nvn_pipeline_library),
+                find_path_widget(Settings::values.nvn_sync_diet),
+                find_path_widget(Settings::values.nvn_shader_refresh)};
+            const auto update_path_options = [path_box, hle_only]() {
+                const bool hle = static_cast<Settings::GraphicsPath>(
+                                     path_box->currentData().toUInt()) ==
+                                 Settings::GraphicsPath::Hle;
+                for (QWidget* const widget : hle_only) {
+                    if (widget != nullptr) {
+                        widget->setVisible(hle);
+                    }
+                }
+            };
+            connect(path_box, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                    [update_path_options](int) { update_path_options(); });
+            update_path_options();
+            // The settings VTX-HLE does not apply grey out while the dropdown says VTX-HLE (and
+            // no running game decides otherwise); every tab shares the Builder's VtxHleGrey.
+            path_combobox = path_box;
+            connect(path_box, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                    [this](int) { UpdateVtxHle(); });
         }
     }
 
     for (const auto& [id, widget] : hold_graphics) {
         graphics_layout.addWidget(widget);
     }
+    for (const auto& [id, widget] : hold_display) {
+        ui->display_widget->layout()->addWidget(widget);
+    }
 
-    // Hide rather than disable, a disabled widget would read as using the global value
-    if (frame_gen_checkbox != nullptr) {
-        for (const u32 id : {Settings::values.frame_gen_type.Id(),
-                             Settings::values.frame_gen_multiplier.Id(),
-                             Settings::values.frame_gen_target_rate.Id(),
-                             Settings::values.frame_gen_flow_scale_auto.Id(),
-                             Settings::values.frame_gen_flow_scale.Id(),
-                             Settings::values.frame_gen_queue_target.Id()}) {
-            if (const auto it = hold_graphics.find(id); it != hold_graphics.end()) {
-                it->second->setVisible(frame_gen_checkbox->isChecked());
-                connect(frame_gen_checkbox, &QCheckBox::toggled, it->second, &QWidget::setVisible);
+    if (dlss_checkbox != nullptr) {
+        const auto apply_dlss_lock = [this, scaling_filter_widget, anti_aliasing_widget,
+                                      dlss_quality_widget](bool checked) {
+            if (dlss_quality_widget != nullptr && dlss_quality_widget->combobox != nullptr) {
+                dlss_quality_widget->combobox->setEnabled(checked);
             }
-        }
+            if (scaling_filter_widget != nullptr && scaling_filter_widget->combobox != nullptr) {
+                if (checked) {
+                    const int bilinear_idx =
+                        FindIndex(Settings::EnumMetadata<Settings::ScalingFilter>::Index(),
+                                  static_cast<int>(Settings::ScalingFilter::Bilinear));
+                    if (bilinear_idx >= 0) {
+                        scaling_filter_widget->combobox->setCurrentIndex(bilinear_idx);
+                    }
+                    if (scaling_filter_widget->restore_button != nullptr) {
+                        scaling_filter_widget->restore_button->setEnabled(true);
+                        scaling_filter_widget->restore_button->setVisible(false);
+                    }
+                }
+                scaling_filter_widget->combobox->setEnabled(!checked);
+            }
+            if (anti_aliasing_widget != nullptr && anti_aliasing_widget->combobox != nullptr) {
+                if (checked) {
+                    const int none_idx =
+                        FindIndex(Settings::EnumMetadata<Settings::AntiAliasing>::Index(),
+                                  static_cast<int>(Settings::AntiAliasing::None));
+                    if (none_idx >= 0) {
+                        anti_aliasing_widget->combobox->setCurrentIndex(none_idx);
+                    }
+                    if (anti_aliasing_widget->restore_button != nullptr) {
+                        anti_aliasing_widget->restore_button->setEnabled(true);
+                        anti_aliasing_widget->restore_button->setVisible(false);
+                    }
+                }
+                anti_aliasing_widget->combobox->setEnabled(!checked);
+            }
+        };
+        apply_dlss_lock(dlss_checkbox->isChecked());
+        connect(dlss_checkbox, &QCheckBox::toggled, this, apply_dlss_lock);
     }
 
     for (auto widget : hold_api) {
@@ -517,6 +630,18 @@ void ConfigureGraphics::UpdateAPILayout() {
     if (is_vulkan && int(vulkan_device) < vulkan_device_combobox->count()) {
         vulkan_device_combobox->setCurrentIndex(vulkan_device);
     }
+
+    UpdateVtxHle();
+}
+
+void ConfigureGraphics::UpdateVtxHle() {
+    // The Advanced and Extensions tabs follow the same way: the Builder's greying is shared.
+    if (path_combobox == nullptr) {
+        return;
+    }
+    vtx_hle->SetPathSelection(
+        static_cast<Settings::GraphicsPath>(path_combobox->currentData().toUInt()),
+        GetCurrentGraphicsBackend() == Settings::RendererBackend::Vulkan);
 }
 
 void ConfigureGraphics::RetrieveVulkanDevices() {

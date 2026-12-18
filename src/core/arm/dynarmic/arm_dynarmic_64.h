@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -79,6 +82,8 @@ public:
                   DynarmicExclusiveMonitor& exclusive_monitor, std::size_t core_index);
     ~ArmDynarmic64() override;
 
+    [[nodiscard]] bool IsInitialized() const { return m_jit.has_value(); }
+
     Architecture GetArchitecture() const override {
         return Architecture::AArch64;
     }
@@ -109,7 +114,7 @@ private:
 private:
     friend class DynarmicCallbacks64;
 
-    void MakeJit(Common::PageTable* page_table, std::size_t address_space_bits);
+    bool MakeJit(Common::PageTable* page_table, std::size_t address_space_bits);
     std::optional<DynarmicCallbacks64> m_cb{};
     std::size_t m_core_index{};
 

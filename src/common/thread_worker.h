@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -118,6 +121,31 @@ public:
         wait_condition.wait(lock, [this] {
             return workers_stopped >= workers_queued || work_done >= work_scheduled;
         });
+    }
+
+    /// Tasks queued or running.
+    [[nodiscard]] size_t PendingWork() const noexcept {
+        return work_scheduled.load(std::memory_order_relaxed) -
+               work_done.load(std::memory_order_relaxed);
+    }
+
+    /// Runs one queued task on the calling thread, if there is one: for a thread that would
+    /// otherwise idle until other work finishes. Stateless workers only.
+    bool TryRunOne() {
+        static_assert(!with_state, "TryRunOne has no state to give the task");
+        Task task;
+        {
+            std::scoped_lock lock{queue_mutex};
+            if (requests.empty()) {
+                return false;
+            }
+            task = std::move(requests.front());
+            requests.pop();
+        }
+        task();
+        ++work_done;
+        wait_condition.notify_all();
+        return true;
     }
 
     // Drops tasks no worker has started. Running tasks still finish.

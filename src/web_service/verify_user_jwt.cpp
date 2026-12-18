@@ -39,7 +39,7 @@ std::string GetPublicKey(const std::string& host) {
 VerifyUserJWT::VerifyUserJWT(const std::string& host) : pub_key(GetPublicKey(host)) {}
 
 Network::VerifyUser::UserData VerifyUserJWT::LoadUserData(const std::string& verify_uid,
-                                                          const std::string& token) {
+                                                          const std::string& token) try {
     const std::string audience = fmt::format("external-{}", verify_uid);
     using namespace jwt::params;
     std::error_code error;
@@ -68,6 +68,9 @@ Network::VerifyUser::UserData VerifyUserJWT::LoadUserData(const std::string& ver
         user_data.moderator = std::find(roles.begin(), roles.end(), "moderator") != roles.end();
     }
     return user_data;
+} catch (const nlohmann::json::exception& error) {
+    LOG_INFO(WebService, "Verification failed while reading JWT claims (JSON error {})", error.id);
+    return {};
 }
 
 } // namespace WebService

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #pragma once
@@ -47,9 +50,20 @@ Result Discover(const std::filesystem::path& root, bool deep, Supported supporte
             add_file(path / "main");
         }
     };
+    // A storage holds exefs/ directly, or one program/<index>/exefs/ per program of the
+    // application (multi-program dumps).
+    const auto probe_storage = [&](const fs::path& storage) {
+        probe(storage / "exefs");
+        std::error_code ec;
+        for (fs::directory_iterator it{storage / "program",
+                                       fs::directory_options::skip_permission_denied, ec};
+             !ec && it != fs::directory_iterator{} && !stopped(); it.increment(ec)) {
+            probe(it->path() / "exefs");
+        }
+    };
     const auto probe_layouts = [&](const fs::path& path) {
         for (const auto& content : {path, path / "base"}) {
-            probe(content / "exefs");
+            probe_storage(content);
             const auto updates = content / "updates";
             std::error_code ec;
             if (!fs::is_directory(updates, ec)) {
@@ -59,7 +73,7 @@ Result Discover(const std::filesystem::path& root, bool deep, Supported supporte
             for (fs::directory_iterator it{updates, fs::directory_options::skip_permission_denied,
                                            ec};
                  !ec && it != fs::directory_iterator{} && !stopped(); it.increment(ec)) {
-                probe(it->path() / "exefs");
+                probe_storage(it->path());
             }
         }
     };

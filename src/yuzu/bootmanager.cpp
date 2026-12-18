@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -772,7 +775,11 @@ bool GRenderWindow::InitRenderTarget() {
     // Reset minimum required size to avoid resizing issues on the main window after restarting.
     setMinimumSize(1, 1);
 
-    resize(target_width, target_height);
+    // Wayland drops a window out of a compositor-managed fullscreen/maximized state when the
+    // client resizes it. Keep the state instead of forcing the game resolution on it.
+    if (!isFullScreen() && !isMaximized()) {
+        resize(target_width, target_height);
+    }
 
     OnMinimalClientAreaChangeRequest(GetActiveConfig().min_client_area_size);
     OnFramebufferSizeChanged();

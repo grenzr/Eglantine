@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include "common/fs/fs.h"
 #include "common/fs/ryujinx_compat.h"
 #include "common/fs/symlink.h"
 #include "fs.h"
@@ -58,25 +59,22 @@ bool CheckUnlink(const fs::path& eden_dir, const fs::path& ryu_dir) {
     linked.make_preferred();
     orig.make_preferred();
 
-    // first cleanup the symlink/junction,
-    try {
-        // NB: do NOT use remove_all, as Windows treats this as a remove_all to the target,
-        // NOT the junction
-        fs::remove(linked);
-    } catch (std::exception& e) {
+    // On Windows, recursive removal would delete the junction's target.
+    std::error_code error;
+    fs::remove(linked, error);
+    if (error) {
         QtCommon::Frontend::Critical(
             tr("Failed to unlink old directory"),
-            tr("OS returned error: %1").arg(QString::fromStdString(e.what())));
+            tr("OS returned error: %1").arg(QString::fromStdString(error.message())));
         return true;
     }
 
-    // then COPY the other dir
-    try {
-        fs::copy(orig, linked, fs::copy_options::recursive);
-    } catch (std::exception& e) {
+    fs::copy(orig, linked, fs::copy_options::recursive, error);
+    if (error) {
         QtCommon::Frontend::Critical(
             tr("Failed to copy save data"),
-            tr("OS returned error: %1").arg(QString::fromStdString(e.what())));
+            tr("OS returned error: %1").arg(QString::fromStdString(error.message())));
+        return true;
     }
 
     QtCommon::Frontend::Information(
@@ -91,7 +89,7 @@ const fs::path GetRyujinxSavePath(const fs::path& path_hint, const u64& program_
 
     auto kvdb_path = Common::FS::GetKvdbPath(ryu_path);
 
-    if (!fs::exists(kvdb_path)) {
+    if (!Common::FS::Exists(kvdb_path)) {
         using namespace QtCommon::Frontend;
         auto res = Warning(
             tr("Could not find Ryujinx installation"),
@@ -111,13 +109,13 @@ const fs::path GetRyujinxSavePath(const fs::path& path_hint, const u64& program_
 
             // In case the user selects the actual ryujinx installation dir INSTEAD OF
             // the portable dir
-            if (fs::exists(ryu_path / "portable")) {
+            if (Common::FS::Exists(ryu_path / "portable")) {
                 ryu_path = ryu_path / "portable";
             }
 
             kvdb_path = Common::FS::GetKvdbPath(ryu_path);
 
-            if (!fs::exists(kvdb_path)) {
+            if (!Common::FS::Exists(kvdb_path)) {
                 QtCommon::Frontend::Critical(
                     tr("Not a valid Ryujinx directory"),
                     tr("The specified directory does not contain valid Ryujinx data."));

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -6,10 +9,15 @@
 
 #pragma once
 
+#include <array>
+#include <cstdlib>
 #include <memory>
+#include <span>
 #include <variant>
 #include <vector>
 #include "video_core/vulkan_common/vulkan_wrapper.h"
+#include "video_core/nx2_resource_trace.h"
+#include "video_core/renderer_vulkan/vk_frame_dump.h"
 
 namespace Vulkan {
 
@@ -17,23 +25,31 @@ class Device;
 class Scheduler;
 
 struct DescriptorAddress {
-    VkDeviceAddress address;
-    VkDeviceSize range;
-    VkFormat format;
+    VkDeviceAddress address{};
+    VkDeviceSize range{};
+    VkFormat format{};
+    u32 pad{};
 };
 
 union DescriptorUpdateEntry {
-    DescriptorUpdateEntry() = default;
-    DescriptorUpdateEntry(VkDescriptorImageInfo image_) : image{image_} {}
+    DescriptorUpdateEntry() : raw{} {}
+    DescriptorUpdateEntry(VkDescriptorImageInfo image_) : raw{} {
+        image.sampler = image_.sampler;
+        image.imageView = image_.imageView;
+        image.imageLayout = image_.imageLayout;
+    }
     DescriptorUpdateEntry(VkDescriptorBufferInfo buffer_) : buffer{buffer_} {}
-    DescriptorUpdateEntry(VkBufferView texel_buffer_) : texel_buffer{texel_buffer_} {}
+    DescriptorUpdateEntry(VkBufferView texel_buffer_) : raw{} {
+        texel_buffer = texel_buffer_;
+    }
     DescriptorUpdateEntry(DescriptorAddress address_) : address{address_} {}
-    std::monostate empty{};
+    std::array<u64, 3> raw{};
     VkDescriptorImageInfo image;
     VkDescriptorBufferInfo buffer;
     VkBufferView texel_buffer;
     DescriptorAddress address;
 };
+static_assert(sizeof(DescriptorUpdateEntry) == 24);
 
 class UpdateDescriptorQueue final {
     // This should be plenty for the vast majority of cases. Most desktop platforms only
@@ -54,29 +70,36 @@ public:
 
     void TickFrame();
     void Acquire(Scheduler& scheduler, size_t required_entries = 0,
-                 bool use_descriptor_buffer_ = false);
+                 bool use_descriptor_buffer_ = false) {
+        trace_buffers.clear();
+        if (!payload) [[unlikely]] {
+            EnsureAllocated();
+        }
+        use_descriptor_buffer = supports_descriptor_buffer && use_descriptor_buffer_;
+        static constexpr size_t DEFAULT_REQUIRED_ENTRIES = 0x400;
+        const size_t reserve = required_entries > 0 ? required_entries : DEFAULT_REQUIRED_ENTRIES;
+        const size_t used = static_cast<size_t>(payload_cursor - payload_start);
+        if (used + reserve >= frame_payload_size) [[unlikely]] {
+            AcquireOverflow(scheduler, reserve);
+            return;
+        }
+        upload_start = payload_cursor;
+    }
 
     const DescriptorUpdateEntry* UpdateData() const noexcept {
         return upload_start;
     }
 
     void AddSampledImage(VkImageView image_view, VkSampler sampler) {
-        *(payload_cursor++) = VkDescriptorImageInfo{
-            .sampler = sampler,
-            .imageView = image_view,
-            .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
-        };
+        AddImageInfo(image_view, sampler);
     }
 
     void AddImage(VkImageView image_view) {
-        *(payload_cursor++) = VkDescriptorImageInfo{
-            .sampler = VK_NULL_HANDLE,
-            .imageView = image_view,
-            .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
-        };
+        AddImageInfo(image_view, VK_NULL_HANDLE);
     }
 
     void AddBuffer(VkBuffer buffer, VkDeviceSize offset, VkDeviceSize size) {
+        TraceBufferBinding(buffer, offset, size);
         *(payload_cursor++) = VkDescriptorBufferInfo{
             .buffer = buffer,
             .offset = offset,
@@ -90,6 +113,7 @@ public:
             AddBuffer(buffer, offset, size);
             return;
         }
+        TraceBufferBinding(buffer, offset, size);
         *(payload_cursor++) = DescriptorAddress{
             .address = base_address == 0 ? 0 : base_address + offset,
             .range = base_address == 0 ? VK_WHOLE_SIZE : size,
@@ -114,7 +138,52 @@ public:
         };
     }
 
+    struct TraceBuffer {
+        size_t descriptor;
+        VkDescriptorBufferInfo binding;
+        std::span<const u8> mapped;
+    };
+
+    std::span<const TraceBuffer> TraceBuffers() const { return trace_buffers; }
+    void TraceMappedBuffer(std::span<const u8> mapped) {
+        if (TraceBindings() && !trace_buffers.empty()) {
+            trace_buffers.back().mapped = mapped;
+        }
+    }
+
 private:
+    static bool TraceBindings() {
+        return VideoCommon::ResourceTrace::Sampling() ||
+               (VideoCommon::ResourceTrace::Enabled() && RecordingWrittenImages());
+    }
+    void TraceBufferBinding(VkBuffer buffer, VkDeviceSize offset, VkDeviceSize size) {
+        if (TraceBindings()) {
+            trace_buffers.push_back({static_cast<size_t>(payload_cursor - upload_start),
+                                     {buffer, offset, size}, {}});
+        }
+    }
+    std::vector<TraceBuffer> trace_buffers;
+
+    void AddImageInfo(VkImageView image_view, VkSampler sampler) {
+        static constexpr bool direct = true;
+        if (direct) {
+            DescriptorUpdateEntry& entry = *(payload_cursor++);
+            entry.raw[2] = 0;
+            entry.image.sampler = sampler;
+            entry.image.imageView = image_view;
+            entry.image.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        } else {
+            *(payload_cursor++) = VkDescriptorImageInfo{
+                .sampler = sampler,
+                .imageView = image_view,
+                .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
+            };
+        }
+    }
+
+    void AcquireOverflow(Scheduler& scheduler, size_t reserve);
+    void EnsureAllocated();
+
     const Device& device;
     const size_t frame_payload_size;
     const bool supports_descriptor_buffer;

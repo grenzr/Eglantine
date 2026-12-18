@@ -1,0 +1,76 @@
+# Basics
+
+## Introduction
+
+Eden is a very complicated piece of software, there are many knobs and toggles that can be configured. Most of these are invisible to normal users, however, power users may be able to leverage them to their advantage.
+
+This guide primarily describes such knobs and toggles. Normal configuration options are described within the emulator itself and will not be covered in detail.
+
+## Requirements
+
+The emulator is very demanding on hardware and requires a decent mid-range computer or cellphone.
+
+See [the requirements page](https://archive.is/sv83h) for recommended and minimum specs.
+
+The GPU needs to support OpenGL 4.6 ([compatibility list](https://opengl.gpuinfo.org/)) or Vulkan 1.1 ([compatibility list](https://vulkan.gpuinfo.org/)). The CPU must support FMA for an optimal gameplay experience.
+
+If your GPU doesn't support or is just behind by a minor version, see Mesa environment variables below (*nix only*).
+
+## Releases and versions
+
+| Build type | Description |
+| --- | --- |
+| **Stable release** | Versioned release build. Stable releases are published as non-prereleases and are the version intended for general users. |
+| **Release candidate (RC)** | A versioned pre-release for trying a candidate before it is promoted to stable. |
+| **Daily** | A rolling daily build from the configured daily branch. It may include recent changes and is published as a pre-release. |
+| **Branch / PR build** | An experimental build of a selected branch or an eligible pull request. A published branch build is rolling; builds may also be available as workflow artifacts. |
+
+Build availability and update behavior can vary by platform and build. In particular, Linux AppImage's self-update feed is provided for stable releases, not daily, branch, or RC builds.
+
+## User configuration
+
+### Configuration directories
+
+The main data directory is named `eglantine`. Configuration and cache data are stored in separate subdirectories where the platform uses XDG directories.
+
+| Platform | Main data | Configuration | Cache |
+| --- | --- | --- | --- |
+| Windows | `%APPDATA%\eglantine` | `%APPDATA%\eglantine\config` | `%APPDATA%\eglantine\cache` |
+| Linux and other non-Android, non-Windows platforms | `$XDG_DATA_HOME/eglantine` | `$XDG_CONFIG_HOME/eglantine` | `$XDG_CACHE_HOME/eglantine` |
+| Android | App-provided internal data directory | `config` under the data directory | `cache` under the data directory |
+
+On Windows, a `user` directory next to the executable takes priority over the global data directory. On other desktop platforms, a `user` directory in the current working directory takes priority. On Android, the app-provided data directory is used.
+
+### Environment variables
+
+Throughout this guide, environment variables are mentioned. They may be set globally or locally (for example, in a script). Prefer local settings so they are easy to undo if they cause regressions.
+
+On Windows, create a `.bat` file alongside the emulator executable:
+
+```bat
+set "__GL_THREADED_OPTIMIZATIONS=1"
+set "SOME_OTHER_VAR=1"
+eglantine.exe
+```
+
+:::note
+Android does not provide a convenient way to set environment variables for the app.
+:::
+
+On other desktop platforms, use a shell script, adjusting the executable path if needed:
+
+```sh
+export __GL_THREADED_OPTIMIZATIONS=1
+export SOME_OTHER_VAR=1
+./eglantine
+```
+
+Run the script with `sh script.sh` (or make it executable with `chmod +x script.sh` and run `./script.sh`).
+
+:::warning[Environment-variable scope]
+Avoid changing system-wide environment variables unless necessary. A variable set in a script affects the process launched by that script; sourcing a script instead changes the current shell's environment.
+:::
+
+## Compatibility list
+
+Eden doesn't maintain a compatibility list. However, [EmuReady](https://www.emuready.com/) has more fine-grained compatibility information for multiple emulators/forks as well.

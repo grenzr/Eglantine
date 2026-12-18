@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 # SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 # SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -10,7 +13,44 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/CMakeModules")
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/CMakeModules/find")
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/externals/cmake-modules")
 
-set(CPM_SOURCE_CACHE ${CMAKE_SOURCE_DIR}/.cache/cpm)
+if(NOT DEFINED CPM_SOURCE_CACHE)
+    if(DEFINED ENV{CPM_SOURCE_CACHE})
+        set(CPM_SOURCE_CACHE "$ENV{CPM_SOURCE_CACHE}")
+    else()
+        set(CPM_SOURCE_CACHE "${CMAKE_SOURCE_DIR}/.cache/cpm")
+        # A linked worktree gets its own .cache/cpm, so point it at the main checkout's
+        # cache instead of downloading every dependency again. The link stays inside the
+        # worktree, so the paths ccache rewrites are the same in every checkout.
+        if(EXISTS "${CMAKE_SOURCE_DIR}/.git" AND NOT IS_DIRECTORY "${CMAKE_SOURCE_DIR}/.git")
+            file(READ "${CMAKE_SOURCE_DIR}/.git" git_file LIMIT 1024)
+            string(REGEX MATCH "gitdir: *([^\n\r]+)" git_match "${git_file}")
+            if(CMAKE_MATCH_1)
+                get_filename_component(git_dir "${CMAKE_MATCH_1}" ABSOLUTE
+                    BASE_DIR "${CMAKE_SOURCE_DIR}")
+                string(REGEX REPLACE "/worktrees/[^/]+/?$" "" git_common_dir "${git_dir}")
+                if(git_common_dir MATCHES "/\\.git/?$")
+                    get_filename_component(main_checkout "${git_common_dir}" DIRECTORY)
+                    if(EXISTS "${main_checkout}/CMakeLists.txt" AND
+                       NOT EXISTS "${CMAKE_SOURCE_DIR}/.cache/cpm" AND
+                       NOT IS_SYMLINK "${CMAKE_SOURCE_DIR}/.cache/cpm")
+                        file(MAKE_DIRECTORY "${main_checkout}/.cache/cpm")
+                        file(MAKE_DIRECTORY "${CMAKE_SOURCE_DIR}/.cache")
+                        file(CREATE_LINK "${main_checkout}/.cache/cpm"
+                            "${CMAKE_SOURCE_DIR}/.cache/cpm" SYMBOLIC RESULT link_result)
+                        if(link_result STREQUAL "0")
+                            message(STATUS "[CPM] Sharing downloads with ${main_checkout}")
+                        else()
+                            message(STATUS "[CPM] Could not share downloads with "
+                                "${main_checkout}: ${link_result}")
+                        endif()
+                    endif()
+                endif()
+            endif()
+        endif()
+    endif()
+    set(CPM_SOURCE_CACHE "${CPM_SOURCE_CACHE}" CACHE PATH
+        "Cache for downloaded CPM packages")
+endif()
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_CXX_SCAN_FOR_MODULES 0)
 
@@ -72,7 +112,7 @@ endif()
 
 # qt stuff
 option(ENABLE_QT "Enable the Qt frontend" ON)
-option(ENABLE_QT_TRANSLATION "Enable translations for the Qt frontend" OFF)
+option(ENABLE_QT_TRANSLATION "Enable translations for the Qt frontend" ON)
 option(ENABLE_UPDATE_CHECKER "Enable update checker (for Qt and Android)" OFF)
 cmake_dependent_option(YUZU_USE_QT_MULTIMEDIA "Use QtMultimedia for Camera"  OFF "NOT YUZU_USE_BUNDLED_QT" OFF)
 cmake_dependent_option(YUZU_USE_QT_WEB_ENGINE "Use QtWebEngine for web applet implementation" OFF "NOT YUZU_USE_BUNDLED_QT" OFF)
@@ -246,6 +286,17 @@ endif()
 
 option(YUZU_USE_BUNDLED_SDL3 "Download bundled SDL3 build" ${EXT_DEFAULT})
 
+# RenHDrum (https://github.com/trzz1214/RenHDrum): HD Rumble for Switch controllers and audio
+# haptics for a wired DualSense. The library is loaded at runtime; without it the standard rumble
+# is used.
+option(ENABLE_RENHDRUM "Play controller vibration through RenHDrum when renhdrum.dll is present" ON)
+cmake_dependent_option(RENHDRUM_SDL_PATCHES
+    "Build SDL3 from source with RenHDrum's HD Rumble transport patches" OFF "ENABLE_RENHDRUM" OFF)
+if (RENHDRUM_SDL_PATCHES AND YUZU_USE_BUNDLED_SDL3)
+    message(STATUS "RENHDRUM_SDL_PATCHES: building SDL3 from source instead of the bundled build")
+    set(YUZU_USE_BUNDLED_SDL3 OFF)
+endif()
+
 # ffmpeg
 option(YUZU_USE_BUNDLED_FFMPEG "Download bundled FFmpeg" ${EXT_DEFAULT})
 cmake_dependent_option(YUZU_USE_EXTERNAL_FFMPEG "Build FFmpeg from external source" "${SOLARIS}" "NOT WIN32 AND NOT ANDROID" OFF)
@@ -265,6 +316,7 @@ cmake_dependent_option(ENABLE_OPENGL "Enable OpenGL" ON "NOT (WIN32 AND ARCHITEC
 mark_as_advanced(FORCE ENABLE_OPENGL)
 
 option(ENABLE_WEB_SERVICE "Enable web services (telemetry, etc.)" ON)
+option(ENABLE_MCP_SERVER "Build the built-in MCP server for AI agents (off at runtime by default)" ON)
 option(ENABLE_WIFI_SCAN "Enable WiFi scanning" OFF)
 
 cmake_dependent_option(USE_DISCORD_PRESENCE "Enables Discord Rich Presence" OFF "ENABLE_QT" OFF)
@@ -280,6 +332,19 @@ option(YUZU_DOWNLOAD_ANDROID_VVL "Download validation layer binary for android" 
 option(YUZU_LEGACY "Apply patches that improve compatibility with older GPUs (e.g. Snapdragon 865) at the cost of performance" OFF)
 
 option(NIGHTLY_BUILD "Use Nightly qualifiers in the update checker and build metadata" OFF)
+
+set(EGLANTINE_UPDATE_REPO "Eglantine-Community/Eglantine" CACHE STRING "GitHub owner/name repository the update checker reads releases from")
+set(EGLANTINE_RELEASE_PLATFORM "" CACHE STRING "Release asset platform of this build, e.g. windows-x86_64, linux-aarch64-pgo, macos-arm64")
+set(EGLANTINE_FOLLOW_BRANCH "" CACHE STRING "Branch of the update repository this build follows for tester builds; set by CI branch builds")
+
+# GetSCMRev (CMakeModules/GetSCMRev.cmake) reads GIT-COMMIT, GIT-REFSPEC,
+# GIT-TAG and GIT-RELEASE from the source root so a build with no .git still
+# reports the identity the CI handed it. GIT-NIGHTLY does the same for this
+# option, so a builder that cannot pass -D (a Nix derivation, a source tarball)
+# can still mark a nightly without growing an extra package per qualifier.
+if (EXISTS ${CMAKE_SOURCE_DIR}/GIT-NIGHTLY)
+    set(NIGHTLY_BUILD ON)
+endif()
 
 cmake_dependent_option(YUZU_ROOM "Enable dedicated room functionality" ON "NOT ANDROID" OFF)
 cmake_dependent_option(YUZU_ROOM_STANDALONE "Enable standalone room executable" ON "YUZU_ROOM" OFF)
@@ -473,6 +538,9 @@ if (zstd_ADDED)
     add_library(zstd::libzstd ALIAS libzstd_static)
 endif()
 
+# nxformat (.nx game archives)
+include(NxFormat)
+
 # nlohmann
 AddJsonPackage(nlohmann)
 
@@ -541,7 +609,7 @@ if (APPLE)
 elseif (WIN32)
     # Target Windows 10
     add_compile_definitions(_WIN32_WINNT=0x0A00 WINVER=0x0A00)
-    set(PLATFORM_LIBRARIES ${PLATFORM_LIBRARIES} winmm iphlpapi ws2_32 wlanapi)
+    set(PLATFORM_LIBRARIES ${PLATFORM_LIBRARIES} winmm iphlpapi ws2_32 wlanapi advapi32)
     if (MINGW)
         # PSAPI is the Process Status API
         set(PLATFORM_LIBRARIES ${PLATFORM_LIBRARIES} psapi imm32 version crypt32 rpcrt4 gdi32 wldap32 mswsock)
@@ -590,10 +658,6 @@ if (NOT YUZU_STATIC_ROOM)
 
     if (NOT ANDROID)
         find_package(SDL3)
-    endif()
-
-    if (USE_DISCORD_PRESENCE)
-        find_package(DiscordRPC)
     endif()
 
     if (ENABLE_CUBEB)
@@ -657,10 +721,15 @@ if (ENABLE_QT)
     endif()
 
     if (ENABLE_QT_TRANSLATION)
-        list(APPEND YUZU_QT_COMPONENTS LinguistTools)
+        list(APPEND YUZU_QT_OPTIONAL LinguistTools)
     endif()
 
     find_package(Qt6 REQUIRED COMPONENTS ${YUZU_QT_COMPONENTS} OPTIONAL_COMPONENTS ${YUZU_QT_OPTIONAL})
+
+    if (ENABLE_QT_TRANSLATION AND NOT Qt6LinguistTools_FOUND)
+        message(STATUS "Qt6 LinguistTools not found; disabling Qt translations")
+        set(ENABLE_QT_TRANSLATION OFF)
+    endif()
     set(QT_MAJOR_VERSION 6)
     # Qt6 sets cxx_std_17 and we need to undo that
     set_target_properties(Qt6::Platform PROPERTIES INTERFACE_COMPILE_FEATURES "")
@@ -752,21 +821,22 @@ endif()
 
 # TODO: Icon/install handling n such should be put into dist/CMakeLists.txt
 if(ENABLE_QT AND UNIX AND NOT APPLE)
-    install(FILES "dist/dev.eden_emu.eden.desktop"
+    install(FILES "dist/dev.eglantine.eglantine.desktop"
         DESTINATION "share/applications")
     install(FILES "dist/dev.eden_emu.eden.svg"
-        DESTINATION "share/icons/hicolor/scalable/apps")
+        DESTINATION "share/icons/hicolor/scalable/apps"
+        RENAME "dev.eglantine.eglantine.svg")
 
     # TODO: these files need to be updated.
-    install(FILES "dist/dev.eden_emu.eden.xml"
+    install(FILES "dist/dev.eglantine.eglantine.xml"
         DESTINATION "share/mime/packages")
-    install(FILES "dist/dev.eden_emu.eden.metainfo.xml"
+    install(FILES "dist/dev.eglantine.eglantine.metainfo.xml"
         DESTINATION "share/metainfo")
 endif()
 
 if (YUZU_INSTALL_UDEV_RULES)
     include(GNUInstallDirs)
 
-    install(FILES "dist/72-eden-input.rules"
+    install(FILES "dist/72-eglantine-input.rules"
         DESTINATION "${CMAKE_INSTALL_LIBDIR}/udev/rules.d")
 endif()

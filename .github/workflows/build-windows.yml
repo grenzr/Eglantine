@@ -12,6 +12,14 @@ on:
       version:
         type: string
         required: true
+      display:
+        description: Human-facing build identity (plain variant)
+        type: string
+        default: ""
+      display_pgo:
+        description: Human-facing build identity (PGO variant)
+        type: string
+        default: ""
       refspec:
         type: string
         required: true
@@ -28,9 +36,25 @@ on:
         description: none or both
         type: string
         default: none
+      follow_branch:
+        description: Branch this build follows for tester builds; empty for builds that do not
+        type: string
+        default: ""
+      save_cache:
+        description: Force-save the compiler and CPM caches at the end of the job
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+
+# HD Rumble is not linked in: it is a prebuilt library shipped beside the executable. Pin the
+# upstream release so every Windows build carries the same one, and check the hash against the
+# release's own SHA256SUMS.txt — a supported feature should not depend on whatever a tester has
+# lying around. Users can still drop a different renhdrum.dll next to eglantine.exe, or point
+# RENHDRUM_LIBRARY at one.
+env:
+  RENHDRUM_VERSION: v0.5.0
 
 jobs:
   msvc:
@@ -38,6 +62,8 @@ jobs:
     if: inputs.pgo != 'only'
     runs-on: windows-2025
     env:
+      # Followed-branch builds check for updates too.
+      UPDATE_CHECKER: ${{ (inputs.release || startsWith(inputs.tag, 'daily-')) && 'ON' || (inputs.follow_branch != '' && 'ON') || 'OFF' }}
       PLATFORM: windows-x86_64
       SCCACHE_DIR: ${{ github.workspace }}/.sccache
       SCCACHE_CACHE_SIZE: 1000M
@@ -57,6 +83,8 @@ jobs:
           refspec: ${{ inputs.refspec }}
           tag: ${{ inputs.tag }}
           release: ${{ inputs.release }}
+          save-cache: ${{ inputs.save_cache }}
+          display: ${{ inputs.display }}
 
       - name: Setup build from compatibility pin
         if: hashFiles('.github/actions/setup-build/action.yml') == ''
@@ -67,9 +95,28 @@ jobs:
           refspec: ${{ inputs.refspec }}
           tag: ${{ inputs.tag }}
           release: ${{ inputs.release }}
+          save-cache: ${{ inputs.save_cache }}
 
+      # ilammy/msvc-dev-cmd still targets Node 20, which the runners force onto Node 24 and flag
+      # as a deprecation warning in the job annotations. Import the environment from vcvars64.bat
+      # instead, the same way the action does.
       - name: Set up MSVC
-        uses: ilammy/msvc-dev-cmd@v1
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $root = & $vswhere -latest -products * `
+            -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+            -property installationPath
+          if (-not $root) { throw 'No Visual Studio installation with the C++ toolset was found' }
+          $vcvars = Join-Path $root 'VC\Auxiliary\Build\vcvars64.bat'
+          if (-not (Test-Path $vcvars)) { throw "$vcvars was not found" }
+          $environment = cmd /c "`"$vcvars`" >nul && set"
+          if ($LASTEXITCODE -ne 0) { throw "vcvars64.bat failed with exit code $LASTEXITCODE" }
+          $environment | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') {
+              "$($matches[1])=$($matches[2])" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+            }
+          }
 
       - name: Install Qt on Windows
         uses: jurplel/install-qt-action@v4
@@ -99,8 +146,29 @@ jobs:
         shell: pwsh
         run: glslangValidator --version
 
+      - name: Bundle the RenHDrum library
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'renhdrum'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $base = "https://github.com/trzz1214/RenHDrum/releases/download/$env:RENHDRUM_VERSION"
+          $dll = Join-Path $dir 'renhdrum.dll'
+          $sums = Join-Path $dir 'SHA256SUMS.txt'
+          Invoke-WebRequest -OutFile $dll "$base/renhdrum.dll"
+          Invoke-WebRequest -OutFile $sums "$base/SHA256SUMS.txt"
+          $entry = Get-Content $sums | Where-Object { $_ -match 'renhdrum\.dll$' }
+          if (-not $entry) { throw 'SHA256SUMS.txt lists no renhdrum.dll' }
+          $expected = ($entry -split '\s+')[0].ToLower()
+          $actual = (Get-FileHash $dll -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne $expected) { throw "renhdrum.dll hash mismatch: $actual != $expected" }
+          # CMake is driven from bash/msys2 below, so hand it a forward-slash path.
+          "RENHDRUM_DLL=$(($dll -replace '\\', '/'))" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      # The branch name is only ever read from the environment, never pasted into the script.
       - name: Configure
         shell: bash
+        env:
+          FOLLOW_BRANCH: ${{ inputs.follow_branch }}
         run: >-
           cmake -S . -B build/release -G Ninja
           -DCMAKE_BUILD_TYPE=Release
@@ -112,21 +180,40 @@ jobs:
           -DYUZU_USE_BUNDLED_QT=OFF
           -DYUZU_USE_BUNDLED_SDL3=ON
           -DENABLE_QT_TRANSLATION=ON
-          -DENABLE_UPDATE_CHECKER=OFF
+          -DENABLE_UPDATE_CHECKER=$UPDATE_CHECKER
+          -DEGLANTINE_UPDATE_REPO=${{ github.repository }}
+          -DEGLANTINE_RELEASE_PLATFORM=windows-x86_64
+          "-DEGLANTINE_FOLLOW_BRANCH=$FOLLOW_BRANCH"
           -DUSE_DISCORD_PRESENCE=ON
           -DNIGHTLY_BUILD=${{ inputs.nightly && 'ON' || 'OFF' }}
+          -DRENHDRUM_DLL="$RENHDRUM_DLL"
           -DCMAKE_C_COMPILER_LAUNCHER=sccache
           -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
 
-      - name: CCache zero stats
+      - name: sccache zero stats
         shell: bash
         run: sccache --zero-stats
 
       - name: Build
         shell: bash
         run: |
-          cmake --build build/release --target yuzu yuzu-cmd --parallel
-          sccache --show-stats
+          set -o pipefail
+          status=0
+          targets="yuzu yuzu-cmd"
+          # The updater helper only exists where the update checker is on.
+          if [ "$UPDATE_CHECKER" = "ON" ]; then targets="$targets eglantine-updater"; fi
+          rm -f build.log
+          cmake --build build/release --target $targets --parallel 2>&1 | tee build.log || status=$?
+          sccache --show-stats || true
+          # Keep the log only when the build failed, so the reporting step cannot mistake a later
+          # packaging failure for a compiler error.
+          if [ "$status" -eq 0 ]; then rm -f build.log; fi
+          exit "$status"
+
+      - name: Report build errors
+        if: failure()
+        shell: bash
+        run: bash tools/ci/annotate-build-errors.sh build.log
 
       - name: Package Windows binary
         shell: pwsh
@@ -153,9 +240,9 @@ jobs:
     if: inputs.pgo == 'both' || inputs.pgo == 'only'
     runs-on: windows-2025
     env:
+      # Followed-branch builds check for updates too.
+      UPDATE_CHECKER: ${{ (inputs.release || startsWith(inputs.tag, 'daily-')) && 'ON' || (inputs.follow_branch != '' && 'ON') || 'OFF' }}
       PLATFORM: windows-x86_64-pgo
-      CCACHE_DIR: ${{ github.workspace }}/.ccache
-      CCACHE_MAXSIZE: 1000M
     steps:
       - name: Check out source
         uses: actions/checkout@v7
@@ -172,6 +259,7 @@ jobs:
           refspec: ${{ inputs.refspec }}
           tag: ${{ inputs.tag }}
           release: ${{ inputs.release }}
+          save-cache: ${{ inputs.save_cache }}
 
       - name: Setup build from compatibility pin
         if: hashFiles('.github/actions/setup-build/action.yml') == ''
@@ -182,6 +270,8 @@ jobs:
           refspec: ${{ inputs.refspec }}
           tag: ${{ inputs.tag }}
           release: ${{ inputs.release }}
+          save-cache: ${{ inputs.save_cache }}
+          display: ${{ inputs.display_pgo }}
 
       # The profile is in the source tree, where the configure step reads it.
       - name: Check PGO profile
@@ -192,6 +282,11 @@ jobs:
 
       # Eden builds its Windows PGO binaries with MSYS2's clang toolchain, so we do the same. The
       # package list is docs/Deps.md (MSYS2) plus what the bundled FFmpeg needs to compile.
+      # `update: true` (a full `pacman -Syu`) is kept on purpose: skipping it installs from
+      # whatever package database the cached root carries, and on a cache miss that is the one
+      # bundled with the MSYS2 release. Tried it - the fresh root plus a stale DB produced a
+      # toolchain that could not compile a single test program ("Detecting C compiler ABI info -
+      # failed"), so the saved ~25 s is not worth a leg that dies once the cache is evicted.
       - name: Set up MSYS2
         uses: msys2/setup-msys2@v2
         with:
@@ -208,10 +303,30 @@ jobs:
             libusb:p unordered_dense:p jbigkit:p xz:p libdeflate:p bzip2:p
             lerc:p graphite2:p libwebp:p libtiff:p brotli:p ccache:p
 
+      - name: Bundle the RenHDrum library
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'renhdrum'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $base = "https://github.com/trzz1214/RenHDrum/releases/download/$env:RENHDRUM_VERSION"
+          $dll = Join-Path $dir 'renhdrum.dll'
+          $sums = Join-Path $dir 'SHA256SUMS.txt'
+          Invoke-WebRequest -OutFile $dll "$base/renhdrum.dll"
+          Invoke-WebRequest -OutFile $sums "$base/SHA256SUMS.txt"
+          $entry = Get-Content $sums | Where-Object { $_ -match 'renhdrum\.dll$' }
+          if (-not $entry) { throw 'SHA256SUMS.txt lists no renhdrum.dll' }
+          $expected = ($entry -split '\s+')[0].ToLower()
+          $actual = (Get-FileHash $dll -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne $expected) { throw "renhdrum.dll hash mismatch: $actual != $expected" }
+          # CMake is driven from bash/msys2 below, so hand it a forward-slash path.
+          "RENHDRUM_DLL=$(($dll -replace '\\', '/'))" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
       # MinGW build: system Qt and libraries from MSYS2, clang plus the repo's PGO profile. The profile
       # path is converted to its Windows form because clang runs with the MSYS mount underneath.
       - name: Configure
         shell: msys2 {0}
+        env:
+          FOLLOW_BRANCH: ${{ inputs.follow_branch }}
         run: |
           set -euo pipefail
           profile="-fprofile-use=$(cygpath -m "$PWD/eglantine.profdata") -Wno-backend-plugin \
@@ -229,25 +344,52 @@ jobs:
             -DVulkanHeaders_FORCE_BUNDLED=ON \
             -DVulkanUtilityLibraries_FORCE_BUNDLED=ON \
             -DENABLE_QT_TRANSLATION=ON \
-            -DENABLE_UPDATE_CHECKER=OFF \
+            "-DENABLE_UPDATE_CHECKER=$UPDATE_CHECKER" \
+            -DEGLANTINE_UPDATE_REPO=${{ github.repository }} \
+            -DEGLANTINE_RELEASE_PLATFORM=windows-x86_64-pgo \
+            "-DEGLANTINE_FOLLOW_BRANCH=$FOLLOW_BRANCH" \
             -DUSE_DISCORD_PRESENCE=ON \
             -DUSE_CCACHE=ON \
             -DNIGHTLY_BUILD=${{ inputs.nightly && 'ON' || 'OFF' }} \
+            -DRENHDRUM_DLL="$RENHDRUM_DLL" \
             -DCMAKE_C_COMPILER=clang \
             -DCMAKE_CXX_COMPILER=clang++ \
             -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld \
             "-DCMAKE_C_FLAGS=$profile" \
             "-DCMAKE_CXX_FLAGS=$profile"
 
+      - name: ccache settings
+        shell: msys2 {0}
+        run: |
+          ccache --version | head -1
+          ccache -p | grep -vE '^#' | grep -E '(cache_dir|compiler_check|base_dir|hash_dir|sloppiness|max_size|umask)' || true
+          pacman -Q ccache clang 2>/dev/null || true
+
       - name: Build
         shell: msys2 {0}
         run: |
-          cmake --build build/release --target yuzu yuzu-cmd --parallel
-          ccache --show-stats
+          set -o pipefail
+          ccache --zero-stats
+          status=0
+          targets="yuzu yuzu-cmd"
+          # The updater helper only exists where the update checker is on.
+          if [ "$UPDATE_CHECKER" = "ON" ]; then targets="$targets eglantine-updater"; fi
+          rm -f build.log
+          cmake --build build/release --target $targets --parallel 2>&1 | tee build.log || status=$?
+          ccache --show-stats || true
+          if [ "$status" -eq 0 ]; then rm -f build.log; fi
+          exit "$status"
+
+      - name: Report build errors
+        if: failure()
+        shell: bash
+        run: bash tools/ci/annotate-build-errors.sh build.log
 
       # A dynamic MinGW build is not portable on its own: windeployqt6 brings the Qt libraries and
       # plugins, then every non-system DLL the binaries and those plugins pull in gets copied next to
-      # them (docs/Caveats.md#msys2).
+      # them (docs/Caveats.md#msys2). The GLib network information plugin is left out: it would bring
+      # GIO, which reads the registry's app and mail client registrations on load and gets the
+      # package flagged by malware sandboxes.
       - name: Package MinGW binary
         shell: msys2 {0}
         run: |
@@ -256,8 +398,14 @@ jobs:
           cd build/release/bin
           test -f eglantine.exe
           test -f eden-cli.exe
+          # The NX tools load nxformat.dll at run time, so it has to travel with the binary. The
+          # cache only records it when the converter was configured (a failed download leaves the
+          # NX tools out on purpose).
+          if grep -q 'EGLANTINE_NXFORMAT_DLL' ../CMakeCache.txt; then
+            test -f nxformat.dll
+          fi
           windeployqt6 --no-translations --no-compiler-runtime --no-opengl-sw \
-            --no-system-dxc-compiler --no-system-d3d-compiler eglantine.exe
+            --no-system-dxc-compiler --no-system-d3d-compiler --exclude-plugins qglib eglantine.exe
           deps() {
             objdump -p "$1" | awk '/DLL Name:/ {print $3}' | while read -r dll; do
               [ -z "$dll" ] && continue

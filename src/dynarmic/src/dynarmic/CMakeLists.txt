@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 # SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 # SPDX-License-Identifier: GPL-3.0-or-later
 include(TargetArchitectureSpecificSources)
@@ -72,6 +75,9 @@ add_library(dynarmic STATIC
     frontend/imm.cpp
     frontend/imm.h
     interface/halt_reason.h
+    interface/jit_creation.cpp
+    interface/jit_creation.h
+    interface/jit_stats.h
     interface/exclusive_monitor.h
     interface/optimization_flags.h
     ir/acc_type.h
@@ -134,6 +140,25 @@ add_library(dynarmic STATIC
     interface/A64/a64.h
     interface/A64/config.h
 )
+
+if (NOT MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
+    # Apply this before the architecture-specific emitters are added. Xbyak still throws.
+    get_target_property(dynarmic_portable_sources dynarmic SOURCES)
+    list(FILTER dynarmic_portable_sources INCLUDE REGEX "^(common|frontend|ir)/.*\\.cpp$")
+    if (DYNARMIC_USE_LLVM)
+        list(REMOVE_ITEM dynarmic_portable_sources common/llvm_disassemble.cpp)
+    endif()
+    set_property(SOURCE
+        ${dynarmic_portable_sources}
+        backend/block_range_information.cpp
+        backend/exception_handler_generic.cpp
+        backend/x64/a32_jitstate.cpp
+        backend/x64/a64_jitstate.cpp
+        backend/x64/exclusive_monitor.cpp
+        backend/x64/perf_map.cpp
+        APPEND PROPERTY COMPILE_OPTIONS -fno-exceptions
+    )
+endif()
 
 if ("x86_64" IN_LIST ARCHITECTURE)
     # Newer versions of xbyak (>= 7.25.0) have stricter checks that currently

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -9,22 +12,24 @@
 #endif
 
 #include <boost/algorithm/string/split.hpp>
+#include "common/driver_shader_cache.h"
 #include "common/fs/path_util.h"
 #include "common/game_presets.h"
 #include "common/settings.h"
 #include "common/settings_enums.h"
 #include "frontend_common/settings_generator.h"
 #include "render/performance_overlay.h"
+#include "render/shader_status_overlay.h"
 #ifdef HAS_RESHADE
 #include "configuration/configure_post_processing.h"
 #include "video_core/post_processing/fx_preset.h"
 #endif
 #include "updater/update_dialog.h"
 
-#include "common/fs/ryujinx_compat.h"
 #include "main_window.h"
 #include "network/network.h"
 #include "qt_common/discord/discord.h"
+#include "qt_common/icons.h"
 #include "ui_main.h"
 
 // Other Yuzu stuff //
@@ -39,11 +44,34 @@
 #include "bootmanager.h"
 #include "loading_screen.h"
 #include "qt_common/util/vk.h"
-#include "ryujinx_dialog.h"
+#include "recommended_settings_dialog.h"
 #include "set_play_time_dialog.h"
 #include "util/util.h"
 #include "yuzu/game/game_list.h"
+#include "yuzu/music_extract_dialog.h"
 #include "yuzu/nup_dialogs.h"
+#include "yuzu/shader_warm_dialog.h"
+#ifdef YUZU_ENABLE_MCP
+#include <atomic>
+#include <thread>
+#include <QScopedValueRollback>
+#include <QStyleHints>
+#ifdef Q_OS_LINUX
+#include <QDBusReply>
+#include <QDBusVariant>
+#endif
+#include <QClipboard>
+#include <QCoreApplication>
+#include <QGuiApplication>
+#include <QSignalBlocker>
+#include <QWindow>
+#include "mcp/server.h"
+#include "yuzu/mcp_host_qt.h"
+#endif
+#ifdef EGLANTINE_NX_TOOLS
+#include "core/file_sys/registered_cache.h"
+#include "yuzu/nx_tools.h"
+#endif
 
 #include "applets/qt_amiibo_settings.h"
 #include "applets/qt_controller.h"
@@ -62,18 +90,27 @@
 #include "util/overlay_dialog.h"
 
 #include "multiplayer/state.h"
+#ifdef YUZU_ENABLE_MCP
+#include <atomic>
+#include <thread>
+#include <QClipboard>
+#include <QCoreApplication>
+#include <QGuiApplication>
+#include <QSignalBlocker>
+#include "mcp/server.h"
+#include "yuzu/mcp_host_qt.h"
+#endif
 
 // Qt Stuff //
 #define QT_NO_OPENGL
 
-#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
-#include <QStyleHints>
-#endif
-
+#include <QAbstractButton>
 #include <QActionGroup>
+#include <QApplication>
 #include <QCheckBox>
 #include <QClipboard>
 #include <QDesktopServices>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
@@ -81,13 +118,19 @@
 #include <QFileInfo>
 #include <QFutureWatcher>
 #include <QGuiApplication>
+#include <QHBoxLayout>
 #include <QInputDialog>
+#include <QLabel>
+#include <QMenu>
 #include <QMimeData>
 #include <QPalette>
+#include <QPointer>
 #include <QProgressDialog>
+#include <QSaveFile>
 #include <QScreen>
 #include <QShortcut>
 #include <QStatusBar>
+#include <QVBoxLayout>
 #include <QtConcurrentRun>
 
 #ifdef __APPLE__
@@ -128,6 +171,8 @@ static FileSys::VirtualFile VfsDirectoryCreateFileWrapper(const FileSys::Virtual
 
 #ifdef ENABLE_UPDATE_CHECKER
 #include "frontend_common/update_checker.h"
+#include "frontend_common/update_installer.h"
+#include "yuzu/updater/version_manager_dialog.h"
 #endif
 
 // Common //
@@ -157,6 +202,7 @@ static FileSys::VirtualFile VfsDirectoryCreateFileWrapper(const FileSys::Virtual
 #include "core/file_sys/nup_writer.h"
 #include "core/file_sys/romfs.h"
 #include "core/file_sys/savedata_factory.h"
+#include "core/loader/nx.h"
 
 #include "core/tools/renderdoc.h"
 
@@ -171,8 +217,10 @@ static FileSys::VirtualFile VfsDirectoryCreateFileWrapper(const FileSys::Virtual
 
 // Video Core //
 #include "video_core/gpu.h"
+#include "video_core/pipeline_cache_backups.h"
 #include "video_core/renderer_base.h"
 #include "video_core/shader_notify.h"
+#include "video_core/shader_warm/shader_warm_builder.h"
 
 #include <SDL3/SDL.h>
 
@@ -243,12 +291,22 @@ struct TitlebarFilter final : QObject {
         if (auto* w = qobject_cast<QWidget*>(obj)) {
             switch (ev->type()) {
             case QEvent::WinIdChange:
-            case QEvent::Show:
+            case QEvent::Polish:
             case QEvent::ShowToParent:
+            case QEvent::PlatformSurface:
             case QEvent::WindowStateChange:
             case QEvent::ZOrderChange:
                 ApplyDarkToTopLevel(w, dark);
                 break;
+            case QEvent::Show: {
+                // A dialog's frame may only exist once it is mapped; reapply on the next turn so
+                // its title bar matches the main window as well.
+                ApplyDarkToTopLevel(w, dark);
+                const bool value = dark;
+                QTimer::singleShot(
+                    0, w, [w = QPointer<QWidget>(w), value] { ApplyDarkToTopLevel(w, value); });
+                break;
+            }
             default:
                 break;
             }
@@ -338,9 +396,7 @@ const int MainWindow::max_recent_files_item;
 
 namespace {
 
-constexpr std::array<std::pair<u32, const char*>, 5> default_game_icon_sizes{
-    std::make_pair(0, QT_TRANSLATE_NOOP("MainWindow", "None")),
-    std::make_pair(32, QT_TRANSLATE_NOOP("MainWindow", "Small (32x32)")),
+constexpr std::array<std::pair<u32, const char*>, 3> default_game_icon_sizes{
     std::make_pair(64, QT_TRANSLATE_NOOP("MainWindow", "Standard (64x64)")),
     std::make_pair(128, QT_TRANSLATE_NOOP("MainWindow", "Large (128x128)")),
     std::make_pair(256, QT_TRANSLATE_NOOP("MainWindow", "Full Size (256x256)")),
@@ -352,20 +408,13 @@ QString GetTranslatedGameIconSize(size_t index) {
 
 } // namespace
 
-#ifndef _WIN32
-// TODO(crueter): carboxyl does this, is it needed in qml?
-inline static bool isDarkMode() {
-#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
-    const auto scheme = QGuiApplication::styleHints()->colorScheme();
-    return scheme == Qt::ColorScheme::Dark;
-#else
-    const QPalette defaultPalette;
-    const auto text = defaultPalette.color(QPalette::WindowText);
-    const auto window = defaultPalette.color(QPalette::Window);
-    return text.lightness() > window.lightness();
-#endif // QT_VERSION
+#ifdef ENABLE_UPDATE_CHECKER
+// Release candidates are part of the Stable (nx2) channel.
+static Settings::UpdateChannel ToSettingsChannel(UpdateChecker::Channel channel) {
+    return channel == UpdateChecker::Channel::Daily ? Settings::UpdateChannel::Daily
+                                                    : Settings::UpdateChannel::Stable;
 }
-#endif // _WIN32
+#endif
 
 MainWindow::MainWindow(bool has_broken_vulkan)
     : ui{std::make_unique<Ui::MainWindow>()},
@@ -373,29 +422,12 @@ MainWindow::MainWindow(bool has_broken_vulkan)
     QtCommon::Init(this);
 
     Common::FS::CreateEdenPaths();
+    Common::CreateDriverShaderCacheFolder();
     this->config = std::make_unique<QtConfig>();
 
     Common::Log::Filter filter;
     filter.ParseFilterString(Settings::values.log_filter.GetValue());
     Common::Log::SetGlobalFilter(filter);
-
-    if (user_data_migrator.migrated) {
-        // Sort-of hack whereby we only move the old dir if it's a subfolder of the user dir
-
-        using namespace Common::FS;
-
-        static constexpr const std::array<const EdenPath, 4> paths = {
-            EdenPath::NANDDir, EdenPath::SDMCDir, EdenPath::DumpDir, EdenPath::LoadDir};
-
-        for (const EdenPath& path : paths) {
-            std::string str_path = Common::FS::GetEdenPathString(path);
-            if (str_path.starts_with(user_data_migrator.selected_emu.get_user_dir())) {
-                boost::replace_all(
-                    str_path, user_data_migrator.selected_emu.lower_name().toStdString(), "eden");
-                Common::FS::SetEdenPath(path, str_path);
-            }
-        }
-    }
 
 #ifdef __unix__
     SetupSigInterrupts();
@@ -406,18 +438,17 @@ MainWindow::MainWindow(bool has_broken_vulkan)
     UISettings::RestoreWindowState(config);
 
     LoadTranslation();
+    UserDataMigrator::ReconcileLegacyPaths(this, *config);
     FrontendCommon::GenerateSettings();
 
     setAcceptDrops(true);
     ui->setupUi(this);
+#ifdef Q_OS_LINUX
+    ui->menubar->setNativeMenuBar(false);
+#endif
     statusBar()->hide();
 
-    startup_icon_theme = QIcon::themeName();
-    // fallback can only be set once, colorful theme icons are okay on both light/dark
-    QIcon::setFallbackThemeName(QStringLiteral("colorful"));
-    QIcon::setFallbackSearchPaths(QStringList(QStringLiteral(":/icons")));
-
-    default_theme_paths = QIcon::themeSearchPaths();
+    qApp->installEventFilter(this);
     UpdateUITheme();
 
     SetDiscordEnabled(UISettings::values.enable_discord_presence.GetValue());
@@ -434,6 +465,7 @@ MainWindow::MainWindow(bool has_broken_vulkan)
     RestoreUIState();
 
     ConnectMenuEvents();
+    InitializeMenuIcons();
     ConnectWidgetEvents();
 
     QtCommon::SetupHID();
@@ -444,12 +476,23 @@ MainWindow::MainWindow(bool has_broken_vulkan)
     show();
 
 #ifdef ENABLE_UPDATE_CHECKER
-    if (UISettings::values.check_for_updates) {
-        update_future = QtConcurrent::run(
-            []() -> std::optional<Common::Net::Release> { return UpdateChecker::GetUpdate(); });
-        update_watcher.connect(&update_watcher, &QFutureWatcher<QString>::finished, this,
-                               &MainWindow::OnEmulatorUpdateAvailable);
-        update_watcher.setFuture(update_future);
+    connect(&update_watcher, &QFutureWatcher<UpdateChecker::CheckResult>::finished, this,
+            &MainWindow::OnEmulatorUpdateAvailable);
+    // A CI build of a branch follows that branch, like a tester build does.
+    if (TesterLauncher::IsTesterBuild() || Common::g_build_follow_branch[0] != '\0') {
+        tester_monitor =
+            std::make_unique<TesterBuildMonitor>([this] { return emulation_running; }, this);
+        tester_monitor->Start();
+    } else if (const auto build_channel = UpdateChecker::BuildChannel()) {
+        // The first tagged release or daily build to run picks the channel, and it stays until
+        // changed.
+        if (UISettings::values.update_channel.GetValue() == Settings::UpdateChannel::Unset) {
+            UISettings::values.update_channel.SetValue(ToSettingsChannel(*build_channel));
+            config->SaveAllValues();
+        }
+        if (UISettings::values.check_for_updates) {
+            CheckForUpdates(false);
+        }
     }
 #endif
 
@@ -539,13 +582,18 @@ MainWindow::MainWindow(bool has_broken_vulkan)
         auto const lp =
             Core::ParseLaunchParams(*QtCommon::system, args_cstr.size(), args_cstr.data(), nullptr);
 
+        // Before booting, so the server records the boot.
+        MaybeStartMcpServer(lp.mcp_enable, lp.mcp_port, lp.mcp_allow_writes);
+
         // Override fullscreen setting if gamepath or argument is provided
         if (!lp.filepath.empty() || lp.fullscreen) {
             ui->action_Fullscreen->setChecked(lp.fullscreen);
         }
 
         if (!lp.filepath.empty()) {
-            BootGame(QString::fromStdString(lp.filepath), ApplicationAppletParameters());
+            // Frontend launches must be able to use saved settings without an interactive prompt.
+            BootGame(QString::fromStdString(lp.filepath), ApplicationAppletParameters(),
+                     StartGameType::Normal, false);
         } else if (lp.launch_setup) {
             LaunchFirmwareApplet(u64(Service::AM::AppletProgramId::Starter), std::nullopt);
         } else if (lp.launch_qlaunch) {
@@ -558,14 +606,415 @@ MainWindow::MainWindow(bool has_broken_vulkan)
                 QString::fromStdString(hbl_path),
                 LibraryAppletParameters(0x010000000000100Dull, Service::AM::AppletId::QLaunch));
         }
+    } else {
+        MaybeStartMcpServer(false, std::nullopt, false);
     }
 }
 
+/// Sets up the MCP menu and status timer, and starts the server if enabled by CLI or setting.
+void MainWindow::MaybeStartMcpServer([[maybe_unused]] bool cli_enable,
+                                     [[maybe_unused]] std::optional<u16> cli_port,
+                                     [[maybe_unused]] bool cli_allow_writes) {
+#ifdef YUZU_ENABLE_MCP
+    mcp_cli_port = cli_port;
+    mcp_cli_allow_writes = cli_allow_writes;
+    SetupMcpMenu();
+    // Always-on indicator (created in InitializeWidgets; the game status labels only update
+    // while a game runs, this one every second).
+    connect(&mcp_status_timer, &QTimer::timeout, this, &MainWindow::UpdateMcpStatusLabel);
+    mcp_status_timer.start(1000);
+    if (cli_enable || Settings::values.enable_mcp_server.GetValue()) {
+        StartMcpServer();
+    }
+    UpdateMcpMenu();
+#endif
+}
+
+#ifdef YUZU_ENABLE_MCP
+/// Creates the host and server from the settings and starts it, keeping any error for the UI.
+void MainWindow::StartMcpServer() {
+    if (mcp_server || mcp_stopping) {
+        return;
+    }
+    Mcp::ServerConfig mcp_config;
+    mcp_config.port = mcp_cli_port.value_or(Settings::values.mcp_port.GetValue());
+    mcp_config.allow_writes = mcp_cli_allow_writes || Settings::values.mcp_allow_writes.GetValue();
+    mcp_config.bearer_token = Settings::values.mcp_token.GetValue();
+
+    if (!mcp_host) {
+        mcp_host = std::make_unique<QtMcpHost>(*this);
+        connect(
+            this, &MainWindow::statsUpdated, this,
+            [this](const Core::PerfStatsResults& results, const VideoCore::ShaderNotify& shaders) {
+                if (mcp_host) {
+                    mcp_host->OnStatsUpdated(results, shaders);
+                }
+            });
+    }
+    mcp_server = std::make_unique<Mcp::Server>(*QtCommon::system, *mcp_host, mcp_config);
+    if (const std::string error = mcp_server->Start(); !error.empty()) {
+        mcp_last_error = error;
+        mcp_server.reset();
+        statusBar()->showMessage(
+            tr("MCP server failed to start: %1").arg(QString::fromStdString(error)), 15000);
+        return;
+    }
+    mcp_last_error.clear();
+}
+
+/// Stops the server on a helper thread while this thread keeps processing events.
+void MainWindow::StopMcpServer() {
+    if (!mcp_server) {
+        return;
+    }
+    // Stopping waits for in-flight requests, and some of those (pause, boot, TAS...) wait for
+    // this GUI thread: stop on a helper thread and keep handling events until it is done.
+    // The member is cleared here first, so the events handled meanwhile see no server.
+    std::unique_ptr<Mcp::Server> stopping = std::move(mcp_server);
+    mcp_stopping = true;
+    std::atomic<bool> done{false};
+    std::thread stopper{[&stopping, &done] {
+        stopping.reset();
+        done = true;
+    }};
+    while (!done) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    }
+    stopper.join();
+    mcp_stopping = false;
+}
+
+/// Applies MCP settings changed in the configuration dialog to the running server.
+void MainWindow::ApplyMcpSettings(bool old_enabled, u16 old_port, const std::string& old_token,
+                                  bool old_writes) {
+    const bool enabled = Settings::values.enable_mcp_server.GetValue();
+    const bool port_changed = Settings::values.mcp_port.GetValue() != old_port;
+    const bool token_changed = Settings::values.mcp_token.GetValue() != old_token;
+    if (port_changed) {
+        mcp_cli_port.reset(); // the settings page wins over --mcp-port
+    }
+    if (Settings::values.mcp_allow_writes.GetValue() != old_writes) {
+        mcp_cli_allow_writes = false;
+        if (mcp_server) {
+            mcp_server->SetWritesAllowed(Settings::values.mcp_allow_writes.GetValue());
+        }
+    }
+    if (old_enabled && !enabled) {
+        StopMcpServer();
+    } else if (!old_enabled && enabled) {
+        StartMcpServer();
+    } else if ((mcp_server || (enabled && !mcp_last_error.empty())) &&
+               (port_changed || token_changed)) {
+        // Port and token are fixed while serving: restart with the new ones. Also retries a start
+        // that failed (e.g. port in use) once the port or token was changed.
+        StopMcpServer();
+        StartMcpServer();
+    }
+    UpdateMcpMenu();
+    UpdateMcpStatusLabel();
+}
+
+/// Builds the Tools > MCP Server menu once: enable, writes, routes, dashboard and copy actions.
+void MainWindow::SetupMcpMenu() {
+    if (mcp_menu) {
+        return;
+    }
+    ui->menu_Tools->addSeparator();
+    mcp_menu = ui->menu_Tools->addMenu(tr("MCP Server"));
+    mcp_status_action = mcp_menu->addAction(QString{});
+    mcp_status_action->setEnabled(false);
+    mcp_menu->addSeparator();
+
+    mcp_enable_action = mcp_menu->addAction(tr("Enabled"));
+    mcp_enable_action->setCheckable(true);
+    connect(mcp_enable_action, &QAction::toggled, this, [this](bool enabled) {
+        Settings::values.enable_mcp_server.SetValue(enabled);
+        if (enabled) {
+            StartMcpServer();
+        } else {
+            StopMcpServer();
+        }
+        UpdateMcpMenu();
+    });
+
+    mcp_writes_action = mcp_menu->addAction(tr("Allow Writes (input, memory, settings)"));
+    mcp_writes_action->setCheckable(true);
+    connect(mcp_writes_action, &QAction::toggled, this, [this](bool allowed) {
+        // --mcp-allow-writes only sets the starting state: the menu overrides it.
+        mcp_cli_allow_writes = false;
+        Settings::values.mcp_allow_writes.SetValue(allowed);
+        if (mcp_server) {
+            mcp_server->SetWritesAllowed(allowed);
+        }
+        UpdateMcpMenu();
+    });
+
+    mcp_debug_server_action = mcp_menu->addAction(tr("Start Debug Session Automatically"));
+    mcp_debug_server_action->setCheckable(true);
+    mcp_debug_server_action->setToolTip(
+        tr("Starts the NX2 debug server with each game (applies at the next game start)."));
+    connect(mcp_debug_server_action, &QAction::toggled, this, [this](bool enabled) {
+        Settings::values.mcp_debug_server.SetValue(enabled);
+        if (emulation_running) {
+            statusBar()->showMessage(tr("The debug session setting applies at the next game start."),
+                                     5000);
+        }
+    });
+
+    mcp_menu->addSeparator();
+    mcp_routes_menu = mcp_menu->addMenu(tr("Routes"));
+    connect(mcp_routes_menu, &QMenu::aboutToShow, this, &MainWindow::PopulateMcpRoutesMenu);
+
+    mcp_menu->addSeparator();
+    const auto url = [this] {
+        const u16 port = mcp_cli_port.value_or(Settings::values.mcp_port.GetValue());
+        return QStringLiteral("http://127.0.0.1:%1/mcp").arg(port);
+    };
+    connect(mcp_menu->addAction(tr("Open Dashboard")), &QAction::triggered, this, [this] {
+        const u16 port = mcp_cli_port.value_or(Settings::values.mcp_port.GetValue());
+        QDesktopServices::openUrl(QUrl{QStringLiteral("http://127.0.0.1:%1/").arg(port)});
+    });
+    connect(mcp_menu->addAction(tr("Copy Connection URL")), &QAction::triggered, this,
+            [url] { QGuiApplication::clipboard()->setText(url()); });
+    connect(mcp_menu->addAction(tr("Copy Claude Code Command")), &QAction::triggered, this, [url] {
+        QGuiApplication::clipboard()->setText(
+            QStringLiteral("claude mcp add --transport http eglantine %1").arg(url()));
+    });
+}
+
+/// Syncs the MCP menu checkboxes and status text with the server state.
+void MainWindow::UpdateMcpMenu() {
+    if (!mcp_menu) {
+        return;
+    }
+    const QSignalBlocker block_enable{mcp_enable_action};
+    const QSignalBlocker block_writes{mcp_writes_action};
+    const QSignalBlocker block_debug_server{mcp_debug_server_action};
+    mcp_debug_server_action->setChecked(Settings::values.mcp_debug_server.GetValue());
+    mcp_enable_action->setChecked(mcp_server != nullptr);
+    mcp_writes_action->setChecked(mcp_cli_allow_writes ||
+                                  Settings::values.mcp_allow_writes.GetValue());
+    if (mcp_server) {
+        mcp_status_action->setText(
+            tr("Listening on %1").arg(QString::fromStdString(mcp_server->Url())));
+    } else if (!mcp_last_error.empty()) {
+        mcp_status_action->setText(tr("Failed: %1").arg(QString::fromStdString(mcp_last_error)));
+    } else {
+        mcp_status_action->setText(tr("Stopped"));
+    }
+    UpdateMcpStatusLabel();
+}
+
+/// Rebuilt each time the menu opens. Calls the route tools through Server::CallTool on the GUI
+/// thread, so those tools must not wait on this thread.
+void MainWindow::PopulateMcpRoutesMenu() {
+    mcp_routes_menu->clear();
+    const auto disabled = [this](const QString& text) {
+        mcp_routes_menu->addAction(text)->setEnabled(false);
+    };
+    const auto open_folder = [this] {
+        connect(
+            mcp_routes_menu->addAction(tr("Open Routes Folder")), &QAction::triggered, this, [] {
+                const auto dir =
+                    Common::FS::GetEdenPath(Common::FS::EdenPath::ConfigDir) / "mcp" / "routes";
+                std::error_code ec;
+                std::filesystem::create_directories(dir, ec);
+                QDesktopServices::openUrl(
+                    QUrl::fromLocalFile(QString::fromStdString(Common::FS::PathToUTF8String(dir))));
+            });
+    };
+    if (!mcp_server) {
+        disabled(tr("The MCP server is off"));
+        return;
+    }
+    if (!emulation_running) {
+        disabled(tr("Start a game to record or run its routes"));
+        mcp_routes_menu->addSeparator();
+        open_folder();
+        return;
+    }
+    const auto activity = mcp_server->GetSummary().activity;
+    const auto show_error = [this](const Mcp::ToolResult& r) {
+        if (r.is_error && !r.content.empty()) {
+            QMessageBox::warning(this, tr("Routes"),
+                                 QString::fromStdString(r.content[0].value("text", "")));
+            return true;
+        }
+        return false;
+    };
+    // The server can be stopped while this menu is open.
+    const auto call = [this](const std::string& tool, const Mcp::json& args) {
+        return mcp_server ? mcp_server->CallTool(tool, args)
+                          : Mcp::ToolResult::Error("The MCP server is off.");
+    };
+
+    if (activity.recording) {
+        connect(mcp_routes_menu->addAction(
+                    tr("Stop Recording \"%1\"").arg(QString::fromStdString(activity.record_name))),
+                &QAction::triggered, this, [this, show_error, call] {
+                    const auto r = call("route_record_stop", Mcp::json::object());
+                    if (show_error(r) || !r.structured) {
+                        return;
+                    }
+                    const auto& s = *r.structured;
+                    QStringList lines;
+                    for (const auto& step : s.value("steps", Mcp::json::array())) {
+                        lines << QString::fromStdString(step.get<std::string>());
+                    }
+                    QMessageBox::information(
+                        this, tr("Route saved"),
+                        tr("Saved \"%1\": %2 checkpoints, %3 timed steps.\n\n%4")
+                            .arg(QString::fromStdString(s.value("route", "")))
+                            .arg(s.value("checkpoints", 0))
+                            .arg(s.value("timed_steps", 0))
+                            .arg(lines.join(QStringLiteral("\n"))));
+                });
+    } else {
+        connect(mcp_routes_menu->addAction(tr("Record New Route...")), &QAction::triggered, this,
+                [this, show_error, call] {
+                    bool ok = false;
+                    const QString name =
+                        QInputDialog::getText(
+                            this, tr("Record Route"),
+                            tr("Route name (e.g. to_gameplay). Pause briefly on each screen before "
+                               "pressing; stop from this menu when done:"),
+                            QLineEdit::Normal, QStringLiteral("to_gameplay"), &ok)
+                            .trimmed();
+                    if (!ok || name.isEmpty()) {
+                        return;
+                    }
+                    const auto r = call("route_record_start", {{"name", name.toStdString()}});
+                    if (!show_error(r)) {
+                        statusBar()->showMessage(
+                            tr("Recording route \"%1\"... stop it in Tools > MCP Server > Routes")
+                                .arg(name),
+                            8000);
+                    }
+                });
+    }
+    if (activity.route_state == "running") {
+        connect(mcp_routes_menu->addAction(
+                    tr("Stop Route \"%1\"").arg(QString::fromStdString(activity.route))),
+                &QAction::triggered, this, [call] { call("route_stop", Mcp::json::object()); });
+    }
+
+    mcp_routes_menu->addSeparator();
+    const auto list = mcp_server->CallTool("route_list", {{"summary", true}});
+    const auto routes =
+        list.structured ? list.structured->value("routes", Mcp::json::array()) : Mcp::json::array();
+    if (routes.empty()) {
+        disabled(tr("No routes for this game yet"));
+    }
+    for (const auto& route : routes) {
+        const std::string name = route.value("name", "");
+        const QString qname = QString::fromStdString(name);
+        auto* sub = mcp_routes_menu->addMenu(
+            tr("%1 (%2 steps%3)")
+                .arg(qname)
+                .arg(route.value("step_count", 0))
+                .arg(route.value("recorded", false) ? tr(", recorded") : QString{}));
+        connect(sub->addAction(tr("Run")), &QAction::triggered, this, [name, show_error, call] {
+            show_error(
+                call("route_run", {{"name", name}, {"background", true}, {"screenshot", false}}));
+        });
+        connect(sub->addAction(tr("Delete...")), &QAction::triggered, this,
+                [this, name, qname, call] {
+                    if (QMessageBox::question(this, tr("Delete Route"),
+                                              tr("Delete the route \"%1\"?").arg(qname)) ==
+                        QMessageBox::Yes) {
+                        call("route_list", {{"remove", name}, {"summary", true}});
+                    }
+                });
+    }
+    mcp_routes_menu->addSeparator();
+    open_folder();
+}
+
+/// Refreshes the status bar MCP indicator: clients, recording, route and last tool call.
+void MainWindow::UpdateMcpStatusLabel() {
+    if (!mcp_status_label) {
+        return;
+    }
+    // Shown only while the server runs, or when it was turned on but could not start.
+    if (!mcp_server) {
+        mcp_status_label->setVisible(!mcp_last_error.empty());
+        mcp_status_label->setText(tr("MCP failed"));
+        mcp_status_label->setStyleSheet(QStringLiteral("color: #e05555;"));
+        mcp_status_label->setToolTip(QString::fromStdString(mcp_last_error));
+        return;
+    }
+    mcp_status_label->setVisible(true);
+    const auto s = mcp_server->GetSummary();
+    const auto& a = s.activity;
+    const auto idle_s = a.tool_calls == 0 ? -1
+                                          : std::chrono::duration_cast<std::chrono::seconds>(
+                                                std::chrono::steady_clock::now() - a.last_tool_time)
+                                                .count();
+    const bool active = idle_s >= 0 && idle_s < 10;
+
+    QStringList parts;
+    parts << QStringLiteral("MCP :%1").arg(mcp_server->Config().port);
+    if (!s.controller.empty()) {
+        parts << tr("agent: %1").arg(QString::fromStdString(s.controller));
+    } else if (s.sessions > 0) {
+        parts << tr("%n client(s)", "", static_cast<int>(s.sessions));
+    }
+    if (a.recording) {
+        parts << tr("REC %1 (%2 frames, %3 checkpoints)")
+                     .arg(QString::fromStdString(a.record_name))
+                     .arg(a.record_frames)
+                     .arg(a.record_checkpoints);
+    }
+    // A finished route stays visible for 30 s, then the indicator goes back to idle.
+    const bool route_recent =
+        a.route_state == "running" ||
+        std::chrono::steady_clock::now() - a.route_changed < std::chrono::seconds{30};
+    if (!a.route.empty() && !a.route_state.empty() && route_recent) {
+        parts << tr("route %1 %2/%3 %4")
+                     .arg(QString::fromStdString(a.route))
+                     .arg(a.route_step)
+                     .arg(a.route_total)
+                     .arg(QString::fromStdString(a.route_state));
+    }
+    if (active) {
+        parts << tr("last: %1").arg(QString::fromStdString(a.last_tool));
+    }
+    mcp_status_label->setText(parts.join(QStringLiteral(" · ")));
+    // Red while recording, accent while an agent is acting, plain when idle.
+    mcp_status_label->setStyleSheet(a.recording ? QStringLiteral("color: #e05555;")
+                                    : active    ? QStringLiteral("color: #4aa3ff;")
+                                                : QString{});
+    QString tip = tr("MCP server %1\nClients: %2\nWrites: %3\nControl: %4\nTool calls: %5")
+                      .arg(QString::fromStdString(s.url))
+                      .arg(s.sessions)
+                      .arg(s.writes ? tr("allowed") : tr("off"))
+                      .arg(s.controller.empty() ? tr("free") : QString::fromStdString(s.controller))
+                      .arg(a.tool_calls);
+    if (idle_s >= 0) {
+        tip +=
+            tr("\nLast call: %1 (%2 s ago)").arg(QString::fromStdString(a.last_tool)).arg(idle_s);
+    }
+    if (!a.route_detail.empty()) {
+        tip += QStringLiteral("\n") + QString::fromStdString(a.route_detail);
+    }
+    tip += tr("\nDashboard: %1").arg(QString::fromStdString(s.url.substr(0, s.url.size() - 3)));
+    // Tooltips auto-detect rich text; the agent/route/tool names in here come from MCP clients.
+    tip.replace(QLatin1Char('<'), QStringLiteral("\u2039"));
+    mcp_status_label->setToolTip(tip);
+}
+#endif
+
+/// Cancels pending work, releases the MCP server and frees the render window.
 MainWindow::~MainWindow() {
     if (nup_cancel) {
         nup_cancel->store(true);
     }
     nup_watcher.waitForFinished();
+#ifdef YUZU_ENABLE_MCP
+    // Normally stopped in closeEvent already; this is the fallback.
+    mcp_server.reset();
+    mcp_host.reset();
+#endif
 #ifdef __APPLE__
     AllowOSSleep();
 #endif
@@ -936,6 +1385,7 @@ void MainWindow::WebBrowserRequestExit() {
 #endif
 }
 
+/// Creates the render window, game list, loading screen and status bar widgets.
 void MainWindow::InitializeWidgets() {
     render_window = new GRenderWindow(this, input_subsystem);
     render_window->hide();
@@ -982,13 +1432,15 @@ void MainWindow::InitializeWidgets() {
     game_fps_label = new QLabel();
     game_fps_label->setToolTip(tr("How many frames per second the game is currently displaying. "
                                   "This will vary from game to game and scene to scene."));
+    session_timer_label = new QLabel();
+    session_timer_label->setToolTip(tr("Elapsed time since the game started, including pauses."));
     emu_frametime_label = new QLabel();
     emu_frametime_label->setToolTip(
         tr("Time taken to emulate a Switch frame, not counting framelimiting or v-sync. For "
            "full-speed emulation this should be at most 16.67 ms."));
 
     for (auto& label : {shader_building_label, res_scale_label, emu_speed_label, game_fps_label,
-                        emu_frametime_label}) {
+                        session_timer_label, emu_frametime_label}) {
         label->setVisible(false);
         label->setFrameStyle(QFrame::NoFrame);
         label->setContentsMargins(4, 0, 4, 0);
@@ -1004,6 +1456,19 @@ void MainWindow::InitializeWidgets() {
 
     statusBar()->addPermanentWidget(multiplayer_state->GetStatusText(), 0);
     statusBar()->addPermanentWidget(multiplayer_state->GetStatusIcon(), 0);
+
+#ifdef YUZU_ENABLE_MCP
+    // The widgets below are each inserted at 0, so this first one ends up rightmost of the group
+    // (after TAS, volume and the other toggles).
+    mcp_status_label = new QLabel();
+    mcp_status_label->setObjectName(QStringLiteral("McpStatusLabel"));
+    // Agent names, route names and tool names are client-supplied: never interpret them as rich
+    // text (an <img src="\\host\share"> in a QLabel would be fetched).
+    mcp_status_label->setTextFormat(Qt::PlainText);
+    mcp_status_label->setFocusPolicy(Qt::NoFocus);
+    mcp_status_label->setContentsMargins(4, 0, 4, 0);
+    statusBar()->insertPermanentWidget(0, mcp_status_label);
+#endif
 
     tas_label = new QLabel();
     tas_label->setObjectName(QStringLiteral("TASlabel"));
@@ -1175,6 +1640,30 @@ void MainWindow::InitializeWidgets() {
             });
     statusBar()->insertPermanentWidget(0, dock_status_button);
 
+    // Setup Graphics Path button (Emulated GPU / NVN), takes effect at the next game start
+    graphics_path_button = new QPushButton();
+    graphics_path_button->setObjectName(QStringLiteral("TogglableStatusBarButton"));
+    graphics_path_button->setCheckable(true);
+    graphics_path_button->setFocusPolicy(Qt::NoFocus);
+    graphics_path_button->setToolTip(
+        tr("Graphics path for Switch 2 games. Takes effect at the next game start."));
+    connect(graphics_path_button, &QPushButton::clicked, this, &MainWindow::OnToggleGraphicsPath);
+    UpdateGraphicsPathButton();
+    graphics_path_button->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(graphics_path_button, &QPushButton::customContextMenuRequested,
+            [this](const QPoint& menu_location) {
+                QMenu context_menu;
+                for (auto const& pair : ConfigurationShared::graphics_path_texts_map) {
+                    context_menu.addAction(pair.second, [this, pair] {
+                        Settings::values.graphics_path.SetValue(pair.first);
+                        UpdateGraphicsPathButton();
+                    });
+                }
+                context_menu.exec(graphics_path_button->mapToGlobal(menu_location));
+                graphics_path_button->repaint();
+            });
+    statusBar()->insertPermanentWidget(0, graphics_path_button);
+
     // Setup GPU Accuracy button
     gpu_accuracy_button = new QPushButton();
     gpu_accuracy_button->setObjectName(QStringLiteral("GPUStatusBarButton"));
@@ -1231,15 +1720,21 @@ void MainWindow::InitializeWidgets() {
 
     // Setup Refresh Button
     refresh_button = new QPushButton();
-    refresh_button->setIcon(QIcon::fromTheme(QStringLiteral("view-refresh")));
+    refresh_button->setIcon(QtCommon::Icons::Get(QStringLiteral("view-refresh")));
     refresh_button->setObjectName(QStringLiteral("RefreshButton"));
     refresh_button->setFocusPolicy(Qt::NoFocus);
     connect(refresh_button, &QPushButton::clicked, this, &MainWindow::OnGameListRefresh);
 
     statusBar()->insertPermanentWidget(0, refresh_button);
 
+    for (auto* layout : statusBar()->findChildren<QHBoxLayout*>()) {
+        if (layout->indexOf(refresh_button) != -1) {
+            layout->setSpacing(4);
+            break;
+        }
+    }
+
     statusBar()->setVisible(true);
-    setStyleSheet(QStringLiteral("QStatusBar::item{border: none;}"));
 }
 
 void MainWindow::InitializeDebugWidgets() {
@@ -1418,6 +1913,9 @@ void MainWindow::RestoreUIState() {
         UISettings::values.show_perf_overlay.GetValue());
     if (perf_overlay)
         perf_overlay->setVisible(ui->action_Show_Performance_Overlay->isChecked());
+    ui->action_Show_Shader_Status_Overlay->setChecked(
+        UISettings::values.show_shader_status_overlay.GetValue());
+    UpdateShaderStatusOverlay();
     Debugger::ToggleConsole();
 }
 
@@ -1470,9 +1968,32 @@ void MainWindow::ConnectWidgetEvents() {
     connect(game_list, &GameList::VerifyIntegrityRequested, this,
             &MainWindow::OnGameListVerifyIntegrity);
     connect(game_list, &GameList::ConvertToNupRequested, this, &MainWindow::OnGameListConvertToNup);
+    connect(game_list, &GameList::PrepareShaderWarmRequested, this,
+            &MainWindow::OnGameListPrepareShaderWarm);
+    connect(game_list, &GameList::DeleteShaderWarmRequested, this,
+            &MainWindow::OnGameListDeleteShaderWarm);
     connect(game_list, &GameList::ExtractNupRequested, this, &MainWindow::OnGameListExtractNup);
+    connect(game_list, &GameList::ExtractMusicRequested, this, &MainWindow::OnGameListExtractMusic);
     connect(game_list, &GameList::EditNupMetadataRequested, this,
             &MainWindow::OnGameListEditNupMetadata);
+#ifdef EGLANTINE_NX_TOOLS
+    nx_tools = new NxTools(QtCommon::vfs, this, [this] { return PrepareNxWrite(); });
+    connect(nx_tools, &NxTools::RunningChanged, game_list, &GameList::SetNxToolRunning);
+    connect(nx_tools, &NxTools::ArchivesChanged, this, &MainWindow::OnGameListRefresh);
+    connect(nx_tools, &NxTools::ArchiveWriteFinished, this, [this] {
+        nx_write_in_progress = false;
+        if (!close_pending) {
+            QtCommon::Game::ResetMetadata(false);
+            game_list->SetScanEnabled(true);
+            game_list->PopulateAsync(UISettings::values.game_dirs);
+        }
+    });
+    connect(game_list, &GameList::ConvertToNxRequested, nx_tools, &NxTools::ConvertToNx);
+    connect(game_list, &GameList::ExtractNxRequested, nx_tools, &NxTools::ExtractNx);
+    connect(game_list, &GameList::AddToNxRequested, nx_tools, &NxTools::AddToNx);
+    connect(game_list, &GameList::RemoveFromNxRequested, nx_tools, &NxTools::RemoveFromNx);
+    connect(game_list, &GameList::EditNxMetadataRequested, nx_tools, &NxTools::EditNxMetadata);
+#endif
     connect(game_list, &GameList::CopyTIDRequested, this, &MainWindow::OnGameListCopyTID);
     connect(game_list, &GameList::CreateShortcut, this, &MainWindow::OnGameListCreateShortcut);
     connect(game_list, &GameList::AddDirectory, this, &MainWindow::OnGameListAddDirectory);
@@ -1482,10 +2003,21 @@ void MainWindow::ConnectWidgetEvents() {
     connect(game_list, &GameList::PopulatingCompleted,
             [this] { multiplayer_state->UpdateGameList(game_list->GetModel()); });
     connect(game_list, &GameList::SaveConfig, this, &MainWindow::OnSaveConfig);
+    connect(game_list, &GameList::GameListModeRequested, this, &MainWindow::SetGameListMode);
+    connect(game_list, &GameList::ShowGameNameToggleRequested, this,
+            &MainWindow::ToggleShowGameName);
+    connect(game_list, &GameList::GameIconSizeRequested, this, &MainWindow::SetGameIconSize);
 
     connect(game_list, &GameList::OpenPerGameGeneralRequested, this,
             &MainWindow::OnGameListOpenPerGameProperties);
-    connect(game_list, &GameList::LinkToRyujinxRequested, this, &MainWindow::OnLinkToRyujinx);
+    connect(game_list, &GameList::ResetRecommendedSettingsPromptRequested, this,
+            [this](u64 program_id) {
+                UISettings::values.skipped_recommended_settings.erase(program_id);
+                asked_recommended_settings.erase(program_id);
+                const bool players_were_global = Settings::values.players.UsingGlobal();
+                config->SaveAllValues();
+                Settings::values.players.SetGlobal(players_were_global);
+            });
 
     connect(this, &MainWindow::UpdateInstallProgress, this, &MainWindow::IncrementInstallProgress);
 
@@ -1497,6 +2029,82 @@ void MainWindow::ConnectWidgetEvents() {
 
     connect(this, &MainWindow::UpdateThemedIcons, multiplayer_state,
             &MultiplayerState::UpdateThemedIcons);
+}
+
+void MainWindow::InitializeMenuIcons() {
+    // Checkable actions keep no icon: Fusion draws a checked action's icon in place of its
+    // check mark, which hides the state.
+    const std::initializer_list<std::pair<QAction*, const char*>> icons{
+        // File
+        {ui->action_Install_File_NAND, "hard-drive-download"},
+        {ui->action_Load_File, "file-input"},
+        {ui->action_Load_Folder, "folder-open"},
+        {ui->menu_recent_files->menuAction(), "history"},
+        {ui->action_Load_Amiibo, "nfc"},
+        {ui->menuOpen_Eden_Folders->menuAction(), "folders"},
+        {ui->action_Root_Data_Folder, "folder-root"},
+        {ui->action_NAND_Folder, "chip"},
+        {ui->action_SDMC_Folder, "sd_card"},
+        {ui->action_Mod_Folder, "folder-cog"},
+        {ui->action_Log_Folder, "scroll-text"},
+        {ui->action_Exit, "log-out"},
+        // Emulation
+        {ui->action_Pause, "pause"},
+        {ui->action_Stop, "square"},
+        {ui->action_Restart, "rotate-ccw"},
+        {ui->action_Configure, "settings"},
+        {ui->action_Configure_Current_Game, "sliders-vertical"},
+        // View
+        {ui->action_Customize_Home_Screen, "customize"},
+        {ui->action_Post_Processing_Shaders, "sparkles"},
+        {ui->menu_Reset_Window_Size->menuAction(), "scaling"},
+        {ui->menu_View_Debugging->menuAction(), "bug"},
+        {ui->menu_Game_List_Mode->menuAction(), "layout-list"},
+        {ui->menuGame_Icon_Size->menuAction(), "image"},
+        // Tools
+        {ui->action_Install_Keys, "key-round"},
+        {ui->menuInstall_Firmware->menuAction(), "microchip"},
+        {ui->action_Firmware_From_Folder, "folder"},
+        {ui->action_Firmware_From_ZIP, "file-archive"},
+        {ui->action_Verify_installed_contents, "shield-check"},
+        {ui->action_Data_Manager, "database"},
+        {ui->menu_cabinet_applet->menuAction(), "nfc"},
+        {ui->action_Launch_Cabinet_Nickname_Owner, "user-pen"},
+        {ui->action_Launch_Cabinet_Eraser, "user-trash"},
+        {ui->action_Launch_Cabinet_Restorer, "archive-restore"},
+        {ui->action_Launch_Cabinet_Formatter, "eraser"},
+        {ui->menu_Applets->menuAction(), "app-window"},
+        {ui->action_Launch_QLaunch, "house"},
+        {ui->action_Launch_MiiEdit, "smile"},
+        {ui->action_Launch_Controller, "gamepad-2"},
+        {ui->action_Launch_PhotoViewer, "images"},
+        {ui->menu_Create_Shortcuts->menuAction(), "link"},
+        {ui->action_Desktop, "monitor"},
+        {ui->action_Application_Menu, "layout-grid"},
+        {ui->action_Capture_Screenshot, "camera"},
+        {ui->menuTAS->menuAction(), "keyboard"},
+        {ui->action_TAS_Start, "play"},
+        {ui->action_TAS_Record, "circle-dot"},
+        {ui->action_TAS_Reset, "rotate-ccw"},
+        {ui->action_Configure_Tas, "settings"},
+        // Multiplayer
+        {ui->action_View_Lobby, "globe"},
+        {ui->action_Start_Room, "circle-plus"},
+        {ui->action_Connect_To_Room, "plug"},
+        {ui->action_Show_Room, "users"},
+        {ui->action_Leave_Room, "door-open"},
+        // Help
+        {ui->action_Open_Mods_Page, "puzzle"},
+        {ui->action_Open_UserHandbook, "book-open"},
+        {ui->action_Check_For_Updates, "circle-fading-arrow-up"},
+        {ui->action_Version_Manager, "layers"},
+        {ui->action_About, "info"},
+        {ui->action_Eden_Dependencies, "package"},
+        {ui->action_Restore_Previous_Version, "undo-2"},
+    };
+    for (const auto& [action, name] : icons) {
+        action->setIcon(QtCommon::Icons::Get(QString::fromLatin1(name)));
+    }
 }
 
 void MainWindow::ConnectMenuEvents() {
@@ -1529,7 +2137,10 @@ void MainWindow::ConnectMenuEvents() {
     connect_menu(ui->action_Single_Window_Mode, &MainWindow::ToggleWindowMode);
     connect_menu(ui->action_Show_Filter_Bar, &MainWindow::OnToggleFilterBar);
     connect_menu(ui->action_Show_Status_Bar, &MainWindow::OnToggleStatusBar);
+    connect(ui->action_Customize_Home_Screen, &QAction::triggered, this,
+            [this] { game_list->ShowCustomizePanel(true); });
     connect_menu(ui->action_Show_Performance_Overlay, &MainWindow::OnTogglePerfOverlay);
+    connect_menu(ui->action_Show_Shader_Status_Overlay, &MainWindow::UpdateShaderStatusOverlay);
 #ifdef HAS_RESHADE
     connect_menu(ui->action_Post_Processing_Shaders, &MainWindow::OnPostProcessingShaders);
 #else
@@ -1548,31 +2159,23 @@ void MainWindow::ConnectMenuEvents() {
     connect_menu(ui->action_Carousel_View, &MainWindow::SetCarouselView);
 
     game_size_actions = new QActionGroup(this);
-    game_size_actions->setExclusive(true);
+    // The bar's slider also reaches the sizes between these, which leave none checked.
+    game_size_actions->setExclusionPolicy(QActionGroup::ExclusionPolicy::ExclusiveOptional);
 
     for (size_t i = 0; i < default_game_icon_sizes.size(); i++) {
-        const auto current_size = UISettings::values.game_icon_size.GetValue();
         const auto size = default_game_icon_sizes[i].first;
         QAction* action = ui->menuGame_Icon_Size->addAction(GetTranslatedGameIconSize(i));
         action->setCheckable(true);
-
-        if (current_size == size)
-            action->setChecked(true);
-
         game_size_actions->addAction(action);
 
         connect(action, &QAction::triggered, this, [this, size](bool checked) {
             if (checked) {
-                UISettings::values.game_icon_size.SetValue(size);
-                CheckIconSize();
-
-                game_list->UpdateIconSizes();
-                game_list->RefreshGameDirectory();
+                SetGameIconSize(size);
             }
         });
     }
 
-    CheckIconSize();
+    SyncIconSizeActions();
 
     ui->action_Show_Game_Name->setChecked(UISettings::values.show_game_name.GetValue());
     connect(ui->action_Show_Game_Name, &QAction::triggered, this, &MainWindow::ToggleShowGameName);
@@ -1589,6 +2192,8 @@ void MainWindow::ConnectMenuEvents() {
     connect(ui->action_Show_Room, &QAction::triggered, multiplayer_state,
             &MultiplayerState::OnOpenNetworkRoom);
     connect(multiplayer_state, &MultiplayerState::SaveConfig, this, &MainWindow::OnSaveConfig);
+    connect(multiplayer_state, &MultiplayerState::RequestProfileConfiguration, this,
+            &MainWindow::OnConfigureProfiles);
 
     // Tools
     connect_menu(ui->action_Launch_PhotoViewer, [this] {
@@ -1642,6 +2247,73 @@ void MainWindow::ConnectMenuEvents() {
     connect_menu(ui->action_Firmware_From_Folder, &MainWindow::OnInstallFirmware);
     connect_menu(ui->action_Firmware_From_ZIP, &MainWindow::OnInstallFirmwareFromZIP);
     connect_menu(ui->action_Install_Keys, &MainWindow::OnInstallDecryptionKeys);
+#ifdef ENABLE_UPDATE_CHECKER
+    connect_menu(ui->action_Check_For_Updates, &MainWindow::OnCheckForUpdates);
+    connect_menu(ui->action_Version_Manager, &MainWindow::OnVersionManager);
+#else
+    ui->action_Check_For_Updates->setVisible(false);
+    ui->action_Version_Manager->setVisible(false);
+#endif
+#if defined(ENABLE_UPDATE_CHECKER) && (defined(__linux__) || defined(_WIN32))
+    // In main.ui, so a language change retranslates it; hidden until there is a version to restore.
+    auto* restore_action = ui->action_Restore_Previous_Version;
+#ifdef __linux__
+    const auto previous_version = [] {
+        const std::filesystem::path target{qEnvironmentVariable("APPIMAGE").toStdString()};
+        std::error_code ec;
+        return !target.empty() &&
+                       std::filesystem::is_regular_file(UpdateInstaller::PreviousPath(target), ec)
+                   ? target
+                   : std::filesystem::path{};
+    };
+#else
+    const auto previous_version = [] {
+        const std::filesystem::path backup =
+            std::filesystem::path{QCoreApplication::applicationDirPath().toStdWString()} /
+            UpdateInstaller::BackupName;
+        std::error_code ec;
+        const bool has_files = std::filesystem::is_directory(backup, ec) &&
+                               std::filesystem::directory_iterator{backup, ec} !=
+                                   std::filesystem::directory_iterator{};
+        return has_files ? backup : std::filesystem::path{};
+    };
+#endif
+    connect(ui->menu_Help, &QMenu::aboutToShow, restore_action, [restore_action, previous_version] {
+        restore_action->setVisible(!previous_version().empty());
+    });
+    connect(restore_action, &QAction::triggered, this, [this, previous_version] {
+        const auto previous = previous_version();
+        if (previous.empty()) {
+            return;
+        }
+        const auto answer = QtCommon::Frontend::Question(
+            tr("Restore Previous Version"),
+            tr("Go back to the version this one replaced? Your settings and data are not "
+               "changed."),
+            QtCommon::Frontend::Yes | QtCommon::Frontend::No);
+        if (answer != QtCommon::Frontend::Yes) {
+            return;
+        }
+#ifdef __linux__
+        const UpdateInstaller::Lock lock{UpdateInstaller::LockPath(previous)};
+        std::error_code ec;
+        if (!lock.Held()) {
+            ec = std::make_error_code(std::errc::device_or_resource_busy);
+        }
+        if (!lock.Held() || !UpdateInstaller::Rollback(previous, ec)) {
+            LOG_ERROR(Frontend, "Could not restore the previous version: {}", ec.message());
+            QtCommon::Frontend::Critical(tr("Failed to restore"),
+                                         tr("Could not restore the previous version: %1")
+                                             .arg(QString::fromStdString(ec.message())));
+            return;
+        }
+        LOG_INFO(Frontend, "Restored the previous version of {}", previous.string());
+        UpdateDialog::Restart(this, QString::fromStdString(previous.string()));
+#else
+        UpdateDialog::LaunchInstaller(this, QString::fromStdWString(previous.wstring()));
+#endif
+    });
+#endif
     connect_menu(ui->action_About, &MainWindow::OnAbout);
     connect_menu(ui->action_Eden_Dependencies, &MainWindow::OnEdenDependencies);
     connect_menu(ui->action_Data_Manager, &MainWindow::OnDataDialog);
@@ -1678,8 +2350,10 @@ void MainWindow::UpdateMenuState() {
 
     if (emulation_running && is_paused) {
         ui->action_Pause->setText(tr("&Continue"));
+        ui->action_Pause->setIcon(QtCommon::Icons::Get(QStringLiteral("play")));
     } else {
         ui->action_Pause->setText(tr("&Pause"));
+        ui->action_Pause->setIcon(QtCommon::Icons::Get(QStringLiteral("pause")));
     }
 
     multiplayer_state->UpdateNotificationStatus();
@@ -1730,6 +2404,8 @@ void MainWindow::OnPrepareForSleep(bool prepare_sleep) {
 
 #ifdef __unix__
 std::array<int, 3> MainWindow::sig_interrupt_fds{0, 0, 0};
+// Set by a SIGTERM until the GUI thread picks it up.
+static std::atomic<bool> sig_term_pending{};
 
 void MainWindow::SetupSigInterrupts() {
     if (sig_interrupt_fds[2] == 1) {
@@ -1741,7 +2417,9 @@ void MainWindow::SetupSigInterrupts() {
     struct sigaction sa;
     sa.sa_handler = &MainWindow::HandleSigInterrupt;
     sigemptyset(&sa.sa_mask);
-    sa.sa_flags = SA_RESETHAND;
+    // No SA_RESETHAND: a repeated close request (a declined confirmation) must not fall back to
+    // the default kill. The handler does that itself when the GUI thread is not responding.
+    sa.sa_flags = 0;
     sigaction(SIGINT, &sa, nullptr);
     sigaction(SIGTERM, &sa, nullptr);
 
@@ -1754,6 +2432,13 @@ void MainWindow::SetupSigInterrupts() {
 void MainWindow::HandleSigInterrupt(int sig) {
     if (sig == SIGINT) {
         _exit(1);
+    }
+
+    if (sig_term_pending.exchange(true)) {
+        // The GUI thread never picked up the last one: it is stuck, so let this one kill.
+        signal(SIGTERM, SIG_DFL);
+        ::raise(SIGTERM);
+        return;
     }
 
     // Calling into Qt directly from a signal handler is not safe,
@@ -1769,6 +2454,7 @@ void MainWindow::OnSigInterruptNotifierActivated() {
     char a;
     int ret = read(sig_interrupt_fds[1], &a, sizeof(a));
     (void)ret;
+    sig_term_pending = false;
 
     sig_interrupt_notifier->setEnabled(true);
 
@@ -1901,11 +2587,28 @@ bool MainWindow::SelectAndSetCurrentUser(
 }
 
 void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletParameters params,
-                          StartGameType type) {
+                          StartGameType type, bool allow_recommended_settings_prompt) {
+#ifdef EGLANTINE_NX_TOOLS
+    if (nx_write_in_progress) {
+        QMessageBox::information(
+            this, tr("NX Archive"),
+            tr("Wait for the NX file operation to finish before starting a game."));
+        return;
+    }
+#endif
     if (nup_running && filename.toStdString() == nup_source_path) {
         QMessageBox::information(this, tr("Conversion in Progress"),
                                  tr("This game cannot be started while its dump is being "
                                     "converted."));
+        return;
+    }
+    if (shader_warm_dialog && shader_warm_dialog->IsRunning()) {
+        // The builder reads game files through the same system the boot sets up.
+        QMessageBox::information(this, tr("Pre-compiling Shaders"),
+                                 tr("Games cannot be started while shaders are being "
+                                    "pre-compiled. Wait for it to finish or cancel it."));
+        shader_warm_dialog->raise();
+        shader_warm_dialog->activateWindow();
         return;
     }
     if (boot_in_progress || close_pending) {
@@ -1954,6 +2657,7 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     const auto loader =
         Loader::GetLoader(*QtCommon::system, v_file, params.program_id, params.program_index);
 
+    std::optional<QtConfig> per_game_config;
     if (loader != nullptr && loader->ReadProgramId(title_id) == Loader::ResultStatus::Success &&
         type == StartGameType::Normal) {
         // Load per game settings
@@ -1962,56 +2666,55 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
         const auto config_file_name = title_id == 0
                                           ? Common::FS::PathToUTF8String(file_path.filename())
                                           : fmt::format("{:016X}", title_id);
-        QtConfig per_game_config(config_file_name, Config::ConfigType::PerGameConfig);
+        per_game_config.emplace(config_file_name, Config::ConfigType::PerGameConfig);
         QtCommon::system->HIDCore().ReloadInputDevices();
         QtCommon::system->ApplySettings();
     }
 
-    if (title_id == Settings::MarioKartWorldProgramId && !asked_recommended_mkw_settings) {
-        asked_recommended_mkw_settings = true;
-        const QByteArray test_preset = qgetenv("EDEN_VR_TEST_MKW_PRESET");
-        if (test_preset == "0" || test_preset == "1") {
-            use_recommended_mkw_settings = test_preset == "1";
-        } else {
-            use_recommended_mkw_settings =
-            QMessageBox::question(
-                this, tr("Recommended Mario Kart World settings"),
-                tr("Use the recommended settings for Mario Kart World?\n\n"
-                   "Vulkan, 1x resolution, GPU Fast, asynchronous shaders, BC3, conservative VRAM, "
-                   "reactive flushing off, FIFO Relaxed VSync, handheld mode, ScaleForce, and "
-                   "FXAA.\n\n"
-                   "They apply to Mario Kart World until Eglantine is closed. Your saved settings "
-                   "are not changed."),
-                QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes;
+    const auto* preset = Settings::FindGamePreset(title_id);
+    // Scripted VR runs answer the recommended-settings prompt from the environment.
+    const QByteArray test_preset = qgetenv("EDEN_VR_TEST_MKW_PRESET");
+    if (preset != nullptr && (test_preset == "0" || test_preset == "1")) {
+        const bool accepted = test_preset == "1";
+        LOG_INFO(Config, "Recommended settings for {:016X} scripted: {}", title_id, accepted);
+        if (Settings::ApplyGamePreset(Settings::values, title_id, accepted)) {
+            QtCommon::system->ApplySettings();
+            Settings::UpdateGPUAccuracy();
         }
-        LOG_INFO(Config, "MKW recommended settings accepted: {}", use_recommended_mkw_settings);
-    }
-    if (Settings::ApplyMarioKartWorldPreset(Settings::values, title_id,
-                                            use_recommended_mkw_settings)) {
-        QtCommon::system->ApplySettings();
-        Settings::UpdateGPUAccuracy();
-        LOG_INFO(Config, "Applied recommended MKW settings after per-game configuration");
-    }
-
-    if (title_id == Settings::OcarinaOfTimeProgramId && !asked_recommended_oot_settings) {
-        asked_recommended_oot_settings = true;
-        use_recommended_oot_settings =
-            QMessageBox::question(
-                this, tr("Recommended Ocarina of Time settings"),
-                tr("Use the recommended settings for Ocarina of Time?\n\n"
-                   "Vulkan, 1x resolution, GPU Fast, asynchronous shaders, BC3, conservative VRAM, "
-                   "reactive flushing on, FIFO Relaxed VSync, docked mode, ScaleForce, and "
-                   "FXAA.\n\n"
-                   "They apply to Ocarina of Time until Eglantine is closed. Your saved settings "
-                   "are not changed."),
-                QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes;
-        LOG_INFO(Config, "OOT recommended settings accepted: {}", use_recommended_oot_settings);
-    }
-    if (Settings::ApplyOcarinaOfTimePreset(Settings::values, title_id,
-                                           use_recommended_oot_settings)) {
-        QtCommon::system->ApplySettings();
-        Settings::UpdateGPUAccuracy();
-        LOG_INFO(Config, "Applied recommended OOT settings after per-game configuration");
+    } else if (preset != nullptr && allow_recommended_settings_prompt &&
+        !UISettings::values.skipped_recommended_settings.contains(title_id) &&
+        asked_recommended_settings.insert(title_id).second) {
+        RecommendedSettingsDialog dialog(*preset, per_game_config.has_value(),
+                                         QtCommon::system->HIDCore(), this);
+        const int choice = dialog.exec();
+        if (choice == QDialog::Rejected) {
+            LOG_INFO(Config, "Recommended settings prompt for {:016X} closed; boot cancelled",
+                     title_id);
+            asked_recommended_settings.erase(title_id);
+            Settings::RestoreGlobalState(QtCommon::system->IsPoweredOn());
+            QtCommon::system->HIDCore().ReloadInputDevices();
+            return;
+        }
+        const bool accepted = choice == RecommendedSettingsDialog::Apply;
+        const auto selected_keys = dialog.SelectedKeys();
+        if (dialog.SkipPrompt()) {
+            UISettings::values.skipped_recommended_settings.insert(title_id);
+        }
+        const bool players_were_global = Settings::values.players.UsingGlobal();
+        config->SaveAllValues();
+        Settings::values.players.SetGlobal(players_were_global);
+        LOG_INFO(Config, "Recommended settings for {:016X} accepted: {} ({} selected)", title_id,
+                 accepted, selected_keys.size());
+        if (Settings::ApplyGamePreset(Settings::values, title_id, accepted, &selected_keys)) {
+            QtCommon::system->ApplySettings();
+            Settings::UpdateGPUAccuracy();
+            if (dialog.SaveForGame() && per_game_config) {
+                per_game_config->SaveAllValues();
+            }
+            LOG_INFO(Config,
+                     "Applied recommended settings for {:016X} after per-game configuration",
+                     title_id);
+        }
     }
 
     const bool vr_fast = qEnvironmentVariableIntValue("EDEN_VR_GPU_FAST") == 1;
@@ -2148,8 +2851,8 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
         game_list->hide();
         game_list_placeholder->hide();
     }
-    status_bar_update_timer.start(500);
     renderer_status_button->setDisabled(true);
+    graphics_path_button->setDisabled(true);
     refresh_button->setDisabled(true);
     SetFPSSuffix();
 
@@ -2195,6 +2898,12 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     loading_screen->show();
 
     emulation_running = true;
+    session_timer.start();
+    UpdateSessionTimer();
+    status_bar_update_timer.start(500);
+    if (Settings::values.fullscreen_on_launch.GetValue()) {
+        ui->action_Fullscreen->setChecked(true);
+    }
     if (ui->action_Fullscreen->isChecked()) {
         ShowFullscreen();
     } else {
@@ -2239,7 +2948,14 @@ bool MainWindow::OnShutdownBegin() {
         perf_overlay = nullptr;
     }
 
+    if (shader_status_overlay) {
+        shader_status_overlay->SetStatus({});
+        shader_status_overlay->deleteLater();
+        shader_status_overlay = nullptr;
+    }
+
     QtCommon::system->SetShuttingDown(true);
+    ErrorDisplayRequestExit();
     status_bar_update_timer.stop();
     LOG_INFO(Frontend, "Shutdown requested; waiting for emulation thread");
     discord_rpc->Pause();
@@ -2323,6 +3039,7 @@ void MainWindow::OnEmulationStopped() {
     }
 
     emulation_running = false;
+    ErrorDisplayRequestExit();
 
     discord_rpc->Update();
     Common::FeralGamemode::Stop();
@@ -2359,18 +3076,22 @@ void MainWindow::OnEmulationStopped() {
 
     // Disable status bar updates
     status_bar_update_timer.stop();
+    session_timer.invalidate();
+    UpdateSessionTimer();
     shader_building_label->setVisible(false);
     res_scale_label->setVisible(false);
     emu_speed_label->setVisible(false);
     game_fps_label->setVisible(false);
     emu_frametime_label->setVisible(false);
     renderer_status_button->setEnabled(!UISettings::values.has_broken_vulkan);
+    graphics_path_button->setEnabled(true);
     refresh_button->setEnabled(true);
 
     if (!firmware_label->text().isEmpty()) {
         firmware_label->setVisible(true);
     }
 
+    const QString stopped_game_path = current_game_path;
     current_game_path.clear();
 
     // When closing the game, destroy the GLWindow to clear the context after the game is closed
@@ -2388,6 +3109,9 @@ void MainWindow::OnEmulationStopped() {
     } else if (!boot_in_progress) {
         game_list->SetScanEnabled(true);
         game_list->PopulateAsync(UISettings::values.game_dirs);
+        if (!stopped_game_path.isEmpty()) {
+            game_list->ShowGameDetailsForPath(stopped_game_path);
+        }
     }
 }
 
@@ -2661,9 +3385,19 @@ void MainWindow::OnGameListRemoveFile(u64 program_id, QtCommon::Game::GameListRe
     }
 
     switch (target) {
-    case QtCommon::Game::GameListRemoveTarget::VkShaderCache:
-        QtCommon::Game::RemoveVulkanDriverPipelineCache(program_id);
+    case QtCommon::Game::GameListRemoveTarget::VkShaderCache: {
+        // The precache's builds were in the removed driver cache: run it again at the next boot.
+        namespace ShaderWarm = VideoCommon::ShaderWarm;
+        std::error_code ec;
+        std::filesystem::remove(ShaderWarm::WarmMarkerPath(ShaderWarm::ComputeWarmPath(program_id)),
+                                ec);
+        // Caches other builds set aside would otherwise come back at the next boot.
+        VideoCommon::RemovePipelineCacheVersionBackups(
+            Common::FS::GetVulkanPipelineCacheDir(
+                Common::FS::GetEdenPath(Common::FS::EdenPath::ShaderDir), program_id) /
+            "vulkan.mythos.bin");
         [[fallthrough]];
+    }
     case QtCommon::Game::GameListRemoveTarget::GlShaderCache:
         QtCommon::Game::RemoveTransferableShaderCache(program_id, target);
         break;
@@ -2717,33 +3451,49 @@ void MainWindow::OnGameListDumpRomFS(u64 program_id, const std::string& game_pat
         return;
     }
 
-    FileSys::VirtualFile packed_update_raw{};
-    loader->ReadUpdateRaw(packed_update_raw);
-
     const auto& installed = QtCommon::system->GetContentProvider();
 
     u64 title_id{};
-    u8 raw_type{};
-    if (!SelectRomFSDumpTarget(installed, program_id, &title_id, &raw_type)) {
-        failed();
-        return;
+    FileSys::VirtualFile romfs;
+    if (loader->GetFileType() == Loader::FileType::NX) {
+        // An NX archive is never installed: it gives its own RomFS, update applied.
+        Loader::AppLoader_NX nx_loader{*QtCommon::system,
+                                       QtCommon::vfs->OpenFile(game_path, FileSys::OpenMode::Read),
+                                       program_id};
+        title_id = program_id;
+        if (nx_loader.ReadPatchedRomFS(romfs) != Loader::ResultStatus::Success) {
+            failed();
+            return;
+        }
+    } else {
+        FileSys::VirtualFile packed_update_raw{};
+        loader->ReadUpdateRaw(packed_update_raw);
+
+        u8 raw_type{};
+        if (!SelectRomFSDumpTarget(installed, program_id, &title_id, &raw_type)) {
+            failed();
+            return;
+        }
+
+        const auto type = static_cast<FileSys::ContentRecordType>(raw_type);
+        const auto base_nca = installed.GetEntry(title_id, type);
+        if (!base_nca) {
+            failed();
+            return;
+        }
+
+        const FileSys::NCA update_nca{packed_update_raw, nullptr};
+        if (type != FileSys::ContentRecordType::Program ||
+            update_nca.GetStatus() != Loader::ResultStatus::ErrorMissingBKTRBaseRomFS ||
+            update_nca.GetTitleId() != FileSys::GetUpdateTitleID(title_id)) {
+            packed_update_raw = {};
+        }
+
+        const FileSys::PatchManager pm{title_id, QtCommon::system->GetFileSystemController(),
+                                       installed};
+        romfs = pm.PatchRomFS(base_nca.get(), base_nca->GetRomFS(), type, packed_update_raw, false);
     }
 
-    const auto type = static_cast<FileSys::ContentRecordType>(raw_type);
-    const auto base_nca = installed.GetEntry(title_id, type);
-    if (!base_nca) {
-        failed();
-        return;
-    }
-
-    const FileSys::NCA update_nca{packed_update_raw, nullptr};
-    if (type != FileSys::ContentRecordType::Program ||
-        update_nca.GetStatus() != Loader::ResultStatus::ErrorMissingBKTRBaseRomFS ||
-        update_nca.GetTitleId() != FileSys::GetUpdateTitleID(title_id)) {
-        packed_update_raw = {};
-    }
-
-    const auto base_romfs = base_nca->GetRomFS();
     const auto dump_dir =
         target == DumpRomFSTarget::Normal
             ? Common::FS::GetEdenPath(Common::FS::EdenPath::DumpDir)
@@ -2751,10 +3501,6 @@ void MainWindow::OnGameListDumpRomFS(u64 program_id, const std::string& game_pat
     const auto romfs_dir = fmt::format("{:016X}/romfs", title_id);
 
     const auto path = Common::FS::PathToUTF8String(dump_dir / romfs_dir);
-
-    const FileSys::PatchManager pm{title_id, QtCommon::system->GetFileSystemController(),
-                                   installed};
-    auto romfs = pm.PatchRomFS(base_nca.get(), base_romfs, type, packed_update_raw, false);
 
     const auto out = VfsFilesystemCreateDirectoryWrapper(path, FileSys::OpenMode::ReadWrite);
 
@@ -2899,51 +3645,6 @@ void MainWindow::OnGameListOpenPerGameProperties(const std::string& file) {
     }
 
     OpenPerGameConfiguration(title_id, file);
-}
-
-void MainWindow::OnLinkToRyujinx(const u64& program_id) {
-    namespace fs = std::filesystem;
-
-    fs::path ryu_dir;
-
-    // find an existing Ryujinx linked path in config.ini; if it exists, use it as a "hint"
-    // If it's not defined in config.ini, use default
-    const fs::path existing_path =
-        UISettings::values.ryujinx_link_paths
-            .value(program_id, QDir(Common::FS::GetLegacyPath(Common::FS::RyujinxDir)))
-            .filesystemAbsolutePath();
-
-    // this function also prompts the user to manually specify a portable location
-    ryu_dir = QtCommon::FS::GetRyujinxSavePath(existing_path, program_id);
-
-    if (ryu_dir.empty())
-        return;
-
-    const std::string user_id = GetProfileIDString();
-    if (user_id.empty())
-        return;
-
-    const std::string hex_program = fmt::format("{:016X}", program_id);
-
-    const fs::path eden_dir = FrontendCommon::DataManager::GetDataDir(
-                                  FrontendCommon::DataManager::DataDir::Saves, user_id) /
-                              hex_program;
-
-    // CheckUnlink basically just checks to see if one or both are linked, and prompts the user to
-    // unlink if this is the case.
-    // If it returns false, neither dir is linked so it's fine to continue
-    if (!QtCommon::FS::CheckUnlink(eden_dir, ryu_dir)) {
-        RyujinxDialog dialog(eden_dir, ryu_dir, this);
-        if (dialog.exec() == QDialog::Accepted) {
-            UISettings::values.ryujinx_link_paths.insert(
-                program_id,
-                QString::fromStdString(Common::FS::GetRyuPathFromSavePath(ryu_dir).string()));
-        }
-    } else {
-        UISettings::values.ryujinx_link_paths.remove(program_id);
-    }
-
-    config->SaveAllValues();
 }
 
 void MainWindow::OnMenuLoadFile() {
@@ -3273,7 +3974,17 @@ bool MainWindow::ConfirmShutdownGame() {
 void MainWindow::OnLoadComplete() {
     loading_screen->OnLoadComplete();
 
-    perf_overlay = new PerformanceOverlay(this);
+    shader_status_overlay = new ShaderStatusOverlay(render_window);
+    perf_overlay = new PerformanceOverlay(*QtCommon::system, this, render_window);
+    perf_overlay->SetOptionsProvider([] {
+        PerfOverlayOptions options;
+        options.layout = UISettings::values.perf_overlay_layout.GetValue();
+        options.position = static_cast<PerfOverlayPosition>(
+            UISettings::values.perf_overlay_position.GetValue());
+        return options;
+    });
+    connect(this, &MainWindow::positionChanged, perf_overlay, &PerformanceOverlay::resetPosition);
+    connect(this, &MainWindow::statsUpdated, perf_overlay, &PerformanceOverlay::updateStats);
     perf_overlay->setVisible(ui->action_Show_Performance_Overlay->isChecked());
 
     connect(perf_overlay, &PerformanceOverlay::closed, perf_overlay,
@@ -3318,15 +4029,22 @@ void MainWindow::OnSaveConfig() {
 }
 
 void MainWindow::ErrorDisplayDisplayError(QString error_code, QString error_text) {
+    if (!emulation_running || close_pending || QtCommon::system->IsShuttingDown() || error_applet) {
+        return;
+    }
+
     error_applet = new OverlayDialog(render_window, *QtCommon::system, error_code, error_text,
                                      QString{}, tr("OK"), Qt::AlignLeft | Qt::AlignVCenter);
-    SCOPE_EXIT {
-        error_applet->deleteLater();
-        error_applet = nullptr;
-    };
-    error_applet->exec();
-
-    emit ErrorDisplayFinished();
+    error_applet->setWindowModality(Qt::NonModal);
+    error_applet->installEventFilter(this);
+    connect(error_applet, &QDialog::finished, this, [this] {
+        auto* dialog = std::exchange(error_applet, nullptr);
+        dialog->deleteLater();
+        if (emulation_running) {
+            emit ErrorDisplayFinished();
+        }
+    });
+    error_applet->show();
 }
 
 void MainWindow::ErrorDisplayRequestExit() {
@@ -3509,6 +4227,14 @@ void MainWindow::ResetWindowSize(u32 width, u32 height) {
     const auto aspect_ratio = Layout::EmulationAspectRatio(Settings::values.aspect_ratio.GetValue(),
                                                            float(height) / width);
     const bool single_window = ui->action_Single_Window_Mode->isChecked();
+
+    // Wayland drops a window out of a compositor-managed fullscreen/maximized state when the
+    // client resizes it. Such a window was not sized by us, so leave it alone.
+    QWidget* const target = single_window ? static_cast<QWidget*>(this) : render_window;
+    if (target->isFullScreen() || target->isMaximized()) {
+        return;
+    }
+
     const bool show_status_bar = ui->action_Show_Status_Bar->isChecked();
     const auto status_bar_height = (single_window && show_status_bar) ? statusBar()->height() : 0;
     const auto menu_bar_height = single_window ? menuBar()->height() : 0;
@@ -3561,7 +4287,7 @@ void MainWindow::SetGameListMode(Settings::GameListMode mode) {
     UISettings::values.game_list_mode = mode;
     ui->action_Show_Game_Name->setEnabled(mode != Settings::GameListMode::TreeView);
 
-    CheckIconSize();
+    SyncIconSizeActions();
     game_list->ResetViewMode();
 }
 
@@ -3577,30 +4303,19 @@ void MainWindow::SetCarouselView() {
     SetGameListMode(Settings::GameListMode::CarouselView);
 }
 
-void MainWindow::CheckIconSize() {
-    // When in grid/carousel view mode, with text off
-    // there is no point in having icons turned off
-    auto actions = game_size_actions->actions();
-    if (UISettings::values.game_list_mode.GetValue() != Settings::GameListMode::TreeView &&
-        !UISettings::values.show_game_name.GetValue()) {
-        u32 newSize = UISettings::values.game_icon_size.GetValue();
-        if (newSize == 0) {
-            newSize = 64;
-            UISettings::values.game_icon_size.SetValue(newSize);
-        }
+void MainWindow::SetGameIconSize(u32 size) {
+    // Each game list mode keeps its own size; the model holds icons at the largest one, so
+    // nothing needs rescanning.
+    UISettings::GameIconSizeSetting(UISettings::values.game_list_mode.GetValue()).SetValue(size);
+    SyncIconSizeActions();
+    game_list->UpdateIconSizes();
+}
 
-        // Then disable the "none" action and update that menu.
-        for (size_t i = 0; i < default_game_icon_sizes.size(); i++) {
-            const auto current_size = newSize;
-            const auto size = default_game_icon_sizes[i].first;
-            if (current_size == size)
-                actions.at(i)->setChecked(true);
-        }
-
-        // Update this if you add anything before None.
-        actions.at(0)->setEnabled(false);
-    } else {
-        actions.at(0)->setEnabled(true);
+void MainWindow::SyncIconSizeActions() {
+    const u32 size = UISettings::GameIconSize();
+    const auto actions = game_size_actions->actions();
+    for (size_t i = 0; i < default_game_icon_sizes.size(); i++) {
+        actions.at(i)->setChecked(default_game_icon_sizes[i].first == size);
     }
 }
 
@@ -3610,19 +4325,34 @@ void MainWindow::ToggleShowGameName() {
     ui->action_Show_Game_Name->setChecked(newValue);
     setting.SetValue(newValue);
 
-    CheckIconSize();
-
     game_list->UpdateIconSizes();
     game_list->RefreshGameDirectory();
 }
 
 void MainWindow::OnConfigure() {
+    OpenConfigureDialog(false);
+}
+
+void MainWindow::OnConfigureProfiles() {
+    OpenConfigureDialog(true);
+}
+
+void MainWindow::OpenConfigureDialog(bool select_profiles) {
     const auto old_theme = UISettings::values.theme;
     const bool old_discord_presence = UISettings::values.enable_discord_presence.GetValue();
     const auto old_language_index = Settings::values.language_index.GetValue();
     const bool old_gamemode = UISettings::values.enable_gamemode.GetValue();
+#ifdef ENABLE_UPDATE_CHECKER
+    const auto old_update_channel = UISettings::values.update_channel.GetValue();
+#endif
 #ifdef __unix__
     const bool old_force_x11 = UISettings::values.gui_force_x11.GetValue();
+#endif
+#ifdef YUZU_ENABLE_MCP
+    const bool old_mcp_enabled = Settings::values.enable_mcp_server.GetValue();
+    const u16 old_mcp_port = Settings::values.mcp_port.GetValue();
+    const std::string old_mcp_token = Settings::values.mcp_token.GetValue();
+    const bool old_mcp_writes = Settings::values.mcp_allow_writes.GetValue();
 #endif
 
     Settings::SetConfiguringGlobal(true);
@@ -3633,6 +4363,25 @@ void MainWindow::OnConfigure() {
             &MainWindow::OnLanguageChanged);
     connect(&configure_dialog, &ConfigureDialog::ExternalContentDirsChanged, this,
             &MainWindow::OnGameListRefresh);
+#ifdef ENABLE_UPDATE_CHECKER
+    // Opened once the settings are closed and applied, so it never runs on top of them.
+    connect(&configure_dialog, &ConfigureDialog::OpenVersionManagerRequested, this,
+            [this] { QTimer::singleShot(0, this, &MainWindow::OnVersionManager); });
+    connect(&configure_dialog, &ConfigureDialog::LaunchExperimentalBuildRequested, this,
+            [this](const QString& install_dir) {
+                QTimer::singleShot(0, this, [this, install_dir] {
+                    const auto state = TesterBuild::LoadState(TesterLauncher::StateFile());
+                    TesterLauncher::SwitchAndLaunch(
+                        TesterBuild::ReadInstallInfo(
+                            TesterBuild::PathFromUtf8(install_dir.toStdString()), state),
+                        this);
+                });
+            });
+#endif
+
+    if (select_profiles) {
+        configure_dialog.SelectProfilesTab();
+    }
 
     const auto result = configure_dialog.exec();
     if (result != QDialog::Accepted && !UISettings::values.configuration_applied &&
@@ -3678,9 +4427,13 @@ void MainWindow::OnConfigure() {
         RestoreUIState();
     }
     InitializeHotkeys();
+#ifdef YUZU_ENABLE_MCP
+    ApplyMcpSettings(old_mcp_enabled, old_mcp_port, old_mcp_token, old_mcp_writes);
+#endif
 
     if (UISettings::values.theme != old_theme) {
         UpdateUITheme();
+        game_list->ApplyThemeBackgroundColor(qApp->palette().color(QPalette::AlternateBase));
     }
     if (UISettings::values.enable_discord_presence.GetValue() != old_discord_presence) {
         SetDiscordEnabled(UISettings::values.enable_discord_presence.GetValue());
@@ -3707,7 +4460,18 @@ void MainWindow::OnConfigure() {
 
     UISettings::values.configuration_applied = false;
 
+    UpdateSessionTimer();
     config->SaveAllValues();
+
+#ifdef ENABLE_UPDATE_CHECKER
+    // Checked right away, as a switch between daily builds and tagged releases is only offered when
+    // asked for.
+    const auto update_channel = UISettings::values.update_channel.GetValue();
+    if (update_channel != old_update_channel && update_channel != Settings::UpdateChannel::Unset &&
+        UpdateChecker::BuildChannel()) {
+        CheckForUpdates(true);
+    }
+#endif
 
     if ((UISettings::values.hide_mouse || Settings::values.mouse_panning) && emulation_running) {
         render_window->installEventFilter(render_window);
@@ -3832,6 +4596,14 @@ void MainWindow::OnToggleGpuAccuracy() {
 
     QtCommon::system->ApplySettings();
     UpdateGPUAccuracyButton();
+}
+
+void MainWindow::OnToggleGraphicsPath() {
+    const auto path = Settings::values.graphics_path.GetValue();
+    Settings::values.graphics_path.SetValue(path == Settings::GraphicsPath::Hle
+                                                ? Settings::GraphicsPath::Emulated
+                                                : Settings::GraphicsPath::Hle);
+    UpdateGraphicsPathButton();
 }
 
 void MainWindow::OnMute() {
@@ -4109,6 +4881,19 @@ void MainWindow::OnToggleStatusBar() {
 void MainWindow::OnTogglePerfOverlay() {
     if (perf_overlay)
         perf_overlay->setVisible(ui->action_Show_Performance_Overlay->isChecked());
+    UpdateShaderStatusOverlay();
+}
+
+void MainWindow::UpdateShaderStatusOverlay() {
+    if (!shader_status_overlay) {
+        return;
+    }
+    if (ui->action_Show_Shader_Status_Overlay->isChecked() && !shader_building_label->isHidden()) {
+        shader_status_overlay->SetStatus(shader_building_label->text(),
+                                        perf_overlay ? perf_overlay->VisibleGeometry() : QRect{});
+    } else {
+        shader_status_overlay->SetStatus({});
+    }
 }
 
 #ifdef HAS_RESHADE
@@ -4136,11 +4921,29 @@ void MainWindow::OnGameListRefresh() {
     SetFirmwareVersion();
 }
 
+#ifdef EGLANTINE_NX_TOOLS
+bool MainWindow::PrepareNxWrite() {
+    if (boot_in_progress || close_pending || nx_write_in_progress) {
+        return false;
+    }
+    if (emulation_running || QtCommon::system->IsPoweredOn()) {
+        QMessageBox::information(this, tr("NX Archive"),
+                                 tr("Stop emulation before changing the archive or its sources."));
+        return false;
+    }
+    nx_write_in_progress = true;
+    game_list->SetScanEnabled(false);
+    QtCommon::provider->ClearAllEntries();
+    return true;
+}
+#endif
+
 void MainWindow::OnGameListConvertToNup(const std::string& game_path) {
     if (nup_running)
         return;
 
-    const auto root = FileSys::Nup::DumpRootFromMain(game_path);
+    const auto root =
+        FileSys::Nup::DumpRootFromMain(std::filesystem::path{Common::FS::ToU8String(game_path)});
     if (!root)
         return;
     const QString convert_title = tr("Convert to NUP");
@@ -4259,6 +5062,63 @@ void MainWindow::OnGameListConvertToNup(const std::string& game_path) {
     }));
 }
 
+/// Opens the pre-compile dialog for the game and starts it, or brings a running one to the front.
+/// Refused while a game runs or while this game is being converted.
+void MainWindow::OnGameListPrepareShaderWarm(u64 program_id, const std::string& game_path) {
+    if (shader_warm_dialog) {
+        if (shader_warm_dialog->IsRunning()) {
+            shader_warm_dialog->raise();
+            shader_warm_dialog->activateWindow();
+            return;
+        }
+        shader_warm_dialog->close();
+    }
+    if (QtCommon::emu_thread != nullptr) {
+        QMessageBox::information(this, tr("Pre-compile Shaders"),
+                                 tr("Close the running game first."));
+        return;
+    }
+    if (nup_running && game_path == nup_source_path) {
+        QMessageBox::information(this, tr("Pre-compile Shaders"),
+                                 tr("This game is being converted. Try again when it is done."));
+        return;
+    }
+    auto path = std::filesystem::path{std::u8string{game_path.begin(), game_path.end()}};
+    // Loose dumps are listed by their exefs folder (FormatGameName); the loader opens its main.
+    if (std::error_code ec; std::filesystem::is_directory(path, ec)) {
+        path /= "main";
+    }
+    shader_warm_dialog = new ShaderWarmDialog(*QtCommon::system, path, program_id, this);
+    shader_warm_dialog->setAttribute(Qt::WA_DeleteOnClose);
+    shader_warm_dialog->show();
+    shader_warm_dialog->Start();
+}
+
+/// Deletes the game's pre-compiled shaders after a confirmation.
+void MainWindow::OnGameListDeleteShaderWarm(u64 program_id) {
+    if (shader_warm_dialog && shader_warm_dialog->IsRunning() &&
+        shader_warm_dialog->TitleId() == program_id) {
+        QMessageBox::information(this, tr("Delete Pre-compiled Shaders"),
+                                 tr("This game's shaders are being pre-compiled. Try again when "
+                                    "it is done."));
+        shader_warm_dialog->raise();
+        shader_warm_dialog->activateWindow();
+        return;
+    }
+    if (QMessageBox::question(this, tr("Delete Pre-compiled Shaders"),
+                              tr("Delete the pre-compiled shaders of this game? You can "
+                                 "pre-compile them again at any time."),
+                              QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes) {
+        return;
+    }
+    std::string error;
+    if (!DeleteShaderWarmFiles(program_id, error)) {
+        QMessageBox::critical(
+            this, tr("Delete Pre-compiled Shaders"),
+            tr("The files could not be deleted: %1").arg(QString::fromStdString(error)));
+    }
+}
+
 void MainWindow::OnGameListExtractNup(const std::string& game_path) {
     if (nup_running) {
         return;
@@ -4350,6 +5210,122 @@ void MainWindow::OnGameListExtractNup(const std::string& game_path) {
                     break;
                 case FileSys::Nup::ExtractResult::InvalidSource:
                 case FileSys::Nup::ExtractResult::IoError:
+                    QMessageBox::critical(this, tr("Extraction Failed"),
+                                          QString::fromStdString(error));
+                    break;
+                }
+            },
+            Qt::QueuedConnection);
+        return FileSys::Nup::PackResult::Success;
+    }));
+}
+
+void MainWindow::OnGameListExtractMusic(const std::string& game_path) {
+    if (nup_running) {
+        return;
+    }
+    FileSys::Music::SourceInfo info;
+    if (!FileSys::Music::ScanMusic(game_path, info)) {
+        QMessageBox::warning(this, tr("Audio Explorer"),
+                             tr("No music could be found in this game. Only NUP archives and "
+                                "loose folder dumps are supported."));
+        return;
+    }
+    if (info.stream_count == 0) {
+        QMessageBox::information(this, tr("Audio Explorer"),
+                                 tr("No music streams were found in this game."));
+        return;
+    }
+
+    MusicExtractDialog dialog(info, this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    FileSys::Music::Options options;
+    options.out_dir = dialog.OutDir();
+    options.layout = dialog.Layout();
+    options.encoding = dialog.Encoding();
+    options.kinds = dialog.Kinds();
+    options.cover_override = dialog.CoverOverride();
+    if (options.out_dir.empty()) {
+        return;
+    }
+
+    const QString progress_title = QString::fromStdString(info.game_title).trimmed().isEmpty()
+                                       ? tr("Extracting Music")
+                                       : QString::fromStdString(info.game_title);
+    nup_running = true;
+    nup_source_path = game_path;
+    game_list->SetNupConversionRunning(true);
+    nup_cancel = std::make_shared<std::atomic_bool>(false);
+    nup_progress = new NupProgressDialog(tr("Extracting Music"), progress_title, {}, this);
+    connect(nup_progress, &NupProgressDialog::CancelRequested, this, [this, cancel = nup_cancel] {
+        cancel->store(true);
+        if (nup_progress) {
+            nup_progress->SetCancelling();
+        }
+    });
+    nup_progress->show();
+
+    const auto cancel = nup_cancel;
+    auto last_update = std::make_shared<std::chrono::steady_clock::time_point>();
+    nup_watcher.setFuture(QtConcurrent::run([this, game_path, options, cancel, last_update] {
+        std::string error;
+        FileSys::Music::Summary summary;
+        const auto on_progress = [this, last_update](const FileSys::Music::Progress& progress) {
+            const auto now = std::chrono::steady_clock::now();
+            if (now - *last_update < std::chrono::milliseconds(200)) {
+                return;
+            }
+            *last_update = now;
+            QMetaObject::invokeMethod(
+                this,
+                [this, progress] {
+                    if (!nup_progress) {
+                        return;
+                    }
+                    nup_progress->SetProgress(
+                        FileSys::Nup::PackProgress{progress.bytes_done, progress.bytes_total,
+                                                   progress.files_done, progress.files_total});
+                },
+                Qt::QueuedConnection);
+        };
+        const auto result = FileSys::Music::ExtractMusic(game_path, options, on_progress,
+                                                         cancel.get(), &summary, &error);
+        QMetaObject::invokeMethod(
+            this,
+            [this, result, summary, error, out_dir = options.out_dir] {
+                nup_running = false;
+                nup_source_path.clear();
+                game_list->SetNupConversionRunning(false);
+                if (nup_progress) {
+                    nup_progress->Finish();
+                    nup_progress->deleteLater();
+                    nup_progress = nullptr;
+                }
+                nup_cancel.reset();
+                switch (result) {
+                case FileSys::Music::Result::Success: {
+                    QString text =
+                        tr("%1 track(s) extracted to:\n%2")
+                            .arg(summary.files_ok)
+                            .arg(QString::fromStdString(Common::FS::PathToUTF8String(out_dir)));
+                    if (summary.duplicates > 0) {
+                        text += tr("\n%1 duplicate track(s) were flagged in manifest.csv.")
+                                    .arg(summary.duplicates);
+                    }
+                    if (summary.files_failed > 0) {
+                        text += tr("\n%1 stream(s) could not be decoded - see manifest.csv.")
+                                    .arg(summary.files_failed);
+                    }
+                    QMessageBox::information(this, tr("Extraction Complete"), text);
+                    break;
+                }
+                case FileSys::Music::Result::Cancelled:
+                    break;
+                case FileSys::Music::Result::InvalidSource:
+                case FileSys::Music::Result::NoMusic:
+                case FileSys::Music::Result::IoError:
                     QMessageBox::critical(this, tr("Extraction Failed"),
                                           QString::fromStdString(error));
                     break;
@@ -4577,13 +5553,121 @@ void MainWindow::OnCaptureScreenshot() {
 }
 
 #ifdef ENABLE_UPDATE_CHECKER
-void MainWindow::OnEmulatorUpdateAvailable() {
-    std::optional<Common::Net::Release> version = update_future.result();
-    if (!version)
-        return;
+// A daily build is rebuilt under the same tag, so skipping one names its commit too.
+static std::string SkippedUpdateKey(const Common::Net::Release& release) {
+    if (release.commit.empty() || !UpdateChecker::ParseDailyTag(release.tag)) {
+        return release.tag;
+    }
+    return release.tag + "@" + release.commit;
+}
 
-    UpdateDialog dialog(version.value(), this);
+void MainWindow::CheckForUpdates(bool manual) {
+    if (update_check_running) {
+        // Report the check that is already in flight instead of starting another one
+        update_check_manual |= manual;
+        return;
+    }
+
+    update_check_channel =
+        UpdateChecker::ChannelOfSetting(UISettings::values.update_channel.GetValue());
+    update_check_running = true;
+    update_check_manual = manual;
+    update_future = QtConcurrent::run(
+        [channel = update_check_channel, platform = UpdateChecker::DownloadPlatform(
+                                             UISettings::values.update_variant.GetValue())]() {
+            return UpdateChecker::Check(channel, platform);
+        });
+    update_watcher.setFuture(update_future);
+}
+
+void MainWindow::OnVersionManager() {
+    VersionManagerDialog dialog(this);
     dialog.exec();
+}
+
+void MainWindow::OnCheckForUpdates() {
+    if (tester_monitor) {
+        tester_monitor->CheckNow();
+        return;
+    }
+    if (!UpdateChecker::BuildChannel()) {
+        QMessageBox::information(
+            this, tr("Check for Updates"),
+            tr("This build is not a tagged release or a daily build, so it does not check "
+               "for updates."));
+        return;
+    }
+    CheckForUpdates(true);
+}
+
+void MainWindow::OnEmulatorUpdateAvailable() {
+    const bool manual = std::exchange(update_check_manual, false);
+    update_check_running = false;
+
+    const auto result = update_future.result();
+    const auto channel = update_check_channel;
+    const auto title = tr("Check for Updates");
+
+    if (result.failure != UpdateChecker::Failure::None) {
+        LOG_WARNING(Frontend, "Update check failed: {} (HTTP status {})",
+                    static_cast<int>(result.failure), result.status);
+        if (!manual) {
+            return;
+        }
+        switch (result.failure) {
+        case UpdateChecker::Failure::RateLimited:
+            QMessageBox::warning(this, title,
+                                 tr("GitHub is limiting requests from your network right now. "
+                                    "Please try again later."));
+            break;
+        case UpdateChecker::Failure::Http:
+            QMessageBox::warning(this, title,
+                                 tr("GitHub answered with HTTP error %1. Please try again later.")
+                                     .arg(result.status));
+            break;
+        case UpdateChecker::Failure::NotReleaseBuild:
+            QMessageBox::information(
+                this, title,
+                tr("This build is not a tagged release or a daily build, so it does not check "
+                   "for updates."));
+            break;
+        default:
+            QMessageBox::warning(
+                this, title,
+                tr("Could not reach GitHub. Check your internet connection and try again."));
+            break;
+        }
+        return;
+    }
+
+    if (!result.update) {
+        if (manual) {
+            QMessageBox::information(
+                this, title,
+                tr("You are running the newest version on the %1 channel (%2).")
+                    .arg(UpdateDialog::ChannelName(channel),
+                         QString::fromStdString(Common::BuildDisplayName())));
+        }
+        return;
+    }
+
+    const auto& release = *result.update;
+    if (!manual) {
+        if (UISettings::values.skipped_update.GetValue() == SkippedUpdateKey(release)) {
+            return;
+        }
+        // Daily builds and tagged releases cannot be ordered, so a switch is as likely a downgrade
+        // and is not offered at every startup.
+        if (UpdateChecker::IsChannelSwitch(UpdateChecker::BuildTag(), release.tag)) {
+            return;
+        }
+    }
+
+    UpdateDialog dialog(release, channel, this);
+    if (dialog.exec() == UpdateDialog::SkipVersion) {
+        UISettings::values.skipped_update.SetValue(SkippedUpdateKey(release));
+        config->SaveAllValues();
+    }
 }
 #endif
 
@@ -4625,9 +5709,7 @@ void MainWindow::OnApplicationChanged(u64 program_id) {
 void MainWindow::UpdateWindowTitle(std::string_view title_name, std::string_view title_version,
                                    std::string_view gpu_vendor) {
     static const std::string build_id = std::string{Common::g_build_id};
-    static const std::string yuzu_title =
-        fmt::format("{} | {} | {}", std::string{Common::g_build_name},
-                    std::string{Common::g_build_version}, std::string{Common::g_compiler_id});
+    static const std::string yuzu_title = Common::BuildDisplayName();
 
     const auto override_title =
         fmt::format(fmt::runtime(std::string(Common::g_title_bar_format_idle)), build_id);
@@ -4723,6 +5805,7 @@ void MainWindow::UpdateStatusBar() {
     } else {
         shader_building_label->setVisible(false);
     }
+    UpdateShaderStatusOverlay();
 
     const auto res_info = Settings::values.resolution_info;
     const auto res_scale = res_info.up_factor;
@@ -4742,6 +5825,7 @@ void MainWindow::UpdateStatusBar() {
         fpsText = fpsText % QStringLiteral(" (%1)").arg(m_fpsSuffix);
 
     game_fps_label->setText(fpsText);
+    UpdateSessionTimer();
 
     emu_frametime_label->setText(tr("Frame: %1 ms").arg(results.frametime * 1000.0, 0, 'f', 2));
 
@@ -4752,12 +5836,38 @@ void MainWindow::UpdateStatusBar() {
     firmware_label->setVisible(false);
 }
 
+void MainWindow::UpdateSessionTimer() {
+    if (!session_timer_label) {
+        return;
+    }
+
+    if (!session_timer.isValid() || !UISettings::values.show_session_timer.GetValue()) {
+        session_timer_label->hide();
+        return;
+    }
+
+    const auto seconds = session_timer.elapsed() / 1000;
+    const auto time = QStringLiteral("%1:%2:%3")
+                          .arg(seconds / 3600, 2, 10, QLatin1Char('0'))
+                          .arg((seconds / 60) % 60, 2, 10, QLatin1Char('0'))
+                          .arg(seconds % 60, 2, 10, QLatin1Char('0'));
+    session_timer_label->setText(tr("Run: %1").arg(time));
+    session_timer_label->show();
+}
+
 void MainWindow::UpdateGPUAccuracyButton() {
     const auto gpu_accuracy = Settings::values.gpu_accuracy.GetValue();
     const auto gpu_accuracy_text =
         ConfigurationShared::gpu_accuracy_texts_map.find(gpu_accuracy)->second;
     gpu_accuracy_button->setText(gpu_accuracy_text.toUpper());
     gpu_accuracy_button->setChecked(gpu_accuracy != Settings::GpuAccuracy::Low);
+}
+
+void MainWindow::UpdateGraphicsPathButton() {
+    const auto path = Settings::values.graphics_path.GetValue();
+    graphics_path_button->setText(
+        ConfigurationShared::graphics_path_texts_map.find(path)->second.toUpper());
+    graphics_path_button->setChecked(path == Settings::GraphicsPath::Hle);
 }
 
 void MainWindow::UpdateDockedButton() {
@@ -4825,6 +5935,7 @@ void MainWindow::UpdateStatusButtons() {
                                        Settings::RendererBackend::Vulkan);
     UpdateAPIText();
     UpdateGPUAccuracyButton();
+    UpdateGraphicsPathButton();
     UpdateDockedButton();
     UpdateFilterText();
     UpdateAAText();
@@ -4843,6 +5954,8 @@ void MainWindow::UpdateUISettings() {
     UISettings::values.show_filter_bar = ui->action_Show_Filter_Bar->isChecked();
     UISettings::values.show_status_bar = ui->action_Show_Status_Bar->isChecked();
     UISettings::values.show_perf_overlay = ui->action_Show_Performance_Overlay->isChecked();
+    UISettings::values.show_shader_status_overlay =
+        ui->action_Show_Shader_Status_Overlay->isChecked();
 
     UISettings::values.first_start = false;
 
@@ -5064,13 +6177,56 @@ bool MainWindow::ConfirmClose() {
     return question(this, tr("Eglantine"), text);
 }
 
-void MainWindow::closeEvent(QCloseEvent* event) {
-    if (!close_pending && !ConfirmClose()) {
+static void MakeMenuTranslucent(QMenu* menu);
+
+bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == error_applet && event->type() == QEvent::Close) {
         event->ignore();
-        return;
+        QTimer::singleShot(0, this, &QWidget::close);
+        return true;
+    }
+    if (event->type() == QEvent::Polish) {
+        if (auto* menu = qobject_cast<QMenu*>(watched)) {
+            MakeMenuTranslucent(menu);
+        }
+    }
+    if (!updating_theme && watched == qApp && event->type() == QEvent::ApplicationPaletteChange &&
+        UISettings::values.theme == UISettings::system_theme) {
+        QTimer::singleShot(0, this, [this] {
+            if (UISettings::values.theme == UISettings::system_theme) {
+                UpdateUITheme();
+            }
+        });
+    }
+    return QMainWindow::eventFilter(watched, event);
+}
+
+/// Confirms closing, waits for emulation to stop, then saves state and shuts down.
+void MainWindow::closeEvent(QCloseEvent* event) {
+    if (!close_pending) {
+        // The confirmation runs a nested event loop, where another close request can arrive.
+        if (std::exchange(close_confirming, true)) {
+            event->ignore();
+            return;
+        }
+        const bool confirmed = ConfirmClose();
+        close_confirming = false;
+        if (!confirmed) {
+            event->ignore();
+            return;
+        }
     }
     close_pending = true;
     game_list->SetScanEnabled(false);
+    if (shader_warm_dialog && shader_warm_dialog->IsRunning()) {
+        // Joining the build on destruction would freeze the window: stop it, close once it ends.
+        event->ignore();
+        connect(shader_warm_dialog, &ShaderWarmDialog::BuildFinished, this, &MainWindow::close,
+                static_cast<Qt::ConnectionType>(Qt::QueuedConnection | Qt::UniqueConnection |
+                                                Qt::SingleShotConnection));
+        shader_warm_dialog->close(); // Stops the build (ShaderWarmDialog::reject)
+        return;
+    }
     if (boot_in_progress) {
         event->ignore();
         return;
@@ -5087,6 +6243,11 @@ void MainWindow::closeEvent(QCloseEvent* event) {
         return;
     }
     LOG_INFO(Frontend, "Closing frontend after emulation cleanup");
+
+#ifdef YUZU_ENABLE_MCP
+    // While the event loop still runs: in-flight requests may be waiting for this thread.
+    StopMcpServer();
+#endif
 
     UpdateUISettings();
     game_list->SaveInterfaceLayout();
@@ -5191,88 +6352,303 @@ void MainWindow::RequestGameExit() {
     QtCommon::system->GetAppletManager().RequestExit();
 }
 
-void MainWindow::filterBarSetChecked(bool state) {
-    ui->action_Show_Filter_Bar->setChecked(state);
-    emit(OnToggleFilterBar());
+#ifdef Q_OS_LINUX
+/// Writes a KDE colour scheme matching `palette` and returns its path. KWin reads the scheme
+/// named by the KDE_COLOR_SCHEME_PATH application property and paints server-side decorations
+/// (the title bar and the window frame) with it, so they follow the in-app theme rather than the
+/// desktop-wide colour scheme.
+static QString WriteKdeDecorationScheme(const UISettings::Theme& theme, const QPalette& palette) {
+    const auto color = [](const QColor& value) {
+        return QStringLiteral("%1,%2,%3").arg(value.red()).arg(value.green()).arg(value.blue());
+    };
+
+    const QColor window = palette.color(QPalette::Window);
+    const QColor alternate = palette.color(QPalette::AlternateBase);
+    const QColor text = palette.color(QPalette::WindowText);
+    const QColor inactive = palette.color(QPalette::Disabled, QPalette::WindowText);
+    const QColor base = palette.color(QPalette::Base);
+    const QColor button = palette.color(QPalette::Button);
+    const QColor accent = palette.color(QPalette::Highlight);
+    const QColor accent_text = palette.color(QPalette::HighlightedText);
+    const QColor link = palette.color(QPalette::Link);
+    const QColor visited = palette.color(QPalette::LinkVisited);
+    const QColor negative(0xda, 0x44, 0x53);
+    const QColor neutral(0xf6, 0x9c, 0x2c);
+    const QColor positive(0x2e, 0xc4, 0x6b);
+
+    const auto group = [&](const QString& section, const QColor& background,
+                           const QColor& background_alt, const QColor& foreground,
+                           const QColor& foreground_inactive) {
+        QString out = QStringLiteral("[%1]\n").arg(section);
+        out += QStringLiteral("BackgroundNormal=") + color(background) + QLatin1Char('\n');
+        out += QStringLiteral("BackgroundAlternate=") + color(background_alt) + QLatin1Char('\n');
+        out += QStringLiteral("DecorationFocus=") + color(accent) + QLatin1Char('\n');
+        out += QStringLiteral("DecorationHover=") + color(accent) + QLatin1Char('\n');
+        out += QStringLiteral("ForegroundActive=") + color(accent) + QLatin1Char('\n');
+        out +=
+            QStringLiteral("ForegroundInactive=") + color(foreground_inactive) + QLatin1Char('\n');
+        out += QStringLiteral("ForegroundLink=") + color(link) + QLatin1Char('\n');
+        out += QStringLiteral("ForegroundNegative=") + color(negative) + QLatin1Char('\n');
+        out += QStringLiteral("ForegroundNeutral=") + color(neutral) + QLatin1Char('\n');
+        out += QStringLiteral("ForegroundNormal=") + color(foreground) + QLatin1Char('\n');
+        out += QStringLiteral("ForegroundPositive=") + color(positive) + QLatin1Char('\n');
+        out += QStringLiteral("ForegroundVisited=") + color(visited) + QLatin1Char('\n');
+        return out;
+    };
+
+    QString scheme = QStringLiteral("[General]\nName=%1\nColorScheme=%2\n")
+                         .arg(QString::fromUtf8(theme.name), QString::fromUtf8(theme.id));
+    scheme += QLatin1Char('\n') +
+              group(QStringLiteral("Colors:Window"), window, alternate, text, inactive);
+    scheme += QLatin1Char('\n') +
+              group(QStringLiteral("Colors:Header"), window, alternate, text, inactive);
+    scheme += QLatin1Char('\n') + group(QStringLiteral("Colors:Header][Inactive"), window,
+                                        alternate, inactive, inactive);
+    scheme += QLatin1Char('\n') +
+              group(QStringLiteral("Colors:Button"), button, alternate, text, inactive);
+    scheme +=
+        QLatin1Char('\n') + group(QStringLiteral("Colors:View"), base, alternate, text, inactive);
+    scheme += QLatin1Char('\n') +
+              group(QStringLiteral("Colors:Selection"), accent, accent, accent_text, accent_text);
+    scheme += QLatin1Char('\n') + group(QStringLiteral("Colors:Tooltip"),
+                                        palette.color(QPalette::ToolTipBase), alternate,
+                                        palette.color(QPalette::ToolTipText), inactive);
+    scheme += QStringLiteral("\n[WM]\nactiveBackground=") + color(window) +
+              QStringLiteral("\nactiveForeground=") + color(text) +
+              QStringLiteral("\ninactiveBackground=") + color(window) +
+              QStringLiteral("\ninactiveForeground=") + color(inactive) +
+              QStringLiteral("\nframe=") + color(window) + QStringLiteral("\ninactiveFrame=") +
+              color(window) + QLatin1Char('\n');
+
+    const QString directory = QString::fromStdString(Common::FS::PathToUTF8String(
+                                  Common::FS::GetEdenPath(Common::FS::EdenPath::ConfigDir))) +
+                              QStringLiteral("/kde-color-schemes");
+    if (!QDir().mkpath(directory)) {
+        return {};
+    }
+    const QString path =
+        directory + QLatin1Char('/') + QString::fromUtf8(theme.id) + QStringLiteral(".colors");
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        return {};
+    }
+    file.write(scheme.toUtf8());
+    if (!file.commit()) {
+        return {};
+    }
+    return path;
+}
+#endif
+
+static QPalette MakePresetPalette(const UISettings::Theme& theme) {
+    const bool dark = theme.dark;
+    const auto color = [dark, branded = theme.branded](QRgb neutral_dark, QRgb neutral_light,
+                                                       QRgb rose_dark, QRgb rose_light) {
+        return QColor(branded ? (dark ? rose_dark : rose_light)
+                              : (dark ? neutral_dark : neutral_light));
+    };
+
+    const auto window = color(0x2a2e32, 0xeff0f1, 0x140c10, 0xfff8fa);
+    const auto base = color(0x1b1e20, 0xffffff, 0x1e1217, 0xfffdfd);
+    const auto text = color(0xeff0f1, 0x232629, 0xfff3f7, 0x2c1821);
+    const auto border = color(0x525960, 0xc0c6cb, 0x9a697b, 0xdbaebd);
+    const auto accent = color(0x3daee9, 0x0076ad, 0xff8fab, 0xc2185b);
+    const auto disabled_text = color(0x90979e, 0x6d767e, 0xdab5c2, 0x815967);
+
+    QPalette palette;
+    palette.setColor(QPalette::Window, window);
+    palette.setColor(QPalette::Base, base);
+    palette.setColor(QPalette::AlternateBase, color(0x232629, 0xf5f6f7, 0x2a151d, 0xfde8ee));
+    palette.setColor(QPalette::Button, color(0x383e44, 0xfcfcfc, 0x3a2029, 0xfffdfd));
+    palette.setColor(QPalette::WindowText, text);
+    palette.setColor(QPalette::Text, text);
+    palette.setColor(QPalette::ButtonText, text);
+    palette.setColor(QPalette::BrightText, Qt::white);
+    palette.setColor(QPalette::PlaceholderText, disabled_text);
+    palette.setColor(QPalette::ToolTipBase, base);
+    palette.setColor(QPalette::ToolTipText, text);
+    palette.setColor(QPalette::Light, color(0x474e55, 0xffffff, 0x522d3b, 0xffffff));
+    palette.setColor(QPalette::Midlight, color(0x3b4147, 0xf6f7f8, 0x482833, 0xf0d2dc));
+    palette.setColor(QPalette::Mid, border);
+    palette.setColor(QPalette::Dark, color(0x171a1c, 0x92999f, 0x0e070a, 0xb48193));
+    palette.setColor(QPalette::Shadow, color(0x101214, 0x6a737b, 0x090405, 0x815967));
+    palette.setColor(QPalette::Highlight, accent);
+    palette.setColor(QPalette::HighlightedText, color(0x171a1c, 0xffffff, 0x140c10, 0xffffff));
+    palette.setColor(QPalette::Link, accent);
+    palette.setColor(QPalette::LinkVisited, color(0xc5a4ee, 0x694798, 0xffabc0, 0x9e1b48));
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+    palette.setColor(QPalette::Accent, accent);
+#endif
+
+    palette.setColor(QPalette::Disabled, QPalette::WindowText, disabled_text);
+    palette.setColor(QPalette::Disabled, QPalette::Text, disabled_text);
+    palette.setColor(QPalette::Disabled, QPalette::ButtonText, disabled_text);
+    palette.setColor(QPalette::Disabled, QPalette::Button, window);
+    palette.setColor(QPalette::Disabled, QPalette::Highlight, border);
+    palette.setColor(QPalette::Disabled, QPalette::HighlightedText, base);
+
+    return palette;
 }
 
-static void AdjustLinkColor() {
-    QPalette new_pal(qApp->palette());
-
-    if (UISettings::IsDarkTheme())
-        new_pal.setColor(QPalette::Link, QColor(0, 190, 255, 255));
-    else
-        new_pal.setColor(QPalette::Link, QColor(0, 140, 200, 255));
-
-    if (qApp->palette().color(QPalette::Link) != new_pal.color(QPalette::Link))
-        qApp->setPalette(new_pal);
+static void MakeMenuTranslucent(QMenu* menu) {
+    // A top-level QMenu paints its own window background, so a rounded style sheet border leaves
+    // square corners unless the menu window itself is translucent.
+    if (!menu->testAttribute(Qt::WA_TranslucentBackground)) {
+        menu->setAttribute(Qt::WA_TranslucentBackground);
+    }
 }
 
 void MainWindow::UpdateUITheme() {
-    const QString default_theme =
-        QString::fromUtf8(UISettings::themes[size_t(UISettings::default_theme)].second);
-    QString current_theme = QString::fromStdString(UISettings::values.theme);
-
-    if (current_theme.isEmpty())
-        current_theme = default_theme;
-
-#ifdef _WIN32
-    QIcon::setThemeName(current_theme);
-    AdjustLinkColor();
-#else
-    if (current_theme == QStringLiteral("default") || current_theme == QStringLiteral("colorful")) {
-        QIcon::setThemeName(current_theme == QStringLiteral("colorful") ? current_theme
-                                                                        : startup_icon_theme);
-        QIcon::setThemeSearchPaths(QStringList(default_theme_paths));
-        if (isDarkMode()) {
-            current_theme = QStringLiteral("default_dark");
-        }
+    const QScopedValueRollback guard(updating_theme, true);
+    const auto& theme = UISettings::GetTheme(UISettings::values.theme);
+    const bool use_system = UISettings::values.theme == UISettings::system_theme;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    QGuiApplication::styleHints()->setColorScheme(use_system   ? Qt::ColorScheme::Unknown
+                                                  : theme.dark ? Qt::ColorScheme::Dark
+                                                               : Qt::ColorScheme::Light);
+#endif
+    const QPalette preset_palette = use_system ? QPalette{} : MakePresetPalette(theme);
+#ifdef Q_OS_LINUX
+    const bool kde_desktop = qEnvironmentVariable("XDG_CURRENT_DESKTOP")
+                                 .contains(QStringLiteral("KDE"), Qt::CaseInsensitive);
+    if (use_system || !kde_desktop) {
+        qApp->setProperty("KDE_COLOR_SCHEME_PATH", QVariant());
     } else {
-        QIcon::setThemeName(current_theme);
-        QIcon::setThemeSearchPaths(QStringList(QStringLiteral(":/icons")));
-        AdjustLinkColor();
+        const QString scheme = WriteKdeDecorationScheme(theme, preset_palette);
+        qApp->setProperty("KDE_COLOR_SCHEME_PATH",
+                          scheme.isEmpty() ? QVariant{} : QVariant(scheme));
     }
 #endif
-
-    if (current_theme != default_theme) {
-        QString theme_uri{QStringLiteral(":%1/style.qss").arg(current_theme)};
-        QFile f(theme_uri);
-        if (!f.open(QFile::ReadOnly | QFile::Text)) {
-            LOG_ERROR(Frontend, "Unable to open style \"{}\", fallback to the default theme",
-                      UISettings::values.theme);
-            current_theme = default_theme;
+    qApp->setPalette(preset_palette);
+#ifdef Q_OS_LINUX
+    if (use_system) {
+        auto request = QDBusMessage::createMethodCall(
+            QStringLiteral("org.freedesktop.portal.Desktop"),
+            QStringLiteral("/org/freedesktop/portal/desktop"),
+            QStringLiteral("org.freedesktop.portal.Settings"), QStringLiteral("Read"));
+        request << QStringLiteral("org.freedesktop.appearance") << QStringLiteral("color-scheme");
+        const QDBusReply<QDBusVariant> reply =
+            QDBusConnection::sessionBus().call(request, QDBus::Block, 250);
+        auto value = reply.isValid() ? reply.value().variant() : QVariant{};
+        while (value.metaType() == QMetaType::fromType<QDBusVariant>()) {
+            value = value.value<QDBusVariant>().variant();
+        }
+        const auto preference = value.toUInt();
+        const auto system_palette = qApp->palette();
+        const bool palette_dark = qGray(system_palette.color(QPalette::Window).rgb()) <
+                                  qGray(system_palette.color(QPalette::WindowText).rgb());
+        if ((preference == 1 && !palette_dark) || (preference == 2 && palette_dark)) {
+            auto fallback = theme;
+            fallback.dark = preference == 1;
+            qApp->setPalette(MakePresetPalette(fallback));
+        }
+    }
+#endif
+    const auto palette = qApp->palette();
+    const auto window = palette.color(QPalette::Window);
+    const bool dark_check_ink = qGray(palette.color(QPalette::HighlightedText).rgb()) < 128;
+    const bool window_color_changed = theme_window_color != window;
+    theme_window_color = window;
+    QFile stylesheet(QStringLiteral(":/appearance/widgets.qss"));
+    if (stylesheet.open(QFile::ReadOnly)) {
+        auto rules = QString::fromUtf8(stylesheet.readAll());
+        rules.replace(QStringLiteral("@check-ink@"),
+                      dark_check_ink ? QStringLiteral("dark") : QStringLiteral("light"));
+        rules.replace(QStringLiteral("@menu-bar-background@"), window.name());
+        // Eglantine themes fill both accuracy states with their own badge tint; the neutral and
+        // system themes fill FAST with the palette accent and give ACCURATE an accent outline.
+        const bool has_badge_tint = theme.gpu_fast_color != 0 && theme.gpu_accurate_color != 0;
+        const std::string_view theme_id = theme.id;
+        const auto accurate_text = [&theme_id]() -> QString {
+            if (theme_id == "default_dark") {
+                return QStringLiteral("white");
+            }
+            if (theme_id == "default_light") {
+                return QStringLiteral("black");
+            }
+            return QStringLiteral("palette(button-text)");
+        }();
+        rules.replace(QStringLiteral("@gpu-accurate-text@"), accurate_text);
+        if (has_badge_tint) {
+            rules.replace(QStringLiteral("@gpu-accurate-background@"),
+                          QColor(theme.gpu_accurate_color).name());
+            rules.replace(QStringLiteral("@gpu-accurate-border@"), QStringLiteral("none"));
+            rules.replace(QStringLiteral("@gpu-fast-background@"),
+                          QColor(theme.gpu_fast_color).name());
+            rules.replace(QStringLiteral("@gpu-fast-border@"), QStringLiteral("none"));
+            rules.replace(QStringLiteral("@gpu-fast-text@"),
+                          QStringLiteral("palette(button-text)"));
+        } else {
+            rules.replace(QStringLiteral("@gpu-accurate-background@"),
+                          QStringLiteral("transparent"));
+            rules.replace(QStringLiteral("@gpu-accurate-border@"),
+                          QStringLiteral("2px solid palette(highlight)"));
+            rules.replace(QStringLiteral("@gpu-fast-background@"),
+                          QStringLiteral("palette(highlight)"));
+            rules.replace(QStringLiteral("@gpu-fast-border@"),
+                          QStringLiteral("2px solid transparent"));
+            rules.replace(QStringLiteral("@gpu-fast-text@"),
+                          QStringLiteral("palette(highlighted-text)"));
+        }
+        if (qApp->styleSheet() != rules) {
+            qApp->setStyleSheet(rules);
         }
     }
 
-    QString theme_uri{QStringLiteral(":%1/style.qss").arg(current_theme)};
-    QFile f(theme_uri);
-    if (f.open(QFile::ReadOnly | QFile::Text)) {
-        QTextStream ts(&f);
-        qApp->setStyleSheet(ts.readAll());
-        setStyleSheet(ts.readAll());
-    } else {
-        LOG_ERROR(Frontend, "Unable to set style \"{}\", stylesheet file not found",
-                  UISettings::values.theme);
-        qApp->setStyleSheet({});
-        setStyleSheet({});
+    if (window_color_changed && isVisible() && windowHandle() &&
+        QGuiApplication::platformName().startsWith(QStringLiteral("wayland")) &&
+        !qEnvironmentVariable("XDG_CURRENT_DESKTOP")
+             .contains(QStringLiteral("KDE"), Qt::CaseInsensitive)) {
+        // Qt Wayland's client decoration reads the application palette when it is created, so
+        // recreate it for every open window, not only the main one. KWin draws server-side
+        // decorations and follows the KDE_COLOR_SCHEME_PATH hint set above instead.
+        for (QWidget* top_level : QApplication::topLevelWidgets()) {
+            auto* native_window = top_level->windowHandle();
+            const auto type = top_level->windowType();
+            if (!top_level->isVisible() || !native_window || type == Qt::Popup ||
+                type == Qt::ToolTip) {
+                continue;
+            }
+            const auto flags = native_window->flags();
+            if (!flags.testFlag(Qt::FramelessWindowHint)) {
+                native_window->setFlags(flags | Qt::FramelessWindowHint);
+                native_window->setFlags(flags);
+            }
+        }
+    }
+
+    for (QWidget* widget : QApplication::allWidgets()) {
+        if (auto* menu = qobject_cast<QMenu*>(widget)) {
+            MakeMenuTranslucent(menu);
+        }
     }
 
 #ifdef _WIN32
+    const bool titlebar_dark =
+        qGray(window.rgb()) < qGray(palette.color(QPalette::WindowText).rgb());
     RemoveTitlebarFilter();
-    ApplyGlobalDarkTitlebar(UISettings::IsDarkTheme());
+    ApplyGlobalDarkTitlebar(titlebar_dark);
 #endif
 }
 
 void MainWindow::LoadTranslation() {
-    bool loaded;
+    bool loaded = false;
+    const auto lang = UISettings::values.language.GetValue();
+    const QString lang_str = QString::fromStdString(lang);
 
-    if (UISettings::values.language.GetValue().empty()) {
-        // If the selected language is empty, use system locale
-        loaded = translator.load(QLocale(), {}, {}, QStringLiteral(":/languages/"));
-    } else {
-        // Otherwise load from the specified file
-        loaded = translator.load(QString::fromStdString(UISettings::values.language.GetValue()),
-                                 QStringLiteral(":/languages/"));
+    for (const auto& dir : GetLanguageSearchDirectories()) {
+        const bool is_resource = dir.startsWith(QLatin1Char{':'});
+        if (is_resource || QDir(dir).exists()) {
+            const QString path = dir.endsWith(QLatin1Char{'/'}) ? dir : dir + QLatin1Char{'/'};
+            if (lang.empty()) {
+                loaded = translator.load(QLocale(), {}, {}, path);
+            } else {
+                loaded = translator.load(lang_str, path);
+            }
+            if (loaded) {
+                break;
+            }
+        }
     }
 
     if (loaded)
@@ -5316,26 +6692,6 @@ void MainWindow::SetGamemodeEnabled(bool state) {
         else
             Common::FeralGamemode::Stop();
     }
-}
-
-void MainWindow::changeEvent(QEvent* event) {
-#ifdef __unix__
-    // PaletteChange event appears to only reach so far into the GUI, explicitly asking to
-    // UpdateUITheme is a decent work around
-    if (event->type() == QEvent::PaletteChange) {
-        const QPalette test_palette(qApp->palette());
-        const QString current_theme = QString::fromStdString(UISettings::values.theme);
-        // Keeping eye on QPalette::Window to avoid looping. QPalette::Text might be useful too
-        static QColor last_window_color;
-        const QColor window_color = test_palette.color(QPalette::Active, QPalette::Window);
-        if (last_window_color != window_color && (current_theme == QStringLiteral("default") ||
-                                                  current_theme == QStringLiteral("colorful"))) {
-            UpdateUITheme();
-        }
-        last_window_color = window_color;
-    }
-#endif // __unix__
-    QWidget::changeEvent(event);
 }
 
 Service::AM::FrontendAppletParameters MainWindow::ApplicationAppletParameters() {

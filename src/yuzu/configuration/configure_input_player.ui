@@ -117,8 +117,11 @@
           </property>
           <item>
            <widget class="QComboBox" name="comboDevices">
+            <property name="sizeAdjustPolicy">
+             <enum>QComboBox::SizeAdjustPolicy::AdjustToMinimumContentsLengthWithIcon</enum>
+            </property>
             <property name="minimumContentsLength">
-             <number>60</number>
+             <number>14</number>
             </property>
            </widget>
           </item>
@@ -170,9 +173,6 @@
               <height>16777215</height>
              </size>
             </property>
-            <property name="styleSheet">
-             <string notr="true">min-width: 68px;</string>
-            </property>
             <property name="text">
              <string>Save</string>
             </property>
@@ -186,9 +186,6 @@
               <height>16777215</height>
              </size>
             </property>
-            <property name="styleSheet">
-             <string notr="true">min-width: 68px;</string>
-            </property>
             <property name="text">
              <string>New</string>
             </property>
@@ -201,9 +198,6 @@
               <width>68</width>
               <height>16777215</height>
              </size>
-            </property>
-            <property name="styleSheet">
-             <string notr="true">min-width: 68px;</string>
             </property>
             <property name="text">
              <string>Delete</string>
@@ -339,7 +333,7 @@
                      <widget class="QPushButton" name="buttonLStickDown">
                       <property name="minimumSize">
                        <size>
-                        <width>70</width>
+                        <width>52</width>
                         <height>0</height>
                        </size>
                       </property>
@@ -348,9 +342,6 @@
                         <width>68</width>
                         <height>16777215</height>
                        </size>
-                      </property>
-                      <property name="styleSheet">
-                       <string notr="true">min-width: 68px;</string>
                       </property>
                       <property name="text">
                        <string>Down</string>
@@ -388,7 +379,7 @@
                      <widget class="QPushButton" name="buttonLStickRight">
                       <property name="minimumSize">
                        <size>
-                        <width>70</width>
+                        <width>52</width>
                         <height>0</height>
                        </size>
                       </property>
@@ -397,9 +388,6 @@
                         <width>68</width>
                         <height>16777215</height>
                        </size>
-                      </property>
-                      <property name="styleSheet">
-                       <string notr="true">min-width: 68px;</string>
                       </property>
                       <property name="text">
                        <string>Right</string>
@@ -437,7 +425,7 @@
                      <widget class="QPushButton" name="buttonLStickLeft">
                       <property name="minimumSize">
                        <size>
-                        <width>70</width>
+                        <width>52</width>
                         <height>0</height>
                        </size>
                       </property>
@@ -446,9 +434,6 @@
                         <width>68</width>
                         <height>16777215</height>
                        </size>
-                      </property>
-                      <property name="styleSheet">
-                       <string notr="true">min-width: 68px;</string>
                       </property>
                       <property name="text">
                        <string>Left</string>
@@ -489,7 +474,7 @@
                      <widget class="QPushButton" name="buttonLStickUp">
                       <property name="minimumSize">
                        <size>
-                        <width>70</width>
+                        <width>52</width>
                         <height>0</height>
                        </size>
                       </property>
@@ -498,9 +483,6 @@
                         <width>68</width>
                         <height>16777215</height>
                        </size>
-                      </property>
-                      <property name="styleSheet">
-                       <string notr="true">min-width: 68px;</string>
                       </property>
                       <property name="text">
                        <string>Up</string>
@@ -546,7 +528,7 @@
                     <widget class="QPushButton" name="buttonLStick">
                      <property name="minimumSize">
                       <size>
-                       <width>70</width>
+                       <width>52</width>
                        <height>0</height>
                       </size>
                      </property>
@@ -555,9 +537,6 @@
                        <width>68</width>
                        <height>16777215</height>
                       </size>
-                     </property>
-                     <property name="styleSheet">
-                      <string notr="true">min-width: 68px;</string>
                      </property>
                      <property name="text">
                       <string>Pressed</string>
@@ -595,7 +574,7 @@
                     <widget class="QPushButton" name="buttonLStickMod">
                      <property name="minimumSize">
                       <size>
-                       <width>70</width>
+                       <width>52</width>
                        <height>0</height>
                       </size>
                      </property>
@@ -604,9 +583,6 @@
                        <width>68</width>
                        <height>16777215</height>
                       </size>
-                     </property>
-                     <property name="styleSheet">
-                      <string notr="true">min-width: 68px;</string>
                      </property>
                      <property name="text">
                       <string>Modifier</string>
@@ -822,7 +798,7 @@
                      <widget class="QPushButton" name="buttonDpadDown">
                       <property name="minimumSize">
                        <size>
-                        <width>70</width>
+                        <width>52</width>
                         <height>0</height>
                        </size>
                       </property>
@@ -831,9 +807,6 @@
                         <width>68</width>
                         <height>16777215</height>
                        </size>
-                      </property>
-                      <property name="styleSheet">
-                       <string notr="true">min-width: 68px;</string>
                       </property>
                       <property name="text">
                        <string>Down</string>
@@ -871,7 +844,7 @@
                      <widget class="QPushButton" name="buttonDpadLeft">
                       <property name="minimumSize">
                        <size>
-                        <width>70</width>
+                        <width>52</width>
                         <height>0</height>
                        </size>
                       </property>
@@ -880,9 +853,6 @@
                         <width>68</width>
                         <height>16777215</height>
                        </size>
-                      </property>
-                      <property name="styleSheet">
-                       <string notr="true">min-width: 68px;</string>
                       </property>
                       <property name="text">
                        <string>Left</string>
@@ -920,7 +890,7 @@
                      <widget class="QPushButton" name="buttonDpadRight">
                       <property name="minimumSize">
                        <size>
-                        <width>70</width>
+                        <width>52</width>
                         <height>0</height>
                        </size>
                       </property>
@@ -929,9 +899,6 @@
                         <width>68</width>
                         <height>16777215</height>
                        </size>
-                      </property>
-                      <property name="styleSheet">
-                       <string notr="true">min-width: 68px;</string>
                       </property>
                       <property name="text">
                        <string>Right</string>
@@ -969,7 +936,7 @@
                      <widget class="QPushButton" name="buttonDpadUp">
                       <property name="minimumSize">
                        <size>
-                        <width>70</width>
+                        <width>52</width>
                         <height>0</height>
                        </size>
                       </property>
@@ -978,9 +945,6 @@
                         <width>68</width>
                         <height>16777215</height>
                        </size>
-                      </property>
-                      <property name="styleSheet">
-                       <string notr="true">min-width: 68px;</string>
                       </property>
                       <property name="text">
                        <string>Up</string>
@@ -1081,7 +1045,7 @@
                     <widget class="QPushButton" name="buttonSRLeft">
                      <property name="minimumSize">
                       <size>
-                       <width>70</width>
+                       <width>52</width>
                        <height>0</height>
                       </size>
                      </property>
@@ -1090,9 +1054,6 @@
                        <width>68</width>
                        <height>16777215</height>
                       </size>
-                     </property>
-                     <property name="styleSheet">
-                      <string notr="true">min-width: 68px;</string>
                      </property>
                      <property name="text">
                       <string>SR</string>
@@ -1130,7 +1091,7 @@
                     <widget class="QPushButton" name="buttonSLLeft">
                      <property name="minimumSize">
                       <size>
-                       <width>70</width>
+                       <width>52</width>
                        <height>0</height>
                       </size>
                      </property>
@@ -1139,9 +1100,6 @@
                        <width>68</width>
                        <height>16777215</height>
                       </size>
-                     </property>
-                     <property name="styleSheet">
-                      <string notr="true">min-width: 68px;</string>
                      </property>
                      <property name="text">
                       <string>SL</string>
@@ -1240,7 +1198,7 @@
                     <widget class="QPushButton" name="buttonZL">
                      <property name="minimumSize">
                       <size>
-                       <width>70</width>
+                       <width>52</width>
                        <height>0</height>
                       </size>
                      </property>
@@ -1249,9 +1207,6 @@
                        <width>68</width>
                        <height>16777215</height>
                       </size>
-                     </property>
-                     <property name="styleSheet">
-                      <string notr="true">min-width: 68px;</string>
                      </property>
                      <property name="text">
                       <string>ZL</string>
@@ -1305,7 +1260,7 @@
                     <widget class="QPushButton" name="buttonL">
                      <property name="minimumSize">
                       <size>
-                       <width>70</width>
+                       <width>52</width>
                        <height>0</height>
                       </size>
                      </property>
@@ -1314,9 +1269,6 @@
                        <width>68</width>
                        <height>16777215</height>
                       </size>
-                     </property>
-                     <property name="styleSheet">
-                      <string notr="true">min-width: 68px;</string>
                      </property>
                      <property name="text">
                       <string>L</string>
@@ -1391,7 +1343,7 @@
                  <widget class="QPushButton" name="buttonMinus">
                   <property name="minimumSize">
                    <size>
-                    <width>70</width>
+                    <width>52</width>
                     <height>0</height>
                    </size>
                   </property>
@@ -1400,9 +1352,6 @@
                     <width>68</width>
                     <height>16777215</height>
                    </size>
-                  </property>
-                  <property name="styleSheet">
-                   <string notr="true">min-width: 68px;</string>
                   </property>
                   <property name="text">
                    <string>Minus</string>
@@ -1440,7 +1389,7 @@
                  <widget class="QPushButton" name="buttonPlus">
                   <property name="minimumSize">
                    <size>
-                    <width>70</width>
+                    <width>52</width>
                     <height>0</height>
                    </size>
                   </property>
@@ -1449,9 +1398,6 @@
                     <width>68</width>
                     <height>16777215</height>
                    </size>
-                  </property>
-                  <property name="styleSheet">
-                   <string notr="true">min-width: 68px;</string>
                   </property>
                   <property name="text">
                    <string>Plus</string>
@@ -1547,7 +1493,7 @@
                     <widget class="QPushButton" name="buttonZR">
                      <property name="minimumSize">
                       <size>
-                       <width>70</width>
+                       <width>52</width>
                        <height>0</height>
                       </size>
                      </property>
@@ -1556,9 +1502,6 @@
                        <width>68</width>
                        <height>16777215</height>
                       </size>
-                     </property>
-                     <property name="styleSheet">
-                      <string notr="true">min-width: 68px;</string>
                      </property>
                      <property name="text">
                       <string>ZR</string>
@@ -1612,7 +1555,7 @@
                     <widget class="QPushButton" name="buttonR">
                      <property name="minimumSize">
                       <size>
-                       <width>70</width>
+                       <width>52</width>
                        <height>0</height>
                       </size>
                      </property>
@@ -1621,9 +1564,6 @@
                        <width>68</width>
                        <height>16777215</height>
                       </size>
-                     </property>
-                     <property name="styleSheet">
-                      <string notr="true">min-width: 68px;</string>
                      </property>
                      <property name="text">
                       <string>R</string>
@@ -1716,7 +1656,7 @@
                     <widget class="QPushButton" name="buttonSRRight">
                      <property name="minimumSize">
                       <size>
-                       <width>70</width>
+                       <width>52</width>
                        <height>0</height>
                       </size>
                      </property>
@@ -1725,9 +1665,6 @@
                        <width>68</width>
                        <height>16777215</height>
                       </size>
-                     </property>
-                     <property name="styleSheet">
-                      <string notr="true">min-width: 68px;</string>
                      </property>
                      <property name="text">
                       <string>SR</string>
@@ -1765,7 +1702,7 @@
                     <widget class="QPushButton" name="buttonSLRight">
                      <property name="minimumSize">
                       <size>
-                       <width>70</width>
+                       <width>52</width>
                        <height>0</height>
                       </size>
                      </property>
@@ -1774,9 +1711,6 @@
                        <width>68</width>
                        <height>16777215</height>
                       </size>
-                     </property>
-                     <property name="styleSheet">
-                      <string notr="true">min-width: 68px;</string>
                      </property>
                      <property name="text">
                       <string>SL</string>
@@ -1804,8 +1738,11 @@
                <bold>true</bold>
               </font>
              </property>
-             <property name="styleSheet">
-              <string notr="true">image: url(:/controller/pro);</string>
+             <property name="minimumSize">
+              <size>
+               <width>160</width>
+               <height>110</height>
+              </size>
              </property>
              <layout class="QVBoxLayout" name="verticalLayout_4">
               <property name="leftMargin">
@@ -1872,7 +1809,7 @@
                  <widget class="QPushButton" name="buttonMotionLeft">
                   <property name="minimumSize">
                    <size>
-                    <width>70</width>
+                    <width>52</width>
                     <height>0</height>
                    </size>
                   </property>
@@ -1881,9 +1818,6 @@
                     <width>68</width>
                     <height>16777215</height>
                    </size>
-                  </property>
-                  <property name="styleSheet">
-                   <string notr="true">min-width: 68px;</string>
                   </property>
                   <property name="text">
                    <string>Left</string>
@@ -1921,7 +1855,7 @@
                  <widget class="QPushButton" name="buttonMotionRight">
                   <property name="minimumSize">
                    <size>
-                    <width>70</width>
+                    <width>52</width>
                     <height>0</height>
                    </size>
                   </property>
@@ -1930,9 +1864,6 @@
                     <width>68</width>
                     <height>16777215</height>
                    </size>
-                  </property>
-                  <property name="styleSheet">
-                   <string notr="true">min-width: 68px;</string>
                   </property>
                   <property name="text">
                    <string>Right</string>
@@ -1970,7 +1901,7 @@
                  <widget class="QPushButton" name="buttonScreenshot">
                   <property name="minimumSize">
                    <size>
-                    <width>70</width>
+                    <width>52</width>
                     <height>0</height>
                    </size>
                   </property>
@@ -1979,9 +1910,6 @@
                     <width>68</width>
                     <height>16777215</height>
                    </size>
-                  </property>
-                  <property name="styleSheet">
-                   <string notr="true">min-width: 68px;</string>
                   </property>
                   <property name="text">
                    <string>Capture</string>
@@ -2019,7 +1947,7 @@
                  <widget class="QPushButton" name="buttonHome">
                   <property name="minimumSize">
                    <size>
-                    <width>70</width>
+                    <width>52</width>
                     <height>0</height>
                    </size>
                   </property>
@@ -2028,9 +1956,6 @@
                     <width>68</width>
                     <height>16777215</height>
                    </size>
-                  </property>
-                  <property name="styleSheet">
-                   <string notr="true">min-width: 68px;</string>
                   </property>
                   <property name="text">
                    <string>Home</string>
@@ -2142,7 +2067,7 @@
                      <widget class="QPushButton" name="buttonX">
                       <property name="minimumSize">
                        <size>
-                        <width>70</width>
+                        <width>52</width>
                         <height>0</height>
                        </size>
                       </property>
@@ -2151,9 +2076,6 @@
                         <width>68</width>
                         <height>16777215</height>
                        </size>
-                      </property>
-                      <property name="styleSheet">
-                       <string notr="true">min-width: 68px;</string>
                       </property>
                       <property name="text">
                        <string>X</string>
@@ -2191,7 +2113,7 @@
                      <widget class="QPushButton" name="buttonB">
                       <property name="minimumSize">
                        <size>
-                        <width>70</width>
+                        <width>52</width>
                         <height>0</height>
                        </size>
                       </property>
@@ -2200,9 +2122,6 @@
                         <width>68</width>
                         <height>16777215</height>
                        </size>
-                      </property>
-                      <property name="styleSheet">
-                       <string notr="true">min-width: 68px;</string>
                       </property>
                       <property name="text">
                        <string>B</string>
@@ -2240,7 +2159,7 @@
                      <widget class="QPushButton" name="buttonA">
                       <property name="minimumSize">
                        <size>
-                        <width>70</width>
+                        <width>52</width>
                         <height>0</height>
                        </size>
                       </property>
@@ -2249,9 +2168,6 @@
                         <width>68</width>
                         <height>16777215</height>
                        </size>
-                      </property>
-                      <property name="styleSheet">
-                       <string notr="true">min-width: 68px;</string>
                       </property>
                       <property name="text">
                        <string>A</string>
@@ -2289,7 +2205,7 @@
                      <widget class="QPushButton" name="buttonY">
                       <property name="minimumSize">
                        <size>
-                        <width>70</width>
+                        <width>52</width>
                         <height>0</height>
                        </size>
                       </property>
@@ -2298,9 +2214,6 @@
                         <width>68</width>
                         <height>16777215</height>
                        </size>
-                      </property>
-                      <property name="styleSheet">
-                       <string notr="true">min-width: 68px;</string>
                       </property>
                       <property name="text">
                        <string>Y</string>
@@ -2398,7 +2311,7 @@
                      <widget class="QPushButton" name="buttonRStickRight">
                       <property name="minimumSize">
                        <size>
-                        <width>70</width>
+                        <width>52</width>
                         <height>0</height>
                        </size>
                       </property>
@@ -2407,9 +2320,6 @@
                         <width>68</width>
                         <height>16777215</height>
                        </size>
-                      </property>
-                      <property name="styleSheet">
-                       <string notr="true">min-width: 68px;</string>
                       </property>
                       <property name="text">
                        <string>Right</string>
@@ -2447,7 +2357,7 @@
                      <widget class="QPushButton" name="buttonRStickDown">
                       <property name="minimumSize">
                        <size>
-                        <width>70</width>
+                        <width>52</width>
                         <height>0</height>
                        </size>
                       </property>
@@ -2456,9 +2366,6 @@
                         <width>68</width>
                         <height>16777215</height>
                        </size>
-                      </property>
-                      <property name="styleSheet">
-                       <string notr="true">min-width: 68px;</string>
                       </property>
                       <property name="text">
                        <string>Down</string>
@@ -2496,7 +2403,7 @@
                      <widget class="QPushButton" name="buttonRStickLeft">
                       <property name="minimumSize">
                        <size>
-                        <width>70</width>
+                        <width>52</width>
                         <height>0</height>
                        </size>
                       </property>
@@ -2505,9 +2412,6 @@
                         <width>68</width>
                         <height>16777215</height>
                        </size>
-                      </property>
-                      <property name="styleSheet">
-                       <string notr="true">min-width: 68px;</string>
                       </property>
                       <property name="text">
                        <string>Left</string>
@@ -2545,7 +2449,7 @@
                      <widget class="QPushButton" name="buttonRStickUp">
                       <property name="minimumSize">
                        <size>
-                        <width>70</width>
+                        <width>52</width>
                         <height>0</height>
                        </size>
                       </property>
@@ -2554,9 +2458,6 @@
                         <width>68</width>
                         <height>16777215</height>
                        </size>
-                      </property>
-                      <property name="styleSheet">
-                       <string notr="true">min-width: 68px;</string>
                       </property>
                       <property name="text">
                        <string>Up</string>
@@ -2623,7 +2524,7 @@
                     <widget class="QPushButton" name="buttonRStick">
                      <property name="minimumSize">
                       <size>
-                       <width>70</width>
+                       <width>52</width>
                        <height>0</height>
                       </size>
                      </property>
@@ -2632,9 +2533,6 @@
                        <width>68</width>
                        <height>16777215</height>
                       </size>
-                     </property>
-                     <property name="styleSheet">
-                      <string notr="true">min-width: 68px;</string>
                      </property>
                      <property name="text">
                       <string>Pressed</string>
@@ -2672,7 +2570,7 @@
                     <widget class="QPushButton" name="buttonRStickMod">
                      <property name="minimumSize">
                       <size>
-                       <width>70</width>
+                       <width>52</width>
                        <height>0</height>
                       </size>
                      </property>
@@ -2681,9 +2579,6 @@
                        <width>68</width>
                        <height>16777215</height>
                       </size>
-                     </property>
-                     <property name="styleSheet">
-                      <string notr="true">min-width: 68px;</string>
                      </property>
                      <property name="text">
                       <string>Modifier</string>

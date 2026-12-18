@@ -1,0 +1,62 @@
+# Installing Mods
+
+## General notes
+
+Always read a mod's installation instructions. Mods made for console-side frameworks such as ARCropolis, Skyline, or Atmosphere plugins are not the same as mods installed through Eglantine's built-in mod loader.
+
+:::warning[Updates can break mods]
+Game updates can change the files or executable build that a mod targets. If a mod stops working after an update, check whether its author has released a version for that game update. You can also disable an update in the game's **Add-Ons** settings to test compatibility.
+:::
+
+## Install built-in mods
+
+1. Right-click a game in the game list and select **Open Data Folders → Open Mod Data Location**.
+2. Put each mod in its own subfolder in the opened directory. Alternatively, use the **Add-Ons** tab in **Configure Game** to install a mod folder or ZIP archive.
+3. In **Configure Game** > **Add-Ons**, use the checkboxes to enable or disable mods, updates, and DLC.
+
+On Windows, mod names and the paths used to import mod folders or ZIP archives can contain Unicode characters.
+
+The mod directory is organized by title ID:
+
+```text
+<Eglantine data directory>/load/<16-digit title ID>/<mod name>/
+```
+
+For example, the traditional RomFS mod path for Super Smash Bros. Ultimate is:
+
+```text
+<Eglantine data directory>/load/01006A800016E000/<mod name>/romfs/
+```
+
+The Add-Ons list identifies a mod by the folders and files it contains. Supported built-in mod content includes:
+
+| Content | Location inside a mod folder | Notes |
+| --- | --- | --- |
+| LayeredFS | `romfs/` or `romfslite/` | Replaces or adds RomFS files. |
+| Extended LayeredFS | `romfs_ext/` | Applies an extended RomFS layer. |
+| Layered ExeFS | `exefs/` | Layers recognized ExeFS files. |
+| IPS patches | `exefs/*.ips` | Applied when the patch matches the executable build ID. |
+| IPSwitch patches | `exefs/*.pchtxt` | Applied when the patch's build ID matches. |
+| Cheats | `cheats/<build ID>.txt` | Cheats are associated with the matching executable build ID. |
+
+Folder names are matched case-insensitively when loading LayeredFS and ExeFS directories. ExeFS patch files are only applied when their build ID matches the game executable.
+
+## Mods on the emulated SD card
+
+Eglantine also reads LayeredFS content from the emulated SD card's Atmosphere contents directory:
+
+```text
+<Eglantine data directory>/sdmc/atmosphere/contents/<16-digit title ID>/
+```
+
+For example, built-in LayeredFS folders for Super Smash Bros. Ultimate can be placed under:
+
+```text
+<Eglantine data directory>/sdmc/atmosphere/contents/01006A800016E000/
+```
+
+This SD-card path supports LayeredFS (`romfs/`, `romfslite/`, and `romfs_ext/`) and Layered ExeFS (`exefs/`). It is separate from the regular `load/<title ID>` mod directory.
+
+:::note[Console mod frameworks]
+The built-in loader's SD-card LayeredFS support does not itself install or run console-side frameworks or plugins. Follow the framework's own instructions, and do not assume that copying its Atmosphere files makes the framework available in Eglantine.
+:::

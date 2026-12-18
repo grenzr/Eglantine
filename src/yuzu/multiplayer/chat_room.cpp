@@ -21,6 +21,7 @@
 #include "network/announce_multiplayer_session.h"
 #include "ui_chat_room.h"
 #include "qt_common/game_list/game_list_p.h"
+#include "qt_common/icons.h"
 #include "yuzu/multiplayer/chat_room.h"
 #include "yuzu/multiplayer/message.h"
 #ifdef ENABLE_WEB_SERVICE
@@ -372,7 +373,7 @@ void ChatRoom::UpdateIconDisplay() {
         if (icon_cache.count(avatar_url)) {
             item->setData(icon_cache.at(avatar_url), Qt::DecorationRole);
         } else {
-            item->setData(QIcon::fromTheme(QStringLiteral("no_avatar")).pixmap(48),
+            item->setData(QtCommon::Icons::Pixmap(QStringLiteral("no_avatar"), 48),
                           Qt::DecorationRole);
         }
     }

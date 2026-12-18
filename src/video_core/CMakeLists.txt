@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 # SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 # SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -13,11 +16,26 @@ if(LIBVA_FOUND)
     list(APPEND FFmpeg_LIBRARIES ${LIBVA_LIBRARIES})
 endif()
 
+# Identity of the shader translation sources (see CMakeModules/GenerateTranslationEpoch.cmake):
+# VTX-HLE's pipeline disk cache is keyed by it instead of by the git revision. Recomputed at every
+# build; the generated file only changes when a translation input did.
+set(NVN_TRANSLATION_EPOCH_SOURCE ${CMAKE_CURRENT_BINARY_DIR}/nvn_translation_epoch.cpp)
+add_custom_target(nvn_translation_epoch
+    BYPRODUCTS ${NVN_TRANSLATION_EPOCH_SOURCE}
+    COMMAND ${CMAKE_COMMAND}
+        -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
+        -DOUTPUT=${NVN_TRANSLATION_EPOCH_SOURCE}
+        -P ${PROJECT_SOURCE_DIR}/CMakeModules/GenerateTranslationEpoch.cmake
+    COMMENT "Hashing the shader translation sources"
+    VERBATIM
+)
+
 add_library(video_core STATIC
     buffer_cache/buffer_base.h
     buffer_cache/buffer_cache_base.h
     buffer_cache/buffer_cache.cpp
     buffer_cache/buffer_cache.h
+    buffer_cache/download_coalesce.h
     buffer_cache/memory_tracker_base.h
     buffer_cache/usage_tracker.h
     buffer_cache/virtual_range_cache.h
@@ -100,6 +118,19 @@ add_library(video_core STATIC
     fence_manager.h
     gpu.cpp
     gpu.h
+    game_frame_size.h
+    upscaler.cpp
+    upscaler.h
+    pathdiff.cpp
+    pathdiff.h
+    shader_log.cpp
+    shader_log.h
+    shader_log_title.h
+    sampler_overrides.h
+    pipeline_cache_files.h
+    buffer_cache/raw_coverage.h
+    buffer_cache/raw_global_table.h
+    gpu_timestamp.h
     gpu_split.cpp
     gpu_split.h
     gpu_thread.cpp
@@ -108,13 +139,56 @@ add_library(video_core STATIC
     invalidation_accumulator.h
     memory_manager.cpp
     memory_manager.h
+    nvn/guest_layouts.h
+    nvn/guest_memory.h
+    nvn/nvn_enums.inc
+    nvn/nvn_functions.inc
+    nvn/nvn_signatures.inc
+    nvn/nvn_types.h
+    nvn/queue_sync.cpp
+    nvn/queue_sync.h
+    nvn/record.h
+    nvn/recorder.cpp
+    nvn/recorder.h
+    nvn/recorder_commands.cpp
+    nvn/recorder_impl.h
+    nvn/sink.h
+    nvn/sink_gate.cpp
+    nvn/sink_gate.h
+    nvn/state_layouts.h
+    nvn/timestamp_mode.cpp
+    nvn/timestamp_mode.h
+    nvn/uniform_snapshot.cpp
+    nvn/uniform_snapshot.h
+    nvn/shader/nvn_compute_bank.cpp
+    nvn/shader/nvn_compute_bank.h
+    nvn/shader/nvn_descriptor_layout.cpp
+    nvn/shader/nvn_descriptor_layout.h
+    nvn/shader/nvn_driver_layout.h
+    nvn/shader/nvn_handle_program.h
+    nvn/shader/nvn_program_map.cpp
+    nvn/shader/nvn_program_map.h
+    page_filter.h
     native_qmd.h
+    native_tensor_programs.h
     native_query_trace.h
+    nvn_draw_probe.cpp
+    nvn_draw_probe.h
     nx2.h
     nx2_debug_control.cpp
     nx2_debug_control.h
+    nx2_resource_trace.cpp
+    nx2_resource_trace.h
     nx2_diag.h
+    nx2_gpu_latency.h
     nx2_profile.h
+    nx2_spikes.cpp
+    nx2_spikes.h
+    nx2_timeline.cpp
+    nx2_timeline.h
+    nx2_perf.cpp
+    nx2_perf.h
+    ocarina_upscale.h
     present.h
     pte_kind.h
     query_cache/bank_base.h
@@ -159,14 +233,123 @@ add_library(video_core STATIC
     renderer_vulkan/blit_image.h
     renderer_vulkan/fixed_pipeline_state.cpp
     renderer_vulkan/fixed_pipeline_state.h
+    renderer_vulkan/framebuffer_limits.h
     renderer_vulkan/maxwell_to_vk.cpp
     renderer_vulkan/maxwell_to_vk.h
+    renderer_vulkan/present/pass_recorder.h
+    renderer_vulkan/vk_pipeline_library.cpp
+    renderer_vulkan/vk_pipeline_library.h
+    renderer_vulkan/vk_raw_coverage.cpp
+    renderer_vulkan/vk_raw_coverage.h
+    renderer_vulkan/vk_viewport_scale.h
+    renderer_vulkan/nvn/nvn_alias_gpu.cpp
+    renderer_vulkan/nvn/nvn_alias_gpu.h
+    renderer_vulkan/nvn/nvn_astc_gpu.cpp
+    renderer_vulkan/nvn/nvn_astc_gpu.h
+    renderer_vulkan/nvn/nvn_backing_log.h
+    renderer_vulkan/nvn/nvn_barrier.h
+    renderer_vulkan/nvn/nvn_bc_encode.cpp
+    renderer_vulkan/nvn/nvn_bc_encode.h
+    renderer_vulkan/nvn/nvn_barrier_track.h
+    renderer_vulkan/nvn/nvn_compute.cpp
+    renderer_vulkan/nvn/nvn_condition_prefetch.h
+    renderer_vulkan/nvn/nvn_context.cpp
+    renderer_vulkan/nvn/nvn_context.h
+    renderer_vulkan/nvn/nvn_costsplit.cpp
+    renderer_vulkan/nvn/nvn_costsplit.h
+    renderer_vulkan/nvn/nvn_counters.cpp
+    renderer_vulkan/nvn/nvn_counters.h
+    renderer_vulkan/nvn/nvn_debug.cpp
+    renderer_vulkan/nvn/nvn_debug.h
+    renderer_vulkan/nvn/nvn_diag_textures.cpp
+    renderer_vulkan/nvn/nvn_diag_textures.h
+    renderer_vulkan/nvn/nvn_draw.cpp
+    renderer_vulkan/nvn/nvn_draw.h
+    renderer_vulkan/nvn/nvn_draw_clear.cpp
+    renderer_vulkan/nvn/nvn_draw_debug.cpp
+    renderer_vulkan/nvn/nvn_draw_probe.cpp
+    renderer_vulkan/nvn/nvn_bindless.cpp
+    renderer_vulkan/nvn/nvn_draw_descriptors.cpp
+    renderer_vulkan/nvn/nvn_draw_indirect.cpp
+    renderer_vulkan/nvn/nvn_draw_log.cpp
+    renderer_vulkan/nvn/nvn_draw_mesh.cpp
+    renderer_vulkan/nvn/nvn_draw_plan.h
+    renderer_vulkan/nvn/nvn_draw_resources.cpp
+    renderer_vulkan/nvn/nvn_draw_resources.h
+    renderer_vulkan/nvn/nvn_draw_shadow.cpp
+    renderer_vulkan/nvn/nvn_exec.cpp
+    renderer_vulkan/nvn/nvn_features.h
+    renderer_vulkan/nvn/nvn_format.cpp
+    renderer_vulkan/nvn/nvn_format.h
+    renderer_vulkan/nvn/nvn_frame_gen.cpp
+    renderer_vulkan/nvn/nvn_frame_gen.h
+    renderer_vulkan/nvn/nvn_gpu_profile.cpp
+    renderer_vulkan/nvn/nvn_gpu_profile.h
+    renderer_vulkan/nvn/nvn_gpu_writes.h
+    renderer_vulkan/nvn/nvn_host_import.cpp
+    renderer_vulkan/nvn/nvn_host_import.h
+    renderer_vulkan/nvn/nvn_impl.h
+    renderer_vulkan/nvn/nvn_line_guard.cpp
+    renderer_vulkan/nvn/nvn_line_guard.h
+    renderer_vulkan/nvn/nvn_mesh_indirect.cpp
+    renderer_vulkan/nvn/nvn_mesh_indirect.h
+    renderer_vulkan/nvn/nvn_quad_indirect.cpp
+    renderer_vulkan/nvn/nvn_quad_indirect.h
+    renderer_vulkan/nvn/nvn_pass_state.h
+    renderer_vulkan/nvn/nvn_pathdiff.cpp
+    renderer_vulkan/nvn/nvn_pipeline_cache.cpp
+    renderer_vulkan/nvn/nvn_pipeline_cache.h
+    renderer_vulkan/nvn/nvn_pipeline_cache_disk.cpp
+    renderer_vulkan/nvn/nvn_pipeline_disk.cpp
+    renderer_vulkan/nvn/nvn_pipeline_disk.h
+    renderer_vulkan/nvn/nvn_pipeline_gpl.cpp
+    renderer_vulkan/nvn/nvn_pipeline_impl.h
+    renderer_vulkan/nvn/nvn_pipeline_log.cpp
+    renderer_vulkan/nvn/nvn_pipeline_state.cpp
+    renderer_vulkan/nvn/nvn_pipeline_state.h
+    renderer_vulkan/nvn/nvn_pipeline_vk.cpp
+    ${NVN_TRANSLATION_EPOCH_SOURCE}
+    renderer_vulkan/nvn/nvn_pool_mirror.cpp
+    renderer_vulkan/nvn/nvn_pool_mirror.h
+    renderer_vulkan/nvn/nvn_rescale.cpp
+    renderer_vulkan/nvn/nvn_rescale.h
+    renderer_vulkan/nvn/nvn_resources.cpp
+    renderer_vulkan/nvn/nvn_sampler_aniso.h
+    renderer_vulkan/nvn/nvn_screenshot.cpp
+    renderer_vulkan/nvn/nvn_screenshot.h
+    renderer_vulkan/nvn/nvn_settings_notice.h
+    renderer_vulkan/nvn/nvn_sparse.cpp
+    renderer_vulkan/nvn/nvn_sparse.h
+    renderer_vulkan/nvn/nvn_sparse_layout.cpp
+    renderer_vulkan/nvn/nvn_sparse_layout.h
+    renderer_vulkan/nvn/nvn_storage.cpp
+    renderer_vulkan/nvn/nvn_texture_layout.cpp
+    renderer_vulkan/nvn/nvn_texture_layout.h
+    renderer_vulkan/nvn/nvn_uniform_snapshot.cpp
+    renderer_vulkan/nvn/nvn_uniform_snapshot.h
+    renderer_vulkan/nvn/nvn_untile_gpu.cpp
+    renderer_vulkan/nvn/nvn_untile_gpu.h
+    renderer_vulkan/nvn/nvn_upload.cpp
+    renderer_vulkan/nvn/nvn_upload.h
+    renderer_vulkan/nvn/nvn_upscale.cpp
+    renderer_vulkan/nvn/nvn_vertex_stage.h
+    renderer_vulkan/nvn/nvn_vertex_stage_gpu.cpp
+    renderer_vulkan/nvn/nvn_vertex_stage_gpu.h
+    renderer_vulkan/nvn/nvn_viewport.h
+    renderer_vulkan/nvn/nvn_vtxcov.cpp
+    renderer_vulkan/nvn/nvn_vtxcov.h
+    renderer_vulkan/nvn/nvn_write_back.cpp
+    renderer_vulkan/nvn/nvn_write_back.h
+    renderer_vulkan/pipeline_cache_dir.cpp
+    renderer_vulkan/pipeline_cache_dir.h
     renderer_vulkan/pipeline_helper.h
     renderer_vulkan/pipeline_optimization.h
     renderer_vulkan/pipeline_statistics.cpp
     renderer_vulkan/pipeline_statistics.h
     renderer_vulkan/renderer_vulkan.h
     renderer_vulkan/renderer_vulkan.cpp
+    renderer_vulkan/vk_bindless_table.cpp
+    renderer_vulkan/vk_bindless_table.h
     renderer_vulkan/vk_blit_screen.cpp
     renderer_vulkan/vk_blit_screen.h
     renderer_vulkan/vk_buffer_cache_base.cpp
@@ -180,8 +363,14 @@ add_library(video_core STATIC
     renderer_vulkan/vk_fsr3_upscaler.h
     renderer_vulkan/vk_dlss_network_probe.cpp
     renderer_vulkan/vk_dlss_network_probe.h
+    renderer_vulkan/vk_camera_motion_pass.cpp
+    renderer_vulkan/vk_camera_motion_pass.h
     renderer_vulkan/vk_compute_pipeline.cpp
+    renderer_vulkan/vk_driver_build_report.cpp
+    renderer_vulkan/vk_driver_build_report.h
     renderer_vulkan/vk_compute_pipeline.h
+    renderer_vulkan/vk_cooperative_hmma_test.cpp
+    renderer_vulkan/vk_cooperative_hmma_test.h
     renderer_vulkan/vk_descriptor_buffer.cpp
     renderer_vulkan/vk_descriptor_buffer.h
     renderer_vulkan/vk_descriptor_pool.cpp
@@ -195,14 +384,19 @@ add_library(video_core STATIC
     renderer_vulkan/vk_multi_range_buffer.cpp
     renderer_vulkan/vk_multi_range_buffer.h
     renderer_vulkan/vk_master_semaphore.cpp
+    renderer_vulkan/vk_master_semaphore_init.cpp
     renderer_vulkan/vk_master_semaphore.h
     renderer_vulkan/vk_pipeline_cache.cpp
     renderer_vulkan/vk_pipeline_cache.h
+    renderer_vulkan/vk_pipeline_library.cpp
+    renderer_vulkan/vk_pipeline_library.h
     renderer_vulkan/vk_present_manager.cpp
     renderer_vulkan/vk_present_manager.h
     renderer_vulkan/vk_query_cache.cpp
     renderer_vulkan/vk_query_cache.h
+    renderer_vulkan/vk_query_copy.h
     renderer_vulkan/vk_rasterizer.cpp
+    renderer_vulkan/upload_batch.h
     renderer_vulkan/vk_rasterizer.h
     renderer_vulkan/vk_vr_presenter.cpp
     renderer_vulkan/vk_vr_presenter.h
@@ -218,6 +412,8 @@ add_library(video_core STATIC
     renderer_vulkan/vk_resource_pool.h
     renderer_vulkan/vk_scheduler.cpp
     renderer_vulkan/vk_scheduler.h
+    renderer_vulkan/end_renderpass_barriers.h
+    renderer_vulkan/fragment_barrier_state.h
     renderer_vulkan/vk_shader_util.cpp
     renderer_vulkan/vk_shader_util.h
     renderer_vulkan/vk_staging_buffer_pool.cpp
@@ -225,6 +421,8 @@ add_library(video_core STATIC
     renderer_vulkan/vk_state_tracker.cpp
     renderer_vulkan/vk_state_tracker.h
     renderer_vulkan/vk_swapchain.cpp
+    renderer_vulkan/vk_swapchain_legacy.cpp
+    renderer_vulkan/vk_swapchain_present.cpp
     renderer_vulkan/vk_swapchain.h
     renderer_vulkan/vk_texture_cache.cpp
     renderer_vulkan/vk_texture_cache.h
@@ -251,14 +449,25 @@ add_library(video_core STATIC
     vulkan_common/nsight_aftermath_tracker.h
     vulkan_common/vma.h
     vulkan_common/vulkan.h
+    vulkan_common/cooperative_matrix.h
 
     shader_cache.cpp
     shader_cache.h
+    pipeline_cache_backups.h
     shader_environment.cpp
     shader_environment.h
+    load_progress.h
+    stage_cache.cpp
+    stage_cache.h
     shader_handle_program.h
     shader_notify.cpp
     shader_notify.h
+    shader_warm/shader_archives.cpp
+    shader_warm/shader_archives.h
+    shader_warm/shader_warm_builder.cpp
+    shader_warm/shader_warm_builder.h
+    shader_warm/warm_records.cpp
+    shader_warm/warm_records.h
     smaa_area_tex.h
     smaa_search_tex.h
     surface.cpp
@@ -267,6 +476,8 @@ add_library(video_core STATIC
     texture_cache/accelerated_swizzle.h
     texture_cache/decode_bc.cpp
     texture_cache/decode_bc.h
+    texture_cache/decode_etc.cpp
+    texture_cache/decode_etc.h
     texture_cache/descriptor_table.h
     texture_cache/formatter.cpp
     texture_cache/formatter.h
@@ -300,6 +511,7 @@ add_library(video_core STATIC
     textures/workers.h
     transform_feedback.cpp
     transform_feedback.h
+    vertex_input_cache.h
     video_core.cpp
     video_core.h
 )
@@ -442,6 +654,8 @@ if (ENABLE_OPENGL)
 endif()
 
 target_link_libraries(video_core PUBLIC common core)
+# Shader precache builder: game archives use zstd (also with dictionaries) and zlib.
+target_link_libraries(video_core PRIVATE zstd::zstd ZLIB::ZLIB)
 target_link_libraries(video_core PUBLIC shader_recompiler stb bc_decoder gpu_logging)
 if (ENABLE_OPENGL)
     target_link_libraries(video_core PUBLIC glad)
@@ -456,7 +670,7 @@ target_include_directories(video_core PUBLIC ${FFmpeg_INCLUDE_DIR})
 target_link_libraries(video_core PRIVATE ${FFmpeg_LIBRARIES})
 target_link_options(video_core PRIVATE ${FFmpeg_LDFLAGS})
 
-add_dependencies(video_core host_shaders)
+add_dependencies(video_core host_shaders nvn_translation_epoch)
 target_include_directories(video_core PRIVATE ${HOST_SHADERS_INCLUDE})
 
 target_link_libraries(video_core PRIVATE sirit::sirit)
@@ -493,12 +707,36 @@ else()
 
     target_compile_options(video_core PRIVATE $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-sign-conversion>)
 
+    # These graphics sources report recoverable failures through status APIs.
+    set_property(SOURCE
+        host1x/codecs/decoder.cpp
+        host1x/codecs/h264.cpp
+        host1x/codecs/vp8.cpp
+        host1x/codecs/vp9.cpp
+        host1x/ffmpeg.cpp
+        host1x/control.cpp
+        host1x/gpu_device_memory_manager.cpp
+        host1x/host1x.cpp
+        host1x/nvdec.cpp
+        host1x/nx2_video_decoder.cpp
+        host1x/syncpoint_manager.cpp
+        host1x/vic.cpp
+        renderer_vulkan/vk_master_semaphore.cpp
+        renderer_vulkan/vk_render_pass_cache.cpp
+        renderer_vulkan/vk_swapchain.cpp
+        renderer_vulkan/vk_swapchain_present.cpp
+        vulkan_common/vulkan_library.cpp
+        vulkan_common/vulkan_instance.cpp
+        vulkan_common/vulkan_surface.cpp
+        APPEND PROPERTY COMPILE_OPTIONS -fno-exceptions
+    )
+
     # xbyak
     set_source_files_properties(macro/macro_jit_x64.cpp PROPERTIES COMPILE_OPTIONS "-Wno-conversion;-Wno-shadow")
 
     # Get around GCC failing with intrinsics in Debug
     if (CXX_GCC AND CMAKE_BUILD_TYPE MATCHES "Debug")
-        set_source_files_properties(host1x/vic.cpp PROPERTIES COMPILE_OPTIONS "-O2")
+        set_property(SOURCE host1x/vic.cpp APPEND PROPERTY COMPILE_OPTIONS -O2)
     endif()
 endif()
 
@@ -533,6 +771,8 @@ if (ENABLE_NVIDIA_DLSS)
         set(STREAMLINE_INCLUDE_DIR "${streamline_SOURCE_DIR}/include")
     endif()
     target_sources(video_core PRIVATE
+        renderer_vulkan/nvn/nvn_game_dlss.cpp
+        renderer_vulkan/nvn/nvn_game_dlss.h
         renderer_vulkan/vk_streamline_dlss.cpp
         renderer_vulkan/vk_streamline_dlss.h
         vulkan_common/streamline.cpp

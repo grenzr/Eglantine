@@ -21,12 +21,17 @@ struct RenderPassKey {
     std::array<VideoCore::Surface::PixelFormat, 8> color_formats;
     VideoCore::Surface::PixelFormat depth_format;
     VkSampleCountFlagBits samples;
+    VkSampleCountFlagBits depth_samples;
     bool resolve_color;
     bool resolve_depth_stencil;
     u32 color_clear_mask;
     bool depth_stencil_clear;
     u32 color_discard_mask;
     bool depth_stencil_discard;
+
+    VkSampleCountFlagBits DepthSamples() const {
+        return depth_samples == 0 ? samples : depth_samples;
+    }
 };
 
 } // namespace Vulkan
@@ -51,7 +56,8 @@ struct hash<Vulkan::RenderPassKey> {
                           (static_cast<u64>(key.resolve_color) << 32) |
                           (static_cast<u64>(key.depth_stencil_clear) << 33) |
                           (static_cast<u64>(key.resolve_depth_stencil) << 34) |
-                          (static_cast<u64>(key.depth_stencil_discard) << 35);
+                          (static_cast<u64>(key.depth_stencil_discard) << 35) |
+                          (static_cast<u64>(key.depth_samples) << 36);
         size_t seed = 0;
         Common::HashCombine(seed, formats);
         Common::HashCombine(seed, state);
@@ -71,7 +77,13 @@ class RenderPassCache {
 public:
     explicit RenderPassCache(const Device& device_);
 
-    VkRenderPass Get(const RenderPassKey& key);
+    [[nodiscard]] VkResult TryGet(const RenderPassKey& key, VkRenderPass& render_pass);
+
+    VkRenderPass Get(const RenderPassKey& key) {
+        VkRenderPass render_pass{};
+        vk::Check(TryGet(key, render_pass));
+        return render_pass;
+    }
 
 private:
     const Device* device{};

@@ -1,4 +1,7 @@
-// SPDX-FileCopyrightText: Copyright 2025 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // SPDX-FileCopyrightText: Copyright 2021 yuzu Emulator Project
@@ -13,10 +16,6 @@ namespace Shader::Maxwell {
 
 [[noreturn]] static void ThrowNotImplemented(Opcode opcode) {
     throw NotImplementedException("Instruction {} is not implemented", opcode);
-}
-
-void TranslatorVisitor::ATOM_cas(u64) {
-    ThrowNotImplemented(Opcode::ATOM_cas);
 }
 
 void TranslatorVisitor::ATOMS_cas(u64) {
@@ -95,22 +94,6 @@ void TranslatorVisitor::IDP_imm(u64) {
     ThrowNotImplemented(Opcode::IDP_imm);
 }
 
-void TranslatorVisitor::IMAD_reg(u64) {
-    ThrowNotImplemented(Opcode::IMAD_reg);
-}
-
-void TranslatorVisitor::IMAD_rc(u64) {
-    ThrowNotImplemented(Opcode::IMAD_rc);
-}
-
-void TranslatorVisitor::IMAD_cr(u64) {
-    ThrowNotImplemented(Opcode::IMAD_cr);
-}
-
-void TranslatorVisitor::IMAD_imm(u64) {
-    ThrowNotImplemented(Opcode::IMAD_imm);
-}
-
 void TranslatorVisitor::IMAD32I(u64) {
     ThrowNotImplemented(Opcode::IMAD32I);
 }
@@ -129,22 +112,6 @@ void TranslatorVisitor::IMADSP_cr(u64) {
 
 void TranslatorVisitor::IMADSP_imm(u64) {
     ThrowNotImplemented(Opcode::IMADSP_imm);
-}
-
-void TranslatorVisitor::IMUL_reg(u64) {
-    ThrowNotImplemented(Opcode::IMUL_reg);
-}
-
-void TranslatorVisitor::IMUL_cbuf(u64) {
-    ThrowNotImplemented(Opcode::IMUL_cbuf);
-}
-
-void TranslatorVisitor::IMUL_imm(u64) {
-    ThrowNotImplemented(Opcode::IMUL_imm);
-}
-
-void TranslatorVisitor::IMUL32I(u64) {
-    ThrowNotImplemented(Opcode::IMUL32I);
 }
 
 void TranslatorVisitor::JCAL(u64) {
@@ -192,7 +159,7 @@ void TranslatorVisitor::PLONGJMP(u64) {
 }
 
 void TranslatorVisitor::PRET(u64) {
-    ThrowNotImplemented(Opcode::PRET);
+    // The CFG records the return target.
 }
 
 void TranslatorVisitor::PRMT_reg(u64) {

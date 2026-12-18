@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -22,23 +25,41 @@
 #include "common/polyfill_thread.h"
 #include "common/unique_function.h"
 #include "shader_recompiler/environment.h"
+#include "shader_recompiler/frontend/ampere/instruction.h"
+#include "shader_recompiler/frontend/ampere/program_address_map.h"
 #include "video_core/engines/maxwell_3d.h"
+#include "video_core/host1x/gpu_device_memory_manager.h"
 
 namespace Tegra {
 class Memorymanager;
 }
 
+namespace Shader::Ampere {
+struct LoweredProgram;
+}
+
 namespace VideoCommon {
 
-/// A native (Switch 2) program after capture and lowering to Maxwell code. The shader cache keeps
-/// it so the environments built for the program's pipelines don't capture and lower it again.
+/// The shader hash of native Ampere code (frame dump "shaders", pipeline cache keys).
+u64 NativeShaderHash(std::span<const u64> code);
+
+std::vector<u64> LayOutLoweredNativeCode(std::span<const u64> header,
+                                         std::span<const Shader::Ampere::Instruction> native,
+                                         Shader::Ampere::LoweredProgram& lowered);
+
+/// A native (Switch 2) program after capture and validation. The shader cache keeps it so the
+/// environments built for the program's pipelines don't capture and analyze it again.
 struct LoweredNativeCode {
     u64 diagnostic_key{};
     /// Shader::Ampere::NativeProgramKey of the captured program (shader dump file names).
     u64 native_program_key{};
-    /// Shader header, lowered instructions with Maxwell scheduling words, then the native
-    /// address map (what the environment's `code` used to be filled with).
+    /// Packed native instructions, or lowered Maxwell instructions with their address map.
     std::vector<u64> code;
+    /// Captured native instructions for direct translation; empty for Maxwell-lowered programs.
+    std::vector<Shader::Ampere::Instruction> native;
+    Shader::Ampere::LoweringOptions options{};
+    bool uses_async_copy{};
+    std::vector<u8> branch_targets;
     /// Bytes of the native program that were read, header included.
     size_t source_size{};
     /// Constant buffer holding the texture handles if the program requires one, otherwise ~0U
@@ -67,11 +88,25 @@ public:
     [[nodiscard]] u32 TranslateProgramAddress(u32 address) const override;
 
     [[nodiscard]] bool IsNativeProgram() const override;
+    [[nodiscard]] std::optional<Shader::Ampere::NativeAmpereView> NativeAmpereProgram()
+        const override;
+    [[nodiscard]] std::span<const Shader::Ampere::NativeRegisterRemap> NativeRegisterRemaps()
+        const override;
 
     [[nodiscard]] bool IsCbufStorageBufferPointer(u32 index, u32 offset) override;
 
     [[nodiscard]] bool IsCbufIndirectStorageBufferPointer(u32 index, u32 offset,
                                                           u32 indirect) override;
+
+    [[nodiscard]] std::vector<std::pair<u32, u32>> NullStoragePointerSlots() const override;
+
+    [[nodiscard]] std::vector<u64> UnmappedStoragePointerTableKeys() const override;
+
+    [[nodiscard]] std::vector<u64> MappedStoragePointerKeys() const override;
+
+    /// Answers the classification of these keys (see MappedStoragePointerKeys) as storage buffer
+    /// pointers, whatever the slots hold now; called before the program is translated
+    void KeepStoragePointers(std::span<const u64> keys);
 
     [[nodiscard]] std::optional<u64> Analyze();
 
@@ -101,13 +136,6 @@ public:
     /// programs (only the mesh pipeline file carries them).
     void Serialize(std::ofstream& file, bool with_mesh_state = false) const;
 
-    /// Native programs: the constant buffer slots (index << 32 | offset) storage tracking took as
-    /// pointers, and the ones it left out because they held null when the program was translated.
-    void StoragePointerSlots(std::vector<u64>& pointers, std::vector<u64>& null_slots) const;
-
-    /// Takes these slots as pointers without reading them: a rebuild keeps its earlier buffers.
-    void SeedStoragePointers(std::span<const u64> slots);
-
     bool HasHLEMacroState() const override {
         return has_hle_engine_state;
     }
@@ -125,6 +153,7 @@ protected:
     bool native_tensor{};
     /// ... in the compact form (KeplerCompute::UsesCompactTensorPrograms).
     bool native_compact_tensor{};
+    bool legacy_ampere_vertex{};
     std::shared_ptr<const LoweredNativeCode> lowered_native;
 
     Tegra::Texture::TICEntry ReadTextureInfo(GPUVAddr tic_addr, u32 tic_limit,
@@ -134,6 +163,7 @@ protected:
     GPUVAddr program_base{};
 
     std::vector<u64> code;
+    mutable std::optional<std::vector<Shader::Ampere::NativeRegisterRemap>> register_remaps;
     ::Common::unordered_map<u32, Shader::TextureType> texture_types;
     ::Common::unordered_map<u32, Shader::TexturePixelFormat> texture_pixel_formats;
     ::Common::unordered_map<u64, u32> cbuf_values;
@@ -165,7 +195,8 @@ public:
                                  Tegra::MemoryManager& gpu_memory_,
                                  Tegra::Engines::Maxwell3D::Regs::ShaderType program,
                                  GPUVAddr program_base_, u32 start_address_,
-                                 std::shared_ptr<const LoweredNativeCode> lowered_native_ = {});
+                                 std::shared_ptr<const LoweredNativeCode> lowered_native_ = {},
+                                 bool legacy_vertex_ = false);
 
     ~GraphicsEnvironment() override = default;
 
@@ -181,9 +212,69 @@ public:
 
     std::optional<Shader::ReplaceConstant> GetReplaceConstBuffer(u32 bank, u32 offset) override;
 
+    /// Copies the 3D engine state translation reads and stops using the engine, so the program
+    /// can be translated on a worker thread while the GPU thread moves on. Returns false, leaving
+    /// the environment unchanged, when the texture pool isn't one contiguous device range or the
+    /// GPU has written it. pool_checked: another stage of the same pipeline (same engine state)
+    /// passed those checks already.
+    [[nodiscard]] bool Detach(Tegra::MaxwellDeviceMemoryManager& device_memory,
+                              bool pool_checked = false);
+
+    /// Bytes of constant buffer contents copied by Detach (0 if not detached).
+    [[nodiscard]] size_t SnapshotSizeBytes() const noexcept;
+
+    /// Frees the constant buffers Detach copied, once translation is done: serialization only
+    /// needs the recorded reads. The texture pool location is kept.
+    void ReleaseSnapshotBuffers() noexcept;
+
+    /// Texture pool entries of a detached environment (limit + 1), 0 if not detached.
+    [[nodiscard]] u32 TexturePoolEntries() const noexcept;
+
+    /// The texture reads translation made, read again from the pool (diagnostic for the late
+    /// pool read on translation workers). GPU thread only.
+    struct TexturePoolCheck {
+        u32 reads{};
+        u32 changed{};
+        bool remapped{}; ///< The pool's GPU address no longer maps to the device range read
+        bool dirty{};    ///< The GPU has written the pool since
+    };
+    [[nodiscard]] TexturePoolCheck CheckTextureReads(const Tegra::MemoryManager& current) const;
+
 private:
+    /// The 3D engine state a detached environment reads instead of the engine.
+    struct EngineSnapshot {
+        struct ConstBuffer {
+            bool enabled{};
+            u32 size{};
+            /// One word longer than `size`, so a read at any offset below `size` stays inside.
+            std::vector<u8> bytes;
+        };
+        std::array<ConstBuffer, Tegra::Engines::Maxwell3D::Regs::MaxConstBuffers> const_buffers;
+
+        /// The texture pool is located, not copied (it can hold thousands of entries); its
+        /// entries are read through the device memory manager, which outlives the GPU address
+        /// space.
+        Tegra::MaxwellDeviceMemoryManager* device_memory{};
+        GPUVAddr texture_pool_gpu{};
+        DAddr texture_pool{};
+        u32 texture_pool_limit{};
+        bool via_header_index{};
+        bool native_tiling{};
+
+        u32 viewport_scale_offset_enabled{};
+        ::Common::unordered_map<u64, Tegra::Engines::Maxwell3D::HLEReplacementAttributeType>
+            replace_table;
+    };
+
+    /// Texture descriptor (TIC entry) of a texture handle, from the engine or the snapshot.
+    Tegra::Texture::TICEntry ReadTextureDescriptor(u32 handle);
+
+    /// Texture descriptor of a texture handle from the snapshot's pool.
+    Tegra::Texture::TICEntry ReadSnapshotDescriptor(u32 handle) const;
+
     Tegra::Engines::Maxwell3D* maxwell3d{};
     size_t stage_index{};
+    std::optional<EngineSnapshot> snapshot;
 };
 
 class ComputeEnvironment final : public GenericEnvironment {
@@ -215,9 +306,27 @@ private:
     Tegra::Engines::KeplerCompute* kepler_compute{};
 };
 
+/// Answers for reads a FileEnvironment has no record of (shader precache: programs from the game
+/// files, never run, converted only to fill the driver's cache). Without it a missing read is an
+/// error.
+struct GuessMissing {
+    u32 cbuf_bank0{0x10000000};  ///< Constant buffer 0 (driver constants, descriptor handles)
+    u32 cbuf_other{0};           ///< Other constant buffers (game constants)
+    Shader::TextureType texture_type{Shader::TextureType::ColorArray2D};
+    Shader::TexturePixelFormat pixel_format{static_cast<Shader::TexturePixelFormat>(16)};
+    bool storage_pointer_bank0{true};  ///< Bank 0 always held storage pointers in the test title's records
+    bool storage_pointer_other{false}; ///< Banks 1-4 never did (95% identical SPIR-V offline)
+};
+
 class FileEnvironment final : public Shader::Environment {
 public:
     FileEnvironment() = default;
+
+    /// Missing reads get these answers instead of an error; the guess must outlive the
+    /// environment.
+    void SetGuessMissing(const GuessMissing* guess_) noexcept {
+        guess = guess_;
+    }
     ~FileEnvironment() override = default;
 
     FileEnvironment& operator=(FileEnvironment&&) noexcept = default;
@@ -226,21 +335,32 @@ public:
     FileEnvironment& operator=(const FileEnvironment&) = delete;
     FileEnvironment(const FileEnvironment&) = delete;
 
-    void Deserialize(std::ifstream& file, bool with_mesh_state = false);
-
-    /// See GenericEnvironment::StoragePointerSlots.
-    void StoragePointerSlots(std::vector<u64>& pointers, std::vector<u64>& null_slots) const;
+    /// `remaining` is the number of bytes left in the file. Every length in a record comes out of
+    /// that file, so a damaged or stale cache can otherwise choose its own allocation size; the
+    /// budget refuses such a record before anything is sized. The default is unbounded, which is
+    /// what callers reading records this build wrote get.
+    void Deserialize(std::ifstream& file, bool with_mesh_state = false, u64 remaining = ~u64{0});
 
     [[nodiscard]] u64 ReadInstruction(u32 address) override;
 
     [[nodiscard]] u32 TranslateProgramAddress(u32 address) const override;
 
     [[nodiscard]] bool IsNativeProgram() const override;
+    [[nodiscard]] std::optional<Shader::Ampere::NativeAmpereView> NativeAmpereProgram()
+        const override;
+    [[nodiscard]] std::span<const Shader::Ampere::NativeRegisterRemap> NativeRegisterRemaps()
+        const override;
 
     [[nodiscard]] bool IsCbufStorageBufferPointer(u32 index, u32 offset) override;
 
     [[nodiscard]] bool IsCbufIndirectStorageBufferPointer(u32 index, u32 offset,
                                                           u32 indirect) override;
+
+    [[nodiscard]] std::vector<std::pair<u32, u32>> NullStoragePointerSlots() const override;
+
+    [[nodiscard]] std::vector<u64> UnmappedStoragePointerTableKeys() const override;
+
+    [[nodiscard]] std::vector<u64> MappedStoragePointerKeys() const override;
 
     [[nodiscard]] u32 ReadCbufValue(u32 cbuf_index, u32 cbuf_offset) override;
 
@@ -271,6 +391,9 @@ public:
 
 private:
     std::vector<u64> code;
+    std::optional<Shader::Ampere::UnpackedNativeAmpere> unpacked_native;
+    std::vector<u8> native_branch_targets;
+    mutable std::optional<std::vector<Shader::Ampere::NativeRegisterRemap>> register_remaps;
     ::Common::unordered_map<u32, Shader::TextureType> texture_types;
     ::Common::unordered_map<u32, Shader::TexturePixelFormat> texture_pixel_formats;
     ::Common::unordered_map<u64, u32> cbuf_values;
@@ -284,6 +407,7 @@ private:
     u32 read_highest{};
     u32 initial_offset{};
     u32 viewport_transform_state = 1;
+    const GuessMissing* guess{};
 };
 
 void SerializePipeline(std::span<const char> key, std::span<const GenericEnvironment* const> envs,
@@ -308,8 +432,9 @@ struct CacheUpgrade {
 };
 
 /// Loads the records of a pipeline cache file. A file from min_compatible_version up to the
-/// expected version is loaded too when `upgrade` is given (its records are kept there); older or
-/// broken files are deleted.
+/// expected version is loaded too when `upgrade` is given (its records are kept there); broken
+/// files are deleted. A file of another version is set aside as <name>.v<version> (the two newest
+/// are kept), and one this version set aside earlier takes its place.
 void LoadPipelines(
     std::stop_token stop_loading, const std::filesystem::path& filename, u32 expected_cache_version,
     Common::UniqueFunction<void, std::ifstream&, FileEnvironment> load_compute,

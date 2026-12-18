@@ -1,0 +1,100 @@
+# Troubleshooting
+
+## Quick checks
+
+| Symptom | Likely cause | What to try |
+| --- | --- | --- |
+| A game reports missing or invalid keys, or cannot decrypt content | Decryption keys are absent, outdated, or in the wrong location | Install your legally obtained keys using **Tools > Install Decryption Keys**. |
+| A game requires system firmware or system applications | Firmware has not been installed, or the installed version is insufficient | Use **Tools > Install Firmware** and install firmware dumped from your console. |
+| A game aborts at boot with an AES assertion (`EVP_CipherInit_ex2`) and `Installed firmware: No firmware available` in the log | Keys or firmware are missing, so decryption cannot start | Install keys with **Tools > Install Decryption Keys** and firmware with **Tools > Install Firmware**; see [Keys or firmware are not recognized](#keys-or-firmware-are-not-recognized). Reports include [#192](https://github.com/Eglantine-Community/Eglantine/issues/192). |
+| Vulkan fails to initialize or the game window is blank | GPU driver, selected GPU, or Vulkan device compatibility | Update the graphics driver from your GPU vendor. In **Emulation > Configure > Graphics**, try another available **API** or select the intended **Device** (Vulkan only), then restart the game. |
+| A mod behaves differently on repeated runs | The game uses random values | If appropriate for the mod, enable **RNG Seed** and set it to `0` for a repeatable seed. |
+| The application exits immediately and creates no log | A startup dependency or system-level problem may be preventing initialization | On Windows, check the Microsoft Visual C++ Redistributable and Event Viewer as described below. |
+
+:::warning
+Only use keys and firmware dumped from your own console. Do not download or share copyrighted console files.
+:::
+
+## Keys or firmware are not recognized
+
+### Cause
+
+The emulator cannot decrypt some game content without valid keys. Firmware is separately installed and may be required by particular games or system components. A key file in an arbitrary directory is not necessarily installed. A launch that stops inside the AES helper (an asserted `EVP_CipherInit_ex2`) with `Installed firmware: No firmware available` in the log is the same missing-file problem, not a game or shader defect.
+
+### Fix
+
+Use **Tools > Install Decryption Keys** and select your key file. To install firmware, use **Tools > Install Firmware** and choose **From Folder** or **From ZIP**, as appropriate. If the problem remains, verify that the dump is complete and current.
+
+:::info
+The expected key directory is the emulator's data directory `keys`. Key loading recognizes `prod.keys` (or `dev.keys` when development keys are enabled) and `title.keys`; generated variants are also read. Installing through the UI is recommended.
+:::
+
+## Vulkan initialization error
+
+### Cause
+
+The installed graphics driver may be outdated or Vulkan may not work correctly with the selected GPU or API.
+
+### Fix
+
+Update the driver using the GPU manufacturer's official support page. In **Emulation > Configure > Graphics**, check the **API** and (for Vulkan) the selected **Device**. Try another API listed there if available. Restart the game after changing graphics settings.
+
+## The application exits without creating a log (Windows)
+
+**[See the illustrated guide](https://evilperson1337.notion.site/Windows-Eden-Fails-to-Launch-and-Does-Not-Leave-Any-Logs-2b057c2edaf68156b640cf1ac549870a).**
+
+### Symptom
+
+The application appears not to launch or exits immediately, and no new log entry is written. The example below is one possible Windows Event Viewer report; the faulting module and exception can differ.
+
+### Cause and fix
+
+:::info[Check the Visual C++ runtime]
+
+The Windows build may need the Microsoft Visual C++ runtime. Install the current supported [Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170#visual-studio-2015-2017-2019-and-2022) for your system, then try launching again.
+
+:::
+
+:::warning[Check system health only if other steps fail]
+
+Corrupted Windows system files are only one possible cause of a no-log startup failure. If other applications are also misbehaving, consult Microsoft's Windows repair guidance before running repair commands.
+
+:::
+
+1. Check whether a log was created. Logs are stored in the emulator data directory's `log` folder; the log file is `eden_log.txt`. See [How to Access Logs](./HowToAccessLogs.mdx) for the directory location.
+2. Open **Event Viewer** (`eventvwr.msc`), then check **Windows Logs > Application** for an error at the time of the failed launch.
+3. If the runtime is installed and the issue persists, use Microsoft's guidance to diagnose Windows system-file problems.
+
+## A game shows an error dialog
+
+The desktop app shows the error code supplied by the game. Choose **OK** to dismiss the dialog, or use the window close control or system close shortcut to quit Eglantine while the dialog is open.
+
+If a game shows `2162-0102`, it reported a userland assertion. Include the emulator log and the steps leading up to the dialog when reporting the issue. See [How to Access Logs](./HowToAccessLogs.mdx).
+
+## Linux: frames take seconds after a firmware TSC desync
+
+### Symptom
+
+On some machines Eglantine spends seconds drawing a single frame on hardware that should be far faster, on every launch. The cause can be the host firmware rather than the emulator: unsynchronised TSC values between cores make the kernel disable the TSC clocksource.
+
+### Cause
+
+Check what the kernel did with the TSC:
+
+```sh
+dmesg | grep -i tsc
+```
+
+Reports such as `Measured ... cycles TSC warp between CPUs, turning off TSC clock`, followed by `clocksource: Switched to clocksource hpet`, mean the host clock is the problem. A BIOS/UEFI update is the proper fix when the vendor provides one.
+
+### Workaround
+
+Keep the emulator off the core with the bad TSC reading, for example:
+
+```sh
+taskset -c 1-15 ./eglantine.AppImage
+```
+
+Adjust the range to your CPU. This costs some performance but makes the emulator usable until the host is fixed.
+
+The reported permanent fix is a kernel that carries the TSC synchronisation patches (for example the CachyOS kernel) together with the `tsc=directsync` boot parameter. See [issue #903](https://github.com/Eglantine-Community/Eglantine/issues/903) for the measurements.

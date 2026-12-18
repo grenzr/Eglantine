@@ -1,0 +1,240 @@
+---
+sidebar_label: Building
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+# Building Eglantine
+
+:::warning[For Developers Only]
+
+This guide is intended for developers ONLY. If you are not a developer or packager, you are unlikely to receive support.
+
+:::
+
+This is a guide to building Eglantine on Windows, Linux, and macOS.
+
+If you already have a development environment set up:
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+```
+
+Read the [Dependencies](./Deps) guide for platform requirements. Android has a [separate build process](./build/Android).
+
+## Dependencies
+
+First, you must [install some dependencies](./Deps).
+
+## Clone
+
+Next, you will want to clone Eglantine via the terminal:
+
+```sh
+git clone https://github.com/Djihads80/Eglantine.git
+cd Eglantine
+```
+
+Or use Qt Creator (Create Project -> Import Project -> Git Clone).
+
+## Android
+
+Android has a completely different build process than other platforms. See its [dedicated page](./build/Android).
+
+## Initial Configuration
+
+If the configure phase fails, see the `Troubleshooting` section below. Usually, as long as you followed the dependencies guide, the defaults *should* successfully configure and build.
+
+### Option A: Qt Creator
+
+This is the recommended GUI method for Linux, macOS, and Windows.
+
+<details>
+<summary>Click to Open</summary>
+
+> [!WARNING]
+> On MSYS2, to use Qt Creator you are recommended to *also* install Qt from the online installer, ensuring to select the "MinGW" version.
+
+Open the CMakeLists.txt file in your cloned directory via File -> Open File or Project (Ctrl+O), if you didn't clone Eglantine via the project import tool.
+
+Select your desired "kit" (usually, the default is okay). RelWithDebInfo or Release is recommended:
+
+![Qt Creator kits](/img/creator-1.png)
+
+Hit "Configure Project", then wait for CMake to finish configuring (may take a while on Windows).
+
+</details>
+
+### Option B: Command Line
+
+Run CMake from the cloned repository. CMake and the selected build tool must be available in your `PATH`. The examples use Ninja; another supported generator can be selected with `-G`.
+
+<Tabs groupId="os">
+<TabItem value="windows" label="Windows">
+
+With MSVC, open a Visual C++ development environment first. The repository includes `tools/windows/load-msvc-env.ps1` for PowerShell and `tools/windows/load-msvc-env.sh` for MSYS2 or Git Bash.
+
+```powershell
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+```
+
+For a clang-cl build, add `-DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl` to the configure command.
+
+</TabItem>
+<TabItem value="linux" label="Linux">
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+```
+
+</TabItem>
+<TabItem value="macos" label="macOS">
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+```
+
+The project sets a macOS deployment target of 15.0.
+
+</TabItem>
+</Tabs>
+
+The single-configuration build types are `Debug`, `Release`, `RelWithDebInfo`, and `MinSizeRel`. With Visual Studio generators, CMake uses multi-configuration builds instead. See the root `CMakeLists.txt` for available CMake options, including the architecture-specific `YUZU_BUILD_PRESET`.
+
+### Option C: [CLion](https://www.jetbrains.com/clion/)
+
+<details>
+<summary>Click to Open</summary>
+
+- Clone the Repository:
+
+  <img src="https://user-images.githubusercontent.com/42481638/216899046-0d41d7d6-8e4d-4ed2-9587-b5ff00399b09.png" width="500" />
+  <img src="https://user-images.githubusercontent.com/42481638/216899061-b2ea274a-e88c-40ae-bf0b-4450b46e9fea.png" width="500" />
+  <img src="https://user-images.githubusercontent.com/42481638/216899076-0e5988c4-d431-4284-a5ff-9ecff145576.png" width="500" />
+
+---
+
+### Building & Setup
+
+- Once Cloned, You will be taken to a prompt like the image below:
+
+  <img src="https://user-images.githubusercontent.com/42481638/216899092-3fe4cec6-a540-44e3-9e1e-3de9f9c2fffc2f.png" width="500" />
+
+- Set the settings to the image below:
+- Change `Build type: Release`
+- Change `Name: Release`
+- Change `Toolchain Visual Studio`
+- Change `Generator: Let CMake decide`
+- Change `Build directory: build`
+
+  <img src="https://user-images.githubusercontent.com/42481638/216899164-6cee8482-3d59-428f-b1bc-e6dc793c9b20.png" width="500" />
+
+- Click OK; now CLion will build a directory and index your code to allow for IntelliSense. Please be patient.
+- Once this process has been completed (No loading bar bottom right), you can now build Eglantine
+- In the top right, click on the drop-down menu, select all configurations, then select Eglantine
+
+  <img src="https://user-images.githubusercontent.com/42481638/216899226-975048e9-bc6d-4ec1-bc2d-bd8a1e15ed04.png" height="500" />
+
+- Now run by clicking the play button or pressing Shift+F10, and Eglantine will auto-launch once built.
+
+  <img src="https://user-images.githubusercontent.com/42481638/216899275-d514ec6a-e563-470e-81e2-3e04f0429b68.png" width="500" />
+
+</details>
+
+### Option D: Visual Studio with clang-cl
+
+<details>
+<summary>Click to Open</summary>
+
+1. Install the Visual Studio C++ tools and CMake.
+2. Open an x64 Visual C++ development environment.
+3. Configure the project with the Ninja generator and specify `clang-cl` as both the C and C++ compiler (see the Windows command-line tab).
+4. Open the cloned directory as a CMake project in Visual Studio and build.
+
+</details>
+
+## Troubleshooting
+
+If your initial configure failed:
+
+- *Carefully* re-read the [Dependencies](./Deps) guide
+- Clear the CPM cache (`.cache/cpm`) and CMake cache (`<build directory>/CMakeCache.txt`)
+- Evaluate the error and find any related settings
+- See the [CPM docs](./CPMUtil) to see if you may need to forcefully bundle any packages
+
+Otherwise, feel free to ask for help in Stoat or Discord.
+
+## Caveats
+
+Many platforms have quirks, bugs, and other fun stuff that may cause issues when building OR running. See the [Caveats](./Caveats) page before continuing.
+
+## Building & Running
+
+### Interactive configuration helper
+
+`tools/configure.py` starts from the release CI flags for your platform and lets you toggle the main build options before generating the build files:
+
+```sh
+python3 tools/configure.py
+```
+
+| Key | Action |
+| --- | --- |
+| `Space` | Toggle the highlighted option |
+| `t` / `c` | Cycle the build type / compiler cache |
+| `r` | Reset to the CI defaults |
+| `Enter` | Run CMake to generate the build files |
+| `b` | Configure and build |
+| `q` | Quit without configuring |
+
+Options whose prerequisite is disabled are dimmed and cannot be toggled. The defaults use `Release`, Ninja, the `build` directory, `ccache` when it is installed, `ENABLE_UPDATE_CHECKER=ON`, and the bundled-dependency flags from the CI workflows for your platform.
+
+Non-interactive uses:
+
+```sh
+python3 tools/configure.py --list                  # show options and defaults
+python3 tools/configure.py --dry-run               # print the CMake command
+python3 tools/configure.py --no-tui -B build/release
+python3 tools/configure.py --no-tui --build -j 8
+python3 tools/configure.py --define EGLANTINE_RELEASE_PLATFORM=linux-aarch64
+```
+
+### On Qt Creator
+
+Simply hit Ctrl+B, or the "hammer" icon in the bottom left. To run, hit the "play" icon, or Ctrl+R.
+
+### On Command Line
+
+```sh
+cmake --build build --parallel
+```
+
+The Qt application is built to:
+
+- Windows: `build/bin/eglantine.exe`
+- macOS: `build/bin/eglantine.app/Contents/MacOS/eglantine`
+- Linux: `build/bin/eglantine`
+
+The optional SDL command-line frontend (`YUZU_CMD`, enabled by default on non-Android builds) is output as `eden-cli` in the same `build/bin` directory.
+
+## Faster rebuilds
+
+`USE_CCACHE=ON` — the default for the CMake presets and `tools/configure.py` — runs the compiler through [ccache](https://ccache.dev/). The module rewrites absolute paths under the checkout to paths relative to the build directory before hashing, and keeps the working directory and compiler timestamp out of the key, so the same sources compiled in another git worktree hit the shared cache and a fresh worktree mostly links instead of compiling. Entries only match when the build directory sits at the checkout root with the same name (`build`), as the presets and `tools/configure.py` do.
+
+Give the cache room. The 5 GiB default fills up on this project and constantly evicts useful objects:
+
+```sh
+ccache --max-size 20G
+ccache --show-stats
+```
+
+A linked worktree also gets a `.cache/cpm` symlink to the main checkout's package cache at configure time, so dependencies are not downloaded again. Set `CPM_SOURCE_CACHE` in the environment to share a different directory instead. Re-run CMake on an existing build directory after upgrading so it picks up the new compiler launcher; changing the launcher rebuilds everything once.
+
+## Scripts
+
+Take a look at our [CI scripts](https://github.com/Eglantine-CI/Workflow). You can use `.ci/common/configure.sh` on any POSIX-compliant shell, but you are heavily encouraged to instead write your own based. It's not really that hard, provided you can read CMake.

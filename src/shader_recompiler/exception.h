@@ -50,6 +50,10 @@ public:
 
 class NotImplementedException : public Exception {
 public:
+    struct FormattedMessage {};
+    NotImplementedException(std::string message, FormattedMessage)
+        : Exception{std::move(message)} {}
+
     template <typename... Args>
     explicit NotImplementedException(const char* message, Args&&... args)
         : Exception{fmt::format(fmt::runtime(message), std::forward<Args>(args)...)} {

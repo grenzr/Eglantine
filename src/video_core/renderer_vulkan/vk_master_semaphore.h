@@ -15,6 +15,7 @@
 
 #include "common/common_types.h"
 #include "common/polyfill_thread.h"
+#include "video_core/renderer_vulkan/vk_nx2_sync.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 
 namespace Vulkan {
@@ -49,10 +50,16 @@ public:
     }
 
     /// Refresh the known GPU tick
-    void Refresh();
+    void Refresh() { vk::Check(TryRefresh()); }
+    [[nodiscard]] VkResult TryRefresh();
 
     /// Waits for a tick to be hit on the GPU
-    void Wait(u64 tick);
+    void Wait(u64 tick) { vk::Check(TryWait(tick)); }
+    [[nodiscard]] VkResult TryWait(u64 tick);
+
+    Nx2Sync::ImportWarmup& HostImportWarmup() {
+        return import_warmup;
+    }
 
     /// Submits the device graphics queue, updating the tick as necessary
     VkResult SubmitQueue(vk::CommandBuffer& cmdbuf, vk::CommandBuffer& upload_cmdbuf,
@@ -68,9 +75,11 @@ private:
 
     void WaitThread(std::stop_token token);
 
-    vk::Fence GetFreeFence();
+    [[nodiscard]] VkResult GetFreeFence(vk::Fence& fence);
 
 private:
+    Nx2Sync::ImportWarmup import_warmup;
+    Nx2Sync::TimelineWaits timeline_waits;
     const Device& device;             ///< Device.
     vk::Semaphore semaphore;          ///< Timeline semaphore.
     std::atomic<u64> gpu_tick{0};     ///< Current known GPU tick.
@@ -78,6 +87,8 @@ private:
     std::mutex wait_mutex;
     std::mutex free_mutex;
     std::condition_variable_any wait_cv;
+    std::condition_variable fence_cv;
+    VkResult fence_failure{VK_SUCCESS};
     std::queue<Waitable> wait_queue;  ///< Queue for the fences to be waited on by the wait thread.
     std::deque<vk::Fence> free_queue; ///< Holds available fences for submission.
     std::jthread debug_thread;        ///< Debug thread to workaround validation layer bugs.

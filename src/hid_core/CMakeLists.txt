@@ -157,5 +157,9 @@ else()
         $<$<CXX_COMPILER_ID:Clang>:-fsized-deallocation>)
 endif()
 
+if (NOT MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
+    target_compile_options(hid_core PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>)
+endif()
+
 create_target_directory_groups(hid_core)
 target_link_libraries(hid_core PUBLIC core)

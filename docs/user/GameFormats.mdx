@@ -1,0 +1,109 @@
+---
+title: Game Formats
+sidebar_label: Game Formats
+---
+
+# Game Formats
+
+Game files can contain a base game, an update, downloadable content (DLC), or a combination of these. Which formats can be opened or installed depends on the file contents and the current build; a file extension alone does not guarantee support.
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+<Tabs>
+<TabItem value="archives" label="NSP and XCI">
+
+NSP and XCI are package/container formats that may hold a base game, update, or DLC. Some containers include more than one type of content. Open a supported game container as a game, or install separate update/DLC packages through **File → Install Files to NAND...**. For install steps and compatibility notes, see [Installing Updates and DLC](./InstallingUpdatesDLC.mdx).
+
+An NCA is a content archive found inside these packages. A standalone NCA may be installable when it contains update or DLC content, but it is not necessarily a complete game that can be launched by itself.
+
+</TabItem>
+<TabItem value="loose" label="Loose dumps">
+
+A loose dump is a game extracted into folders rather than kept in a package. Eglantine recognizes a dump containing `exefs/main` and `main.npdm` (directly, within a base/update folder, or in the `program/<index>/` folder of a multi-program dump) and a `romfs` folder. Folder names are matched case-insensitively.
+
+The layout can hold the base game and multiple updates or DLC packages:
+
+```text
+game/
+├── base/
+│   ├── exefs/
+│   └── romfs/
+├── updates/
+│   └── <version>/
+│       ├── exefs/
+│       └── romfs/
+└── dlc/
+    └── <titleid>/
+        └── <content>/
+            └── ...
+```
+
+`base/` is optional in a base-only dump. Each package is retained when packing a dump, including each update version and DLC package. After unpacking, add the output folder as a game directory or open the game from that folder; do not try to launch an individual file inside the extracted tree.
+
+Some dumps keep each program of an application in a `program/<index>/` folder instead, with its own `exefs/`, `romfs/` and `control/`:
+
+```text
+game/
+├── base/
+│   └── program/
+│       ├── 0/
+│       │   ├── exefs/
+│       │   ├── romfs/
+│       │   └── control/
+│       └── 1/
+│           ├── exefs/
+│           ├── romfs/
+│           └── control/
+├── updates/
+│   └── <version>/
+│       └── program/
+│           └── <index>/
+└── dlc/
+    └── <titleid>/
+        └── <content>/
+            └── romfs/
+```
+
+This is how a game that ships more than one program is laid out, and a Switch 2 Edition can supply the Switch 1 program at index `0` plus the upgrade. Each program's RomFS is served to the game when it asks for that program, add-ons are read from `dlc/<titleid>/<content>/` (only the newest complete tree is used), and `control/` folders supply icon and metadata. Older dumps that put `exefs/` and `romfs/` directly in `base/` or `updates/<version>/` still load. A multi-program dump needs a build newer than `daily-20261130`: earlier builds neither boot it from the game list nor pack it.
+
+</TabItem>
+<TabItem value="nup" label="NUP">
+
+NUP is Eglantine's container for a loose dump and its packages. A NUP can contain the base game, updates and DLC together; it can be opened as a game where supported, or extracted back to a loose dump.
+
+A dump that uses `program/<index>/` folders packs with the same commands: the programs are grouped by NPDM program ID, the Switch 2 program gets the launch flag and names the application, and add-ons pack only their newest tree. This needs a build newer than `daily-20261130`.
+
+When a Switch 2 Edition requests an add-on from the same application's Switch 1 or Switch 2 title ID, Eglantine can use the matching bundled RomFS from either ID. If both packages are present, it serves the exact ID requested. Existing NUP archives containing the add-on can be opened directly.
+
+NUP metadata is application-facing information, not game content: name, icon, display version and publisher. Metadata is written from the dump when packing and can be edited separately. It does not replace or change the title IDs or the underlying game packages. The name, icon and publisher stay on the base package, so they still appear in the game list when the base has no executable and the game boots from the bundled update.
+
+Use the SDL command-line application (`eden-cli`) to pack or unpack:
+
+```sh
+eden-cli --pack-nup <dump> [output.nup]
+eden-cli --unpack-nup <file.nup> [output-directory]
+```
+
+On desktop, right-click a loose dump in the game list and choose **Convert to NUP...**. Look under **Convert ROM** when both conversions are available. Dump paths can contain Unicode characters on Windows.
+
+For games with supported music streams, **Dump Assets → Dump Audio** can read loose dumps with numbered `program/<index>` folders. It reads the selected game-list entry's program, with newer streams replacing older ones of the same name.
+
+For metadata, `--edit-nup <file.nup>` can be combined with `--nup-name`, `--nup-icon`, `--nup-version` and `--nup-publisher`. The corresponding `--clear-nup-name`, `--clear-nup-icon`, `--clear-nup-version` and `--clear-nup-publisher` flags clear those fields. See [Command Line](./CommandLine.mdx) for details.
+
+On Android, open a NUP game's properties and use **NUP tools**: extract the archive into a folder next to itself, edit the title, publisher and display version, or pack a dump folder into a `.nup` next to that folder. A progress dialog follows the operation and can cancel it. The tools write real folders, so a game that lives on a storage provider without a filesystem path is rejected with a message instead of being copied first.
+
+`.nx` archives open as games on desktop and on Android. Converting a game to `.nx` stays a desktop action, from the game list's **Convert to NX...** entry (grouped under **Convert ROM** when the game also offers a NUP conversion). **Manage NX Archive** in the same menu adds or removes updates and DLC, and **Edit Title and Icon...** changes the archive's name, publisher and icon in place.
+
+The NX tools run the bundled nxformat library. Windows builds that load it at run time ship `nxformat.dll` next to the executable; if it is missing, the tools say so and the rest of the emulator keeps working.
+
+</TabItem>
+</Tabs>
+
+## Title IDs
+
+A title ID identifies a title or content package and is used to associate updates and DLC with the game they belong to. DLC directories use a title ID in their path, as shown above. Keep the original package relationship and title ID intact; content for a different title may not appear for the game. See [Installing Updates and DLC](./InstallingUpdatesDLC.mdx).
+
+## Save data
+
+**Open Data Folders → Open Save Data Location** opens the user-save area, not the game installation folder. It can be empty when the game has not created save data for the selected user yet. Launch the game and let it create its save, then check again. General save locations and data-directory details are in [Storage](./Storage.mdx).

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -15,6 +18,7 @@
 #include "video_core/texture_cache/formatter.h"
 #include "video_core/texture_cache/image_base.h"
 #include "video_core/texture_cache/image_view_info.h"
+#include "video_core/texture_cache/samples_helper.h"
 #include "video_core/texture_cache/util.h"
 
 namespace VideoCommon {
@@ -24,7 +28,7 @@ using VideoCore::Surface::DefaultBlockWidth;
 
 namespace {
 /// Returns the base layer and mip level offset
-[[nodiscard]] std::pair<s32, s32> LayerMipOffset(s32 diff, u32 layer_stride) {
+[[nodiscard]] std::pair<u64, u64> LayerMipOffset(u64 diff, u32 layer_stride) {
     if (layer_stride == 0) {
         return {0, diff};
     } else {
@@ -82,21 +86,22 @@ std::optional<SubresourceBase> ImageBase::TryFindBase(GPUVAddr other_addr) const
         // Subresource address can't be lower than the base
         return std::nullopt;
     }
-    const u32 diff = static_cast<u32>(other_addr - gpu_addr);
-    if (diff > guest_size_bytes) {
+    const u64 diff64 = other_addr - gpu_addr;
+    if (diff64 >= guest_size_bytes) {
         // This can happen when two CPU addresses are used for different GPU addresses
         return std::nullopt;
     }
+    const u64 diff = diff64;
     if (info.type != ImageType::e3D) {
         const auto [layer, mip_offset] = LayerMipOffset(diff, info.layer_stride);
         const auto end = mip_level_offsets.begin() + info.resources.levels;
-        const auto it = std::find(mip_level_offsets.begin(), end, static_cast<u32>(mip_offset));
-        if (layer > info.resources.layers || it == end) {
+        const auto it = std::find(mip_level_offsets.begin(), end, mip_offset);
+        if (layer >= static_cast<u64>(info.resources.layers) || it == end) {
             return std::nullopt;
         }
         return SubresourceBase{
             .level = static_cast<s32>(std::distance(mip_level_offsets.begin(), it)),
-            .layer = layer,
+            .layer = static_cast<s32>(layer),
         };
     } else {
         // TODO: Consider using binary_search after a threshold
@@ -196,6 +201,12 @@ bool AddImageAlias(ImageBase& lhs, ImageBase& rhs, ImageId lhs_id, ImageId rhs_i
     for (s32 mip_level = 0; mip_level < num_mips; ++mip_level) {
         Extent3D lhs_size = MipSize(lhs.info.size, base->level + mip_level);
         Extent3D rhs_size = MipSize(rhs.info.size, mip_level);
+        const auto [lhs_x, lhs_y] = SamplesLog2(lhs.info.num_samples);
+        const auto [rhs_x, rhs_y] = SamplesLog2(rhs.info.num_samples);
+        lhs_size.width >>= lhs_x;
+        lhs_size.height >>= lhs_y;
+        rhs_size.width >>= rhs_x;
+        rhs_size.height >>= rhs_y;
         if (is_lhs_compressed) {
             lhs_size.width = Common::DivCeil(lhs_size.width, lhs_block.width);
             lhs_size.height = Common::DivCeil(lhs_size.height, lhs_block.height);
@@ -253,6 +264,8 @@ bool AddImageAlias(ImageBase& lhs, ImageBase& rhs, ImageId lhs_id, ImageId rhs_i
     }
     lhs.aliased_images.push_back(std::move(lhs_alias));
     rhs.aliased_images.push_back(std::move(rhs_alias));
+    lhs.flags |= ImageFlagBits::Alias;
+    rhs.flags |= ImageFlagBits::Alias;
     lhs.flags &= ~ImageFlagBits::IsRescalable;
     rhs.flags &= ~ImageFlagBits::IsRescalable;
     return true;

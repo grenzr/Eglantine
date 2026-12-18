@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -11,6 +14,7 @@
 #include <optional>
 #include "common/common_funcs.h"
 #include "common/common_types.h"
+#include "common/settings_enums.h"
 
 namespace Common {
 
@@ -26,8 +30,31 @@ DECLARE_ENUM_FLAG_OPERATORS(MemoryPermission)
  * A low level linear memory buffer, which supports multiple mappings
  * Its purpose is to rebuild a given sparse memory layout, including mirrors.
  */
+/// Whether HostMemory::HintCold pages memory out. Its passes stall the GPU threads for as long as
+/// they run (Mario Kart World: 60-700 ms every 600 frames, the longer the session the longer).
+/// The cold hint mode in effect: the cold_hint_mode setting (when RAM is low by default), unless
+/// EDEN_NX2_COLD_HINT (off, low, always) or the MCP cold_hints tool overrides it.
+[[nodiscard]] Settings::ColdHintMode ColdHintModeInEffect();
+/// Overrides the setting until the process ends.
+void OverrideColdHintMode(Settings::ColdHintMode mode);
+
+/// Whether the system is short of memory: memory pressure stalls over 5% of the last 10 s (Linux
+/// PSI, this process's cgroup or the whole system), or less than a fifth of RAM (clamped to
+/// [2 GiB, 4 GiB]) available. Re-read at most once a second.
+[[nodiscard]] bool MemoryIsLow();
+
+enum class ColdHintAction { None, MarkedCold, PagedOut };
+
 class HostMemory {
 public:
+    /// Windows maps the backing as views of this size placed back to back (one contiguous
+    /// range). Anything that queries the host pages of a view (VirtualQuery,
+    /// vkGetMemoryHostPointerPropertiesEXT and every VK_EXT_external_memory_host import on the
+    /// NVIDIA driver) costs time proportional to the resident part of the whole view: with one
+    /// 12 GiB view holding 6 GiB of guest data each such call took ~35 ms, even for 64 KiB; with
+    /// 64 MiB views 0.2-0.5 ms (a 256 MiB import ~3 ms). Imports may span several views.
+    static constexpr size_t BackingViewSize = size_t{64} << 20;
+
     explicit HostMemory(size_t backing_size_, size_t virtual_size_);
     ~HostMemory();
 
@@ -60,8 +87,14 @@ public:
     /// Memory written once and read again rarely: its pages leave the working set (backing and,
     /// when given, its view at virtual_offset), so the OS compresses or pages them out first when
     /// it needs RAM. The contents stay; using the pages brings them back.
-    void HintCold(size_t physical_offset, size_t length,
-                  std::optional<size_t> virtual_offset) const;
+    ///
+    /// What it does follows ColdHintModeInEffect: Always pages the memory out now; WhenRamIsLow
+    /// only marks it (MADV_COLD on Linux, so the kernel reclaims it first when it needs RAM) unless
+    /// MemoryIsLow, then pages it out. Paging out works through the range in 8 MiB pieces and
+    /// pauses between them, so other threads aren't stalled for the whole pass. Call it from a
+    /// background thread.
+    ColdHintAction HintCold(size_t physical_offset, size_t length,
+                            std::optional<size_t> virtual_offset) const;
     /// Pages the kernel hands out (cleared or not).
     void MarkUsed(size_t physical_offset, size_t length);
 
@@ -76,6 +109,10 @@ public:
     }
     [[nodiscard]] const u8* BackingBasePointer() const noexcept {
         return backing_base;
+    }
+
+    [[nodiscard]] size_t BackingSize() const noexcept {
+        return backing_size;
     }
 
     [[nodiscard]] u8* VirtualBasePointer() noexcept {

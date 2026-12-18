@@ -19,6 +19,10 @@ endif()
 
 target_link_libraries(gpu_logging PUBLIC common)
 
+if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
+    target_compile_options(gpu_logging PRIVATE -fno-exceptions)
+endif()
+
 if(ANDROID)
     # Link with adrenotools when available for future Qualcomm integration
     # target_link_libraries(gpu_logging PUBLIC adrenotools)

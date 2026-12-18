@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2018 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
@@ -5,6 +8,8 @@
 
 #include <mutex>
 #include <memory>
+#include <utility>
+#include <vector>
 
 #include "common/common_types.h"
 #include "core/file_sys/vfs/vfs_types.h"
@@ -34,6 +39,10 @@ enum class StorageId : u8 {
     SdCard = 5,
 };
 
+// Embedded NUP add-on content has no NCA; aoc:u lists these entries and Open() serves them.
+void SetLooseAOC(std::vector<std::pair<u64, VirtualFile>> entries, u64 program_id = 0);
+[[nodiscard]] std::vector<u64> GetLooseAOCTitleIDs();
+
 /// File system interface to the RomFS archive
 class RomFSFactory {
 public:
@@ -53,6 +62,8 @@ public:
 private:
     VirtualFile file;
     VirtualFile packed_update_raw;
+    /// RomFS of the container's other programs (multi-program titles), by program ID.
+    std::vector<std::pair<u64, VirtualFile>> program_romfs;
 
     VirtualFile base;
 

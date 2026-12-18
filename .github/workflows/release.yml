@@ -33,6 +33,8 @@ on:
     secrets:
       DISCORD_WEBHOOK_URL:
         required: false
+      DISCORD_FORUM_WEBHOOK_URL:
+        required: false
 
 permissions:
   contents: write
@@ -78,8 +80,10 @@ jobs:
           pattern: eglantine-*-${{ inputs.sha }}
           path: artifacts
 
-      # Asset names drop the commit sha: the tag already identifies the build, and stable names let
-      # the notes table link to them. (Not named dist/: the repository has one.)
+      # Asset names carry the release tag and drop the commit sha, so downloads from different
+      # releases never collide and the notes table can link to them:
+      # eglantine-<sha>-linux-x86_64.AppImage becomes eglantine_v1.0.1_linux-x86_64.AppImage.
+      # (Not named dist/: the repository has one.)
       - name: Package release files
         shell: bash
         run: |
@@ -87,30 +91,50 @@ jobs:
           rm -rf release-assets
           mkdir -p release-assets
           shopt -s nullglob
-          strip_sha() { sed "s/-${SHA}//" <<< "$1"; }
+          release_name() {
+            local name=${1//-${SHA}/}
+            printf 'eglantine_%s_%s' "$TAG" "${name#eglantine-}"
+          }
           artifacts=(artifacts/*/)
           ((${#artifacts[@]} > 0)) || { echo "No build artifacts were downloaded" >&2; exit 1; }
           for artifact in "${artifacts[@]}"; do
             name=$(basename "$artifact")
             appimages=("$artifact"*.AppImage)
+            apks=("$artifact"*.apk)
             mac_zips=("$artifact"*.zip)
             if ((${#appimages[@]} > 0)); then
               # Linux: ship the AppImage and tar.gz as they are.
               for file in "${appimages[@]}" "$artifact"*.tar.gz; do
                 [[ -f "$file" ]] || continue
-                cp "$file" "release-assets/$(strip_sha "$(basename "$file")")"
+                cp "$file" "release-assets/$(release_name "$(basename "$file")")"
+              done
+            elif ((${#apks[@]} > 0)); then
+              # Android: the signed APK as it is.
+              for file in "${apks[@]}"; do
+                cp "$file" "release-assets/$(release_name "$(basename "$file")")"
               done
             elif ((${#mac_zips[@]} > 0)); then
               # macOS: the app bundle zip and the dmg.
               for file in "${mac_zips[@]}" "$artifact"*.dmg; do
                 [[ -f "$file" ]] || continue
-                cp "$file" "release-assets/$(strip_sha "$(basename "$file")")"
+                cp "$file" "release-assets/$(release_name "$(basename "$file")")"
               done
             else
               # Windows: upload-artifact stores the bin folder; zip it once for the release.
-              (cd "$artifact" && zip -qr "${GITHUB_WORKSPACE}/release-assets/$(strip_sha "$name").zip" .)
+              zip_name=$(release_name "$name").zip
+              (cd "$artifact" && zip -qr "${GITHUB_WORKSPACE}/release-assets/${zip_name}" .)
             fi
           done
+          # Stable AppImages point update tools at <asset>.zsync on the latest release. Made here,
+          # after the rename, because a .zsync records the file name it was made for.
+          if [ "$KIND" = stable ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends zsync > /dev/null
+            for file in release-assets/*.AppImage; do
+              name=$(basename "$file")
+              (cd release-assets && zsyncmake -u "$name" -o "$name.zsync" "$name")
+            done
+          fi
           files=(release-assets/*)
           ((${#files[@]} > 0)) || { echo "Build artifacts contained no release files" >&2; exit 1; }
           printf 'Prepared %s release assets\n' "${#files[@]}"
@@ -172,18 +196,102 @@ jobs:
               gh release delete "$old" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes
             done
 
+      # Each daily build gets its own forum post so discussion stays in one place. The webhook
+      # belongs to the forum channel: executing it with thread_name creates a post and, with
+      # wait=true, returns the message whose channel_id is the new thread id. The webhook's own
+      # metadata supplies the guild id needed to build a link to that post.
+      - name: Post daily build to Discord forum
+        id: forum
+        if: >-
+          inputs.kind == 'daily' &&
+          github.repository == 'Eglantine-Community/Eglantine'
+        shell: bash
+        env:
+          WEBHOOK: ${{ secrets.DISCORD_FORUM_WEBHOOK_URL }}
+          BRANCH: ${{ inputs.branch }}
+          PREV_TAG: ${{ inputs.prev_tag }}
+        run: |
+          set -euo pipefail
+          if [ -z "$WEBHOOK" ]; then
+            echo "No DISCORD_FORUM_WEBHOOK_URL secret, skipping forum post."
+            exit 0
+          fi
+          # Webhook URLs are .../api/webhooks/<id>/<token>; rebuild the API URL from them.
+          token=${WEBHOOK##*/}
+          hook_id=${WEBHOOK%/*}
+          hook_id=${hook_id##*/}
+          api="https://discord.com/api/webhooks/$hook_id/$token"
+
+          if ! guild_id=$(curl -fsS "$api" | jq -r '.guild_id // empty'); then
+            echo "::warning::Could not read the forum webhook's guild id; skipping forum post."
+            exit 0
+          fi
+          if [ -z "$guild_id" ]; then
+            echo "::warning::Forum webhook has no guild id; skipping forum post."
+            exit 0
+          fi
+
+          release_url="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
+          donate_url="https://opencollective.com/eglantine-community"
+          thread_name="${TITLE} (${SHA::7})"
+
+          # Same commit range as the release notes, kept short enough for a Discord message.
+          if [ -n "${PREV_TAG:-}" ]; then
+            changes=$(git log --no-merges --pretty='- %s (`%h`)' "$PREV_TAG..$SHA" 2>/dev/null || true)
+          else
+            changes=$(git log --no-merges --pretty='- %s (`%h`)' -n 30 "$SHA" 2>/dev/null || true)
+          fi
+          [ -n "$changes" ] || changes='- No commits found.'
+          header=$(printf 'Automatic daily build of `%s` at `%s`.\n\n**Changes since the previous daily build**\n' \
+            "$BRANCH" "${SHA::7}")
+          footer=$(printf '\n\n**Release:** %s\n**Support Eglantine:** %s\n' "$release_url" "$donate_url")
+          # Discord caps a message at 2000 characters; trim the commit list, never the links.
+          budget=$((2000 - ${#header} - ${#footer} - 3))
+          if (( budget < 0 )); then budget=0; fi
+          if (( ${#changes} > budget )); then
+            # jq slices by codepoint, so a commit subject cannot be split mid-character.
+            changes=$(jq -rn --arg text "$changes" --argjson limit "$budget" '$text[0:$limit]')
+            # Drop the half-written last line, then mark the list as cut.
+            changes="${changes%$'\n'*}"$'\n…'
+          fi
+          content="${header}"$'\n'"${changes}${footer}"
+          # thread_name creates the post; the returned message's channel_id is the post's thread id.
+          if ! jq -n --arg content "$content" --arg thread_name "$thread_name" \
+              '{content: $content, thread_name: $thread_name, allowed_mentions: {parse: []}}' \
+              | curl -fsS -H 'Content-Type: application/json' -d @- "$api?wait=true" > forum-message.json; then
+            echo "::warning::Could not create the Discord forum post; the channel ping will link to the release."
+            exit 0
+          fi
+          thread_id=$(jq -r '.channel_id // empty' forum-message.json)
+          message_id=$(jq -r '.id // empty' forum-message.json)
+          if [ -z "$thread_id" ] || [ -z "$message_id" ]; then
+            echo "::warning::Discord did not return the new post's ids; the channel ping will link to the release."
+            exit 0
+          fi
+          echo "post_url=https://discord.com/channels/${guild_id}/${thread_id}/${message_id}" >> "$GITHUB_OUTPUT"
+
       - name: Ping Discord
         if: >-
           (inputs.kind == 'stable' || inputs.kind == 'rc' || inputs.kind == 'daily') &&
-          github.repository == 'Djihads80/Eglantine'
+          github.repository == 'Eglantine-Community/Eglantine'
         shell: bash
         env:
           WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          POST_URL: ${{ steps.forum.outputs.post_url }}
         run: |
           set -euo pipefail
           if [ -z "$WEBHOOK" ]; then echo "No DISCORD_WEBHOOK_URL secret, skipping."; exit 0; fi
-          URL="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
-          MSG=$(printf '## <@&1566184315178713190> %s (%s)\n%s' "$TITLE" "${SHA::7}" "$URL")
+          # Always link the GitHub release; daily builds also link their forum post when one was
+          # created, so the discussion stays easy to find.
+          RELEASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
+          DONATE_URL="https://opencollective.com/eglantine-community"
+          if [ -n "$POST_URL" ]; then
+            MSG=$(printf '## <@&1566184315178713190> %s (%s)\n**Release:** %s\n**Discuss:** %s\n**Support Eglantine:** %s' \
+              "$TITLE" "${SHA::7}" "$RELEASE_URL" "$POST_URL" "$DONATE_URL")
+          else
+            MSG=$(printf '## <@&1566184315178713190> %s (%s)\n**Release:** %s\n**Support Eglantine:** %s' \
+              "$TITLE" "${SHA::7}" "$RELEASE_URL" "$DONATE_URL")
+          fi
           jq -n --arg content "$MSG" \
             '{content: $content, allowed_mentions: {roles: ["1566184315178713190"]}}' |
             curl -fsS -H "Content-Type: application/json" -d @- "$WEBHOOK"

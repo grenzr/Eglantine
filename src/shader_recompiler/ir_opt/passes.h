@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -16,12 +19,19 @@ struct HostTranslateInfo;
 namespace Shader::Optimization {
 
 void CollectShaderInfoPass(Environment& env, IR::Program& program);
+/// Reads VTX-HLE's NVN2 compute driver bank window from `env` into `program.info` (no-op for every
+/// other environment). Runs before GlobalMemoryToStorageBufferPass, which biases its tracking
+/// towards the window, and again inside CollectShaderInfoPass.
+void ApplyNvnBufferWindow(Environment& env, IR::Program& program);
 void ConditionalBarrierPass(IR::Program& program);
 void ConstantPropagationPass(Environment& env, IR::Program& program);
 void DeadCodeEliminationPass(IR::Program& program);
 void GeometryCompactionPass(IR::Program& program, const HostTranslateInfo& host_info);
 void GlobalMemoryToStorageBufferPass(Environment& env, IR::Program& program,
                                      const HostTranslateInfo& host_info);
+/// How many storage buffers a program may bind: MAX_SSBOS, or fewer if the device's per-stage or
+/// descriptor set limit is lower
+size_t StorageBufferLimit(const HostTranslateInfo& host_info);
 void IdentityRemovalPass(IR::Program& program);
 void LowerFp64ToFp32(IR::Program& program);
 void LowerFp16ToFp32(IR::Program& program);
@@ -32,6 +42,7 @@ void PositionPass(Environment& env, IR::Program& program);
 void BlitConstantsPass(Environment& env, IR::Program& program);
 void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo& host_info);
 void LayerPass(IR::Program& program, const HostTranslateInfo& host_info);
+void ValueNumberingPass(IR::Program& program);
 void VendorWorkaroundPass(IR::Program& program);
 void VerificationPass(const IR::Program& program);
 bool HasBrokenPattern(const IR::Program& program);
@@ -40,6 +51,11 @@ bool HasBrokenPattern(const IR::Program& program);
 void VertexATransformPass(IR::Program& program);
 void VertexBTransformPass(IR::Program& program);
 void JoinTextureInfo(Info& base, Info& source);
-void JoinStorageInfo(Info& base, Info& source);
+/// Adds the storage buffers of source to base, at most limit in all
+void JoinStorageInfo(Info& base, Info& source, size_t limit = Info::MAX_SSBOS);
+/// Appends the raw global memory address table as the last storage buffer descriptor (see
+/// HostTranslateInfo::nvn_raw_global_table_ssbo). No-op unless `info` uses raw global memory with
+/// a table storage buffer.
+void AddRawGlobalTableDescriptor(Info& info);
 
 } // namespace Shader::Optimization

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -80,11 +83,12 @@ ConfigureProfileManager::ConfigureProfileManager(Core::System& system_, QWidget*
       profile_manager{system_.GetProfileManager()}, system{system_} {
     ui->setupUi(this);
 
-    tree_view = new QTreeView;
+    tree_view = ui->profile_list;
     item_model = new QStandardItemModel(tree_view);
     item_model->insertColumns(0, 1);
     tree_view->setModel(item_model);
-    tree_view->setAlternatingRowColors(true);
+    tree_view->setRootIsDecorated(false);
+    tree_view->header()->setStretchLastSection(true);
     tree_view->setSelectionMode(QHeaderView::SingleSelection);
     tree_view->setSelectionBehavior(QHeaderView::SelectRows);
     tree_view->setVerticalScrollMode(QHeaderView::ScrollPerPixel);
@@ -98,13 +102,6 @@ ConfigureProfileManager::ConfigureProfileManager(Core::System& system_, QWidget*
     // We must register all custom types with the Qt Automoc system so that we are able to use it
     // with signals/slots. In this case, QList falls under the umbrells of custom types.
     qRegisterMetaType<QList<QStandardItem*>>("QList<QStandardItem*>");
-
-    layout = new QVBoxLayout;
-    layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(0);
-    layout->addWidget(tree_view);
-
-    ui->scrollArea->setLayout(layout);
 
     connect(tree_view, &QTreeView::customContextMenuRequested, this,
             &ConfigureProfileManager::showContextMenu);
@@ -291,7 +288,7 @@ void ConfigureProfileManager::EditUser() {
     NewUserDialog* dialog = new NewUserDialog(uuid.value(), username, tr("Edit User"), this);
 
     connect(dialog, &NewUserDialog::userAdded, this,
-            [dialog, profile, user_idx, uuid, this](User user) mutable {
+            [dialog, user_idx, uuid, this](User user) {
                 // TODO: MOVE UUID
                 // auto new_uuid = user.uuid;
                 auto new_username = user.username;
@@ -300,11 +297,7 @@ void ConfigureProfileManager::EditUser() {
                 auto const uuid_val = uuid.value();
 
                 const auto username_std = new_username.toStdString();
-                std::fill(profile.username.begin(), profile.username.end(), '\0');
-                std::copy(username_std.begin(), username_std.end(), profile.username.begin());
-
-                profile_manager.SetProfileBase(uuid_val, profile);
-                profile_manager.WriteUserSaveFile();
+                profile_manager.SetProfileUsername(uuid_val, username_std);
 
                 item_model->setItem(
                     user_idx, 0,

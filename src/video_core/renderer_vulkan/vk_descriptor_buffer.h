@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -46,18 +49,30 @@ public:
 
     [[nodiscard]] Allocation Allocate(Scheduler& scheduler, VkDeviceSize size);
 
-    [[nodiscard]] VkDescriptorBufferBindingInfoEXT BindingInfo(u32 chunk) const noexcept;
+    [[nodiscard]] VkDescriptorBufferBindingInfoEXT BindingInfo(u32 chunk) const noexcept {
+        return VkDescriptorBufferBindingInfoEXT{
+            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_BUFFER_BINDING_INFO_EXT,
+            .pNext = nullptr,
+            .address = chunk_addresses[chunk],
+            .usage = VK_BUFFER_USAGE_RESOURCE_DESCRIPTOR_BUFFER_BIT_EXT |
+                     VK_BUFFER_USAGE_SAMPLER_DESCRIPTOR_BUFFER_BIT_EXT,
+        };
+    }
 
     [[nodiscard]] bool IsValid() const noexcept {
-        return !chunks.empty();
+        return supported && !allocation_failed;
     }
 
 private:
+    bool EnsureAllocated();
+
     const Device& device;
+    MemoryAllocator& memory_allocator;
     std::vector<vk::Buffer> chunks;
     std::vector<VkDeviceAddress> chunk_addresses;
     std::vector<u8*> chunk_hosts;
     VkDeviceSize alignment{1};
+    VkDeviceSize chunk_size{};
     VkDeviceSize chunk_capacity{};
     size_t chunks_per_frame{};
     size_t frame_index{};
@@ -66,6 +81,8 @@ private:
     u64 generation{1};
     std::array<u64, FRAMES_IN_FLIGHT> frame_ticks{};
     bool frame_reused{};
+    bool supported{};
+    bool allocation_failed{};
 };
 
 } // namespace Vulkan

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 # SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 # SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -17,7 +20,50 @@ if(DEFINED ENV{DISPLAYVERSION})
     set(DISPLAY_VERSION $ENV{DISPLAYVERSION})
 endif()
 
+# The display identity: what the window title and the About dialog show. CI
+# writes it next to the GIT-* files GetSCMRev reads (.github/actions/setup-build
+# for the plain legs, the Nix job's "Write SCM files" step for the flake). A
+# local build has no such file and falls back to the version composed from those
+# files, so nothing here can produce an empty title.
+set(EGLANTINE_DISPLAY_VERSION "")
+if(EXISTS "${CMAKE_SOURCE_DIR}/GIT-DISPLAY")
+    file(READ "${CMAKE_SOURCE_DIR}/GIT-DISPLAY" EGLANTINE_DISPLAY_VERSION)
+    string(STRIP "${EGLANTINE_DISPLAY_VERSION}" EGLANTINE_DISPLAY_VERSION)
+elseif(DEFINED ENV{DISPLAYVERSION})
+    set(EGLANTINE_DISPLAY_VERSION $ENV{DISPLAYVERSION})
+endif()
+
+# Where the binary came from, when the packaging layer wants to say so (the Nix
+# package sets this to "nix"). Rendered in parentheses after the identity.
+set(EGLANTINE_BUILD_FLAVOUR "")
+if(DEFINED ENV{EGLANTINE_FLAVOUR})
+    set(EGLANTINE_BUILD_FLAVOUR $ENV{EGLANTINE_FLAVOUR})
+endif()
+
+# Both values end up inside C string literals. Git allows quotes and backslashes
+# in a ref name, and configure_file would paste them through verbatim.
+foreach(_var EGLANTINE_DISPLAY_VERSION EGLANTINE_BUILD_FLAVOUR)
+    if(${_var})
+        string(REPLACE "\\" "\\\\" ${_var} "${${_var}}")
+        string(REPLACE "\"" "\\\"" ${_var} "${${_var}}")
+    endif()
+endforeach()
+
 include(GenerateSCMRev)
+
+# Keep exception-enabled implementations at the remaining library boundaries.
+add_library(common_exception_boundary OBJECT
+    exception_boundary.cpp
+    exception_boundary.h
+    net/http_transport.cpp
+    net/update_metadata.cpp)
+target_link_libraries(common_exception_boundary PRIVATE
+    fmt::fmt httplib::httplib nlohmann_json::nlohmann_json OpenSSL::SSL)
+if (BOOST_NO_HEADERS)
+    target_link_libraries(common_exception_boundary PRIVATE Boost::algorithm)
+else()
+    target_link_libraries(common_exception_boundary PRIVATE Boost::headers)
+endif()
 
 add_library(
     common STATIC
@@ -28,14 +74,17 @@ add_library(
     announce_multiplayer_room.h
     assert.cpp
     assert.h
+    boot_counter.h
     atomic_ops.h
     bit_field.h
     bit_util.h
     bounded_threadsafe_queue.h
+    progress_counter.h
     cityhash.cpp
     cityhash.h
     common_funcs.h
     common_types.h
+    cpu_layout.h
     concepts.h
     container_hash.h
     demangle.cpp
@@ -110,6 +159,18 @@ add_library(
     settings_input.cpp
     settings_input.h
     settings_setting.h
+    vtx_hle_settings.cpp
+    vtx_hle_settings.h
+    frame_stats.cpp
+    frame_stats.h
+    diag_request.cpp
+    diag_request.h
+    diag_image.cpp
+    diag_image.h
+    hdr.cpp
+    hdr.h
+    frame_capture_list.cpp
+    frame_capture_list.h
     slot_vector.h
     socket_types.h
     sparse_large_vector.cpp
@@ -118,6 +179,8 @@ add_library(
     stb.h
     steady_clock.cpp
     steady_clock.h
+    terminate_handler.cpp
+    terminate_handler.h
     stream.cpp
     stream.h
     string_util.cpp
@@ -125,6 +188,8 @@ add_library(
     swap.h
     thread.cpp
     thread.h
+    driver_shader_cache.cpp
+    driver_shader_cache.h
     adpf.cpp
     adpf.h
     thread_queue_list.h
@@ -151,15 +216,22 @@ add_library(
     cpu_features.cpp
     cpu_features.h
     httplib.h
-    net/net.h net/net.cpp
+    net/ca_store.h net/net.h net/net.cpp
     container/unordered_map.h container/unordered_set.h)
 
 set_source_files_properties(zbic_compression.cpp PROPERTIES
     INCLUDE_DIRECTORIES "${ZBIC_INCLUDE_DIR}"
     COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:AppleClang,Clang,GNU>:-Wno-unused-function;-Wno-missing-declarations;-Wno-shadow>;$<$<CXX_COMPILER_ID:MSVC>:/wd4505;/wd5245>")
 
+if (NOT MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
+    target_sources(common PRIVATE boost_throw_exception.cpp)
+    target_compile_options(common PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>)
+    target_compile_options(common_exception_boundary PRIVATE -fexceptions)
+endif()
+target_link_libraries(common PRIVATE common_exception_boundary)
+
 if(WIN32)
-    target_sources(common PRIVATE windows/timer_resolution.cpp
+    target_sources(common PRIVATE windows/cpu_layout.cpp windows/cpu_layout.h windows/timer_resolution.cpp
         windows/timer_resolution.h)
     target_link_libraries(common PRIVATE ntdll)
 endif()

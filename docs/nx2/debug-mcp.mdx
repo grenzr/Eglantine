@@ -1,0 +1,143 @@
+---
+title: NX2 Debug Server and Frame Captures
+---
+
+# NX2 Debug Server and Frame Captures
+
+The NX2 debug server exposes live emulator inspection and control through the stdio MCP adapter at `tools/nx2/debug_mcp.py`. The adapter reconnects between calls, so the game may be restarted while it remains running.
+
+## Start the debug server
+
+Set the server environment variable before launching the emulator, then run the adapter as a stdio MCP server:
+
+```sh
+# Terminal 1: start the emulator with the debug endpoint enabled.
+EDEN_NX2_DEBUG_SERVER=127.0.0.1:6545 ./bin/eglantine
+
+# Terminal 2 (or your MCP host): run the stdio adapter.
+python3 -I tools/nx2/debug_mcp.py
+```
+
+In the Qt app you can instead check **Tools → MCP Server → Start Debug Session Automatically**, or **Start Debug Session Automatically** under **Emulation → Configure → General → Debug → MCP**. The server then starts on `127.0.0.1` at each game start; the default port is `6545`, and the configuration page lets you change it. The setting (`mcp_debug_server`, `mcp_debug_server_port`) applies at the next game start. `EDEN_NX2_DEBUG_SERVER`, when set, takes precedence over it. MCP agents cannot read or change these settings.
+
+The Qt app binary is `eglantine`; the CLI build is `eden-cli`. The server accepts a port alone or a host and port, but only loopback addresses are permitted. The adapter defaults to `127.0.0.1:6545`; override it with `--server`.
+
+| Setting | Purpose |
+| --- | --- |
+| `EDEN_NX2_DEBUG_SERVER=<port>` or `<host>:<port>` | Starts the in-process debug server. Only loopback hosts are accepted. |
+| `EDEN_NX2_DEBUG_WRITE=1` | Enables the `write_memory` tool. Disabled by default. |
+| `EDEN_NX2_FRAME_DUMP=<dir>` | Arms a Vulkan frame dump at startup. |
+| `EDEN_NX2_FRAME_DUMP_AT=<seconds>\|<frame>f\|file` | Selects when the startup dump runs; defaults to 60 seconds. `file` waits for `<dir>/capture.now`, checked every 30 presented frames. |
+| `EDEN_NX2_FRAME_DUMP_SAMPLED=1` | Includes sampled textures, bound uniform/storage buffers, and compute dispatch group counts in the startup dump. |
+| `EDEN_NX_FS_TRACE_MATCH=<substring>` | Logs up to 512 reads of files in an `.nx` archive whose filenames contain the substring. Each entry gives the file size, offset, requested bytes after end-of-file clamping, and returned bytes. |
+| `EDEN_FS_TRACE_READ_SIZE=<bytes>` | Logs up to 128 `IStorage` reads of this request size and up to 64 short reads of any size. Matching entries include a SHA-256 of the bytes returned by the storage backend before the IPC reply. Works with both NX and NUP. |
+| `EDEN_NX2_REJECT_HASH=<key-or-hash>,...` | Rejects native shader programs at startup by native program key or shader hash. |
+| `EDEN_NX2_DMA_FALLBACK_TRACE=1` | Logs pitch-to-block-linear DMA fallback reads and texture readback batches taking at least 10 ms, including copy sizes, image formats and GPU wait times. Intended for diagnostic runs; logs can contain guest addresses and add overhead. |
+| `EDEN_NX2_READBACK_SPLIT_TRACE=1` | Adds a GPU wait immediately before each texture readback batch, reporting its duration separately from the copy wait and logging a few host call stacks on Linux. This changes submission timing and can slow the game; use only for diagnosis. |
+
+:::warning[Keep the server local]
+The debug endpoint can inspect and control a running game. It accepts loopback hosts only; do not expose it through a network proxy or port forward.
+:::
+
+## Runtime tools
+
+The adapter exposes tools including `status`, `screenshot`, `log_tail`, `log_filter`, `capture_frame`, `capture_image`, `reject_shaders`, `read_memory`, `search_memory`, `read_gpu_memory`, `input`, and `input_sequence`. VTX-HLE also provides `nvn_draws`, `nvn_draw_skip`, `nvn_draw_dump`, and `nvn_stats`. Tool names and argument schemas are published by the adapter's `tools/list` method.
+
+`capture_frame` captures the next frame and returns its directory, summary, entry counts, and manifest entries. Its `sampled` and `buffers` options control sampled texture and buffer recording separately; `sampled_max_mib` and `sampled_tics` can limit sampled texture readbacks. Set `index: true` to build `index.html` with `frame_dump_index.py`. `capture_image` returns a PNG from a capture made during the current adapter session.
+
+`reject_shaders` adds or restores native programs at runtime by key or shader hash; cached pipelines are dropped at the next frame end. The graphics pipelines built from a changed program, task and mesh pipelines included, are dropped as well, so a restored program is translated again with the current environment (see [shader probes](#shader-probes)). On VTX-HLE it has no effect; use `nvn_draw_skip` instead.
+
+To isolate the cost of publishing Mario Kart World's 640×360 NV12 movie frames, set bit 14
+with the Qt HTTP MCP tool `debug_knobs` (`{"set":[14]}`). Decoding and frame completion
+signals continue, but the emulated Vulkan renderer sees the previous contents of the
+movie buffers. Compare frame times in the same scene, then clear the bit
+(`{"clear":[14]}`) to restore movie updates. The setting is off by default and has no
+effect on VTX-HLE.
+
+| Runtime option | Limit or behavior |
+| --- | --- |
+| `read_memory`, `read_gpu_memory` | Read-only; up to 64 KiB per request. GPU memory is read at the next frame end. |
+| `search_memory` | Up to 256 results per call and 10 seconds of search budget; defaults to the heap region. |
+| `input`, `input_sequence` | Up to 36,000 presented frames; sequences allow up to 1,000 steps. Inputs are released when the request finishes or times out. |
+| `write_memory` | Writes 1–4,096 guest-memory bytes; requires `EDEN_NX2_DEBUG_WRITE=1`. Record and restore the returned previous bytes. |
+| `capture_frame` | Waits up to 600 seconds. One frame capture can run at a time. |
+| `screenshot` | Height 144–2,160 pixels; waits up to 30 seconds for a presented frame. |
+
+:::danger[Use write access carefully]
+`write_memory` changes guest memory and is disabled unless explicitly enabled at startup. Use it only for controlled experiments, and restore the previous bytes when finished.
+:::
+
+## Shader probes
+
+The emulated Vulkan renderer translates native vertex programs with the
+direct Ampere frontend. When a direct vertex program is rejected, or its
+Vulkan pipeline fails to build, that program is lowered to Maxwell instead
+and rebuilt once. Compute, fragment, task, and mesh programs always use the
+direct Ampere frontend. A GPU fault while executing a shader (such as NVIDIA
+Xid 13) cannot be caught and retried this way. Both packed Ampere and lowered
+Maxwell programs remain supported in shader caches, including native register
+remaps and indirect branch address translation.
+
+The emulated Vulkan renderer uses signed indexed constant-buffer offsets both
+when translating Ampere loads and when resolving indirect branch targets.
+
+On NVIDIA's proprietary Vulkan driver, the emulated GPU path automatically uses
+caller-owned global-load results for the *Ocarina of Time* foliage compute program
+`394cb954427f6336`. This fixes the black Forest Temple fern on a normal launch.
+
+The native Ampere translator preserves separate floating-point operations in the
+Castle Town flower mesh programs `0d5d4510b22e8ab5` and `eb344e7e720c7782`.
+This keeps the petal color pass aligned with the depth prepass during its exact
+depth comparison and fixes the intermittent white petal flashes on a normal launch.
+
+With shader caching enabled, the next launch refreshes the shader precache and
+upgrades compatible pipeline cache records to version 46.
+
+Set `EDEN_NX2_GLOBAL_LOAD_OUT_PARAM=1` before launch to try non-inlined global-memory
+load helpers with caller-owned output variables in task and mesh shaders. The experiment
+covers Vulkan descriptor-backed loads and VTX-HLE raw-memory loads, including task and
+mesh shaders running through the compute fallback. Leave the variable unset for the
+existing inlining workaround. Leave `EDEN_NX2_LEAN_SSBO` unset for a controlled comparison.
+
+Two environment variables change how one native program is translated, so its values show up in a frame dump. Both are for the emulated GPU path and change what the game draws; leave them unset for normal play.
+
+- `EDEN_NX2_FS_PROBE=<native key>[:<band px>]` makes that fragment program write `|generic N|.xyz` to render target 0 instead of its colour. Each horizontal band of `<band px>` rows (default 120, in render-target pixels) shows one generic input, in ascending order, and the last band repeats to the bottom. The log names the band order (`EDEN_NX2_FS_PROBE <key>: ... band0=generic2 ...`). Read the values from the pass's `.raw.zst` in a `capture_frame` dump, not from the screen: the screen is tone-mapped.
+- `EDEN_NX2_REG_TAP=<file>` sets guest registers while a program is translated. Each line is `<native key> <pc> R<dst>=<source>`, where `<pc>` is the hex byte offset of the instruction the tap runs before, and `<source>` is `R<n>` (copy a register), `uR<n>[*<scale>]` (a register converted from unsigned integer to float, optionally scaled), `0x<value>` or `f<float>`. `#` starts a comment. The file is read on every translation and the finished IR is written next to it as `<file>.<key>.ir`, so you can edit the file, then `reject_shaders` and restore the program to apply it without restarting.
+
+A typical session stashes a value in a register the program does not use (for example `R253`), copies it into a register the program writes to an output generic, and reads that generic with the fragment probe:
+
+```text
+# generic14.x = R6 after the instruction at 0x05d0
+f6dd5c97f27de789 05e0 R253=R6
+f6dd5c97f27de789 7e60 R13=uR253
+```
+
+Start with `EDEN_NX2_STAGE_CACHE=0` so the program is translated rather than loaded from the stage cache.
+
+## Frame dump contents
+
+A frame dump records color targets from each pass, storage images written by compute dispatches, and the presented image as `.raw.zst` files with PNG previews. `manifest.jsonl` records draw/dispatch indices, shader hashes and native program keys, formats, dimensions, GPU addresses, and per-channel statistics. Float previews are sRGB-encoded; NaN and Inf pixels appear magenta. Readbacks are encoded on a worker thread; staging is drained every 256 MiB, and captures stop at 2 GiB with `"truncated": true` in the summary.
+
+Sampled entries include sampler state. Buffer entries identify stage, binding, GPU address, and size; buffer bytes are deduplicated in `buffer_<hash>.bin.zst`. GPU-written ranges are copied from the GPU. Compute dispatch entries include launch group counts.
+
+To make a contact sheet manually:
+
+```sh
+python3 -I tools/nx2/frame_dump_index.py <dump-directory>
+```
+
+Inspect the first pass whose output is wrong, then examine its shaders and related entries.
+
+For an Emulated GPU draw that may have been dropped before the Vulkan capture, launch with
+`EDEN_NX2_DIAG_DIR` set to a diagnostics directory and `EDEN_NX2_DIAG_DRAW_INTAKE=1`.
+Create an empty file named `draw-list` in that directory while the scene is presenting.
+The next capture writes `draw-intake-<n>.tsv` alongside `draw-list-<n>.tsv`. The two
+tables share sequence numbers so you can put Maxwell intake and Vulkan outcomes in order.
+The intake records shader addresses, render-enable state, and geometry arguments for direct
+and indirect draws. A `rasterizer` outcome means the draw passed the CPU render-enable check.
+Conditional rendering on the host can still suppress it. The intake file is capped at
+8,192 rows and ends with the number of records dropped.
+
+:::note[Backend and counters]
+Frame dumps and `read_gpu_memory` require Vulkan. `capture_frame`, `reject_shaders`, and GPU-memory reads are handled at the Vulkan frame drain point. `status` FPS and injected input progress count Switch 2 presented frames, not elapsed wall-clock frames.
+:::

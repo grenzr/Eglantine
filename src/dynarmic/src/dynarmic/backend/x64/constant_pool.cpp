@@ -18,7 +18,9 @@ namespace Dynarmic::Backend::X64 {
 ConstantPool::ConstantPool(BlockOfCode& code, size_t size)
     : insertion_point(0)
 {
-    code.EnsureMemoryCommitted(align_size + size);
+    if (!code.EnsureMemoryCommitted(align_size + size)) {
+        throw Xbyak::Error(Xbyak::ERR_CANT_ALLOC);
+    }
     code.int3();
     code.align(align_size);
     pool = std::span<ConstantT>(reinterpret_cast<ConstantT*>(code.AllocateFromCodeSpace(size)), size / align_size);

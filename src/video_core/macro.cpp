@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -5,6 +8,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <array>
+#include <atomic>
 #include <cstdlib>
 #include <unordered_set>
 #include <cstring>
@@ -262,7 +266,19 @@ void HLE_MultiDrawIndexedIndirectCount::Fallback(Core::System& system, Engines::
     const std::size_t effective_draws = end_indirect - start_indirect;
     const std::size_t last_draw = start_indirect + (std::min)(effective_draws, max_draws);
     for (std::size_t index = first_draw; index < last_draw; index++) {
-        const std::size_t base = index * indirect_words + 5;
+        const std::size_t base = index * std::size_t{indirect_words} + 5;
+        // The draw range comes from GPU memory: before a compute pass has written it, it is
+        // garbage, and indexing the parameters with it read far past their end.
+        if (base + 4 >= parameters.size()) {
+            static std::atomic<u32> logged{};
+            if (logged.fetch_add(1, std::memory_order_relaxed) < 16) {
+                LOG_WARNING(HW_GPU,
+                            "MultiDrawIndexedIndirectCount skipped: draws {}..{} (padding {}) "
+                            "past the {} parameters",
+                            start_indirect, end_indirect, padding, parameters.size());
+            }
+            break;
+        }
         const u32 base_vertex = parameters[base + 3];
         const u32 base_instance = parameters[base + 4];
         maxwell3d.regs.vertex_id_base = base_vertex;
@@ -1440,11 +1456,12 @@ void MacroEngine::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, u
                             LOG_INFO(HW_GPU, "Native MME DMA read flushed GPU-written memory ({} times)", flushes);
                         }
                     }
-                    // Accurate GPU mode holds report and semaphore writes in the query cache until a
-                    // fence: write them out, or occlusion predicates read stale values. The split only
-                    // runs with immediate payload writes, and the query cache belongs to its back.
-                    if (!VideoCommon::GpuSplit::Get().Active()) {
-                        memory.FlushRegion(source, read_bytes, VideoCommon::CacheType::QueryCache);
+                    // The query cache holds occlusion reports and, in accurate GPU mode, report and
+                    // semaphore writes until a fence: write them out, or occlusion predicates read
+                    // stale values. It belongs to the split's back, so flush only there.
+                    if (!VideoCommon::GpuSplit::Get().Active() ||
+                        VideoCommon::GpuSplit::OnBackThread()) {
+                        memory.FlushQueryResults(source, read_bytes);
                     }
                     static u32 dma_logs{};
                     if (dma_logs < 400) {

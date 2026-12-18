@@ -3,6 +3,7 @@
 
 #include "data_dialog.h"
 #include "frontend_common/data_manager.h"
+#include "qt_common/icons.h"
 #include "qt_common/qt_string_lookup.h"
 #include "qt_common/util/content.h"
 #include "ui_data_dialog.h"
@@ -48,10 +49,10 @@ DataWidget::DataWidget(FrontendCommon::DataManager::DataDir data_dir,
 
     ui->tooltip->setText(QtCommon::StringLookup::Lookup(tooltip));
 
-    ui->clear->setIcon(QIcon::fromTheme(QStringLiteral("user-trash")));
-    ui->open->setIcon(QIcon::fromTheme(QStringLiteral("folder")));
-    ui->upload->setIcon(QIcon::fromTheme(QStringLiteral("upload")));
-    ui->download->setIcon(QIcon::fromTheme(QStringLiteral("download")));
+    ui->clear->setIcon(QtCommon::Icons::Get(QStringLiteral("user-trash")));
+    ui->open->setIcon(QtCommon::Icons::Get(QStringLiteral("folder")));
+    ui->upload->setIcon(QtCommon::Icons::Get(QStringLiteral("upload")));
+    ui->download->setIcon(QtCommon::Icons::Get(QStringLiteral("download")));
 
     connect(ui->clear, &QPushButton::clicked, this, &DataWidget::clear);
     connect(ui->open, &QPushButton::clicked, this, &DataWidget::open);

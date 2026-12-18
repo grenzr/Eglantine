@@ -1,9 +1,17 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // SPDX-FileCopyrightText: Copyright 2023 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+#include <chrono>
+#include <vector>
+
+#include "common/logging.h"
 #include "common/settings.h"
 #include "common/thread.h"
 #include "core/frontend/emu_window.h"
@@ -13,6 +21,7 @@
 #include "video_core/renderer_vulkan/vk_present_manager.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_swapchain.h"
+#include "video_core/vulkan_common/vk_enum_string_helper.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_surface.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
@@ -129,7 +138,6 @@ PresentManager::PresentManager(const vk::Instance& instance_,
     , surface{surface_}
     , blit_supported{CanBlitToSwapchain(device.GetPhysical(), swapchain.GetImageViewFormat())}
     , storage_supported{CanStoreToFrame(device.GetPhysical(), swapchain.GetImageFormat())}
-    , use_present_thread{Settings::values.async_presentation.GetValue()}
 {
     SetImageCount();
 
@@ -162,12 +170,19 @@ PresentManager::PresentManager(const vk::Instance& instance_,
         free_queue.push_back(&frame);
     }
 
-    if (use_present_thread) {
-        present_thread = std::jthread([this](std::stop_token token) { PresentThread(token); });
+    if (Settings::values.async_presentation.GetValue()) {
+        EnablePresentThread();
     }
 }
 
 PresentManager::~PresentManager() = default;
+
+void PresentManager::EnablePresentThread() {
+    if (!use_present_thread) {
+        present_thread = std::jthread([this](std::stop_token token) { PresentThread(token); });
+        use_present_thread = true;
+    }
+}
 
 Frame* PresentManager::GetRenderFrame() {
 
@@ -180,13 +195,34 @@ Frame* PresentManager::GetRenderFrame() {
     free_queue.pop_front();
 
     // Wait for the presentation to be finished so all frame resources are free
-    frame->present_done.Wait();
-    frame->present_done.Reset();
+    CheckPresentationResult(frame->present_done.Wait(), "wait for frame fence", *frame);
+    CheckPresentationResult(frame->present_done.TryReset(), "reset frame fence", *frame);
 
     return frame;
 }
 
+Frame* PresentManager::TryGetRenderFrame() {
+    std::unique_lock lock{free_mutex};
+    if (free_queue.empty()) {
+        return nullptr;
+    }
+
+    for (auto it = free_queue.begin(); it != free_queue.end(); ++it) {
+        Frame* frame = *it;
+        const VkResult status = frame->present_done.GetStatus();
+        if (status == VK_NOT_READY) {
+            continue;
+        }
+        CheckPresentationResult(status, "query frame fence", *frame);
+        free_queue.erase(it);
+        CheckPresentationResult(frame->present_done.TryReset(), "reset frame fence", *frame);
+        return frame;
+    }
+    return nullptr;
+}
+
 void PresentManager::Present(Frame* frame) {
+    frame->renderer_paced = true;
     if (use_present_thread) {
         scheduler.Record([this, frame](vk::CommandBuffer) {
             std::unique_lock lock{queue_mutex};
@@ -200,6 +236,43 @@ void PresentManager::Present(Frame* frame) {
     }
 }
 
+void PresentManager::PresentSubmitted(Frame* frame) {
+    frame->renderer_paced = false;
+    if (use_present_thread) {
+        std::unique_lock lock{queue_mutex};
+        present_queue.push_back(frame);
+        frame_cv.notify_one();
+    } else {
+        CopyToSwapchain(frame);
+        std::scoped_lock lock{free_mutex};
+        free_queue.push_back(frame);
+        free_cv.notify_one();
+    }
+}
+
+void PresentManager::ReturnFrame(Frame* frame) {
+    // GetRenderFrame reset the frame's fence; an empty submission signals it again so the next
+    // GetRenderFrame of this frame does not wait forever.
+    const VkSubmitInfo submit_info{
+        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        .pNext = nullptr,
+        .waitSemaphoreCount = 0U,
+        .pWaitSemaphores = nullptr,
+        .pWaitDstStageMask = nullptr,
+        .commandBufferCount = 0U,
+        .pCommandBuffers = nullptr,
+        .signalSemaphoreCount = 0U,
+        .pSignalSemaphores = nullptr,
+    };
+    {
+        std::scoped_lock submit_lock{scheduler.submit_mutex};
+        void(device.GetGraphicsQueue().Submit(submit_info, *frame->present_done));
+    }
+    std::scoped_lock lock{free_mutex};
+    free_queue.push_back(frame);
+    free_cv.notify_one();
+}
+
 size_t PresentManager::MaxExtraFrames() const {
     return image_count - 1;
 }
@@ -210,10 +283,18 @@ bool PresentManager::NeedsStorage(const Frame* frame, bool required) const {
 
 void PresentManager::RecreateFrame(Frame* frame, u32 width, u32 height, VkFormat image_view_format,
                                    VkRenderPass rd, bool storage) {
+    RecreateFrame(frame, width, height, swapchain.GetImageFormat(), image_view_format, rd, storage,
+                  nullptr);
+}
+
+void PresentManager::RecreateFrame(Frame* frame, u32 width, u32 height,
+                                   VkFormat frame_image_format, VkFormat image_view_format,
+                                   VkRenderPass rd, bool storage, MemoryAllocator* allocator) {
     auto& dld = device.GetLogical();
 
     frame->width = width;
     frame->height = height;
+    frame->format = frame_image_format;
 
     const bool with_storage = storage && frame->storage_capable;
     VkImageUsageFlags storage_usage = 0;
@@ -221,12 +302,12 @@ void PresentManager::RecreateFrame(Frame* frame, u32 width, u32 height, VkFormat
         storage_usage = VK_IMAGE_USAGE_STORAGE_BIT;
     }
 
-    frame->image = memory_allocator.CreateImage({
+    frame->image = (allocator != nullptr ? *allocator : memory_allocator).CreateImage({
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
         .pNext = nullptr,
         .flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT,
         .imageType = VK_IMAGE_TYPE_2D,
-        .format = swapchain.GetImageFormat(),
+        .format = frame_image_format,
         .extent =
             {
                 .width = width,
@@ -277,7 +358,7 @@ void PresentManager::RecreateFrame(Frame* frame, u32 width, u32 height, VkFormat
             .flags = 0,
             .image = *frame->image,
             .viewType = VK_IMAGE_VIEW_TYPE_2D,
-            .format = swapchain.GetImageFormat(),
+            .format = frame_image_format,
             .components =
                 {
                     .r = VK_COMPONENT_SWIZZLE_IDENTITY,
@@ -315,10 +396,13 @@ void PresentManager::WaitPresent() {
         return;
     }
 
-    // Wait for the present queue to be empty
+    // Wait for the present queue to be empty and any held frame to transition to swapchain_mutex
     {
         std::unique_lock queue_lock{queue_mutex};
-        frame_cv.wait(queue_lock, [this] { return present_queue.empty(); });
+        wake_present_hold = true;
+        frame_cv.notify_all();
+        frame_cv.wait(queue_lock, [this] { return present_queue.empty() && !presenting_frame; });
+        wake_present_hold = false;
     }
 
     // The above condition will be satisfied when the last frame is taken from the queue.
@@ -331,6 +415,23 @@ void PresentManager::PresentThread(std::stop_token token) {
     Common::SetCurrentThreadName("VulkanPresent");
     Common::SetCurrentThreadPriority(Common::ThreadPriority::High);
     Common::SetCurrentThreadToPerformanceCores();
+
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point last_real_arrival{};
+    Clock::time_point last_generated_present{};
+    Clock::time_point last_present_done{};
+    Clock::time_point cadence_window_start = Clock::now();
+    bool has_last_real_arrival = false;
+    bool has_pending_generated = false;
+    bool has_last_present_done = false;
+    u32 pending_generation_count = 1;
+    double smoothed_base_period_us = 25000.0;
+
+    std::vector<double> present_intervals_ms;
+    present_intervals_ms.reserve(256);
+    u32 cadence_real_count = 0;
+    u32 cadence_gen_count = 0;
+
     while (!token.stop_requested()) {
         std::unique_lock lock{queue_mutex};
         // Wait for presentation frames
@@ -339,13 +440,111 @@ void PresentManager::PresentThread(std::stop_token token) {
             // Take the frame and notify anyone waiting
             Frame* frame = present_queue.front();
             present_queue.pop_front();
+            presenting_frame = true;
             frame_cv.notify_one();
+
+            const auto now = Clock::now();
+            if (!frame->is_generated) {
+                if (has_last_real_arrival) {
+                    const double dt_us = static_cast<double>(
+                        std::chrono::duration_cast<std::chrono::microseconds>(now - last_real_arrival)
+                            .count());
+                    if (dt_us >= 4000.0 && dt_us <= 100000.0) {
+                        smoothed_base_period_us = smoothed_base_period_us * 0.8 + dt_us * 0.2;
+                    }
+                }
+                last_real_arrival = now;
+                has_last_real_arrival = true;
+            }
+
+            // VRR half-period pacing: generated frame 0 presents immediately; subsequent generated
+            // frames in the same batch and the real frame that follows are spaced evenly across
+            // the smoothed base period outside both queue_mutex and swapchain_mutex.
+            Clock::time_point hold_until = now;
+            if (frame->is_generated) {
+                if (frame->generation_index > 0 && has_pending_generated) {
+                    const u32 total_steps = std::max<u32>(1u, frame->generation_count) + 1u;
+                    const s64 offset_us = static_cast<s64>(
+                        smoothed_base_period_us * static_cast<double>(frame->generation_index) /
+                        static_cast<double>(total_steps));
+                    hold_until = last_generated_present + std::chrono::microseconds(offset_us);
+                }
+            } else if (has_pending_generated) {
+                const u32 total_steps = std::max<u32>(1u, pending_generation_count) + 1u;
+                const s64 offset_us = static_cast<s64>(
+                    smoothed_base_period_us * static_cast<double>(pending_generation_count) /
+                    static_cast<double>(total_steps));
+                hold_until = last_generated_present + std::chrono::microseconds(offset_us);
+                has_pending_generated = false;
+            }
+
+            if (now < hold_until && present_queue.empty() && !wake_present_hold) {
+                const auto coarse_deadline = hold_until - std::chrono::microseconds(1000);
+                if (now < coarse_deadline) {
+                    frame_cv.wait_until(lock, token, coarse_deadline, [this] {
+                        return !present_queue.empty() || wake_present_hold;
+                    });
+                }
+                if (!token.stop_requested() && present_queue.empty() && !wake_present_hold &&
+                    Clock::now() < hold_until) {
+                    lock.unlock();
+                    while (Clock::now() < hold_until && !token.stop_requested()) {
+                        std::this_thread::yield();
+                    }
+                    lock.lock();
+                }
+            }
+
+            presenting_frame = false;
+            frame_cv.notify_all();
 
             // By exchanging the lock ownership we take the swapchain lock
             // before the queue lock goes out of scope. This way the swapchain
             // lock in WaitPresent is guaranteed to occur after here.
             void(std::exchange(lock, std::unique_lock{swapchain_mutex}));
             CopyToSwapchain(frame);
+
+            const auto done_now = Clock::now();
+            if (frame->is_generated && frame->generation_index == 0) {
+                last_generated_present = done_now;
+                pending_generation_count = std::max<u32>(1u, frame->generation_count);
+                has_pending_generated = true;
+            }
+            if (frame->is_generated) {
+                ++cadence_gen_count;
+            } else {
+                ++cadence_real_count;
+            }
+            if (has_last_present_done) {
+                const double dt_ms =
+                    static_cast<double>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                            done_now - last_present_done)
+                                            .count()) /
+                    1000.0;
+                present_intervals_ms.push_back(dt_ms);
+            }
+            last_present_done = done_now;
+            has_last_present_done = true;
+
+            if (done_now - cadence_window_start >= std::chrono::seconds(1) &&
+                !present_intervals_ms.empty()) {
+                std::sort(present_intervals_ms.begin(), present_intervals_ms.end());
+                const size_t n = present_intervals_ms.size();
+                const double p10 = present_intervals_ms[n * 10 / 100];
+                const double p50 = present_intervals_ms[n * 50 / 100];
+                const double p90 = present_intervals_ms[n * 90 / 100];
+                const double dt_max = present_intervals_ms.back();
+                LOG_INFO(Render_Vulkan,
+                         "PresentCadence: n={} real={} gen={} dt_p50={:.2f} dt_p10={:.2f} "
+                         "dt_p90={:.2f} dt_max={:.2f} base_ms={:.2f}",
+                         cadence_real_count + cadence_gen_count, cadence_real_count,
+                         cadence_gen_count, p50, p10, p90, dt_max,
+                         smoothed_base_period_us / 1000.0);
+                present_intervals_ms.clear();
+                cadence_real_count = 0;
+                cadence_gen_count = 0;
+                cadence_window_start = done_now;
+            }
 
             // Free the frame for reuse
             std::scoped_lock fl{free_mutex};
@@ -355,9 +554,12 @@ void PresentManager::PresentThread(std::stop_token token) {
     }
 }
 
-void PresentManager::RecreateSwapchain(Frame* frame) {
-    swapchain.Create(*surface, frame->width, frame->height); // Pass raw pointer
-    SetImageCount();
+VkResult PresentManager::RecreateSwapchain(Frame* frame) {
+    const VkResult result = swapchain.TryCreate(*surface, frame->width, frame->height);
+    if (result == VK_SUCCESS) {
+        SetImageCount();
+    }
+    return result;
 }
 
 void PresentManager::SetImageCount() {
@@ -392,59 +594,107 @@ void PresentManager::DiscardFrame(Frame* frame) {
         .pSignalSemaphores = nullptr,
     };
 
-    std::scoped_lock submit_lock{scheduler.submit_mutex};
-    void(device.GetGraphicsQueue().Submit(submit_info, *frame->present_done));
+    VkResult result;
+    {
+        std::scoped_lock submit_lock{scheduler.submit_mutex};
+        result = device.GetGraphicsQueue().Submit(submit_info, *frame->present_done);
+    }
+    CheckPresentationResult(result, "discard frame submission", *frame);
+}
+
+void PresentManager::CheckPresentationResult(VkResult result, const char* operation,
+                                             const Frame& frame) {
+    if (result == VK_SUCCESS) {
+        return;
+    }
+    LOG_CRITICAL(Render_Vulkan, "{} failed: {} (frame {}: {}x{}, renderer paced={})", operation,
+                 string_VkResult(result), frame.index, frame.width, frame.height,
+                 frame.renderer_paced);
+    if (result == VK_ERROR_DEVICE_LOST) {
+        device.ReportLoss();
+    }
+    vk::Check(result);
 }
 
 void PresentManager::CopyToSwapchain(Frame* frame) {
-    bool requires_recreation = false;
+    bool recreate = surface_needs_recreation || swapchain.NeedsRecreation() ||
+                    swapchain.GetWidth() != frame->width || swapchain.GetHeight() != frame->height;
+    VkResult retry_result = VK_SUCCESS;
 
     for (u32 attempt = 0; attempt < MAX_PRESENT_ATTEMPTS; ++attempt) {
-        try {
-            // Recreate surface and swapchain if needed.
-            if (requires_recreation) {
+        if (recreate) {
+            if (surface_needs_recreation) {
 #ifdef __ANDROID__
-                surface = CreateSurface(instance, render_window.GetWindowInfo());
+                CheckPresentationResult(swapchain.Retire(), "retire old swapchain", *frame);
+                surface.reset();
+                const VkResult result =
+                    TryCreateSurface(instance, render_window.GetWindowInfo(), surface);
+                if (result == VK_ERROR_SURFACE_LOST_KHR ||
+                    result == VK_ERROR_NATIVE_WINDOW_IN_USE_KHR ||
+                    result == VK_ERROR_INITIALIZATION_FAILED) {
+                    retry_result = result;
+                    LOG_DEBUG(Render_Vulkan, "Surface recreation deferred: {}",
+                              string_VkResult(result));
+                    continue;
+                }
+                CheckPresentationResult(result, "create replacement surface", *frame);
 #endif
-                RecreateSwapchain(frame);
             }
-
-            // Draw to swapchain.
-            return CopyToSwapchainImpl(frame);
-        } catch (const vk::Exception& except) {
-            if (except.GetResult() != VK_ERROR_SURFACE_LOST_KHR) {
-                throw;
+            const VkResult result = RecreateSwapchain(frame);
+            if (result == VK_ERROR_SURFACE_LOST_KHR || result == VK_ERROR_OUT_OF_DATE_KHR ||
+                result == VK_INCOMPLETE) {
+                retry_result = result;
+                surface_needs_recreation = result == VK_ERROR_SURFACE_LOST_KHR;
+                LOG_DEBUG(Render_Vulkan, "Swapchain recreation returned {} on attempt {}/{}",
+                          string_VkResult(result), attempt + 1, MAX_PRESENT_ATTEMPTS);
+                continue;
             }
+            CheckPresentationResult(result, "recreate swapchain", *frame);
+            surface_needs_recreation = false;
+        }
 
-            requires_recreation = true;
+        const VkResult result =
+            swapchain.AcquireNextImage(!use_present_thread, frame->renderer_paced);
+        switch (result) {
+        case VK_SUCCESS:
+        case VK_SUBOPTIMAL_KHR:
+            presentation_unavailable = false;
+            return SubmitToSwapchain(frame);
+        case VK_ERROR_SURFACE_LOST_KHR:
+            surface_needs_recreation = true;
+            [[fallthrough]];
+        case VK_ERROR_OUT_OF_DATE_KHR:
+            recreate = true;
+            retry_result = result;
+            LOG_DEBUG(Render_Vulkan, "Acquire returned {} on attempt {}/{} (frame {}x{})",
+                      string_VkResult(result), attempt + 1, MAX_PRESENT_ATTEMPTS, frame->width,
+                      frame->height);
+            break;
+        default:
+            CheckPresentationResult(result, "acquire swapchain image", *frame);
+            return;
         }
     }
 
+    if (!presentation_unavailable) {
+        LOG_WARNING(Render_Vulkan,
+                    "Dropping frame {}x{} after {} swapchain attempts: {}",
+                    frame->width, frame->height, MAX_PRESENT_ATTEMPTS,
+                    string_VkResult(retry_result));
+        presentation_unavailable = true;
+    }
     DiscardFrame(frame);
 }
 
-void PresentManager::CopyToSwapchainImpl(Frame* frame) {
-
-    // If the size of the incoming frames has changed, recreate the swapchain
-    // to account for that.
-    const bool is_suboptimal = swapchain.NeedsRecreation();
-    const bool size_changed =
-        swapchain.GetWidth() != frame->width || swapchain.GetHeight() != frame->height;
-    if (is_suboptimal || size_changed) {
-        RecreateSwapchain(frame);
-    }
-
-    while (swapchain.AcquireNextImage(!use_present_thread)) {
-        RecreateSwapchain(frame);
-    }
-
+void PresentManager::SubmitToSwapchain(Frame* frame) {
     const vk::CommandBuffer cmdbuf{frame->cmdbuf};
-    cmdbuf.Begin({
+    const VkCommandBufferBeginInfo begin_info{
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
         .pNext = nullptr,
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
         .pInheritanceInfo = nullptr,
-    });
+    };
+    CheckPresentationResult(cmdbuf.TryBegin(begin_info), "begin swapchain command buffer", *frame);
 
     const VkImage image{swapchain.CurrentImage()};
     const VkExtent2D extent = swapchain.GetExtent();
@@ -542,7 +792,7 @@ void PresentManager::CopyToSwapchainImpl(Frame* frame) {
     cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT, {},
                            {}, {}, post_barriers);
 
-    cmdbuf.End();
+    CheckPresentationResult(cmdbuf.TryEnd(), "end swapchain command buffer", *frame);
 
     const VkSemaphore present_semaphore = swapchain.CurrentPresentSemaphore();
     const VkSemaphore render_semaphore = swapchain.CurrentRenderSemaphore();
@@ -553,36 +803,61 @@ void PresentManager::CopyToSwapchainImpl(Frame* frame) {
         VK_PIPELINE_STAGE_TRANSFER_BIT,
     };
 
+    // A frame the scheduler did not render (VTX-HLE) also signals the present timeline: the next
+    // acquire with this present semaphore waits for this submission instead of a renderer tick.
+    const VkSemaphore present_timeline =
+        frame->renderer_paced ? VK_NULL_HANDLE : swapchain.PresentTimeline();
+    const bool signal_timeline = present_timeline != VK_NULL_HANDLE;
+    const std::array signal_semaphores{render_semaphore, present_timeline};
+    const std::array<u64, 2> signal_values{0, swapchain.NextPresentTimelineValue()};
+    const VkTimelineSemaphoreSubmitInfo timeline_info{
+        .sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
+        .pNext = nullptr,
+        .waitSemaphoreValueCount = 0,
+        .pWaitSemaphoreValues = nullptr,
+        .signalSemaphoreValueCount = 2,
+        .pSignalSemaphoreValues = signal_values.data(),
+    };
+
     const VkSubmitInfo submit_info{
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-        .pNext = nullptr,
+        .pNext = signal_timeline ? &timeline_info : nullptr,
         .waitSemaphoreCount = 2U,
         .pWaitSemaphores = wait_semaphores.data(),
         .pWaitDstStageMask = wait_stage_masks.data(),
         .commandBufferCount = 1,
         .pCommandBuffers = cmdbuf.address(),
-        .signalSemaphoreCount = 1U,
-        .pSignalSemaphores = &render_semaphore,
+        .signalSemaphoreCount = signal_timeline ? 2U : 1U,
+        .pSignalSemaphores = signal_semaphores.data(),
     };
 
     // Submit the image copy/blit to the swapchain
+    VkResult submit_result;
     {
         std::scoped_lock submit_lock{scheduler.submit_mutex};
-        switch (const VkResult result =
-                    device.GetGraphicsQueue().Submit(submit_info, *frame->present_done)) {
-        case VK_SUCCESS:
-            break;
-        case VK_ERROR_DEVICE_LOST:
-            device.ReportLoss();
-            [[fallthrough]];
-        default:
-            vk::Check(result);
-            break;
-        }
+        submit_result = device.GetGraphicsQueue().Submit(submit_info, *frame->present_done);
+    }
+    CheckPresentationResult(submit_result, "submit swapchain copy", *frame);
+
+    if (signal_timeline) {
+        swapchain.MarkPresentTimelineSubmitted();
     }
 
-    // Present
-    swapchain.Present(render_semaphore);
+    switch (const VkResult result = swapchain.Present(render_semaphore)) {
+    case VK_SUCCESS:
+    case VK_SUBOPTIMAL_KHR:
+    case VK_ERROR_OUT_OF_DATE_KHR:
+        break;
+    case VK_ERROR_SURFACE_LOST_KHR:
+        // The copy already owns the frame fence; retry with the next frame.
+        LOG_DEBUG(Render_Vulkan, "Surface lost after swapchain copy (frame {}x{})", frame->width,
+                  frame->height);
+        surface_needs_recreation = true;
+        break;
+    default:
+        CheckPresentationResult(result, "present swapchain image", *frame);
+        break;
+    }
 }
 
 } // namespace Vulkan

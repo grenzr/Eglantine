@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -109,26 +112,41 @@ std::optional<Endpoint> ParseEndpoint(std::string_view text, std::string& error)
 std::string HandleRequest(const Handlers& handlers, std::string_view line,
                           const ClientGone& client_gone) {
     nlohmann::json response = {{"id", nullptr}};
+    const auto encode = [&] {
+        return response.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+    };
     try {
-        const nlohmann::json request = nlohmann::json::parse(line);
+        const nlohmann::json request = nlohmann::json::parse(line, nullptr, false);
+        if (request.is_discarded()) {
+            response["error"] = "invalid JSON request";
+            return encode();
+        }
         if (!request.is_object()) {
-            throw std::runtime_error{"request is not an object"};
+            response["error"] = "request is not an object";
+            return encode();
         }
         response["id"] = request.value("id", nlohmann::json{});
+        if (const auto method = request.find("method");
+            method != request.end() && !method->is_string()) {
+            response["error"] = "method is not a string";
+            return encode();
+        }
         const std::string method = request.value("method", std::string{});
         const auto it = handlers.find(method);
         if (it == handlers.end()) {
-            throw std::runtime_error{fmt::format("unknown method \"{}\"", method)};
+            response["error"] = fmt::format("unknown method \"{}\"", method);
+            return encode();
         }
         const nlohmann::json params = request.value("params", nlohmann::json::object());
         if (!params.is_object()) {
-            throw std::runtime_error{"params is not an object"};
+            response["error"] = "params is not an object";
+            return encode();
         }
         response["result"] = it->second(params, client_gone);
     } catch (const std::exception& error) {
         response = {{"id", response["id"]}, {"error", error.what()}};
     }
-    return response.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+    return encode();
 }
 
 std::string Base64(std::span<const u8> data) {
@@ -163,7 +181,11 @@ struct Server::Impl {
         Accept();
         thread = std::thread{[this] {
             Common::SetCurrentThreadName("DebugServer");
-            io.run();
+            try {
+                io.run();
+            } catch (const std::exception& error) {
+                LOG_ERROR(Debug, "Debug server stopped: {}", error.what());
+            }
         }};
     }
 

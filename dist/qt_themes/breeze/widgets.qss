@@ -1,0 +1,594 @@
+/* SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+QPushButton, QLineEdit, QComboBox, QAbstractSpinBox {
+    border: 1px solid transparent;
+    border-radius: 9px;
+    min-height: 20px;
+}
+
+QPushButton, QComboBox {
+    background: palette(button);
+    padding: 6px 14px;
+}
+
+QLineEdit, QAbstractSpinBox, QComboBox:editable {
+    background: palette(base);
+    border-color: palette(midlight);
+    padding: 6px 10px;
+}
+
+QComboBox, QAbstractSpinBox, QComboBox:editable {
+    padding-right: 31px;
+}
+
+QComboBox {
+    combobox-popup: 0;
+}
+
+QComboBox QAbstractItemView {
+    background: palette(base);
+    border: 1px solid palette(mid);
+    border-radius: 8px;
+    selection-background-color: palette(highlight);
+    selection-color: palette(highlighted-text);
+    outline: 0;
+}
+
+QComboBox QAbstractItemView::item {
+    background: transparent;
+    border-radius: 6px;
+    padding: 6px 9px;
+}
+
+QComboBox QAbstractItemView::item:selected {
+    background: palette(highlight);
+    color: palette(highlighted-text);
+}
+
+QComboBox QLineEdit, QAbstractSpinBox QLineEdit {
+    border: 0;
+    border-radius: 0;
+    min-height: 0;
+    padding: 0;
+}
+
+QComboBox::drop-down, QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {
+    border: 0;
+    subcontrol-origin: padding;
+    width: 29px;
+}
+
+QComboBox::drop-down {
+    subcontrol-position: center right;
+}
+
+QAbstractSpinBox::up-button {
+    subcontrol-position: top right;
+}
+
+QAbstractSpinBox::down-button {
+    subcontrol-position: bottom right;
+}
+
+QComboBox::down-arrow, QAbstractSpinBox::down-arrow {
+    image: url(:/appearance/chevron-down.svg);
+    width: 12px;
+    height: 12px;
+}
+
+QAbstractSpinBox::up-arrow {
+    image: url(:/appearance/chevron-up.svg);
+    width: 12px;
+    height: 12px;
+}
+
+QPushButton:enabled:hover, QComboBox:enabled:hover, QAbstractSpinBox:enabled:hover,
+QPushButton:focus, QLineEdit:focus, QComboBox:focus, QAbstractSpinBox:focus {
+    border-color: palette(highlight);
+}
+
+QPushButton:default {
+    border-color: palette(highlight);
+}
+
+QPushButton:pressed, QPushButton:checked, QComboBox:on {
+    background: palette(midlight);
+}
+
+QPushButton:disabled, QLineEdit:disabled, QComboBox:disabled, QAbstractSpinBox:disabled {
+    background: palette(window);
+}
+
+QToolButton#screenshot_path_button {
+    background: palette(button);
+    border: 1px solid transparent;
+    border-radius: 9px;
+    min-height: 20px;
+    padding: 6px 9px;
+}
+
+QToolButton#screenshot_path_button:hover, QToolButton#screenshot_path_button:focus {
+    border-color: palette(highlight);
+}
+
+QPushButton#configureAcceptButton:enabled {
+    background: palette(highlight);
+    color: palette(highlighted-text);
+    font-weight: 600;
+}
+
+QPushButton#configureAcceptButton:pressed {
+    border-color: palette(text);
+}
+
+QGroupBox {
+    background: palette(alternate-base);
+    border: 0;
+    border-radius: 12px;
+    margin-top: 20px;
+    padding: 9px 12px;
+}
+
+QGroupBox::title {
+    subcontrol-origin: margin;
+    subcontrol-position: top left;
+    left: 10px;
+    font-weight: 600;
+    padding: 0 3px;
+}
+
+QTabWidget::pane {
+    border: 0;
+}
+
+QTabBar::tab:top {
+    background: transparent;
+    border-radius: 9px;
+    margin: 0 2px 4px;
+    padding: 7px 14px;
+}
+
+QTabBar::tab:top:enabled:hover, QTabBar::tab:top:selected {
+    background: palette(midlight);
+}
+
+QTabBar::tab:top:selected:focus {
+    border: 1px solid palette(highlight);
+    padding: 6px 13px;
+}
+
+QListView, QTreeView, QTableView {
+    background: palette(base);
+    border: 0;
+    border-radius: 10px;
+    padding: 5px;
+}
+
+QTreeView#hotkey_list::item {
+    height: 24px;
+    padding: 0 5px;
+}
+
+QTreeView#profile_list::item {
+    height: 72px;
+    border-radius: 7px;
+    padding: 0 8px;
+}
+
+QTreeView#profile_list::item:selected {
+    background: palette(highlight);
+    color: palette(highlighted-text);
+}
+
+QHeaderView {
+    background: transparent;
+    border: 0;
+}
+
+QTreeView#hotkey_list QHeaderView::section,
+QTreeView#profile_list QHeaderView::section,
+GameTree QHeaderView::section,
+QHeaderView::section {
+    background: palette(alternate-base);
+    color: palette(window-text);
+    border: 0;
+    border-bottom: 1px solid palette(midlight);
+    padding: 7px 6px;
+    font-weight: 600;
+}
+
+QTableCornerButton::section {
+    background: palette(alternate-base);
+    border: 0;
+    border-bottom: 1px solid palette(midlight);
+}
+
+QHeaderView::section:first {
+    border-top-left-radius: 9px;
+}
+
+QHeaderView::section:last {
+    border-top-right-radius: 9px;
+}
+
+QListWidget#selectorList {
+    background: palette(alternate-base);
+    border: 0;
+    border-radius: 12px;
+    padding: 8px;
+    outline: 0;
+}
+
+QListWidget#selectorList::item {
+    background: transparent;
+    border-radius: 8px;
+    padding: 0 10px;
+}
+
+QListWidget#selectorList::item:hover:!selected {
+    background: palette(midlight);
+}
+
+QListWidget#selectorList::item:selected {
+    background: palette(highlight);
+    color: palette(highlighted-text);
+}
+
+QMenuBar {
+    background-color: @menu-bar-background@;
+    color: palette(window-text);
+    padding: 4px 6px;
+}
+
+QMenuBar::item {
+    background: transparent;
+    border-radius: 7px;
+    margin: 0 1px;
+    padding: 5px 9px;
+}
+
+QMenuBar::item:selected {
+    background: palette(midlight);
+}
+
+QMenu {
+    background: palette(window);
+    border: 1px solid palette(mid);
+    border-radius: 10px;
+    padding: 6px;
+}
+
+QMenu::item {
+    border-radius: 7px;
+    padding: 6px 24px;
+}
+
+QMenu::icon {
+    /* Nudge the icons off the menu's edge so they stand apart from the selection highlight. */
+    padding-left: 8px;
+}
+
+QMenu::item:selected:enabled {
+    background: palette(highlight);
+    color: palette(highlighted-text);
+}
+
+QMenu::separator {
+    background: palette(midlight);
+    height: 1px;
+    margin: 3px 7px;
+}
+
+QScrollBar:vertical, QScrollBar:horizontal {
+    background: transparent;
+    border: 0;
+}
+
+QScrollBar:vertical {
+    width: 12px;
+    margin: 2px 0;
+}
+
+QScrollBar:horizontal {
+    height: 12px;
+    margin: 0 2px;
+}
+
+QScrollBar::handle:vertical, QScrollBar::handle:horizontal {
+    background: palette(mid);
+    border-radius: 4px;
+    margin: 2px;
+    min-height: 28px;
+    min-width: 28px;
+}
+
+QScrollBar::handle:hover {
+    background: palette(highlight);
+}
+
+QScrollBar::add-line, QScrollBar::sub-line {
+    width: 0;
+    height: 0;
+}
+
+QScrollBar::add-page, QScrollBar::sub-page {
+    background: transparent;
+}
+
+QCheckBox, QRadioButton, QGroupBox {
+    spacing: 8px;
+}
+
+QCheckBox::indicator, QGroupBox::indicator, QRadioButton::indicator {
+    width: 15px;
+    height: 15px;
+    background: palette(base);
+    border: 1px solid palette(mid);
+}
+
+QCheckBox::indicator, QGroupBox::indicator {
+    border-radius: 5px;
+}
+
+QRadioButton::indicator {
+    border-radius: 8px;
+}
+
+QCheckBox::indicator:enabled:hover, QCheckBox::indicator:enabled:focus,
+QGroupBox::indicator:enabled:hover, QGroupBox::indicator:enabled:focus,
+QRadioButton::indicator:enabled:hover {
+    border-color: palette(highlight);
+}
+
+QCheckBox::indicator:checked, QCheckBox::indicator:indeterminate,
+QGroupBox::indicator:checked {
+    background: palette(highlight);
+    border-color: palette(highlight);
+}
+
+QCheckBox::indicator:checked, QGroupBox::indicator:checked {
+    image: url(:/appearance/check-@check-ink@.svg);
+}
+
+QCheckBox::indicator:indeterminate {
+    image: url(:/appearance/mixed-@check-ink@.svg);
+}
+
+QCheckBox::indicator:disabled, QGroupBox::indicator:disabled {
+    background: palette(midlight);
+    border-color: palette(mid);
+}
+
+QRadioButton::indicator:checked {
+    background: palette(base);
+    border: 3px solid palette(highlight);
+    width: 11px;
+    height: 11px;
+    border-radius: 8px;
+}
+
+QTreeView::indicator, QListView::indicator, QTableView::indicator {
+    width: 15px;
+    height: 15px;
+    background: palette(base);
+    border: 1px solid palette(mid);
+    border-radius: 5px;
+}
+
+QTreeView::indicator:hover, QTreeView::indicator:focus,
+QListView::indicator:hover, QListView::indicator:focus,
+QTableView::indicator:hover, QTableView::indicator:focus {
+    border-color: palette(highlight);
+}
+
+QTreeView::indicator:checked, QTreeView::indicator:indeterminate,
+QListView::indicator:checked, QListView::indicator:indeterminate,
+QTableView::indicator:checked, QTableView::indicator:indeterminate {
+    background: palette(highlight);
+    border-color: palette(highlight);
+}
+
+QTreeView::indicator:checked, QListView::indicator:checked, QTableView::indicator:checked {
+    image: url(:/appearance/check-@check-ink@.svg);
+}
+
+QTreeView::indicator:indeterminate, QListView::indicator:indeterminate,
+QTableView::indicator:indeterminate {
+    image: url(:/appearance/mixed-@check-ink@.svg);
+}
+
+QSlider::groove {
+    background: palette(mid);
+    border-radius: 2px;
+}
+
+QSlider::groove:horizontal {
+    height: 4px;
+}
+
+QSlider::groove:vertical {
+    width: 4px;
+}
+
+QSlider::sub-page:horizontal, QSlider::add-page:vertical {
+    background: palette(highlight);
+    border-radius: 2px;
+}
+
+QSlider::handle {
+    background: palette(button);
+    border: 1px solid palette(mid);
+    border-radius: 7px;
+    width: 12px;
+    height: 12px;
+}
+
+QSlider::handle:horizontal {
+    margin: -5px 0;
+}
+
+QSlider::handle:vertical {
+    margin: 0 -5px;
+}
+
+QSlider::handle:enabled:hover, QSlider::handle:focus {
+    border-color: palette(highlight);
+}
+
+QFrame#performanceOptions {
+    background: palette(alternate-base);
+    border-radius: 12px;
+}
+
+QFrame#performanceOptionsDivider {
+    background: palette(midlight);
+}
+
+ConfigureInputPlayer QGroupBox {
+    margin-top: 17px;
+    padding: 4px 5px;
+}
+
+ConfigureInputPlayer QPushButton, ConfigureInputPlayer QComboBox,
+ConfigureInputPlayer QAbstractSpinBox, ConfigureInputPlayer QLineEdit {
+    min-height: 17px;
+    padding-top: 3px;
+    padding-bottom: 3px;
+}
+
+ConfigureInputPlayer QPushButton {
+    padding-left: 4px;
+    padding-right: 4px;
+}
+
+QFrame#settingsFooter {
+    background: palette(alternate-base);
+    border-radius: 11px;
+}
+
+QLabel#settingsFooterNote {
+    color: palette(placeholder-text);
+}
+
+QStatusBar {
+    background: palette(alternate-base);
+    border-top: 1px solid palette(midlight);
+    padding: 3px 5px;
+}
+
+QStatusBar::item {
+    border: 0;
+}
+
+QStatusBar QPushButton {
+    background: transparent;
+    border-radius: 6px;
+    min-height: 18px;
+    padding: 3px 7px;
+}
+
+QStatusBar QPushButton:enabled:hover, QStatusBar QPushButton:checked {
+    background: palette(midlight);
+}
+
+QStatusBar QPushButton#GPUStatusBarButton:enabled:checked {
+    background: @gpu-accurate-background@;
+    border: @gpu-accurate-border@;
+    color: @gpu-accurate-text@;
+}
+
+QStatusBar QPushButton#GPUStatusBarButton:enabled:!checked {
+    background: @gpu-fast-background@;
+    border: @gpu-fast-border@;
+    color: @gpu-fast-text@;
+}
+
+QStatusBar QPushButton#TogglableStatusBarButton:checked:enabled {
+    border-color: palette(mid);
+    background: palette(midlight);
+}
+
+QStatusBar QPushButton:enabled:hover {
+    border-color: palette(highlight);
+}
+
+HomeCustomizePanel QToolButton,
+QFrame#gameDetailsActions QToolButton, QToolButton#gameTechnicalDetails {
+    background: palette(button);
+    border: 1px solid transparent;
+    border-radius: 9px;
+    padding: 4px;
+}
+
+HomeCustomizePanel QToolButton:checked {
+    background: palette(midlight);
+    border-color: palette(highlight);
+}
+
+HomeCustomizePanel QToolButton:enabled:hover,
+HomeCustomizePanel QToolButton:focus,
+QFrame#gameDetailsActions QToolButton:enabled:hover,
+QFrame#gameDetailsActions QToolButton:focus,
+QToolButton#gameTechnicalDetails:enabled:hover,
+QToolButton#gameTechnicalDetails:focus {
+    border-color: palette(highlight);
+}
+
+HomeCustomizePanel QToolButton#customizeClose {
+    background: transparent;
+}
+
+QFrame#gameDetailsActions {
+    background: palette(alternate-base);
+}
+
+QFrame#gameDetailsActions QPushButton:enabled {
+    background: palette(highlight);
+    color: palette(bright-text);
+}
+
+QFrame#gameDetailsActions QPushButton:enabled:hover,
+QFrame#gameDetailsActions QPushButton:focus {
+    border-color: palette(text);
+}
+
+/* Applet overlays sit over the running game: the dialog dims it and the content column is a card.
+   The scrim lives on the stacked widget because a translucent dialog never paints its own
+   background. */
+QStackedWidget#stackedDialog {
+    background: rgba(14, 8, 11, 0.62);
+}
+
+QWidget#lineDialog,
+QWidget#richDialog {
+    background: transparent;
+}
+
+QWidget#contentDialog,
+QWidget#contentRichDialog {
+    background: palette(alternate-base);
+    border-radius: 16px;
+}
+
+QDialog#OverlayDialog QLabel,
+QDialog#OverlayDialog QTextBrowser {
+    color: palette(window-text);
+    background: transparent;
+}
+
+QDialog#OverlayDialog QTextBrowser {
+    background: palette(base);
+    border: 0;
+    border-radius: 10px;
+}
+
+/* The swatches paint themselves; the generic button padding must not enlarge the fixed box. */
+QPushButton#colorSwatch {
+    min-height: 24px;
+    max-height: 24px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+}

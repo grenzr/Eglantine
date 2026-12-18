@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -30,6 +33,10 @@ namespace Tegra {
 
 namespace Control {
 struct ChannelState;
+}
+
+namespace Engines {
+class Maxwell3D;
 }
 
 class GPU;
@@ -130,6 +137,21 @@ struct CommandList final {
     /// that waited behind one, reads memory instead: games write the commands it runs before they
     /// release the acquire.
     u64 snapshot_suspensions = 0;
+    size_t front_deferred_cursor{};
+    u32 front_deferred_index{};
+
+    bool FrontDeferredEntry(u32 index) {
+        if (index < front_deferred_index) {
+            front_deferred_cursor = 0;
+        }
+        front_deferred_index = index;
+        while (front_deferred_cursor < deferred_entries.size() &&
+               deferred_entries[front_deferred_cursor] < index) {
+            ++front_deferred_cursor;
+        }
+        return front_deferred_cursor < deferred_entries.size() &&
+               deferred_entries[front_deferred_cursor] == index;
+    }
 };
 
 /// FNV-1a over pushbuffer words (EDEN_NX2_PB_CHECK).
@@ -187,18 +209,32 @@ public:
     void BindRasterizer(VideoCore::RasterizerInterface* rasterizer);
 
 private:
+    static bool IsMemoryWriter(const Engines::EngineInterface& engine,
+                               Engines::EngineTypes type, u32 method);
     static constexpr u32 non_puller_methods = 0x40;
     static constexpr u32 max_subchannels = 8;
     bool Step();
+    bool IsGpuWrittenCommandsFront(GPUVAddr address, size_t size);
+    bool front_lean{};
+    u64 dispatch_program_id{};
+    GPUVAddr written_gpu_page{~GPUVAddr{0}};
+    u64 written_map_serial{~u64{0}};
+    std::optional<u64> written_device_page;
     /// Returns how many words were processed: fewer than given when a semaphore acquire
     /// suspended the channel.
-    size_t ProcessCommands(std::span<const CommandHeader> commands, size_t word_offset = 0);
+    size_t ProcessCommands(std::span<const CommandHeader> commands, size_t word_offset = 0,
+                           bool owned_words = false);
+    size_t ProcessCommandsFront(std::span<const CommandHeader> commands, size_t word_offset,
+                                bool owned_words);
     size_t command_resume_offset{}; ///< Words of the current entry done before a suspension
 
     void SetState(const CommandHeader& command_header);
 
     void CallMethod(u32 argument);
     void CallMultiMethod(const u32* base_start, u32 num_methods);
+    bool FrontRun(std::span<const CommandHeader> commands, size_t word_offset, size_t& index);
+    void VerifyFrontRun(Engines::Maxwell3D& maxwell3d, std::span<const CommandHeader> commands,
+                        size_t word_offset, size_t& index);
     [[nodiscard]] bool WantsSegment() const;
     void ReportUnboundSubchannel();
     void WatchArgument(u32 method, u32 argument) const;
@@ -267,7 +303,11 @@ public:
         bool increment_once;
         GPUVAddr resume_address; ///< Where the entry that continues the method starts
     };
-    void ResolveSplitMethod(GPUVAddr entry_address);
+    /// Resumes a parked method continued at `entry_address`; with `park`, parks the unfinished
+    /// method when the entry starts elsewhere.
+    void ResolveSplitMethod(GPUVAddr entry_address, bool park);
+    /// Whether an entry of `list` from index `from` on starts where the split entry ended.
+    bool SplitResumesLater(const CommandList& list, size_t from) const;
     static constexpr size_t MaxParkedMethods = 16;
 
     // Debug aid: hashes of the words of the last entries as they were parsed.

@@ -1,0 +1,46 @@
+# Importing Saves
+
+Use this guide when you want to manually import save files for use in the Eden emulator.
+
+**[See here](https://evilperson1337.notion.site/Importing-Saves-Into-Eden-2b057c2edaf681fe968df8d63821ccae) for an illustrated guide.**
+
+## Before you begin
+
+- Set up and configure Eden.
+- Have the save file or files you want to import.
+
+:::warning[Back up existing saves]
+Copy the current contents of the game's save-data folder somewhere safe before replacing or merging files. Importing files can overwrite existing progress.
+:::
+
+## Desktop
+
+### Find the game's save folder
+
+1. Open Eden.
+2. In the game list, right-click the game whose save you want to import.
+3. Select **Open Data Folders → Open Save Data Location**. Eden opens the location it uses for that game's save data.
+4. Copy the imported save files into that folder, keeping any directory structure from the save.
+
+:::note
+Different games store saves differently: a save may consist of one file or multiple files and folders. If Eden has not created a location for the game yet, start the game and create a save first, then use **Open Data Folders → Open Save Data Location** again.
+:::
+
+### Save locations
+
+Save data is stored under Eden's NAND directory. For common account saves, the current layout and a compatibility layout are:
+
+| Layout | Relative location |
+| --- | --- |
+| Current account-save layout | `user/save/<16-hex user ID>/<32-hex user ID>/<16-hex title ID>` |
+| Compatibility account-save layout, when present | `user/save/account/<user UUID>/<16-hex title ID>/0` |
+| Device save | `user/save/0000000000000000/<32-hex zero user ID>/<16-hex title ID>` |
+
+Prefer the game's **Open Data Folders → Open Save Data Location** command rather than assembling a path yourself. The title ID is the game's 16-digit hexadecimal program ID; use the ID for the exact game/version shown in Eden, and do not rename the save's internal files to match it.
+
+5. Close the file browser when the copy is complete.
+6. Start the game in Eden and check the save using the game's own menus.
+
+## Android
+
+TBD

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -6,8 +9,8 @@
 
 #pragma once
 
+#include <cstdlib>
 #include <chrono>
-#include <deque>
 #include <memory>
 #include <optional>
 #include <span>
@@ -15,6 +18,7 @@
 #include "video_core/texture_cache/texture_cache_base.h"
 
 #include "shader_recompiler/shader_info.h"
+#include "video_core/renderer_vulkan/vk_camera_motion_pass.h"
 #include "video_core/renderer_vulkan/vk_compute_pass.h"
 #include "video_core/renderer_vulkan/vk_dlss_network_probe.h"
 #include "video_core/renderer_vulkan/vk_fsr3_upscaler.h"
@@ -24,6 +28,7 @@
 #include "video_core/renderer_vulkan/vk_render_pass_cache.h"
 #include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
 #include "video_core/texture_cache/image_view_base.h"
+#include "video_core/texture_cache/image_allocation_pool.h"
 #include "video_core/vulkan_common/vulkan_memory_allocator.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 
@@ -61,6 +66,11 @@ public:
 
     void Finish();
 
+    [[nodiscard]] bool CanFuseAstc(const Image& image) const;
+    [[nodiscard]] bool SupportsAstcFusion() const;
+    [[nodiscard]] bool AstcFusionEnabled() const;
+    void SetAstcFusion(bool enable);
+
     StagingBufferRef UploadStagingBuffer(size_t size, bool deferred = false);
 
     StagingBufferRef DownloadStagingBuffer(size_t size, bool deferred = false);
@@ -68,6 +78,12 @@ public:
     void FreeDeferredStagingBuffer(StagingBufferRef& ref);
 
     void TickFrame();
+
+    [[nodiscard]] vk::Image AcquireImageAllocation(const VideoCommon::ImageInfo& info);
+    [[nodiscard]] vk::Image AcquireScaledImageAllocation(const VideoCommon::ImageInfo& scaled_info);
+    void RecycleImage(Image& image, u64 completed_tick);
+    bool CanGpuUnswizzle(const Image& image) const;
+    bool UploadGpuUnswizzle(Image& image, std::span<const u8> source);
 
     void FlushDeferredClear();
 
@@ -121,14 +137,27 @@ public:
     /// True while TemporalUpscale would use NVIDIA DLSS (on, Streamline running, not failed).
     [[nodiscard]] bool UsesNvidiaDlss() const;
 
+    /// NVIDIA DLSS (DLAA or Super Resolution) on input_color (tonemapped, render_size on the host)
+    /// into dst, for a game that renders no jitter and no motion vectors (Ocarina of Time): the
+    /// host jittered the scene's draws, and the motion comes from the depth (standard, not
+    /// reversed) through reprojection, a column-major matrix from (pixel x, pixel y, device depth,
+    /// 1) to the previous frame's pixel. False when DLSS can't run; the caller keeps its own pass.
+    bool UpscaleWithCameraMotion(Framebuffer* dst_framebuffer, ImageView& input_color,
+                                 ImageView& depth, std::array<u32, 2> render_size,
+                                 const std::array<f32, 16>& reprojection,
+                                 std::array<f32, 2> jitter, bool reset);
+
     /// Records a health check of a game's DLSS network output against its input (both sampled in
     /// the GENERAL layout) and returns an earlier check's result once the GPU has finished it.
     [[nodiscard]] std::optional<VideoCore::GameDlssProbe> ProbeGameDlssOutput(ImageView& input,
                                                                               ImageView& output);
 
-    void CopyImage(Image& dst, Image& src, std::span<const VideoCommon::ImageCopy> copies);
+    /// Discard the destination only when the copies overwrite the subresources they touch.
+    void CopyImage(Image& dst, Image& src, std::span<const VideoCommon::ImageCopy> copies,
+                   bool discard_destination = false);
 
     void CopyImageMSAA(Image& dst, Image& src, std::span<const VideoCommon::ImageCopy> copies);
+    bool PreserveDepthClear(Image& dst, const Image& src);
 
     bool ShouldReinterpret(Image& dst, Image& src);
 
@@ -143,6 +172,14 @@ public:
     bool CanUploadMSAA() const noexcept {
         return true;
     }
+
+    Tegra::Texture::MsaaMode DepthSampleMode(const Tegra::Engines::Maxwell3D::Regs& regs) const;
+
+    bool CopyPackedDepthStencil(VkImage image, PixelFormat format, VkFormat host_format,
+                                std::span<const VkBuffer> packed_buffers,
+                                std::span<const size_t> offsets,
+                                std::span<const VideoCommon::BufferImageCopy> copies,
+                                bool upload, bool initialized, bool host_download = false);
 
     void AccelerateImageUpload(Image&, const StagingBufferRef&,
                                std::span<const VideoCommon::SwizzleParameters>,
@@ -232,8 +269,12 @@ public:
                          ImageView& motion_vectors, ImageView& depth,
                          std::array<u32, 2> render_size, std::array<f32, 2> jitter,
                          std::array<f32, 2> motion_scale, bool reset);
+    /// The NVIDIA DLSS upscaler, created on first use; null when DLSS can't run.
+    StreamlineDlssUpscaler* DlssUpscaler();
     std::unique_ptr<StreamlineDlssUpscaler> dlss_upscaler;
     bool dlss_unsupported{};
+    /// UpscaleWithCameraMotion's motion vectors, created on first use.
+    std::unique_ptr<CameraMotionPass> camera_motion_pass;
 #endif
 
     /// TemporalUpscale's history: its previous result (images[current]) and the image the next
@@ -248,28 +289,45 @@ public:
 
     std::optional<ASTCDecoderPass> astc_decoder_pass;
     std::optional<BcEncoderPass> bc_encoder_pass;
+    std::optional<AstcBcPass> astc_bc_pass;
+    bool astc_fusion_enabled{};
 
     /// ASTC decoded on the GPU and re-compressed to BC1/BC3 there (accelerate_astc=Gpu with
     /// astc_recompression=Bc1/Bc3): decode into a temporary RGBA8 image, encode, copy.
     void TranscodeAstcToBcn(Image& image, const StagingBufferRef& map,
                             std::span<const VideoCommon::SwizzleParameters> swizzles);
 
-    /// Temporary decode images, reusable once the GPU is past `tick`.
-    struct PendingTranscode {
-        u64 tick;
+    /// The same transcode without the intermediate: astc_bc.comp decodes and encodes in one
+    /// dispatch, writing the BC blocks straight into a buffer (EDEN_NX2_ASTC_FUSED=0 keeps the
+    /// two-pass path, for A/B).
+    void TranscodeAstcToBcnFused(Image& image, const StagingBufferRef& map,
+                                 std::span<const VideoCommon::SwizzleParameters> swizzles);
+
+    /// Temporary RGBA8 decode images reused immediately across transcodes of the same shape
+    /// within the same command buffer (synchronized by COMPUTE -> COMPUTE barriers).
+    struct TranscodeScratch {
+        u64 tick{};
         vk::Image image;
         std::vector<vk::ImageView> views;
-        u32 width;
-        u32 height;
-        u32 levels;
-        u32 layers;
-        u32 unused_frames;
+        /// Per level and layer (level * layers + layer), for layer-chunked decodes.
+        std::vector<vk::ImageView> layer_views;
+        u32 width{};
+        u32 height{};
+        u32 levels{};
+        u32 layers{};
+        u32 unused_frames{};
+        bool initialized{};
     };
-    std::deque<PendingTranscode> pending_transcodes;
-    /// Decode images the GPU is done with, for the next texture of the same shape.
-    std::vector<PendingTranscode> free_transcodes;
+    std::vector<TranscodeScratch> transcode_scratch;
+    /// RGBA8 bytes of a decode image.
+    static u64 TranscodeDecodeBytes(const TranscodeScratch& t);
 
     std::optional<BlockLinearUnswizzle3DPass> bl3d_unswizzle_pass;
+    std::optional<PlainUnswizzlePass> plain_unswizzle_pass;
+    std::optional<DepthStencilPackPass> depth_stencil_pack_pass;
+    bool depth_stencil_pack_rejected{};
+    VkBuffer DispatchPlainUnswizzle(const VideoCommon::PlainUnswizzleParameters& parameters,
+                                   const StagingBufferRef& source);
     const Settings::ResolutionScalingInfo& resolution;
     std::array<std::vector<VkFormat>, VideoCore::Surface::MaxPixelFormat> view_formats;
 
@@ -297,6 +355,11 @@ public:
     };
 
     std::vector<MsaaScratchImage> msaa_scratch_images;
+    VideoCommon::ImageAllocationPool<vk::Image> image_allocation_pool{
+        u64{256} << 20, 128, 3600};
+    u64 allocation_pool_frames{};
+    u32 allocation_pool_pressure_events{};
+    u32 allocation_pool_pressure_frames{};
     ::Common::unordered_map<VkImage, ResolveShadow> resolve_shadows;
     std::vector<std::pair<u64, ResolveShadow>> pending_resolve_shadows;
 };
@@ -451,7 +514,8 @@ public:
                         std::span<const VideoCommon::BufferImageCopy> copies);
 
     void DownloadMemory(std::span<VkBuffer> buffers, std::span<size_t> offsets,
-                        std::span<const VideoCommon::BufferImageCopy> copies);
+                        std::span<const VideoCommon::BufferImageCopy> copies,
+                        bool host_download = false);
 
     void DownloadMemory(const StagingBufferRef& map,
                         std::span<const VideoCommon::BufferImageCopy> copies);
@@ -461,6 +525,8 @@ public:
     [[nodiscard]] VkImage Handle() const noexcept {
         return *(this->*current_image);
     }
+
+    [[nodiscard]] VkFormat HostFormat() const;
 
     [[nodiscard]] VkImageAspectFlags AspectMask() const noexcept {
         return aspect_mask;
@@ -513,6 +579,11 @@ public:
     /// gets memory of its own, all cleared (the caller loads the data again). False on failure.
     bool BackTilesWhole();
 
+    /// SparseTiles images sharing a zeroed block: every block with memory of its own goes back to
+    /// the zeroed block and the image is cleared, as if it had just been created. False when the
+    /// image has no zeroed block (the caller re-creates it).
+    bool ResetTiles();
+
     /// Device memory BindLayers has bound to the image's layers (an unbacked image has no other).
     u64 SparseBoundBytes() const noexcept {
         return sparse_layers.bound_bytes;
@@ -520,15 +591,27 @@ public:
 
     bool IsRescaled() const noexcept;
 
-    bool ScaleUp(bool ignore = false);
+    bool ScaleUp(bool ignore = false, bool discard_contents = false);
 
     bool ScaleDown(bool ignore = false);
+
+    void RecordDepthClear(VkExtent2D extent, VkClearDepthStencilValue value) {
+        last_depth_clear = {modification_tick, extent, value};
+    }
 
     u64 allocation_tick;
 
     friend class BlockLinearUnswizzle3DPass;
+    friend class TextureCacheRuntime;
 
 private:
+    struct DepthClear {
+        u64 tick{};
+        VkExtent2D extent{};
+        VkClearDepthStencilValue value{};
+    };
+    DepthClear last_depth_clear;
+
     bool BlitScaleHelper(bool scale_up);
 
     bool NeedsScaleHelper() const;
@@ -562,7 +645,11 @@ private:
             other.level_tiles.clear();
             tail_level = other.tail_level;
             zero_block = std::exchange(other.zero_block, VK_NULL_HANDLE);
+            zero_memory = other.zero_memory;
+            zero_offset = other.zero_offset;
             tail_memory = std::exchange(other.tail_memory, VK_NULL_HANDLE);
+            layer_tails = std::move(other.layer_tails);
+            other.layer_tails.clear();
             bound_bytes = other.bound_bytes;
             warned = other.warned;
             return *this;
@@ -582,6 +669,10 @@ private:
                     allocator->FreeSparseMemory(allocation);
                 }
             }
+            for (const VmaAllocation allocation : layer_tails) {
+                allocator->FreeSparseMemory(allocation);
+            }
+            layer_tails.clear();
             allocator->FreeSparseMemory(tail_memory);
             allocator->FreeSparseMemory(zero_block);
             zero_block = VK_NULL_HANDLE;
@@ -600,13 +691,16 @@ private:
         u32 tile_height{};
         VkDeviceSize layer_bytes{}; ///< One layer's levels before the mip tail, and its own tail
         std::vector<VmaAllocation> layer_memory; ///< Per layer, null until bound
-        /// SparseTiles: per level before the mip tail, per sparse block (rows), null until bound
+        /// SparseTiles: per level, then per array layer and sparse block, null until bound
         std::vector<std::vector<VmaAllocation>> level_tiles;
         u32 tail_level{}; ///< SparseTiles: first level of the mip tail
         /// SparseTiles: the zeroed block every block without memory of its own is bound to, where
         /// the driver can't sample unbound memory
         VmaAllocation zero_block{};
+        VkDeviceMemory zero_memory{}; ///< zero_block's memory and offset, for ResetTiles
+        VkDeviceSize zero_offset{};
         VmaAllocation tail_memory{};             ///< The mip tail all layers share, if one
+        std::vector<VmaAllocation> layer_tails;   ///< SparseTiles with separate mip tails
         VkDeviceSize bound_bytes{};
         bool warned{};
     };
@@ -815,6 +909,19 @@ private:
 
         bool operator==(const VariantKey&) const noexcept = default;
 
+        [[nodiscard]] u32 Code() const noexcept {
+            static_assert(VK_COMPONENT_SWIZZLE_A == 6);
+            return static_cast<u32>(reduce_anisotropy) |
+                   (static_cast<u32>(force_nearest) << 1) |
+                   (static_cast<u32>(drop_reduction) << 2) |
+                   (static_cast<u32>(drop_custom_border) << 3) |
+                   (static_cast<u32>(srgb_border) << 4) |
+                   (static_cast<u32>(swizzle[0]) << 5) |
+                   (static_cast<u32>(swizzle[1]) << 8) |
+                   (static_cast<u32>(swizzle[2]) << 11) |
+                   (static_cast<u32>(swizzle[3]) << 14);
+        }
+
         [[nodiscard]] bool HasSwizzle() const noexcept {
             return swizzle != std::array<VkComponentSwizzle, 4>{};
         }
@@ -822,6 +929,7 @@ private:
 
     struct Variant {
         VariantKey key;
+        u32 code;
         vk::Sampler sampler;
     };
 

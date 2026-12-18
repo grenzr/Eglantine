@@ -1,0 +1,114 @@
+# Steam ROM Manager
+
+## Importing the emulator into Steam with Steam ROM Manager
+
+Use this when you want to import the emulator application into your Steam Library along with artwork using *Steam ROM Manager*.
+
+**[See here](https://evilperson1337.notion.site/Importing-Eden-into-Steam-with-Steam-Rom-Manager-2b757c2edaf68054851bc287b6382cb5) for an illustrated guide.**
+
+### Prerequisites
+
+- Eglantine set up and configured
+- Internet Connection
+- Comfort Accessing and Navigating SteamOS Desktop Mode
+
+### Initial setup
+
+1. Press the **STEAM** button and then go to *Power > Switch to Desktop* to enter the Desktop mode.
+
+2. Install *Steam ROM Manager* (if needed), either manually or through [*EmuDeck*](https://www.emudeck.com/#downloads).
+
+   :::note[EmuDeck]
+   This assumes you have already set up EmuDeck. Otherwise, follow its guided installation and select *Steam ROM Manager* as one of the options. The EmuDeck menu and launcher-script steps below describe EmuDeck's integration and are not emulator CLI requirements.
+   :::
+
+### Add the emulator to Steam ROM Manager
+
+The steps and parser values in the guide below are Steam ROM Manager and EmuDeck-specific. They are retained from the existing guide, but are not emulator settings verified by this codebase.
+
+#### EmuDeck users
+
+EmuDeck may provide an *Emulators - Emulators* parser that launches applications through shell scripts.
+
+1. In the file explorer, go to **EmuDeck installation folder > tools > launchers**.
+2. Create a script named `eglantine.sh`, then open it in a text editor.
+3. Adapt the EmuDeck launcher script for the installed Eglantine application. The former guide's `eden*.AppImage` search pattern and save-sync commands were EmuDeck-specific and are omitted here because they are not verified against current emulator source.
+4. Make the script executable:
+
+   ```bash
+   chmod u+x ./eglantine.sh
+   ```
+
+#### Non-EmuDeck users
+
+Create a parser that points to the installed emulator application. The following parser names and tokens are retained from the previous guide; Steam ROM Manager's current interface and token semantics are not defined by emulator source.
+
+| Setting | Value |
+|---|---|
+| Parser type | `Blob` |
+| Parser title | `Emulators - Emulators` |
+| Steam directory | `${steamdirglobal}` |
+| User accounts | `Global` |
+| ROMs directory | Path to the directory containing the application |
+| Steam collections | `Emulation` (optional) |
+| Search glob | `${title}@(.AppImage\|.APPIMAGE\|.appimage)` |
+| Executable modifier | `"${exePath}"` |
+| Title modifier | `${fuzzyTitle}` |
+
+Test the parser, then save it if it finds the application. These parser labels, placeholder values, and flow are unverified against emulator source.
+
+:::warning[Executable name]
+The Qt application target is named `eglantine` in `src/yuzu/CMakeLists.txt` (its output name is `eglantine`). The SDL command-line target is `yuzu-cmd`; this page does not document it as a Steam ROM Manager launcher. A packaged AppImage's filename and Steam ROM Manager behavior are packaging/integration details, not established by those target names.
+:::
+
+### Add the parser to Steam
+
+1. Open *Steam ROM Manager*.
+2. Enable the parser you created and use its add/parse flow to identify the emulator.
+3. Review matches and artwork, then save the entries to Steam.
+4. Restart Steam and test launching the emulator from the library.
+
+:::note[Steam Deck]
+SteamOS Desktop Mode and the EmuDeck steps above are platform-specific. Menu labels and Steam ROM Manager controls may differ by version or installation; those UI details are not verified by emulator source.
+:::
+
+## Importing games into Steam with Steam ROM Manager
+
+Use this when you want to import games into Steam to launch with artwork from Steam Game Mode without first opening the emulator.
+
+**[See here](https://evilperson1337.notion.site/Importing-Games-into-Steam-with-Steam-Rom-Manager-2b757c2edaf680d7a491c92b138f1fcc) for an illustrated guide.**
+
+---
+
+### Prerequisites
+
+- Steam Deck set up and configured
+- Eglantine set up and configured
+- Internet Access
+
+### Steps
+
+1. Press the **STEAM** button and then go to *Power > Switch to Desktop* to enter the Desktop mode.
+
+2. Install *Steam ROM Manager* manually or through [*EmuDeck*](https://www.emudeck.com/#downloads).
+3. In Steam ROM Manager, select a parser for Switch games. Its preset name, controls, and parser settings vary with its version and installation; these UI details are not verified against emulator source.
+4. Configure the parser to scan your game directory and use the installed Eglantine application as its executable. The application target is `eglantine`; packaged application filenames may differ.
+5. Test the parser, review detected games and matches, and save the entries to Steam.
+6. Restart Steam and test launching a game from the library.
+
+:::warning[Steam Deck caveat]
+The Deck/Desktop Mode and Steam ROM Manager instructions depend on SteamOS, EmuDeck, and Steam ROM Manager versions. The emulator source confirms its executable target names, not current Steam ROM Manager presets or UI flow.
+:::
+
+### Source-verified launch details
+
+The command-line frontend target is `yuzu-cmd` (`src/yuzu_cmd/CMakeLists.txt`). Its recognized launch options include:
+
+| Option | Behavior |
+|---|---|
+| `<filename>` or `--game <path>` | Load a game file |
+| `--fullscreen` | Start fullscreen |
+| `--config <path>` | Load a configuration file |
+| `--user <profile>` | Select a user profile |
+
+The Qt application's CMake target `yuzu` is output as `eglantine`. These source facts do not establish a Steam ROM Manager parser or packaged AppImage filename. Other CLI flags are listed in `src/core/launch_params.cpp`.

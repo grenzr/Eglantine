@@ -21,26 +21,26 @@
 #endif
 
 #include <fmt/core.h>
+#include "video_core/vulkan_common/vk_enum_string_helper.h"
 #include "video_core/vulkan_common/vulkan_instance.h"
 #include "video_core/vulkan_common/vulkan_library.h"
 #include "yuzu/startup_checks.h"
 
 void CheckVulkan() {
-    // Just start the Vulkan loader, this will crash if something is wrong.
     // The loader check must not open an OpenXR session for the experimental VR presenter.
 #ifdef _WIN32
     _putenv("EDEN_VR_STEREO=");
 #else
     unsetenv("EDEN_VR_STEREO");
 #endif
-    try {
-        Vulkan::vk::InstanceDispatch dld;
-        const auto library = Vulkan::OpenLibrary();
-        const Vulkan::vk::Instance instance =
-            Vulkan::CreateInstance(*library, dld, VK_API_VERSION_1_1);
-
-    } catch (const Vulkan::vk::Exception& exception) {
-        fmt::print(stderr, "Failed to initialize Vulkan: {}\n", exception.what());
+    // Probe the Vulkan loader from the startup child process.
+    Vulkan::vk::InstanceDispatch dld;
+    const auto library = Vulkan::OpenLibrary();
+    Vulkan::vk::Instance instance;
+    const VkResult result = Vulkan::TryCreateInstance(*library, dld, VK_API_VERSION_1_1, instance);
+    if (result != VK_SUCCESS) {
+        fmt::print(stderr, "Failed to initialize Vulkan: {}\n",
+                   string_VkResult(result));
     }
 }
 

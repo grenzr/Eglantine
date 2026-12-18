@@ -1,0 +1,37 @@
+# Installing Atmosphere Mods
+
+Use this guide to install an Atmosphere-based mod for use in Eden.
+
+**[See here](https://evilperson1337.notion.site/Installing-Atmosphere-Mods-2b057c2edaf681fe8d39cbfc2d0cc799) for an illustrated guide.**
+
+## Before you begin
+
+- Eden already set up and functioning with keys and firmware
+- The mod you want to install
+
+:::warning[Back up your files]
+Back up any existing mod folder before replacing or merging files. Installing multiple mods that change the same files can cause conflicts; disable or remove one of the conflicting mods if the game does not behave as expected.
+:::
+
+## Steps
+
+1. In the game list, right-click the game and select **Open Data Folders → Open Mod Data Location**. Eden opens the game-specific mod directory, named with the game's title ID.
+2. Extract the downloaded mod if needed. For an Atmosphere package, find the game’s title-ID directory under `atmosphere/contents/<TITLE_ID>/`.
+3. In the opened Eden directory, create a subfolder for the mod, such as `MyMod`.
+4. Copy the mod’s `exefs`, `romfs`, and/or `romfslite` directories into that subfolder. Keep these directories at its top level:
+
+   ```text title="Example mod layout"
+   <Mod data directory>/
+   └── MyMod/
+       ├── exefs/
+       ├── romfs/
+       └── romfslite/
+   ```
+
+   Only include folders supplied by the mod. Eden also recognizes `romfs_ext` for extended RomFS content.
+5. Open the game’s **Configure Game** window and select the **Add-Ons** tab. Confirm the mod appears in the list and is enabled, then click **OK**.
+6. Launch the game. If the mod does not appear in the list, check that the folder nesting matches the example and that the mod contains a recognized folder with files.
+
+:::note[Atmosphere SD-card layout]
+Eden also reads LayeredFS content directly from the configured SDMC directory at `atmosphere/contents/<TITLE_ID>/`. In this location, place `exefs`, `romfs`, or `romfslite` directly under the title-ID directory (not inside a named mod subfolder). This SDMC location is listed as **SDMC** in Add-Ons.
+:::

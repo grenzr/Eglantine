@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -64,11 +67,7 @@ static std::string EscapeGDB(std::string_view data) {
 }
 
 static std::string EscapeXML(std::string_view data) {
-    std::u32string converted = U"[Encoding error]";
-    try {
-        converted = Common::UTF8ToUTF32(data);
-    } catch (std::range_error&) {
-    }
+    const auto converted = Common::UTF8ToUTF32(data);
 
     std::string escaped;
     for (char32_t const c : converted)
@@ -152,6 +151,10 @@ void GDBStub::ProcessData(std::vector<DebuggerAction>& actions) {
         // Continue reading until command is complete
         while (CommandEnd() == current_command.end()) {
             const auto new_data{backend.ReadFromClient()};
+            if (new_data.empty()) {
+                current_command.clear();
+                return;
+            }
             current_command.insert(current_command.end(), new_data.begin(), new_data.end());
         }
         // Execute and respond to GDB

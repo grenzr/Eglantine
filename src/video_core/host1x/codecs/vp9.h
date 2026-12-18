@@ -49,7 +49,7 @@ public:
     void Write(bool bit, s32 probability);
 
     /// Signal the end of the bitstream
-    void End();
+    [[nodiscard]] bool End();
 
     [[nodiscard]] std::vector<u8>& GetBuffer() {
         return base_stream.GetBuffer();
@@ -60,12 +60,13 @@ public:
     }
 
 private:
-    u8 PeekByte();
+    std::optional<u8> PeekByte();
     Common::Stream base_stream{};
     u32 low_value{};
     u32 range{0xff};
     s32 count{-24};
     s32 half_probability{128};
+    bool failed{};
 };
 
 class VpxBitStreamWriter {
@@ -125,7 +126,7 @@ public:
     VP9(VP9&&) = delete;
     VP9& operator=(VP9&&) = delete;
 
-    [[nodiscard]] std::span<const u8> ComposeFrame() override;
+    [[nodiscard]] std::optional<std::span<const u8>> ComposeFrame() override;
 
     std::tuple<u64, u64> GetProgressiveOffsets() override;
     std::tuple<u64, u64, u64, u64> GetInterlacedOffsets() override;
@@ -192,7 +193,7 @@ private:
     [[nodiscard]] Vp9FrameContainer GetCurrentFrame();
 
     /// Use NVDEC providied information to compose the headers for the current frame
-    [[nodiscard]] std::vector<u8> ComposeCompressedHeader();
+    [[nodiscard]] std::optional<std::vector<u8>> ComposeCompressedHeader();
     [[nodiscard]] VpxBitStreamWriter ComposeUncompressedHeader();
 
     std::array<s8, 4> loop_filter_ref_deltas{};

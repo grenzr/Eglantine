@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -150,6 +153,12 @@ public:
 
     [[nodiscard]] Iterator end() noexcept {
         return Iterator(this, SlotId{});
+    }
+
+    /// Whether `id` names a stored value.
+    [[nodiscard]] bool Contains(SlotId id) const noexcept {
+        return id && id.Value() / 64 < stored_bitset.size() &&
+               ((stored_bitset[id.Value() / 64] >> (id.Value() % 64)) & 1) != 0;
     }
 
     [[nodiscard]] size_t size() const noexcept {

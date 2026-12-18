@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -15,6 +18,8 @@
 #include "video_core/buffer_cache/usage_tracker.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/renderer_vulkan/vk_compute_pass.h"
+#include "video_core/renderer_vulkan/vk_host_import.h"
+#include "video_core/renderer_vulkan/vk_master_semaphore.h"
 #include "video_core/renderer_vulkan/vk_multi_range_buffer.h"
 #include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
 #include "video_core/renderer_vulkan/vk_stereo_buffer_replay.h"
@@ -56,9 +61,11 @@ public:
         return buffer.Location();
     }
 
-    [[nodiscard]] bool IsRegionUsed(u64 offset, u64 size) const noexcept {
-        return tracker.IsUsed(offset, size);
-    }
+    [[nodiscard]] bool IsRegionUsed(u64 offset, u64 size) const noexcept;
+
+    /// Whether the region was used since the last render pass ended (Scheduler::PassEpoch): by
+    /// a draw of the current pass, its first draw's bindings, or a hoisted upload.
+    [[nodiscard]] bool IsRegionUsedInPass(u64 offset, u64 size) const noexcept;
 
     void MarkUsage(u64 offset, u64 size) noexcept;
 
@@ -87,14 +94,15 @@ private:
     vk::Buffer buffer;
     std::vector<BufferView> views;
     VideoCommon::UsageTracker tracker;
+    VideoCommon::UsageTracker pass_tracker; ///< usage within the held render pass
     VkDeviceAddress device_address{};
     u64 last_usage_tick{};
+    u64 pass_epoch{};
     bool is_null{};
     bool sparse_compatible{};
 };
 
-class QuadArrayIndexBuffer;
-class QuadStripIndexBuffer;
+class QuadIndexBuffer;
 
 class BufferCacheRuntime {
     friend Buffer;
@@ -118,7 +126,9 @@ public:
         return (vertex_repack_mask & (1U << binding)) != 0;
     }
 
-    u64 CurrentTick();
+    [[nodiscard]] u64 CurrentTick() const noexcept {
+        return master_semaphore.CurrentTick();
+    }
 
     bool IsFree(u64 tick);
 
@@ -139,11 +149,13 @@ public:
 
     u32 GetStorageBufferAlignment() const;
 
+    u64 GetMaxStorageBufferRange() const;
+
     [[nodiscard]] StagingBufferRef UploadStagingBuffer(size_t size);
 
     [[nodiscard]] StagingBufferRef DownloadStagingBuffer(size_t size, bool deferred = false);
 
-    bool CanReorderUpload(const Buffer& buffer, std::span<const VideoCommon::BufferCopy> copies);
+    bool CanReorderUpload(Buffer& buffer, std::span<const VideoCommon::BufferCopy> copies);
 
     void FreeDeferredStagingBuffer(StagingBufferRef& ref);
 
@@ -157,10 +169,11 @@ public:
 
     void ClearBuffer(VkBuffer dest_buffer, u32 offset, size_t size, u32 value);
 
-    void BindIndexBuffer(PrimitiveTopology topology, IndexFormat index_format, u32 num_indices,
-                         u32 base_vertex, VkBuffer buffer, u32 offset, u32 size);
+    void BindIndexBuffer(PrimitiveTopology topology, IndexFormat index_format, u32 first_index,
+                         u32 num_indices, VkBuffer buffer, u32 offset, u32 size, bool provoke_last);
 
-    void BindQuadIndexBuffer(PrimitiveTopology topology, u32 first, u32 count);
+    void BindQuadIndexBuffer(PrimitiveTopology topology, u32 first, u32 count, bool provoke_last);
+    void BindGeneratedIndexBuffer(const StagingBufferRef& indices);
 
     void BindVertexBuffer(u32 index, VkBuffer buffer, u32 offset, u32 size, u32 stride);
 
@@ -176,6 +189,7 @@ public:
         VkBuffer buffer;
         VkDeviceAddress device_address; // base of `buffer`, 0 without buffer device address
         u32 offset;
+        const u8* mapped{};
     };
 
     std::span<u8> BindMappedUniformBuffer([[maybe_unused]] size_t stage,
@@ -186,9 +200,44 @@ public:
             .buffer = ref.buffer,
             .device_address = ref.device_address,
             .offset = static_cast<u32>(ref.offset),
+            .mapped = ref.mapped_span.data(),
         };
         RebindStreamUniform(last_stream_uniform, size);
         return ref.mapped_span;
+    }
+
+    /// Whether EDEN_NX2_HOST_IMPORT is on when it is not set: the NVIDIA proprietary driver on
+    /// Linux, where importing the guest memory was measured (RADV refuses the memfd backing,
+    /// and Windows and macOS are not verified). The emulator copies instead if an import fails.
+    [[nodiscard]] bool HostImportByDefault() const noexcept {
+#if defined(__linux__) && !defined(__ANDROID__)
+        return device.IsExtExternalMemoryHost() &&
+               device.GetDriverID() == VK_DRIVER_ID_NVIDIA_PROPRIETARY;
+#else
+        return false;
+#endif
+    }
+
+    [[nodiscard]] uintptr_t HostImportChunkSize() const {
+        return host_importer.ChunkSize();
+    }
+
+    /// Binds the guest's own memory at `host_ptr` as a uniform buffer, with no copy (the host GPU
+    /// reads the pages live). False when the memory cannot be imported or the offset does not
+    /// meet the uniform buffer alignment; the caller then copies as usual.
+    bool TryBindImportedUniformBuffer(const u8* host_ptr, u32 size,
+                                      std::span<const u8> chunk = {}) {
+        const u64 alignment = device.GetUniformBufferAlignment();
+        if (alignment > 1 && (reinterpret_cast<uintptr_t>(host_ptr) & 0xfff) % alignment != 0) {
+            return false;
+        }
+        HostImporter::Ref ref;
+        if (!host_importer.Get(host_ptr, size, ref, chunk)) {
+            return false;
+        }
+        guest_descriptor_queue.AddBuffer(ref.buffer, ref.address, ref.offset, size);
+        guest_descriptor_queue.TraceMappedBuffer({host_ptr, size});
+        return true;
     }
 
     /// The allocation of the latest BindMappedUniformBuffer call.
@@ -202,6 +251,7 @@ public:
     /// it and the GPU has not even started on it.
     void RebindStreamUniform(const StreamUniformRef& ref, u32 size) {
         guest_descriptor_queue.AddBuffer(ref.buffer, ref.device_address, ref.offset, size);
+        if (ref.mapped) guest_descriptor_queue.TraceMappedBuffer({ref.mapped, size});
     }
 
     [[nodiscard]] VkDeviceSize SparseAlignmentFor(bool sparse_compatible) const noexcept {
@@ -290,6 +340,10 @@ public:
     }
 
 private:
+    /// Set by CanReorderUpload for the CopyBuffer that follows it: the upload can run before
+    /// the held render pass.
+    bool hoist_next_upload{};
+
     void BindBuffer(const Buffer& buffer, u32 offset, u32 size) {
         const VkBuffer handle = buffer.Handle();
         if (handle == VK_NULL_HANDLE) {
@@ -307,11 +361,13 @@ private:
     const Device& device;
     MemoryAllocator& memory_allocator;
     Scheduler& scheduler;
+    const MasterSemaphore& master_semaphore;
     StagingBufferPool& staging_pool;
+    HostImporter host_importer;
     GuestDescriptorQueue& guest_descriptor_queue;
 
-    std::shared_ptr<QuadArrayIndexBuffer> quad_array_index_buffer;
-    std::shared_ptr<QuadStripIndexBuffer> quad_strip_index_buffer;
+    std::array<std::shared_ptr<QuadIndexBuffer>, 2> quad_array_index_buffers;
+    std::array<std::shared_ptr<QuadIndexBuffer>, 2> quad_strip_index_buffers;
 
     vk::Buffer null_buffer;
 
@@ -329,6 +385,13 @@ private:
 
     bool limit_dynamic_storage_buffers = false;
     u32 max_dynamic_storage_buffers = (std::numeric_limits<u32>::max)();
+
+    /// The index buffer BindIndexBuffer recorded last, at scheduler recording epoch bound_index_epoch.
+    VkBuffer bound_index_buffer = VK_NULL_HANDLE;
+    VkDeviceSize bound_index_offset = 0;
+    VkIndexType bound_index_type = VK_INDEX_TYPE_UINT32;
+    u64 bound_index_epoch = 0;
+    bool bound_index_valid = false;
 };
 
 struct BufferCacheParams {

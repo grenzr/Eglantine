@@ -1,15 +1,12 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // SPDX-FileCopyrightText: Copyright 2021 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include <version>
-#if __cpp_lib_chrono >= 201907L
-#include <chrono>
-#include <exception>
-#include <stdexcept>
-#endif
 #include <compare>
 #include <cstddef>
 #include <filesystem>
@@ -21,6 +18,7 @@
 
 #include "common/settings_enums.h"
 #include "common/assert.h"
+#include "common/exception_boundary.h"
 #include "common/fs/fs_util.h"
 #include "common/fs/path_util.h"
 #include "common/logging.h"
@@ -87,39 +85,22 @@ std::string GetTimeZoneString(TimeZone time_zone) {
     const auto time_zone_index = static_cast<std::size_t>(time_zone);
     ASSERT(time_zone_index < Common::TimeZone::GetTimeZoneStrings().size());
 
-    std::string location_name;
-    if (time_zone_index == 0) { // Auto
-#if __cpp_lib_chrono >= 201907L && !defined(MINGW)
-        // Disabled for MinGW -- tzdb always returns Etc/UTC
-        try {
-            const struct std::chrono::tzdb& time_zone_data = std::chrono::get_tzdb();
-            const std::chrono::time_zone* current_zone = time_zone_data.current_zone();
-            std::string_view current_zone_name = current_zone->name();
-            location_name = current_zone_name;
-        } catch (std::runtime_error& runtime_error) {
-            // VCRUNTIME will throw a runtime_error if the operating system's selected time zone
-            // cannot be found
-            location_name = Common::TimeZone::FindSystemTimeZone();
-            LOG_WARNING(Common,
-                        "Error occurred when trying to determine system time zone:\n{}\nFalling "
-                        "back to hour offset \"{}\"",
-                        runtime_error.what(), location_name);
-        }
-#else
-        location_name = Common::TimeZone::FindSystemTimeZone();
-#endif
-    } else {
-        location_name = Common::TimeZone::GetTimeZoneStrings()[time_zone_index];
+    if (time_zone_index != 0) {
+        return Common::TimeZone::GetTimeZoneStrings()[time_zone_index];
     }
-    return location_name;
+    if (auto location = Common::TryGetHostTimeZone()) {
+        return std::move(*location);
+    }
+    return Common::TimeZone::FindSystemTimeZone();
 }
 
+/// Logs every setting's value, modified ones first, hiding the token secrets.
 void LogSettings() {
     std::deque<std::string> settings_list;
     for (auto& [category, settings] : values.linkage.by_category) {
         for (const auto& setting : settings) {
-            // Hide the token secret, for security reasons.
-            if (setting->Id() != values.eden_token.Id()) {
+            // Hide the token secrets, for security reasons.
+            if (setting->Id() != values.eden_token.Id() && setting->Id() != values.mcp_token.Id()) {
                 auto const is_default = setting->ToString() == setting->DefaultToString();
                 auto const name = fmt::format(
                     "{:c}{:c} {}.{}",
@@ -235,10 +216,60 @@ bool CurrentProgramIsSwitch2() {
     return current_program_is_switch2;
 }
 
+NvnHleChoice ChooseNvnHle(const char* environment, GraphicsPath setting, bool switch2_program) {
+    if (environment != nullptr) {
+        const bool off = std::string_view{environment} == "0";
+        return {!off, off ? NvnHleReason::EnvironmentOff : NvnHleReason::EnvironmentOn};
+    }
+    if (setting != GraphicsPath::Hle) {
+        return {false, NvnHleReason::SettingEmulated};
+    }
+    if (!switch2_program) {
+        return {false, NvnHleReason::NotSwitch2};
+    }
+    return {true, NvnHleReason::SettingHle};
+}
+
+NvnHleChoice ResolveNvnHle() {
+    return ChooseNvnHle(std::getenv("EDEN_NX2_NVN_HLE"), values.graphics_path.GetValue(),
+                        current_program_is_switch2);
+}
+
+bool EmulatedBindlessTable() {
+    const char* const environment = std::getenv("EDEN_NX2_BINDLESS_TABLE");
+    const bool enabled = environment == nullptr || environment[0] != '0';
+    return enabled && current_program_is_switch2 && !ResolveNvnHle().hle;
+}
+
+const char* NvnHleReasonText(NvnHleReason reason) {
+    switch (reason) {
+    case NvnHleReason::EnvironmentOn:
+        return "EDEN_NX2_NVN_HLE is set";
+    case NvnHleReason::EnvironmentOff:
+        return "EDEN_NX2_NVN_HLE=0";
+    case NvnHleReason::SettingHle:
+        return "Graphics path setting: VTX-HLE (NVN)";
+    case NvnHleReason::SettingEmulated:
+        return "Graphics path setting: Emulated GPU";
+    case NvnHleReason::NotSwitch2:
+        return "the program is not a Switch 2 one (the HLE targets the Switch 2 NVN SDK)";
+    }
+    return "";
+}
+
 static std::optional<AstcRecompression> astc_recompression_override;
 
 AstcRecompression GetAstcRecompression() {
     return astc_recompression_override.value_or(values.astc_recompression.GetValue());
+}
+
+u64 GetVramReserve(u64 budget) {
+    const int mib = values.vram_reserve_mib.GetValue();
+    if (mib < 0) {
+        return budget / 8 < (u64{1} << 30) ? budget / 8 : (u64{1} << 30);
+    }
+    const u64 reserve = static_cast<u64>(mib) << 20;
+    return reserve < budget ? reserve : budget;
 }
 
 void SetAstcRecompressionOverride(std::optional<AstcRecompression> recompression) {
@@ -275,6 +306,7 @@ const char* TranslateCategory(Category category) {
     case Category::RendererHacks:
     case Category::RendererDebug:
     case Category::RendererExtensions:
+    case Category::RendererMemory:
         return "Renderer";
     case Category::System:
     case Category::SystemAudio:
@@ -454,6 +486,22 @@ u16 SpeedLimit() {
     }
 
     return 100;
+}
+
+u32 FrameRateCap() {
+    switch (values.frame_pacing_mode.GetValue()) {
+    case FramePacingMode::Target_Auto:
+        return 0;
+    case FramePacingMode::Target_30:
+        return 30;
+    case FramePacingMode::Target_60:
+        return 60;
+    case FramePacingMode::Target_90:
+        return 90;
+    case FramePacingMode::Target_120:
+        return 120;
+    }
+    return 0;
 }
 
 void SetSpeedMode(const SpeedMode& mode) {

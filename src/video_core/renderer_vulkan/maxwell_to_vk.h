@@ -52,7 +52,7 @@ VkShaderStageFlagBits ShaderStage(Shader::Stage stage);
 VkPrimitiveTopology PrimitiveTopology(const Device& device, Maxwell::PrimitiveTopology topology);
 
 VkFormat VertexFormat(const Device& device, Maxwell::VertexAttribute::Type type,
-                      Maxwell::VertexAttribute::Size size);
+                      Maxwell::VertexAttribute::Size size, bool bgra);
 
 VkCompareOp ComparisonOp(Maxwell::ComparisonOp comparison);
 
@@ -77,5 +77,8 @@ VkViewportCoordinateSwizzleNV ViewportSwizzle(Maxwell::ViewportSwizzle swizzle);
 VkSamplerReductionMode SamplerReduction(Tegra::Texture::SamplerReduction reduction);
 
 VkSampleCountFlagBits MsaaMode(Tegra::Texture::MsaaMode msaa_mode);
+
+Tegra::Texture::MsaaMode RasterSampleMode(const Device& device, Tegra::Texture::MsaaMode color,
+                                         Maxwell::AntiAliasRaster raster, bool depth);
 
 } // namespace Vulkan::MaxwellToVK

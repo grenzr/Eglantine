@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -17,12 +20,15 @@
 #include <unordered_map>
 #include <unordered_set>
 #include "common/assert.h"
+#include "common/game_ids.h"
 #include "common/logging.h"
 #include "common/settings.h"
 #include "shader_recompiler/exception.h"
 #include "core/core.h"
 #include "video_core/gpu_split.h"
+#include "video_core/nx2_debug_control.h"
 #include "video_core/nx2_diag.h"
+#include "video_core/nx2_perf.h"
 #include "video_core/nx2_profile.h"
 #include "video_core/nx2.h"
 #include "video_core/engines/fermi_2d.h"
@@ -33,11 +39,14 @@
 #include "video_core/game_dlss_status.h"
 #include "video_core/memory_manager.h"
 #include "video_core/native_query_trace.h"
+#include "video_core/ocarina_upscale.h"
 #ifdef ARCHITECTURE_x86_64
 #include "video_core/macro_turing_jit.h"
 #endif
 #include "video_core/rasterizer_interface.h"
+#include "video_core/texture_cache/image_info.h"
 #include "video_core/textures/decoders.h"
+#include "video_core/native_tensor_programs.h"
 
 namespace Tegra::Engines {
 
@@ -52,6 +61,12 @@ KeplerCompute::KeplerCompute(MemoryManager& memory_manager_)
                      fmt::ptr(this), memory_manager.GetID());
         };
     }
+    native_qmd.skipped_release = [](u64 address, std::size_t slot, std::span<const u32, 4> words) {
+        static std::unordered_set<u32> logged;
+        if (!logged.insert(words[1]).second) return;
+        LOG_WARNING(HW_GPU, "Native QMD {:#x} skipped release slot {} with unsupported format, words={:08x}",
+                    address, slot, fmt::join(words, ","));
+    };
     execution_mask.reset();
     execution_mask[KEPLER_COMPUTE_REG_INDEX(exec_upload)] = true;
     execution_mask[KEPLER_COMPUTE_REG_INDEX(data_upload)] = true;
@@ -81,11 +96,23 @@ void KeplerCompute::BindRasterizer(VideoCore::RasterizerInterface* rasterizer_) 
 
 void KeplerCompute::ConsumeSinkImpl(Core::System& system) {
     for (auto [method, value] : method_sink) {
+        if (method < native_registers.size()) {
+            native_registers[method] = value;
+        }
         if (method < Regs::NUM_REGS) {
             regs.reg_array[method] = value;
         }
     }
     method_sink.clear();
+}
+
+void KeplerCompute::CallStateMethod(Core::System& system, u32 method, u32 method_argument) {
+    if (method < native_registers.size()) {
+        native_registers[method] = method_argument;
+    }
+    if (method < Regs::NUM_REGS) {
+        regs.reg_array[method] = method_argument;
+    }
 }
 
 // SET_REPORT_SEMAPHORE_A-D (0x6c0-0x6c3): address high/low, payload, then operation in bits 1:0
@@ -106,19 +133,19 @@ void KeplerCompute::ProcessNativeReportSemaphore(u32 argument) {
         LOG_WARNING(HW_GPU, "Native compute report semaphore operation {} not supported", operation);
         return;
     }
+    if (address == 0) {
+        return;
+    }
     if ((argument >> 3) & 1) {
         const u32 reduction = (argument >> 9) & 7;
+        Tegra::Nx2NoteSemaphoreRelease(address, sizeof(u32));
         rasterizer->SignalFence([this, address, payload, reduction] {
-            const u32 old_value = memory_manager.Read<u32>(address);
-            const u32 value = reduction == 0   ? old_value + payload
-                              : reduction == 1 ? (std::min)(old_value, payload)
-                              : reduction == 2 ? (std::max)(old_value, payload)
-                              : reduction == 3 ? (old_value >= payload ? 0 : old_value + 1)
-                              : reduction == 4 ? (old_value == 0 || old_value > payload ? payload : old_value - 1)
-                              : reduction == 5 ? (old_value & payload)
-                              : reduction == 6 ? (old_value | payload)
-                                               : (old_value ^ payload);
+            const u32 value = ReduceSemaphore(reduction, false,
+                                              memory_manager.Read<u32>(address), payload);
             memory_manager.Write<u32>(address, value);
+            if (const auto device = memory_manager.GpuToCpuAddress(address)) {
+                Tegra::Nx2SemaphoreWaiters::Get().OnWrite(*device, value);
+            }
         });
         return;
     }
@@ -330,8 +357,13 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
         return true;
     case 0xae: case 0xaf: case 0xb0: {
         const GPUVAddr qmd_address = GPUVAddr{native_registers[0xad]} << 8;
-        VideoCommon::TraceNativeQuery(9, memory_manager.GetID(), qmd_address,
-            memory_manager.GpuToCpuAddress(qmd_address).value_or(0), method, argument, 0);
+        const bool trace_queries =
+            !VideoCommon::Nx2Perf::On(VideoCommon::Nx2Perf::Opt::QueryDiagnostics) ||
+            VideoCommon::NativeQueryTraceEnabled();
+        if (trace_queries) {
+            VideoCommon::TraceNativeQuery(9, memory_manager.GetID(), qmd_address,
+                memory_manager.GpuToCpuAddress(qmd_address).value_or(0), method, argument, 0);
+        }
         if (method == 0xae || (method == 0xaf && !(argument & 2)) ||
             (method == 0xb0 && ((argument & 15) == 0 || (argument & 15) == 1))) return true;
         static const bool qmd_diagnostics = std::getenv("EDEN_NATIVE_DRAW_DIAGNOSTICS") != nullptr;
@@ -357,7 +389,7 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
                              fmt::join(std::span{descriptor}.subspan(28, 4), ","),
                              fmt::join(std::span{descriptor}.subspan(52, 4), ","));
                 }
-                for (u32 slot = 0; slot < 2; ++slot) {
+                for (u32 slot = 0; slot < 2 && trace_queries; ++slot) {
                     const u32 flags = descriptor[25 + slot * 4];
                     if (!(flags & (1U << 23))) continue;
                     const GPUVAddr destination = (GPUVAddr{flags & 0xff} << 32) | descriptor[24 + slot * 4];
@@ -368,10 +400,20 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
                 return true;
             },
             [&](u64 address, u32 payload, u32 flags) {
-                if (!memory_manager.IsFullyMappedRange(address, sizeof(payload))) return false;
+                const bool four_words = (flags >> 30) == 0;
+                if (!memory_manager.IsFullyMappedRange(address, four_words ? 16 : sizeof(payload))) return false;
+                if (const auto device = memory_manager.GpuToCpuAddress(address);
+                    device && (flags & ((1U << 26) | (1U << 19)))) {
+                    Tegra::Nx2SemaphoreWaiters::Get().Note(
+                        *device, payload, Tegra::Nx2SemaphoreWaiters::Event::Queued);
+                }
+                if (flags & ((1U << 26) | (1U << 19))) {
+                    Tegra::Nx2NoteSemaphoreRelease(address, sizeof(u32));
+                }
                 if (flags & (1U << 26)) {
-                    rasterizer->SignalFence([this, address, payload] {
-                        const u32 value = memory_manager.Read<u32>(address) + payload;
+                    rasterizer->SignalFence([this, address, payload, flags] {
+                        const u32 value = ReduceSemaphore((flags >> 20) & 7, (flags >> 24) & 1,
+                                                          memory_manager.Read<u32>(address), payload);
                         memory_manager.Write<u32>(address, value);
                         if (const auto device = memory_manager.GpuToCpuAddress(address)) {
                             Tegra::Nx2SemaphoreWaiters::Get().OnWrite(*device, value);
@@ -381,11 +423,18 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
                             return text ? u64{std::strtoull(text, nullptr, 16)} : u64{};
                         }();
                         if (watch != 0 && (address & ~u64{0xf}) == watch) {
-                            LOG_INFO(HW_GPU, "Semaphore watch: QMD release add {:#x} -> {:#x}", address, value);
+                            LOG_INFO(HW_GPU, "Semaphore watch: QMD release reduction {:#x} -> {:#x}", address, value);
                         }
-                        VideoCommon::TraceNativeQuery(1, memory_manager.GetID(), address,
-                            memory_manager.GpuToCpuAddress(address).value_or(0), 0, value, 1U << 26);
+                        if (!VideoCommon::Nx2Perf::On(VideoCommon::Nx2Perf::Opt::QueryDiagnostics) ||
+                            VideoCommon::NativeQueryTraceEnabled()) {
+                            VideoCommon::TraceNativeQuery(1, memory_manager.GetID(), address,
+                                memory_manager.GpuToCpuAddress(address).value_or(0), 0, value, 1U << 26);
+                        }
                     });
+                } else if (four_words) {
+                    rasterizer->Query(address, VideoCommon::QueryType::Payload,
+                        VideoCommon::QueryPropertiesFlags::IsAFence | VideoCommon::QueryPropertiesFlags::HasTimeout,
+                        payload, 0);
                 } else if (flags & (1U << 19)) {
                     // NVN2 tracks QMD completion with a max release (bit 19) into a word other
                     // releases also advance: a plain write would move it backwards and leave
@@ -415,16 +464,18 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
             return true;
         }
         native_macro->native_execution_failed = true;
-        std::array<u32, 128> qmd{};
-        if (memory_manager.IsFullyMappedRange(qmd_address, sizeof(qmd))) {
-            memory_manager.ReadBlockUnsafe(qmd_address, qmd.data(), sizeof(qmd));
-        }
         // Log a failing program's first few dispatches only (QMD words 48-49 hold its code
         // address); it fails the same way every frame.
         static std::unordered_map<u64, u32> failures;
-        const u64 program = (u64{qmd[49]} << 32) | qmd[48];
-        if (failures[program ^ std::hash<std::string>{}(std::string{error})]++ >= 2) {
+        const u64 failure_key =
+            (error == "native shader dispatch required" ? regs.code_loc.Address() : qmd_address) ^
+            std::hash<std::string_view>{}(error);
+        if (failures[failure_key]++ >= 2) {
             return true;
+        }
+        std::array<u32, 128> qmd{};
+        if (memory_manager.IsFullyMappedRange(qmd_address, sizeof(qmd))) {
+            memory_manager.ReadBlockUnsafe(qmd_address, qmd.data(), sizeof(qmd));
         }
         LOG_ERROR(HW_GPU, "Native QMD failed: {}", error);
         if (qmd_diagnostics && memory_manager.IsFullyMappedRange(qmd_address, sizeof(qmd))) {
@@ -476,6 +527,9 @@ void KeplerCompute::CallMethod(Core::System& system, u32 method, u32 method_argu
                         .exec_address = upload_state.ExecTargetAddress(),
                         .copy_size = upload_state.GetUploadSize(),
                         .was_dirty = upload_dirty};
+        if (uploads.size() >= MaxPendingUploads) {
+            uploads.erase(uploads.begin(), uploads.begin() + MaxPendingUploads / 2);
+        }
         uploads.push_back(info);
         upload_state.ProcessExec(regs.exec_upload.linear != 0);
         break;
@@ -511,6 +565,19 @@ void KeplerCompute::CallMethod(Core::System& system, u32 method, u32 method_argu
 
 void KeplerCompute::CallMultiMethod(Core::System& system, u32 method, const u32* base_start, u32 amount, u32 methods_pending) {
     if (native_mode) {
+        if (front_macros && !VideoCommon::GpuSplit::OnBackThread()) [[unlikely]] {
+            ReleaseFront();
+        }
+        if (method < native_plain_methods.size() && native_plain_methods[method]) {
+            if (amount > 0) {
+                const u32 last = base_start[amount - 1];
+                native_registers[method] = last;
+                if (method < Regs::NUM_REGS) {
+                    regs.reg_array[method] = last;
+                }
+            }
+            return;
+        }
         for (u32 i = 0; i < amount; ++i) CallMethod(system, method, base_start[i], methods_pending - i <= 1);
         return;
     }
@@ -530,6 +597,7 @@ void KeplerCompute::CallMultiMethod(Core::System& system, u32 method, const u32*
 }
 
 bool KeplerCompute::DispatchNativeCompute(const NativeQmdScheduler::Descriptor& qmd) {
+    uploads.clear();
     launch_description = {};
     launch_description.grid_dim_x.Assign(qmd[12]);
     launch_description.grid_dim_y.Assign(qmd[13] & 0xffff);
@@ -619,11 +687,11 @@ bool KeplerCompute::DispatchNativeCompute(const NativeQmdScheduler::Descriptor& 
         dlss_chain.active = false;
         dlss_chain.pending.clear();
     }
+    const GPUVAddr program = regs.code_loc.Address();
     if (dlss_chain.active) {
         // While the network can't be shown (it failed its checks, or it is off) the passes of
         // earlier evaluations stop running, and the replacement upscale draws the output at the
         // output pass.
-        const GPUVAddr program = regs.code_loc.Address();
         if ((dlss_chain.failure != VideoCore::GameDlssReason::None ||
              GameDlssBlocker() != VideoCore::GameDlssReason::None) &&
             dlss_chain.programs.contains(program)) {
@@ -665,7 +733,7 @@ bool KeplerCompute::DispatchNativeCompute(const NativeQmdScheduler::Descriptor& 
             return from_width >= 64 && to_width > from_width && to_width <= from_width * 4 &&
                    (cross_a > cross_b ? cross_a - cross_b : cross_b - cross_a) * 32 <= cross_a;
         };
-        const auto [reads, stores] = NativeImageHandles(regs.code_loc.Address());
+        const auto& [reads, stores] = NativeImageHandles(regs.code_loc.Address());
         std::optional<Texture::TICEntry> replacement_input;
         std::optional<Texture::TICEntry> replacement_output;
         if (native_upscale_input && !stores.empty()) {
@@ -774,6 +842,32 @@ bool KeplerCompute::DispatchNativeCompute(const NativeQmdScheduler::Descriptor& 
         }
     }
 
+    const bool emulates_tensor = EmulatesNativeTensorPrograms();
+    // Programs the debug server rejected failed here too: retry them once it restores any.
+    if (const u64 epoch = VideoCore::Nx2Debug::UnrejectEpoch(); epoch != seen_unreject_epoch) {
+        seen_unreject_epoch = epoch;
+        rejected_compute_programs.clear();
+    }
+    if (const auto rejected = rejected_compute_programs.find(program);
+        rejected != rejected_compute_programs.end() &&
+        rejected->second.emulates_tensor == emulates_tensor &&
+        !VideoCommon::Nx2Diag::Active()) {
+        diag_note("failed", rejected->second.message);
+        if (dlss_chain.active) {
+            ++dlss_chain.rejected;
+            return output_pass ? FinishDlssEvaluation() : false;
+        }
+        if (rejected->second.matrix_multiply && rejected->second.upscale_failures < 2) {
+            if (UpscaleInsteadOfNativeProgram()) {
+                return true;
+            }
+            ++rejected->second.upscale_failures;
+        }
+        if (output_pass) {
+            return FinishDlssEvaluation();
+        }
+        return false;
+    }
     bool dispatched = true;
     try {
         rasterizer->DispatchCompute();
@@ -785,15 +879,25 @@ bool KeplerCompute::DispatchNativeCompute(const NativeQmdScheduler::Descriptor& 
             LOG_ERROR(HW_GPU, "Native compute shader rejected: {}", error.what());
         }
         dispatched = false;
+        const bool matrix_multiply =
+            std::string_view{error.what()}.find("matrix multiply") != std::string_view::npos;
+        auto& rejected = rejected_compute_programs[program];
+        rejected.message = error.what();
+        rejected.emulates_tensor = emulates_tensor;
+        rejected.matrix_multiply = matrix_multiply;
+        rejected.upscale_failures = 0;
         if (dlss_chain.active) {
             ++dlss_chain.rejected;
-        } else if (std::string_view{error.what()}.find("matrix multiply") !=
-                   std::string_view::npos) {
+        } else if (matrix_multiply) {
             DescribeNativeResources(qmd);
+            if (CopySceneForStarFoxCutsceneNetwork()) {
+                return true;
+            }
             // The console runs this on tensor cores; stand in with a plain upscale of its input.
             if (UpscaleInsteadOfNativeProgram()) {
                 return true;
             }
+            ++rejected.upscale_failures;
             FollowPhotoUpscale();
             return UpscaleFromConstBuffers();
         }
@@ -851,13 +955,12 @@ bool KeplerCompute::EmulatesNativeTensorPrograms() const {
         return dlss_chain.failure == VideoCore::GameDlssReason::None &&
                GameDlssBlocker() == VideoCore::GameDlssReason::None;
     }
-    // Donkey Kong Bananza's programs are emulated: rejected, they write nothing and the screen is
-    // purple from its mode select on. Ocarina of Time's end-of-frame network is emulated in the
-    // compact form (UsesCompactTensorPrograms). Other titles keep the upscale stand-in (emulating
-    // title 4's network takes the host driver minutes to compile). Chosen per title, not per
-    // dispatch: the shader cache keeps the result of a program's first dispatch.
-    constexpr u64 DonkeyKongBananzaProgramId = 0x040074A01BF12000ULL;
-    return Settings::GetCurrentProgramID() == DonkeyKongBananzaProgramId ||
+    // The titles VideoCommon::LowersNativeTensorPrograms names; the compact ones only in the
+    // compact form (UsesCompactTensorPrograms). Other titles keep the upscale stand-in. Chosen per
+    // title, not per dispatch: the shader cache keeps the result of a program's first dispatch.
+    const u64 program_id = Settings::GetCurrentProgramID();
+    return (VideoCommon::LowersNativeTensorPrograms(program_id) &&
+            !VideoCommon::UsesCompactNativeTensorPrograms(program_id)) ||
            UsesCompactTensorPrograms();
 }
 
@@ -866,9 +969,9 @@ bool KeplerCompute::UsesCompactTensorPrograms() const {
     // stand-in blits the network's input instead, which leaves the frame flat and far too bright
     // (Kokiri Forest median luma ~0.29 against ~0.10 with the network). The compact form calls a
     // helper that shuffles across 32 lanes, so it needs compute shaders created 32 threads wide.
-    constexpr u64 OcarinaOfTimeProgramId = 0x0400486024DEC000ULL;
-    return !dlss_chain.active && Settings::GetCurrentProgramID() == OcarinaOfTimeProgramId &&
-           rasterizer->SupportsGameDlssNetwork();
+    return !dlss_chain.active &&
+           VideoCommon::UsesCompactNativeTensorPrograms(Settings::GetCurrentProgramID()) &&
+           rasterizer != nullptr && rasterizer->SupportsGameDlssNetwork();
 }
 
 // Checks the network's output against its input (on the GPU; the result arrives a few frames
@@ -1025,6 +1128,141 @@ bool KeplerCompute::FinishDlssEvaluation() {
     return UpscaleInsteadOfNativeProgram();
 }
 
+bool KeplerCompute::ProcessOcarinaUpscale(u64 program_id, u64 native_key, u64 shader_hash) {
+    using namespace VideoCommon::OcarinaUpscale;
+    const bool input_pass = IsInputPass(native_key, shader_hash);
+    const bool output_pass = IsOutputPass(native_key, shader_hash);
+    if (input_pass || output_pass) {
+        static u32 seen{};
+        if (seen < 4) {
+            ++seen;
+            LOG_INFO(HW_GPU,
+                     "Ocarina of Time pass seen: input={} output={} program_id={:#x} "
+                     "native_key={:#018x} shader_hash={:#018x} uses_dlss={}",
+                     input_pass, output_pass, program_id, native_key, shader_hash,
+                     rasterizer->UsesNvidiaDlss());
+        }
+    }
+    // Without DLSS the game's own anti-aliasing runs: 14.8 ms a frame on an RX 580 at 1440p
+    // (37% of the GPU's time in Ocarina of Time). EDEN_NX2_OOT_AA=0 (Performance > GPU) puts a
+    // bilinear copy of its input in its place.
+    const bool dlss = rasterizer->UsesNvidiaDlss();
+    static const bool copy_aa = [] {
+        const char* env = std::getenv("EDEN_NX2_OOT_AA");
+        return env != nullptr && env[0] == '0';
+    }();
+    if (program_id != Common::GameIds::OcarinaOfTimeProgramId || (!input_pass && !output_pass) ||
+        (!dlss && !copy_aa)) {
+        return false;
+    }
+    const auto& cbuf = launch_description.const_buffer_config[0];
+    const GPUVAddr address = (GPUVAddr{cbuf.address_high} << 32) | cbuf.address_low;
+    const auto image = [&](u32 offset) -> std::optional<Texture::TICEntry> {
+        if (!(launch_description.const_buffer_enable_mask & 1) ||
+            cbuf.size.Value() < offset + sizeof(u32) ||
+            !memory_manager.IsFullyMappedRange(address + offset, sizeof(u32))) {
+            return std::nullopt;
+        }
+        const u32 index = memory_manager.Read<u32>(address + offset) & 0xfffff;
+        if (index == 0 || index > regs.tic.limit ||
+            !memory_manager.IsFullyMappedRange(
+                regs.tic.Address() + u64{index} * sizeof(Texture::TICEntry),
+                sizeof(Texture::TICEntry))) {
+            return std::nullopt;
+        }
+        // Native descriptors keep NVN's layer bookkeeping, which the texture cache ignores.
+        const Texture::TICEntry tic =
+            VideoCommon::TextureViewHeader(GetTICEntry(index), memory_manager.UsesNativeTiling());
+        if (!PlainImage(tic) || tic.format != Texture::TextureFormat::B10G11R11) {
+            return std::nullopt;
+        }
+        return tic;
+    };
+    if (input_pass) {
+        ocarina_input = image(InputColorOffset);
+        if (!ocarina_input) {
+            for (const u32 read : NativeImageHandles(regs.code_loc.Address()).first) {
+                if (const auto candidate = image(read);
+                    candidate && candidate->Width() >= 640 && candidate->Height() >= 360) {
+                    ocarina_input = candidate;
+                    break;
+                }
+            }
+        }
+        return false;
+    }
+    const auto input = std::exchange(ocarina_input, std::nullopt);
+    auto output = image(OutputColorOffset);
+    if (!output) {
+        for (const u32 store : NativeImageHandles(regs.code_loc.Address()).second) {
+            if (const auto candidate = image(store);
+                candidate && candidate->Width() >= 640 && candidate->Height() >= 360) {
+                output = candidate;
+                break;
+            }
+        }
+    }
+    const auto valid_scale = [](const Texture::TICEntry& from, const Texture::TICEntry& to) {
+        const u64 fw = from.Width(), fh = from.Height();
+        const u64 tw = to.Width(), th = to.Height();
+        const u64 cross_a = tw * fh, cross_b = th * fw;
+        return fw >= 64 && fh >= 64 && tw >= fw && th >= fh && tw <= fw * 4 && th <= fh * 4 &&
+               (cross_a > cross_b ? cross_a - cross_b : cross_b - cross_a) * 32 <= cross_a;
+    };
+    if (!input || !output || input->Address() == output->Address() ||
+        !valid_scale(*input, *output)) {
+        static bool reported{};
+        if (!reported) {
+            reported = true;
+            LOG_WARNING(HW_GPU,
+                        "Ocarina of Time anti-aliasing: unexpected images (input {}, output {}); "
+                        "the game's own runs",
+                        input.has_value(), output.has_value());
+        }
+        return false;
+    }
+    const auto surface = [](const Texture::TICEntry& tic) {
+        Fermi2D::Surface result{};
+        result.format = Tegra::RenderTargetFormat::B10G11R11_FLOAT;
+        result.linear = Fermi2D::MemoryLayout::BlockLinear;
+        result.block_width.Assign(tic.block_width);
+        result.block_height.Assign(tic.block_height);
+        result.block_depth.Assign(tic.block_depth);
+        result.depth = 1;
+        result.width = tic.Width();
+        result.height = tic.Height();
+        result.addr_upper = static_cast<u32>(tic.Address() >> 32);
+        result.addr_lower = static_cast<u32>(tic.Address());
+        return result;
+    };
+    if (dlss) {
+        return rasterizer->AccelerateCameraMotionUpscale(surface(*input), surface(*output));
+    }
+    const Fermi2D::Config config{
+        .operation = Fermi2D::Operation::SrcCopy,
+        .filter = Fermi2D::Filter::Bilinear,
+        .must_accelerate = true,
+        .dst_x0 = 0,
+        .dst_y0 = 0,
+        .dst_x1 = static_cast<s32>(output->Width()),
+        .dst_y1 = static_cast<s32>(output->Height()),
+        .src_x0 = 0,
+        .src_y0 = 0,
+        .src_x1 = static_cast<s32>(input->Width()),
+        .src_y1 = static_cast<s32>(input->Height()),
+    };
+    const bool copied = rasterizer->AccelerateSurfaceCopy(surface(*input), surface(*output), config);
+    static bool reported{};
+    if (!reported) {
+        reported = true;
+        LOG_INFO(HW_GPU,
+                 "Ocarina of Time anti-aliasing {}x{} -> {}x{} replaced by a bilinear copy: {} "
+                 "(EDEN_NX2_OOT_AA=0)",
+                 input->Width(), input->Height(), output->Width(), output->Height(), copied);
+    }
+    return copied;
+}
+
 // Fortune's Weave's last DLSS network pass: it reads the input colour (the first pass's) through
 // cbuf0+0x328 and writes the upscaled image through +0x348.
 bool KeplerCompute::IsDlssOutputPass() {
@@ -1070,6 +1308,8 @@ void KeplerCompute::DescribeNativeResources(const NativeQmdScheduler::Descriptor
 }
 
 std::atomic<u32> g_nx2_trace_draws_after_upscale{};
+std::atomic<u64> g_nx2_scene_target{};
+std::atomic<u64> g_nx2_scene_target_size{};
 
 // Fire Emblem: Fortune's Weave's first DLSS pass (rejected, before the network) has the input colour
 // at cbuf0+0x278, its motion vectors (R16G16 float, the input's size) at +0x290, its depth (Z32, the
@@ -1116,7 +1356,7 @@ bool KeplerCompute::RememberDlssMotionVectors() {
 // known 1600x900 RGBA16F -> 1920x1080 RGB10A2 pair also needs format conversion.
 // The cbuf0 byte offsets of the texture handles a native program reads (TEX, TLD, TLD4, TXD) and
 // the surface handles it stores to (SUST.P), from its code up to the first unconditional EXIT.
-std::pair<std::vector<u32>, std::vector<u32>> KeplerCompute::NativeImageHandles(GPUVAddr program) {
+const std::pair<std::vector<u32>, std::vector<u32>>& KeplerCompute::NativeImageHandles(GPUVAddr program) {
     static std::unordered_map<GPUVAddr, std::pair<std::vector<u32>, std::vector<u32>>> cache;
     if (const auto it = cache.find(program); it != cache.end()) {
         return it->second;
@@ -1153,7 +1393,7 @@ std::pair<std::vector<u32>, std::vector<u32>> KeplerCompute::NativeImageHandles(
 }
 
 void KeplerCompute::RememberNativeUpscaleInput() {
-    const auto [reads, stores] = NativeImageHandles(regs.code_loc.Address());
+    const auto& [reads, stores] = NativeImageHandles(regs.code_loc.Address());
     // An image-fed matrix pass writes its intermediate results to buffers. Retain its colour
     // input: the final pass's sampled image is another intermediate that a skipped network never
     // produced (Ocarina's movie network reads its colour at +0x58).
@@ -1174,6 +1414,7 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram() {
     const auto& cbuf = launch_description.const_buffer_config[0];
     const GPUVAddr cbuf_address = (GPUVAddr{cbuf.address_high} << 32) | cbuf.address_low;
     const auto image = [&](u32 offset) -> std::optional<Texture::TICEntry> {
+        if (offset + sizeof(u32) > cbuf.size.Value()) return std::nullopt;
         const u32 tic_index = memory_manager.Read<u32>(cbuf_address + offset) & 0xfffff;
         if (tic_index > regs.tic.limit) return std::nullopt;
         return GetTICEntry(tic_index);
@@ -1189,11 +1430,16 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram() {
         const u64 from_width = from->Width(), from_height = from->Height();
         const u64 to_width = to->Width(), to_height = to->Height();
         const u64 cross_a = to_width * from_height, cross_b = to_height * from_width;
-        return from_width >= 64 && to_width > from_width && to_width <= from_width * 4 &&
+        const bool rgb9e5_to_b10g11r11 = !same_format &&
+                                         from->format == Texture::TextureFormat::E5B9G9R9 &&
+                                         to->format == Texture::TextureFormat::B10G11R11;
+        const bool valid_scale = rgb9e5_to_b10g11r11 ? (to_width >= from_width) : (to_width > from_width);
+        return from_width >= 64 && valid_scale && to_width <= from_width * 4 &&
                (cross_a > cross_b ? cross_a - cross_b : cross_b - cross_a) * 32 <= cross_a;
     };
     std::optional<Texture::TICEntry> input = image(0x90), output = image(0xa0);
-    const bool starfox_conversion = Settings::GetCurrentProgramID() == 0x0400E88025B1A000ULL &&
+    const bool starfox_conversion =
+        Settings::GetCurrentProgramID() == Common::GameIds::StarFoxProgramId &&
         input && output && input->format == Texture::TextureFormat::R16G16B16A16 &&
         output->format == Texture::TextureFormat::A2B10G10R10 &&
         input->Width() == 1600 && input->Height() == 900 &&
@@ -1206,11 +1452,13 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram() {
         fortunes_weave = upscale_pair(input, output);
         have_pair = fortunes_weave;
     }
+    bool has_program_handles = false;
     if (!have_pair) {
         // The images the program itself uses: textures it reads and the surface it stores to
         // through cbuf0 handles (Ocarina of Time's gameplay network reads +0xc0, writes +0xd0).
         // The input is the largest read image that the output upscales, the output's format first.
-        const auto [reads, stores] = NativeImageHandles(regs.code_loc.Address());
+        const auto& [reads, stores] = NativeImageHandles(regs.code_loc.Address());
+        has_program_handles = !reads.empty() || !stores.empty();
         input.reset();
         output.reset();
         for (const u32 store : stores) {
@@ -1229,7 +1477,38 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram() {
             if (input) break;
         }
     }
-    if (!have_pair && !upscale_pair(input, output, false)) {
+    if (!have_pair && !(has_program_handles && input)) {
+        // Named slots holding images of different formats (Orchid's converting pair, from zortos293
+        // 0f9b1c31e): the output at least as large as the input, both formats ones the blit takes
+        // (else the search goes on, and the generic scan below still runs).
+        const auto blittable = [](const Texture::TICEntry& tic, bool as_input) {
+            switch (tic.format) {
+            case Texture::TextureFormat::A2B10G10R10:
+            case Texture::TextureFormat::A8B8G8R8:
+            case Texture::TextureFormat::B10G11R11:
+            case Texture::TextureFormat::R16G16B16A16:
+                return true;
+            case Texture::TextureFormat::E5B9G9R9:
+                return as_input;
+            default:
+                return false;
+            }
+        };
+        for (const auto& [from, to] : {std::pair{0x90U, 0xa0U}, {0x328U, 0x348U}, {0x60U, 0x70U}}) {
+            const auto in = image(from), out = image(to);
+            if (in && out && blittable(*in, true) && blittable(*out, false) &&
+                in->Address() != 0 && out->Address() != 0 && in->Address() != out->Address() &&
+                in->IsBlockLinear() && out->IsBlockLinear() && in->Width() >= 64 &&
+                out->Width() >= in->Width() && out->Height() >= in->Height() &&
+                out->Width() <= in->Width() * 4) {
+                input = in;
+                output = out;
+                have_pair = true;
+                break;
+            }
+        }
+    }
+    if (!have_pair && !has_program_handles && !upscale_pair(input, output, false)) {
         input.reset();
         output.reset();
         for (u32 first = 0x80; first < 0x120 && !input; first += 4) {
@@ -1254,8 +1533,30 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram() {
         }
         return false;
     };
-    if (!input || !output)
+    if (!input || !output) {
+        // Describe what was there, so a new game's pair can be told apart from its other images.
+        const auto describe = [&](u32 offset) {
+            const auto tic = image(offset);
+            return tic ? fmt::format(" +{:#x}:{:#x} {}x{} f{:#x}{}", offset, tic->Address(), tic->Width(),
+                                     tic->Height(), static_cast<u32>(tic->format.Value()),
+                                     tic->IsBlockLinear() ? "" : " pitch")
+                       : std::string{};
+        };
+        std::string reads_text, stores_text, slots_text;
+        if (has_program_handles) {
+            const auto& [reads, stores] = NativeImageHandles(regs.code_loc.Address());
+            for (const u32 read : reads) reads_text += describe(read);
+            for (const u32 store : stores) stores_text += describe(store);
+        }
+        for (u32 offset = 0x60; offset < 0x120; offset += 0x10) slots_text += describe(offset);
+        slots_text += describe(0x328) + describe(0x348);
+        static std::unordered_set<GPUVAddr> described;
+        if (described.insert(regs.code_loc.Address()).second && described.size() <= 32) {
+            LOG_INFO(HW_GPU, "Upscale fallback candidates for {:#x}: reads[{} ] stores[{} ] slots[{} ]",
+                     regs.code_loc.Address(), reads_text, stores_text, slots_text);
+        }
         return skip("no input/output image pair in the program's handles or cbuf0+0x80..0x11c");
+    }
     using RTFormat = Tegra::RenderTargetFormat;
     const auto blit_format = [](const Texture::TICEntry& tic) -> std::optional<RTFormat> {
         switch (tic.format) {
@@ -1314,8 +1615,10 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram() {
                  known->second ? "decodes sRGB like the program" : "plain copy");
     }
     const Fermi2D::Config config{
-        .operation = known->second ? Fermi2D::Operation::SrcCopySrgbToLinear
-                                   : Fermi2D::Operation::SrcCopy,
+        .operation = (shared_exponent_input && output->format == Texture::TextureFormat::B10G11R11)
+                         ? Fermi2D::Operation::SrcCopySquare
+                     : known->second ? Fermi2D::Operation::SrcCopySrgbToLinear
+                                     : Fermi2D::Operation::SrcCopy,
         .filter = Fermi2D::Filter::Bilinear,
         .must_accelerate = true,
         .dst_x0 = 0,
@@ -1330,9 +1633,9 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram() {
     // Debug: does the input hold anything? Download it once and count non-zero words.
     static const u32 sample_at = [] {
         const char* value = std::getenv("EDEN_NX2_SAMPLE_AT");
-        return value ? static_cast<u32>(std::strtoul(value, nullptr, 10)) : 20U;
+        return value ? static_cast<u32>(std::strtoul(value, nullptr, 10)) : ~0U;
     }();
-    if (static u32 sampled{}; sampled++ == sample_at) {
+    if (static u32 sampled{}; sample_at != ~0U && sampled++ == sample_at) {
         const auto sample = [&](const Texture::TICEntry& tic) {
             const u64 size = u64{tic.Width()} * tic.Height() * 4;
             if (const auto device = memory_manager.GpuToCpuAddress(tic.Address())) {
@@ -1617,11 +1920,129 @@ bool KeplerCompute::UpscaleFromConstBuffers() {
     return false;
 }
 
+// Star Fox's docked cutscenes run a 10-pass tensor-core network at the frame's own size (1920x1080)
+// on the scene image before the final draw tonemaps its output. Its passes hold the network's
+// RGBA16F accumulation and output images, both the frame's size (cbuf0+0x1a0 and +0x350 in the
+// last pass of version 1.0.0). With the network skipped the output stays empty and only the UI
+// drawn later shows (and the photo upscale above blitted an unrelated 1280x720 image of the pass
+// as if it were a 2560x1440 upscale). Copy the scene image, the float colour target of the
+// frame's latest depth-tested draw, into those images instead. Copying the accumulation image
+// into the output feeds the history back into itself and blows out to white.
+bool KeplerCompute::CopySceneForStarFoxCutsceneNetwork() {
+    if (Settings::GetCurrentProgramID() != Common::GameIds::StarFoxProgramId) {
+        return false;
+    }
+    if (!(launch_description.const_buffer_enable_mask & 1)) {
+        return false;
+    }
+    const GPUVAddr scene_address = g_nx2_scene_target.load(std::memory_order_relaxed);
+    const u64 scene_size = g_nx2_scene_target_size.load(std::memory_order_relaxed);
+    const u32 scene_width = static_cast<u32>(scene_size >> 32);
+    const u32 scene_height = static_cast<u32>(scene_size);
+    if (scene_address == 0 || scene_width < 1280) {
+        return false;
+    }
+    // The pass's frame-sized RGBA16F images: the network's output, and its accumulation image
+    // (overwritten every frame as well, so it can't feed back). A pass with a larger image is an
+    // upscale (1600x900 -> 1920x1080 handheld, 1920x1080 -> 3840x2160 docked) and is left to
+    // UpscaleInsteadOfNativeProgram.
+    std::vector<u32> words;
+    if (!ReadConstBufferWords(0, words)) {
+        return false;
+    }
+    const auto tic_of = [&](u32 word) -> std::optional<Texture::TICEntry> {
+        const u32 tic_index = word & 0xfffff;
+        if (word == 0 || tic_index == 0 || tic_index > regs.tic.limit) return std::nullopt;
+        return GetTICEntry(tic_index);
+    };
+    const auto [reads, stores] = NativeImageHandles(regs.code_loc.Address());
+    for (const auto* handles : {&reads, &stores}) {
+        for (const u32 offset : *handles) {
+            if (offset / sizeof(u32) >= words.size()) continue;
+            const auto tic = tic_of(words[offset / sizeof(u32)]);
+            if (tic && (tic->Width() > scene_width || tic->Height() > scene_height)) {
+                return false;
+            }
+        }
+    }
+    std::vector<Texture::TICEntry> outputs;
+    for (const u32 word : words) {
+        const auto found = tic_of(word);
+        if (!found) continue;
+        const auto& tic = *found;
+        const bool plain_2d = tic.texture_type == Texture::TextureType::Texture2D ||
+                              tic.texture_type == Texture::TextureType::Texture2DNoMipmap;
+        if (!plain_2d || tic.Address() == 0 || !tic.IsBlockLinear()) continue;
+        if (tic.format == Texture::TextureFormat::R16G16B16A16 && tic.Width() == scene_width &&
+            tic.Height() == scene_height && tic.Address() != scene_address &&
+            std::ranges::none_of(outputs, [&](const auto& other) { return other.Address() == tic.Address(); })) {
+            outputs.push_back(tic);
+        }
+    }
+    if (outputs.empty()) {
+        return false;
+    }
+    // The scene image's own texture entry gives its format and block layout.
+    static GPUVAddr cached_address{};
+    static u32 cached_index{};
+    std::optional<Texture::TICEntry> scene;
+    const auto matches = [&](const Texture::TICEntry& tic) {
+        return tic.Address() == scene_address && tic.IsBlockLinear() &&
+               tic.Width() == scene_width && tic.Height() == scene_height &&
+               ColorRenderFormat(tic.format).has_value();
+    };
+    if (cached_address == scene_address && cached_index != 0 && cached_index <= regs.tic.limit) {
+        if (const auto tic = GetTICEntry(cached_index); matches(tic)) scene = tic;
+    }
+    for (u32 index = 1; !scene && index <= regs.tic.limit && index < 0x10000; ++index) {
+        if (const auto tic = GetTICEntry(index); matches(tic)) {
+            scene = tic;
+            cached_address = scene_address;
+            cached_index = index;
+        }
+    }
+    if (!scene) {
+        return false;
+    }
+    const Fermi2D::Config config{
+        .operation = Fermi2D::Operation::SrcCopy,
+        .filter = Fermi2D::Filter::Point,
+        .must_accelerate = true,
+        .dst_x0 = 0,
+        .dst_y0 = 0,
+        .dst_x1 = static_cast<s32>(scene_width),
+        .dst_y1 = static_cast<s32>(scene_height),
+        .src_x0 = 0,
+        .src_y0 = 0,
+        .src_x1 = static_cast<s32>(scene_width),
+        .src_y1 = static_cast<s32>(scene_height),
+    };
+    const auto source = BlockLinearSurface(*scene, *ColorRenderFormat(scene->format));
+    bool done = true;
+    for (const auto& output : outputs) {
+        const bool copied = rasterizer->AccelerateSurfaceCopy(
+            source, BlockLinearSurface(output, *ColorRenderFormat(output.format)), config);
+        done = done && copied;
+        static std::set<std::pair<GPUVAddr, GPUVAddr>> logged;
+        if (logged.emplace(regs.code_loc.Address(), output.Address()).second && logged.size() <= 32) {
+            LOG_INFO(HW_GPU, "Star Fox cutscene network {:#x}: scene {:#x} {}x{} -> {:#x}: {}",
+                     regs.code_loc.Address(), scene_address, scene_width, scene_height,
+                     output.Address(), copied ? "copied" : "not accelerated");
+        }
+    }
+    return done;
+}
+
 void KeplerCompute::ProcessLaunch() {
     const GPUVAddr launch_desc_loc = regs.launch_desc_loc.Address();
     memory_manager.ReadBlockUnsafe(launch_desc_loc, &launch_description,
                                    LaunchParams::NUM_LAUNCH_PARAMETERS * sizeof(u32));
-    rasterizer->DispatchCompute();
+    try {
+        rasterizer->DispatchCompute();
+    } catch (const Shader::Exception& error) {
+        LOG_DEBUG(HW_GPU, "Skipping rejected compute dispatch at {:#x}: {}",
+                  regs.code_loc.Address(), error.what());
+    }
 }
 
 Texture::TICEntry KeplerCompute::GetTICEntry(u32 tic_index) const {
@@ -1655,7 +2076,7 @@ struct KeplerCompute::FrontState {
 KeplerCompute::FrontState& KeplerCompute::Front(VideoCommon::GpuSplit& split) {
     if (!front) [[unlikely]] {
         // Copy the back's state and take the macros over while it is idle.
-        split.Drain();
+        split.Drain(VideoCommon::DrainSite::FrontStart);
         front = std::make_unique<FrontState>();
         front->registers = native_registers;
         front->executing_macro = native_executing_macro;
@@ -1750,7 +2171,54 @@ void KeplerCompute::FrontCallMethod(Core::System& system, VideoCommon::GpuSplit&
         return;
     }
     FrontApply(fs, method, argument);
-    split.Method(this, method, argument, is_last_call, segment);
+    split.Method(this, method, argument, is_last_call, segment, FrontEffect(method));
+    FrontNoteWrites(split, fs, method);
+}
+
+VideoCommon::SplitWriteTracker::Effect KeplerCompute::FrontEffect(u32 method) const {
+    using Effect = VideoCommon::SplitWriteTracker::Effect;
+    if (method < native_plain_methods.size() && native_plain_methods[method]) {
+        return Effect::None;
+    }
+    switch (method) {
+    case 0x45:
+    case 0x46:
+    case 0x47:
+    case 0x48:
+        return Effect::None; // Macros: loaded and bound by the front
+    case 0xae:
+    case 0xaf:
+    case 0xb0:
+    case 0x107:
+        return Effect::Gpu; // QMD launches and the semaphore releases after them
+    case 0x6c3:
+        return VideoCommon::GpuSplit::AcquireKnownReleaseEnabled() ? Effect::None : Effect::Gpu;
+    default:
+        return Effect::Unknown; // Inline uploads among them
+    }
+}
+
+void KeplerCompute::FrontNoteWrites(VideoCommon::GpuSplit& split, FrontState& fs, u32 method) {
+    if (method == 0x107) {
+        // An inline QMD is written to memory before it launches.
+        const GPUVAddr qmd = ((GPUVAddr{fs.registers[0xc6]} << 32) | fs.registers[0xc7]) << 8;
+        split.NoteWrite(memory_manager, qmd, 256, VideoCommon::GpuSplit::WriteKind::Other);
+    } else if (method == 0x6c3) {
+        const GPUVAddr address =
+            (GPUVAddr{fs.registers[0x6c0] & 0x1ffffff} << 32) | fs.registers[0x6c1];
+        const u32 control = fs.registers[0x6c3];
+        if (!VideoCommon::GpuSplit::AcquireKnownReleaseEnabled()) {
+            split.NoteWrite(memory_manager, address, 16, VideoCommon::GpuSplit::WriteKind::Other);
+            return;
+        }
+        const u32 operation = control & 3;
+        const bool payload = address != 0 && (operation == 0 || operation == 2) &&
+                             (control & (1U << 3)) == 0;
+        split.NoteRelease(memory_manager, address, (control & (1U << 28)) != 0 ? 4 : 16,
+                          fs.registers[0x6c2],
+                          payload && VideoCommon::GpuSplit::PayloadReleaseSynchronous(
+                                         (control & (1U << 28)) != 0));
+    }
 }
 
 void KeplerCompute::FrontCallMultiMethod(Core::System& system, VideoCommon::GpuSplit& split,
@@ -1758,17 +2226,37 @@ void KeplerCompute::FrontCallMultiMethod(Core::System& system, VideoCommon::GpuS
                                          u32 methods_pending, const GPUVAddr* segment) {
     auto& fs = Front(split);
     if (method >= 0xe00 && method < fs.registers.size()) {
-        for (u32 i = 0; i < amount; ++i) {
-            FrontCallMethod(system, split, method, base_start[i], methods_pending - i <= 1, segment);
+        if (!fs.executing_macro) {
+            if (method & 1) {
+                LOG_ERROR(HW_GPU, "Native compute macro starts on argument method");
+                return;
+            }
+            fs.executing_macro = method;
+        }
+        fs.parameters.insert(fs.parameters.end(), base_start, base_start + amount);
+        if (amount >= methods_pending) {
+            FrontRunMacro(system, split, fs);
         }
         return;
     }
-    if (method < fs.registers.size()) {
-        for (u32 i = 0; i < amount; ++i) {
-            FrontApply(fs, method, base_start[i]);
+    if (method >= fs.registers.size() || amount == 0) {
+        split.MultiMethod(this, method, base_start, amount, methods_pending, segment);
+        return;
+    }
+    for (u32 i = 0; i < amount; ++i) {
+        FrontApply(fs, method, base_start[i]);
+    }
+    split.MultiMethod(this, method, base_start, amount, methods_pending, segment,
+                      FrontEffect(method));
+    FrontNoteWrites(split, fs, method);
+    if (method == 0x6c3 && amount > 1 &&
+        VideoCommon::GpuSplit::AcquireKnownReleaseEnabled()) {
+        const GPUVAddr address =
+            (GPUVAddr{fs.registers[0x6c0] & 0x1ffffff} << 32) | fs.registers[0x6c1];
+        if (const auto device = memory_manager.GpuToCpuAddress(address)) {
+            split.NoteAsyncWrite(*device, 16);
         }
     }
-    split.MultiMethod(this, method, base_start, amount, methods_pending, segment);
 }
 
 void KeplerCompute::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& split,
@@ -1782,29 +2270,37 @@ void KeplerCompute::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& s
         macro.native_interpreter.active_dram = native_data_ram;
     }
     VideoCommon::Nx2Profile::Scope profile_scope{VideoCommon::Nx2Profile::Zone::Macro};
+    const auto read = [&fs](u32 address) {
+        return address < fs.registers.size() ? fs.registers[address] : 0U;
+    };
+    const auto emit = [&](u32 address, u32 value) {
+        if (address >= 0xe00) {
+            return false;
+        }
+        FrontApply(fs, address, value);
+        split.MacroWrite(this, address, value, FrontEffect(address));
+        FrontNoteWrites(split, fs, address);
+        return true;
+    };
     if (!macro.native_jit) {
         macro.native_jit = std::make_shared<TuringMacroJit>();
     }
-    macro.native_jit->Prepare(macro.native_code, macro.native_code_generation);
+    static constexpr bool batch_macros = true;
+    macro.native_jit->Prepare(macro.native_code, macro.native_code_generation, batch_macros);
+    // Buffered emits flush before register reads, DMA emits and return.
+    const TuringMacroJit::Options jit_options{.batch_emits = batch_macros,
+                                             .keep_state = batch_macros};
     const auto result = macro.native_jit->Execute(
-        start, fs.parameters, std::span<u32>{*macro.native_interpreter.active_dram},
-        [&fs](u32 address) {
-            return address < fs.registers.size() ? fs.registers[address] : 0U;
-        },
-        [&](u32 address, u32 value) {
-            if (address >= 0xe00) {
-                return false;
-            }
-            FrontApply(fs, address, value);
-            split.MacroWrite(this, address, value);
-            return true;
-        });
+        start, fs.parameters, {}, std::span<u32>{*macro.native_interpreter.active_dram}, read, emit,
+        jit_options);
     if (!result.success) {
         macro.native_execution_failed = true;
         LOG_ERROR(HW_GPU, "Native MME (JIT, split front) failed: compute start={:#x}, consumed={}, error={}",
                   start, result.consumed, result.error);
     }
 #else
+    (void)system;
+    (void)split;
     fs.executing_macro.reset();
 #endif
     fs.parameters.clear();

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -7,8 +10,10 @@
 #include "emu_thread.h"
 #include "qt_common/qt_common.h"
 #include "video_core/gpu.h"
+#include "video_core/load_progress.h"
 #include "video_core/rasterizer_interface.h"
 #include "video_core/renderer_base.h"
+#include "video_core/shader_warm/shader_warm_builder.h"
 
 EmuThread::EmuThread() {}
 
@@ -26,8 +31,18 @@ void EmuThread::run() {
     // execution.
     gpu.ObtainContext();
 
+    // The VTX-HLE pipeline cache opens when the guest names its title, after the rasterizer's
+    // load above: it reports its preload through the same stages to the loading screen, which
+    // stays up until the first frame.
+    gpu.LoadProgress().Set(
+        [this](VideoCore::LoadCallbackStage stage, std::size_t value, std::size_t total) {
+            emit LoadProgress(stage, value, total);
+        });
+
     emit LoadProgress(VideoCore::LoadCallbackStage::Prepare, 0, 0);
     if (Settings::values.use_disk_shader_cache.GetValue()) {
+        VideoCommon::ShaderWarm::RefreshWarmFiles(
+            *QtCommon::system, QtCommon::system->GetApplicationProcessProgramID(), stop_token);
         QtCommon::system->Renderer().ReadRasterizer()->LoadDiskResources(
             QtCommon::system->GetApplicationProcessProgramID(), stop_token,
             [this](VideoCore::LoadCallbackStage stage, std::size_t value, std::size_t total) {
@@ -74,6 +89,7 @@ void EmuThread::run() {
     }
 
     // Shutdown the main emulated process
+    gpu.LoadProgress().Clear();
     QtCommon::system->DetachDebugger();
     QtCommon::system->ShutdownMainProcess();
 }

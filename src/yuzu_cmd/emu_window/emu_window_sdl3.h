@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -11,6 +14,12 @@
 #include <string>
 #include <tuple>
 #include <utility>
+
+#ifdef __linux__
+#include <chrono>
+#include <fstream>
+#include <memory>
+#endif
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_timer.h>
@@ -48,6 +57,9 @@ public:
 
     /// Returns if window is shown (not minimized)
     bool IsShown() const override;
+
+    /// Advances TAS playback/recording once per presented frame, as the Qt render window does.
+    void OnFrameDisplayed() override;
 
     /// Wait for the next event on the main thread.
     void OnEvent(SDL_Event& event);
@@ -96,8 +108,22 @@ protected:
     void OnMinimalClientAreaChangeRequest(std::pair<u32, u32> minimal_size) override;
 
     /// Periodic changer of titlebar (independent of event loop)
-    SDL_TimerID titlebar_timer;
+    SDL_TimerID titlebar_timer{};
     std::atomic<std::string*> pending_title{};
+
+#ifdef __linux__
+    const char* benchmark_directory = std::getenv("EDEN_NX2_BENCHMARK_DIR");
+    bool benchmark_trace_initialized{};
+    std::ofstream benchmark_trace;
+    std::chrono::steady_clock::time_point next_benchmark_sample{};
+    void SampleBenchmarkPerformance();
+#ifdef EGLANTINE_BENCHMARK_OVERLAY
+    class BenchmarkOverlay;
+    std::unique_ptr<BenchmarkOverlay> benchmark_overlay;
+#endif
+#else
+    static constexpr const char* benchmark_directory = nullptr;
+#endif
 
     // Mouse resetter once it
     SDL_TimerID mouse_timer;

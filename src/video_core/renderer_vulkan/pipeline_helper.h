@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -6,14 +9,26 @@
 
 #pragma once
 
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
 #include <cstddef>
+#include <map>
+#include <memory>
+#include <mutex>
 #include <optional>
+#include <span>
+#include <vector>
 
 #include <boost/container/small_vector.hpp>
 
+#include "common/assert.h"
 #include "common/common_types.h"
+#include "common/logging.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/shader_info.h"
+#include "video_core/renderer_vulkan/vk_descriptor_pool.h"
 #include "video_core/renderer_vulkan/vk_texture_cache.h"
 #include "video_core/renderer_vulkan/vk_stereo_image_replay.h"
 #include "video_core/renderer_vulkan/vk_update_descriptor.h"
@@ -24,6 +39,32 @@
 namespace Vulkan {
 
 using Shader::Backend::SPIRV::NUM_TEXTURE_AND_IMAGE_SCALING_WORDS;
+
+// Timing of pipelines built on the workers, logged only when slow, to tell a wait for the worker
+// queue from a slow driver compile, and how long a draw/dispatch held the submission thread.
+inline void ReportPipelineBuild(const char* kind, u64 hash,
+                                std::chrono::steady_clock::time_point queued,
+                                std::chrono::steady_clock::time_point started) {
+    static std::atomic<u32> logged{};
+    const auto now = std::chrono::steady_clock::now();
+    const auto ms = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
+    if ((now - queued > std::chrono::milliseconds{50}) && logged.fetch_add(1) < 400) {
+        LOG_INFO(Render_Vulkan, "{} pipeline {:016x}: {:.1f} ms in the worker queue, {:.1f} ms to build",
+                 kind, hash, ms(started - queued), ms(now - started));
+    }
+}
+
+inline void ReportPipelineBuildWait(const char* kind, u64 hash,
+                                    std::chrono::steady_clock::time_point begin,
+                                    std::string_view details = {}) {
+    static std::atomic<u32> logged{};
+    const auto elapsed = std::chrono::steady_clock::now() - begin;
+    if (elapsed > std::chrono::milliseconds{2} && logged.fetch_add(1) < 400) {
+        LOG_INFO(Render_Vulkan,
+                 "Submission thread waited {:.1f} ms for {} pipeline {:016x} to finish building{}",
+                 std::chrono::duration<double, std::milli>(elapsed).count(), kind, hash, details);
+    }
+}
 
 [[nodiscard]] inline std::optional<PixelFormat> PixelFormatFromImageFormat(
     Shader::ImageFormat format) {
@@ -135,6 +176,69 @@ inline void WriteDescriptorBuffer(const Device& device, const DescriptorBufferLa
     }
 }
 
+inline void WriteDescriptorBuffer(const Device& device, const DescriptorBufferLayout& layout,
+                                  const DescriptorUpdateEntry* payload, u8* host,
+                                  std::vector<DescriptorUpdateEntry>& cached_payload,
+                                  std::vector<u8>& cached_bytes, bool can_diff) {
+    const vk::Device& dev = device.GetLogical();
+    const size_t total_size = static_cast<size_t>(layout.size);
+    if (!can_diff || cached_bytes.size() != total_size) {
+        cached_bytes.resize(total_size);
+        can_diff = false;
+    }
+    u8* const cache_dst = cached_bytes.data();
+    size_t flat_index = 0;
+    for (const DescriptorBufferBinding& binding : layout.bindings) {
+        for (u32 index = 0; index < binding.count; ++index, ++flat_index) {
+            const DescriptorUpdateEntry& entry = payload[flat_index];
+            if (can_diff && cached_payload[flat_index].raw == entry.raw) {
+                continue;
+            }
+            cached_payload[flat_index] = entry;
+            const VkDescriptorAddressInfoEXT address_info{
+                .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_ADDRESS_INFO_EXT,
+                .pNext = nullptr,
+                .address = entry.address.address,
+                .range = entry.address.range,
+                .format = entry.address.format,
+            };
+            VkDescriptorGetInfoEXT get_info{
+                .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_GET_INFO_EXT,
+                .pNext = nullptr,
+                .type = binding.type,
+                .data{},
+            };
+            switch (binding.type) {
+            case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
+                get_info.data.pUniformBuffer = &address_info;
+                break;
+            case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
+                get_info.data.pStorageBuffer = &address_info;
+                break;
+            case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
+                get_info.data.pUniformTexelBuffer = &address_info;
+                break;
+            case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
+                get_info.data.pStorageTexelBuffer = &address_info;
+                break;
+            case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:
+                get_info.data.pCombinedImageSampler = &entry.image;
+                break;
+            case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
+                get_info.data.pStorageImage = &entry.image;
+                break;
+            default:
+                continue;
+            }
+            dev.GetDescriptorEXT(get_info, binding.stride,
+                                 cache_dst + binding.offset + index * binding.stride);
+        }
+    }
+    if (total_size != 0) {
+        std::memcpy(host, cache_dst, total_size);
+    }
+}
+
 [[nodiscard]] inline u32 NumDescriptorEntries(const Shader::Info& info) {
     return Shader::NumDescriptors(info.constant_buffer_descriptors) +
            Shader::NumDescriptors(info.storage_buffers_descriptors) +
@@ -143,6 +247,18 @@ inline void WriteDescriptorBuffer(const Device& device, const DescriptorBufferLa
            Shader::NumDescriptors(info.texture_descriptors) +
            Shader::NumDescriptors(info.image_descriptors);
 }
+
+/// The layouts of a pipeline. Creating them waits on a driver lock while other pipelines
+/// compile (2.8 ms each in Ocarina of Time's load burst), so graphics pipelines with the same
+/// descriptor layout share one (PipelineLayoutCache).
+struct PipelineLayouts {
+    vk::DescriptorSetLayout set_layout;
+    /// With the emulated bindless table and no descriptors of its own: an empty set 0.
+    vk::DescriptorSetLayout empty_set_layout;
+    DescriptorBufferLayout buffer_layout;
+    vk::PipelineLayout pipeline_layout;
+    vk::DescriptorUpdateTemplate update_template;
+};
 
 class DescriptorLayoutBuilder {
 public:
@@ -219,6 +335,23 @@ public:
         });
     }
 
+    /// The set and pipeline layouts from the cache, made on the first pipeline with these
+    /// bindings, set flags and push constant range.
+    const ComputePipelineLayoutCache::Entry& GetLayouts(ComputePipelineLayoutCache& cache,
+                                                        bool use_push_descriptor,
+                                                        bool use_descriptor_buffer = false) const {
+        return cache.Get(
+            ComputePipelineLayoutCache::MakeKey(use_push_descriptor, use_descriptor_buffer,
+                                                is_compute, uses_mesh, mesh_emulation,
+                                                std::span(bindings.data(), bindings.size())),
+            [&] {
+                ComputePipelineLayoutCache::Entry entry;
+                entry.set = CreateDescriptorSetLayout(use_push_descriptor, use_descriptor_buffer);
+                entry.pipeline = CreatePipelineLayout(*entry.set);
+                return entry;
+            });
+    }
+
     vk::DescriptorUpdateTemplate CreateTemplate(VkDescriptorSetLayout descriptor_set_layout,
                                                 VkPipelineLayout pipeline_layout,
                                                 bool use_push_descriptor) const {
@@ -243,17 +376,74 @@ public:
         });
     }
 
+    /// The builder a LayoutKey describes, with the descriptor choices it was made with: for
+    /// creating saved layouts at boot. Nothing for keys this device can't create.
+    struct FromKeyResult;
+    [[nodiscard]] static std::optional<FromKeyResult> FromKey(const Device& device,
+                                                              std::span<const u32> key);
+
+    /// Everything the layouts it creates depend on (CreateLayouts), for sharing them.
+    [[nodiscard]] std::vector<u32> LayoutKey(bool use_push_descriptor,
+                                             bool use_descriptor_buffer) const {
+        std::vector<u32> key;
+        key.reserve(1 + bindings.size() * 4);
+        key.push_back(u32{use_push_descriptor} | u32{use_descriptor_buffer} << 1 |
+                      u32{is_compute} << 2 | u32{uses_mesh} << 3 | u32{mesh_emulation} << 4 |
+                      u32{uses_bindless_table} << 5);
+        for (const VkDescriptorSetLayoutBinding& entry : bindings) {
+            key.push_back(entry.binding);
+            key.push_back(static_cast<u32>(entry.descriptorType));
+            key.push_back(entry.descriptorCount);
+            key.push_back(entry.stageFlags);
+        }
+        return key;
+    }
+
+    /// The set layout, the descriptor buffer layout (with descriptor buffers), the pipeline
+    /// layout and the update template (without).
+    [[nodiscard]] std::shared_ptr<PipelineLayouts> CreateLayouts(bool use_push_descriptor,
+                                                                 bool use_descriptor_buffer) const;
+
+    /// A program samples through the emulated bindless table (Shader::BINDLESS_SET): the
+    /// pipeline layout gets `layout` as set 1. Set before creating layouts.
+    void UseBindlessTable(VkDescriptorSetLayout layout) noexcept {
+        bindless_set_layout = layout;
+    }
+
+    [[nodiscard]] bool UsesBindlessTable() const noexcept {
+        return uses_bindless_table;
+    }
+
     vk::PipelineLayout CreatePipelineLayout(VkDescriptorSetLayout descriptor_set_layout) const {
         using Shader::Backend::SPIRV::RenderAreaLayout;
         using Shader::Backend::SPIRV::RescalingLayout;
         const u32 size_offset = is_compute ? sizeof(RescalingLayout::down_factor) : 0u;
         const VkPushConstantRange range{
             .stageFlags = static_cast<VkShaderStageFlags>(
-                is_compute ? VK_SHADER_STAGE_COMPUTE_BIT : VK_SHADER_STAGE_ALL_GRAPHICS),
+                is_compute ? VK_SHADER_STAGE_COMPUTE_BIT
+                : mesh_emulation
+                    ? VK_SHADER_STAGE_ALL_GRAPHICS | VK_SHADER_STAGE_COMPUTE_BIT
+                    : (uses_mesh ? VK_SHADER_STAGE_ALL_GRAPHICS | VK_SHADER_STAGE_TASK_BIT_EXT |
+                                       VK_SHADER_STAGE_MESH_BIT_EXT
+                                 : VK_SHADER_STAGE_ALL_GRAPHICS)),
             .offset = 0,
             .size = static_cast<u32>(sizeof(RescalingLayout)) - size_offset +
                     static_cast<u32>(sizeof(RenderAreaLayout)),
         };
+        if (uses_bindless_table) {
+            ASSERT(descriptor_set_layout != VK_NULL_HANDLE && bindless_set_layout != VK_NULL_HANDLE);
+            const std::array<VkDescriptorSetLayout, 2> set_layouts{descriptor_set_layout,
+                                                                   bindless_set_layout};
+            return device->GetLogical().CreatePipelineLayout({
+                .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+                .pNext = nullptr,
+                .flags = 0,
+                .setLayoutCount = static_cast<u32>(set_layouts.size()),
+                .pSetLayouts = set_layouts.data(),
+                .pushConstantRangeCount = 1,
+                .pPushConstantRanges = &range,
+            });
+        }
         return device->GetLogical().CreatePipelineLayout({
             .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
             .pNext = nullptr,
@@ -265,8 +455,38 @@ public:
         });
     }
 
+    /// Mesh emulation: a graphics pipeline layout whose mesh program runs as a compute shader
+    /// (its bindings carry VK_SHADER_STAGE_COMPUTE_BIT and so does the push constant range).
+    void EnableMeshEmulation() noexcept {
+        mesh_emulation = true;
+    }
+
+    /// Mesh emulation: the output storage buffer the compute shader writes and the vertex
+    /// shader reads, at an explicit binding (after every program's bindings).
+    void AddMeshEmulationOutput(u32 output_binding) {
+        bindings.push_back({
+            .binding = output_binding,
+            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+            .descriptorCount = 1,
+            .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_COMPUTE_BIT,
+            .pImmutableSamplers = nullptr,
+        });
+        entries.push_back({
+            .dstBinding = output_binding,
+            .dstArrayElement = 0,
+            .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+            .offset = offset,
+            .stride = sizeof(DescriptorUpdateEntry),
+        });
+        binding = (std::max)(binding, output_binding + 1);
+        ++num_descriptors;
+        offset += sizeof(DescriptorUpdateEntry);
+    }
+
     void Add(const Shader::Info& info, VkShaderStageFlags stage) {
-        is_compute |= (stage & VK_SHADER_STAGE_COMPUTE_BIT) != 0;
+        is_compute |= (stage & VK_SHADER_STAGE_COMPUTE_BIT) != 0 && !mesh_emulation;
+        uses_mesh |= (stage & (VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT)) != 0;
 
         Add(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, stage, info.constant_buffer_descriptors);
         Add(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, stage, info.storage_buffers_descriptors);
@@ -274,6 +494,8 @@ public:
         Add(VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, stage, info.image_buffer_descriptors);
         Add(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, stage, info.texture_descriptors);
         Add(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, stage, info.image_descriptors);
+        uses_bindless_table |= std::ranges::any_of(
+            info.texture_descriptors, [](const auto& desc) { return desc.bindless; });
     }
 
 private:
@@ -281,6 +503,12 @@ private:
     void Add(VkDescriptorType type, VkShaderStageFlags stage, const Descriptors& descriptors) {
         const size_t num{descriptors.size()};
         for (size_t i = 0; i < num; ++i) {
+            if constexpr (requires { descriptors[i].bindless; }) {
+                // In the bindless table's set: the program does not number it.
+                if (descriptors[i].bindless) {
+                    continue;
+                }
+            }
             bindings.push_back({
                 .binding = binding,
                 .descriptorType = type,
@@ -304,6 +532,10 @@ private:
 
     const Device* device{};
     bool is_compute{};
+    bool uses_mesh{};
+    bool mesh_emulation{};
+    bool uses_bindless_table{};
+    VkDescriptorSetLayout bindless_set_layout{};
     boost::container::small_vector<VkDescriptorSetLayoutBinding, 32> bindings;
     boost::container::small_vector<VkDescriptorUpdateTemplateEntry, 32> entries;
     u32 binding{};
@@ -311,11 +543,143 @@ private:
     size_t offset{};
 };
 
+struct DescriptorLayoutBuilder::FromKeyResult {
+    DescriptorLayoutBuilder builder;
+    bool use_push_descriptor;
+    bool use_descriptor_buffer;
+};
+
+inline std::optional<DescriptorLayoutBuilder::FromKeyResult> DescriptorLayoutBuilder::FromKey(
+    const Device& device, std::span<const u32> key) {
+    if (key.empty() || (key.size() - 1) % 4 != 0) {
+        return std::nullopt;
+    }
+    const u32 flags = key[0];
+    FromKeyResult result{DescriptorLayoutBuilder{device}, (flags & 1) != 0, (flags & 2) != 0};
+    DescriptorLayoutBuilder& builder = result.builder;
+    builder.is_compute = (flags & 4) != 0;
+    builder.uses_mesh = (flags & 8) != 0;
+    // Layouts with the bindless table (bit 5) are made by their pipelines, which own the table.
+    if ((flags & 16) != 0 || (flags & ~31U) != 0 || builder.is_compute ||
+        (builder.uses_mesh && !device.IsExtMeshShaderSupported())) {
+        return std::nullopt;
+    }
+    for (size_t index = 1; index < key.size(); index += 4) {
+        const u32 count = key[index + 2];
+        builder.bindings.push_back({
+            .binding = key[index],
+            .descriptorType = static_cast<VkDescriptorType>(key[index + 1]),
+            .descriptorCount = count,
+            .stageFlags = key[index + 3],
+            .pImmutableSamplers = nullptr,
+        });
+        builder.entries.push_back({
+            .dstBinding = key[index],
+            .dstArrayElement = 0,
+            .descriptorCount = count,
+            .descriptorType = static_cast<VkDescriptorType>(key[index + 1]),
+            .offset = builder.offset,
+            .stride = sizeof(DescriptorUpdateEntry),
+        });
+        builder.binding = (std::max)(builder.binding, key[index] + 1);
+        builder.num_descriptors += count;
+        builder.offset += sizeof(DescriptorUpdateEntry) * count;
+    }
+    if ((result.use_push_descriptor && !builder.CanUsePushDescriptor()) ||
+        (result.use_descriptor_buffer && !builder.CanUseDescriptorBuffer())) {
+        return std::nullopt;
+    }
+    return result;
+}
+
+inline std::shared_ptr<PipelineLayouts> DescriptorLayoutBuilder::CreateLayouts(
+    bool use_push_descriptor, bool use_descriptor_buffer) const {
+    auto layouts = std::make_shared<PipelineLayouts>();
+    layouts->set_layout = CreateDescriptorSetLayout(use_push_descriptor, use_descriptor_buffer);
+    if (use_descriptor_buffer) {
+        layouts->buffer_layout = MakeDescriptorBufferLayout(*layouts->set_layout);
+    }
+    VkDescriptorSetLayout set_layout = *layouts->set_layout;
+    if (uses_bindless_table && set_layout == VK_NULL_HANDLE) {
+        layouts->empty_set_layout = device->GetLogical().CreateDescriptorSetLayout({
+            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+            .pNext = nullptr,
+            .flags = 0,
+            .bindingCount = 0,
+            .pBindings = nullptr,
+        });
+        set_layout = *layouts->empty_set_layout;
+    }
+    layouts->pipeline_layout = CreatePipelineLayout(set_layout);
+    if (!use_descriptor_buffer) {
+        layouts->update_template =
+            CreateTemplate(*layouts->set_layout, *layouts->pipeline_layout, use_push_descriptor);
+    }
+    return layouts;
+}
+
+/// Layouts shared by the graphics pipelines that describe the same ones (LayoutKey).
+class PipelineLayoutCache {
+public:
+    [[nodiscard]] std::shared_ptr<const PipelineLayouts> Get(const DescriptorLayoutBuilder& builder,
+                                                             bool use_push_descriptor,
+                                                             bool use_descriptor_buffer) {
+        std::vector<u32> key = builder.LayoutKey(use_push_descriptor, use_descriptor_buffer);
+        {
+            std::scoped_lock lock{mutex};
+            if (const auto it = layouts.find(key); it != layouts.end()) {
+                ++shared;
+                return it->second;
+            }
+        }
+        // Created without the lock; a thread that lost the race uses the first one.
+        std::shared_ptr<const PipelineLayouts> made =
+            builder.CreateLayouts(use_push_descriptor, use_descriptor_buffer);
+        std::scoped_lock lock{mutex};
+        const auto [it, inserted] = layouts.try_emplace(std::move(key), std::move(made));
+        ++(inserted ? created : shared);
+        return it->second;
+    }
+
+    /// Layouts created and pipelines that found theirs already there.
+    [[nodiscard]] std::pair<u64, u64> Counts() {
+        std::scoped_lock lock{mutex};
+        return {created, shared};
+    }
+
+    /// Adds layouts made ahead of time (saved ones, at boot).
+    void Insert(std::vector<u32> key, std::shared_ptr<const PipelineLayouts> made) {
+        std::scoped_lock lock{mutex};
+        layouts.try_emplace(std::move(key), std::move(made));
+    }
+
+    /// The keys of every layout, for saving them.
+    [[nodiscard]] std::vector<std::vector<u32>> Keys() {
+        std::scoped_lock lock{mutex};
+        std::vector<std::vector<u32>> keys;
+        keys.reserve(layouts.size());
+        for (const auto& [key, made] : layouts) {
+            keys.push_back(key);
+        }
+        return keys;
+    }
+
+private:
+    u64 created{};
+    u64 shared{};
+    std::mutex mutex;
+    std::map<std::vector<u32>, std::shared_ptr<const PipelineLayouts>> layouts;
+};
+
 class RescalingPushConstant {
 public:
     explicit RescalingPushConstant() noexcept {}
 
-    void PushTexture(bool is_rescaled) noexcept {
+    void PushTexture(bool is_rescaled, bool is_rectangle = false) noexcept {
+        if (texture_index < rectangles.size() * 32) {
+            rectangles[texture_index / 32] |= u32{is_rectangle} << (texture_index % 32);
+        }
+        ++texture_index;
         *texture_ptr |= is_rescaled ? texture_bit : 0u;
         texture_bit <<= 1u;
         if (texture_bit == 0u) {
@@ -337,8 +701,14 @@ public:
         return words;
     }
 
+    const auto& RectangleTextures() const noexcept {
+        return rectangles;
+    }
+
 private:
     std::array<u32, NUM_TEXTURE_AND_IMAGE_SCALING_WORDS> words{};
+    std::array<u32, Shader::Backend::SPIRV::NUM_TEXTURE_SCALING_WORDS> rectangles{};
+    size_t texture_index{};
     u32* texture_ptr{words.data()};
     u32* image_ptr{words.data() + Shader::Backend::SPIRV::NUM_TEXTURE_SCALING_WORDS};
     u32 texture_bit{1u};
@@ -351,21 +721,43 @@ public:
     std::array<f32, 4> words{};
 };
 
+template <bool HasTextureBuffers = true, bool HasImageBuffers = true, bool HasImages = true>
 inline void PushImageDescriptors(TextureCache& texture_cache,
                                  GuestDescriptorQueue& guest_descriptor_queue,
                                  const Shader::Info& info, RescalingPushConstant& rescaling,
                                  const VideoCommon::SamplerId*& samplers,
                                  const VideoCommon::ImageViewInOut*& views) {
-    const u32 num_texture_buffers = Shader::NumDescriptors(info.texture_buffer_descriptors);
-    const u32 num_image_buffers = Shader::NumDescriptors(info.image_buffer_descriptors);
-    views += num_texture_buffers;
-    views += num_image_buffers;
+    if constexpr (HasTextureBuffers) {
+        views += Shader::NumDescriptors(info.texture_buffer_descriptors);
+    }
+    if constexpr (HasImageBuffers) {
+        views += Shader::NumDescriptors(info.image_buffer_descriptors);
+    }
+    const bool rescaling_active{Settings::values.resolution_info.active};
     for (const auto& desc : info.texture_descriptors) {
         bool is_rescaled{};
+        // A table-sampled descriptor (no elements) is not a rectangle.
+        bool is_rectangle = desc.count != 0;
+        // Dynamically indexed bindless tables are sized to the most a constant buffer could hold
+        // (1024 entries; Welcome Tour binds two or three per pipeline) and are mostly zero
+        // handles, which resolve to the same view and sampler over and over. An entry equal to
+        // the previous one of this array gets the same descriptor: skip the view, sampler-variant
+        // and rescaling lookups (~85% of the entries there).
+        VideoCommon::ImageViewId previous_view_id{};
+        VideoCommon::SamplerId previous_sampler_id{};
+        VkImageView previous_vk_view{VK_NULL_HANDLE};
+        VkSampler previous_vk_sampler{VK_NULL_HANDLE};
+        bool has_previous{};
         for (u32 index = 0; index < desc.count; ++index) {
             const VideoCommon::ImageViewId image_view_id{(views++)->id};
             const VideoCommon::SamplerId sampler_id{*(samplers++)};
+            if (has_previous && image_view_id == previous_view_id &&
+                sampler_id == previous_sampler_id) {
+                guest_descriptor_queue.AddSampledImage(previous_vk_view, previous_vk_sampler);
+                continue;
+            }
             ImageView& image_view{texture_cache.GetImageView(image_view_id)};
+            is_rectangle &= image_view.type == VideoCommon::ImageViewType::Rect;
             VkImageView vk_image_view{image_view.Handle(desc.type)};
             if (vk_image_view == VK_NULL_HANDLE) {
                 const VkImageView null_image_view{texture_cache.GetImageView(VideoCommon::NULL_IMAGE_VIEW_ID).Handle(desc.type)};
@@ -375,31 +767,40 @@ inline void PushImageDescriptors(TextureCache& texture_cache,
             if (auto* replay = StereoImageReplay::Active()) {
                 vk_image_view = replay->Bind(image_view, vk_image_view, desc.type, std::nullopt, false);
             }
-            guest_descriptor_queue.AddSampledImage(vk_image_view,
-                                                   sampler.HandleFor(image_view, desc.is_depth));
-            const bool element_rescaled{texture_cache.IsRescaling(image_view)};
-            is_rescaled |= element_rescaled;
+            const VkSampler vk_sampler{sampler.HandleFor(image_view, desc.is_depth)};
+            guest_descriptor_queue.AddSampledImage(vk_image_view, vk_sampler);
+            if (rescaling_active) {
+                is_rescaled |= texture_cache.IsRescaling(image_view);
+            }
+            previous_view_id = image_view_id;
+            previous_sampler_id = sampler_id;
+            previous_vk_view = vk_image_view;
+            previous_vk_sampler = vk_sampler;
+            has_previous = true;
         }
-        rescaling.PushTexture(is_rescaled);
+        rescaling.PushTexture(is_rescaled, is_rectangle);
     }
-    for (const auto& desc : info.image_descriptors) {
-        bool is_rescaled{};
-        for (u32 index = 0; index < desc.count; ++index) {
-            ImageView& image_view{texture_cache.GetImageView((views++)->id)};
-            auto* replay = StereoImageReplay::Active();
-            if (desc.is_written && !(replay && replay->IsEye())) {
-                texture_cache.MarkModification(image_view.image_id);
+    if constexpr (HasImages) {
+        for (const auto& desc : info.image_descriptors) {
+            bool is_rescaled{};
+            for (u32 index = 0; index < desc.count; ++index) {
+                ImageView& image_view{texture_cache.GetImageView((views++)->id)};
+                auto* replay = StereoImageReplay::Active();
+                if (desc.is_written && !(replay && replay->IsEye())) {
+                    texture_cache.MarkModification(image_view.image_id);
+                }
+                VkImageView vk_image_view{image_view.StorageView(desc.type, desc.format)};
+                if (replay) {
+                    vk_image_view = replay->Bind(image_view, vk_image_view, desc.type, desc.format,
+                                                 desc.is_written);
+                }
+                guest_descriptor_queue.AddImage(vk_image_view);
+                if (rescaling_active) {
+                    is_rescaled |= texture_cache.IsRescaling(image_view);
+                }
             }
-            VkImageView vk_image_view{image_view.StorageView(desc.type, desc.format)};
-            if (replay) {
-                vk_image_view = replay->Bind(image_view, vk_image_view, desc.type, desc.format,
-                                             desc.is_written);
-            }
-            guest_descriptor_queue.AddImage(vk_image_view);
-            const bool element_rescaled{texture_cache.IsRescaling(image_view)};
-            is_rescaled |= element_rescaled;
+            rescaling.PushImage(is_rescaled);
         }
-        rescaling.PushImage(is_rescaled);
     }
 }
 

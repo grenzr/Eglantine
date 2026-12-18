@@ -14,9 +14,10 @@ layout (std430, set = 0, binding = 1) writeonly buffer OutputBuffer {
 };
 
 layout (push_constant) uniform PushConstants {
-    uint base_vertex;
+    uint first_index;
     int index_shift; // 0: uint8, 1: uint16, 2: uint32
     int is_strip; // 0: quads 1: quadstrip
+    int provoke_last;
 };
 
 void main() {
@@ -31,12 +32,17 @@ void main() {
 
     const int quads_swizzle[6] = int[](0, 1, 2, 0, 2, 3);
     const int quad_strip_swizzle[6] = int[](0, 3, 1, 0, 2, 3);
+    const int quads_last[6] = int[](3, 0, 1, 3, 1, 2);
+    const int quad_strip_last[6] = int[](3, 1, 0, 3, 0, 2);
+    const int step = is_strip == 0 ? 4 : 2;
     for (uint vertex = 0; vertex < 6; ++vertex) {
-        int offset = (is_strip == 0 ? primitive * 4 + quads_swizzle[vertex] : primitive * 2 + quad_strip_swizzle[vertex]);
+        int corner = is_strip == 0 ? (provoke_last == 0 ? quads_swizzle[vertex] : quads_last[vertex])
+                                   : (provoke_last == 0 ? quad_strip_swizzle[vertex] : quad_strip_last[vertex]);
+        int offset = int(first_index) + primitive * step + corner;
         int int_offset = offset >> flipped_shift;
         int bit_offset = (offset & mask) * index_size;
         uint packed_input = input_indexes[int_offset];
         uint index = bitfieldExtract(packed_input, bit_offset, index_size);
-        output_indexes[primitive * 6 + vertex] = index + base_vertex;
+        output_indexes[primitive * 6 + vertex] = index;
     }
 }

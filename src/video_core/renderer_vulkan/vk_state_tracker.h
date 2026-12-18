@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -87,6 +90,29 @@ public:
         (*flags) |= invalidation_flags;
         current_topology = INVALID_TOPOLOGY;
         stencil_reset = true;
+        depth_clamp_range_valid = false;
+    }
+
+    bool ChangeDepthClampRange(bool custom, f32 min_depth, f32 max_depth) {
+        if (depth_clamp_range_valid && custom == depth_clamp_range_custom &&
+            (!custom || (min_depth == depth_clamp_min && max_depth == depth_clamp_max))) {
+            return false;
+        }
+        depth_clamp_range_valid = true;
+        depth_clamp_range_custom = custom;
+        depth_clamp_min = min_depth;
+        depth_clamp_max = max_depth;
+        return true;
+    }
+
+    void InvalidateInputState() {
+        (*flags)[Dirty::VertexInput] = true;
+        (*flags)[Dirty::PrimitiveRestartEnable] = true;
+        for (std::size_t index = VideoCommon::Dirty::VertexBuffer0;
+             index <= VideoCommon::Dirty::VertexBuffer31; ++index) {
+            (*flags)[index] = true;
+        }
+        current_topology = INVALID_TOPOLOGY;
     }
 
     void InvalidateViewports() {
@@ -320,6 +346,10 @@ private:
     StencilProperties front{};
     StencilProperties back{};
     bool stencil_reset = false;
+    bool depth_clamp_range_valid = false;
+    bool depth_clamp_range_custom = false;
+    f32 depth_clamp_min{};
+    f32 depth_clamp_max{};
 };
 
 } // namespace Vulkan

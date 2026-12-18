@@ -1,292 +1,232 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include <optional>
-#include <boost/algorithm/string/classification.hpp>
-#include <boost/algorithm/string/replace.hpp>
-#include <boost/algorithm/string/split.hpp>
-
+#include <algorithm>
+#include <cstdlib>
+#include <iterator>
 #include <fmt/format.h>
-#include "common/scm_rev.h"
-#include "net.h"
 
 #include "common/logging.h"
-
-#include "common/httplib.h"
-
-#ifdef YUZU_BUNDLED_OPENSSL
-#include <openssl/cert.h>
-#endif
-
-#define QT_TR_NOOP(x) x
+#include "common/net/net.h"
+#include "common/scm_rev.h"
 
 namespace Common::Net {
 
+LinuxPackage CurrentLinuxPackage() {
+#ifdef __linux__
+    const char* appimage = std::getenv("APPIMAGE");
+    return appimage && *appimage ? LinuxPackage::AppImage : LinuxPackage::Archive;
+#else
+    return LinuxPackage::Any;
+#endif
+}
+
 std::vector<Asset> Release::GetPlatformAssets() const {
-    // TODO(crueter): Need better handling for this as a whole.
-#ifdef NIGHTLY_BUILD
-    std::vector<std::string> result;
-    boost::algorithm::split(result, tag, boost::is_any_of("."));
-    if (result.size() != 2)
-        return {};
-    const auto ref = result.at(1);
-#else
-    const auto ref = tag;
-#endif
+    return GetPlatformAssets(Common::g_build_release_platform, CurrentLinuxPackage());
+}
 
-    std::vector<Asset> found_assets;
+namespace {
+// Whether `url` is this release's asset for one platform variant. Current releases put the tag in
+// the name (eglantine_v1.0.1_windows-x86_64.zip); older ones had none
+// (eglantine-windows-x86_64.zip). Both match, so an installed build can see newer releases.
+bool IsPlatformAsset(std::string_view url, std::string_view base_download_url,
+                     std::string_view platform, std::string_view variant,
+                     std::string_view extension) {
+    const auto slash = url.rfind('/');
+    if (slash == std::string_view::npos || !url.substr(0, slash).ends_with(base_download_url)) {
+        return false;
+    }
+    const auto filename = url.substr(slash + 1);
+    if (filename == fmt::format("eglantine-{}{}{}", platform, variant, extension)) {
+        return true;
+    }
+    return filename.starts_with("eglantine_") &&
+           filename.ends_with(fmt::format("_{}{}{}", platform, variant, extension));
+}
+} // namespace
 
-    // FIXME: This is mildly inefficient.
-    // Finds assets based on a hierarchy of regex search strings.
-    const auto find_asset = [&found_assets, ref, this](const std::string& name,
-                                                       const std::vector<std::string>& suffixes) {
-        for (const std::string& asset : assets) {
-            for (const auto& suffix : suffixes) {
-                if (asset.ends_with(suffix)) {
-                    const std::string_view asset_sv = asset;
-                    const size_t pos = asset_sv.find_last_of('/');
-                    const std::string_view filename =
-                        (pos != std::string_view::npos) ? asset_sv.substr(pos + 1) : asset_sv;
+std::vector<Asset> Release::GetPlatformAssets(std::string_view platform,
+                                              LinuxPackage package) const {
+    const bool pgo = platform.ends_with("-pgo");
+    if (pgo) {
+        platform.remove_suffix(4);
+    }
 
-                    found_assets.emplace_back(Asset{
-                        .name = name,
-                        .url = host,
-                        .path = asset,
-                        .filename = std::string{filename},
-                    });
-                    return;
-                }
-            }
+    std::vector<std::string_view> extensions;
+    if (platform == "linux-x86_64" || platform == "linux-aarch64") {
+        if (package != LinuxPackage::Archive) {
+            extensions.push_back(".AppImage");
         }
-    };
-
-#ifdef _WIN32
-#ifdef ARCHITECTURE_x86_64
-#ifdef _MSC_VER
-    find_asset("Standard", {"amd64-msvc-standard.exe", "amd64-msvc-standard.zip"});
-#else // _MSC_VER
-    find_asset("Standard", {BUILD_ID "-gcc-standard.exe", BUILD_ID "-gcc-standard.zip"});
-    find_asset("PGO", {BUILD_ID "-clang-pgo.exe", BUILD_ID "-clang-pgo.zip"});
-#endif // _MSC_VER
-#elif defined(ARCHITECTURE_arm64)
-    find_asset("Standard", {"arm64-clang-standard.exe", "arm64-clang-standard.zip"});
-    find_asset("PGO", {"arm64-clang-pgo.exe", "arm64-clang-pgo.zip"});
-#endif // ARCHITECTURE_arm64
-#elif defined(__APPLE__)
-#ifdef ARCHITECTURE_arm64
-    find_asset("Standard", {"standard.dmg", "standard.tar.gz", ".dmg", ".tar.gz"});
-    find_asset("PGO", {"pgo.dmg", "pgo.tar.gz"});
-#endif // ARCHITECTURE_arm64
-#elif defined(__ANDROID__)
-#ifdef ARCHITECTURE_x86_64
-    find_asset("Standard", {"chromeos.apk"});
-#elif defined(ARCHITECTURE_arm64)
-#ifdef YUZU_LEGACY
-    find_asset("Standard", {"legacy.apk"});
-#elif defined(GENSHIN_SPOOF)
-    find_asset("Standard", {"optimized.apk"});
-#else
-    find_asset("Standard", {"standard.apk"});
-#endif // GENSHIN_SPOOF
-#endif // ARCHITECTURE_arm64
-#endif // __APPLE__
-    return found_assets;
-}
-
-static inline u64 ParseIsoTimestamp(const std::string& iso) {
-    if (iso.empty())
-        return 0;
-
-    std::string buf = iso;
-    if (buf.back() == 'Z')
-        buf.pop_back();
-
-    std::tm tm{};
-    std::istringstream ss(buf);
-    ss >> std::get_time(&tm, "%Y-%m-%dT%H:%M:%S");
-    if (ss.fail())
-        return 0;
-
-#ifdef _WIN32
-    return static_cast<u64>(_mkgmtime(&tm));
-#else
-    return static_cast<u64>(timegm(&tm));
-#endif
-}
-
-std::optional<Release> Release::FromJson(const nlohmann::json& json, const std::string& host,
-                                         const std::string& repo) {
-    Release rel;
-    if (!json.is_object())
-        return std::nullopt;
-
-    rel.tag = json.value("tag_name", std::string{});
-    if (rel.tag.empty())
-        return std::nullopt;
-
-    rel.title = json.value("name", rel.tag);
-    rel.id = json.value("id", std::hash<std::string>{}(rel.title));
-
-    rel.published = ParseIsoTimestamp(json.value("published_at", std::string{}));
-    rel.prerelease = json.value("prerelease", false);
-
-    auto body = json.value("body", rel.title);
-    boost::replace_all(body, "\\r", "");
-    boost::replace_all(body, "\\n", "\n");
-    rel.body = body;
-
-    rel.host = host;
-
-    const auto release_base =
-        fmt::format("{}/{}/releases", Common::g_build_auto_update_website, repo);
-    const auto fallback_html = fmt::format("{}/tag/{}", release_base, rel.tag);
-    rel.html_url = json.value("html_url", fallback_html);
-
-    // This is our own "fake" API.
-    if (json.contains("base")) {
-        const auto base = json.value("base", fmt::format("https://{}", Common::g_build_auto_update_api));
-        rel.base_download_url = fmt::format("{}/{}", base, rel.tag);
-
-        // Assets are easy :)
-        rel.assets = json.value("assets", std::vector<std::string>{});
+        if (package != LinuxPackage::AppImage) {
+            extensions.push_back(".tar.gz");
+        }
+    } else if (platform == "windows-x86_64") {
+        extensions = {".zip"};
+    } else if (platform == "macos-arm64") {
+        extensions = {".dmg", ".zip"};
     } else {
-        const auto base_download_url = fmt::format("/{}/releases/download/{}", repo, rel.tag);
-
-        rel.base_download_url = base_download_url;
-
-        // assets are a bit more complex here. :(
-        std::vector<std::string> assets;
-        const nlohmann::json& arr = json["assets"];
-        for (const auto &obj : arr) {
-            const auto url = obj.value("browser_download_url", std::string{});
-            assets.emplace_back(url);
-        }
-
-        rel.assets = assets;
-    }
-
-    return rel;
-}
-
-std::optional<Release> Release::FromJson(const std::string_view& json, const std::string& host,
-                                         const std::string& repo) {
-    try {
-        return FromJson(nlohmann::json::parse(json), host, repo);
-    } catch (std::exception& e) {
-        LOG_WARNING(Common, "Failed to parse JSON: {}", e.what());
-    }
-
-    return {};
-}
-
-std::vector<Release> Release::ListFromJson(const nlohmann::json& json, const std::string& host,
-                                           const std::string& repo) {
-    if (!json.is_array())
         return {};
-
-    std::vector<Release> releases;
-    for (const auto& obj : json) {
-        auto rel = Release::FromJson(obj, host, repo);
-        if (rel)
-            releases.emplace_back(rel.value());
-    }
-    return releases;
-}
-
-std::vector<Release> Release::ListFromJson(const std::string_view& json, const std::string& host,
-                                           const std::string& repo) {
-    try {
-        return ListFromJson(nlohmann::json::parse(json), host, repo);
-    } catch (std::exception& e) {
-        LOG_WARNING(Common, "Failed to parse JSON: {}", e.what());
     }
 
+    for (const std::string_view variant : pgo ? std::vector<std::string_view>{"-pgo", ""}
+                                              : std::vector<std::string_view>{""}) {
+        for (const auto extension : extensions) {
+            const auto it = std::ranges::find_if(
+                assets, [&](const std::string& url) {
+                    return IsPlatformAsset(url, base_download_url, platform, variant, extension);
+                });
+            if (it == assets.end()) {
+                continue;
+            }
+
+            // Split the download URL into the host and path an httplib client expects.
+            const auto filename = it->substr(it->rfind('/') + 1);
+            const auto scheme_end = it->find("://");
+            const auto path_start =
+                it->find('/', scheme_end == std::string::npos ? 0 : scheme_end + 3);
+            Asset asset{.name = variant.empty() ? "Standard" : "PGO",
+                        .url = it->substr(0, path_start),
+                        .path = it->substr(path_start),
+                        .filename = filename};
+            if (const auto info = asset_info.find(*it); info != asset_info.end()) {
+                asset.sha256 = info->second.sha256;
+                asset.size = info->second.size;
+            }
+            return {std::move(asset)};
+        }
+    }
     return {};
 }
 
 std::optional<std::string> MakeRequest(const std::string& url, const std::string& path) {
-    try {
-        constexpr std::size_t timeout_seconds = 15;
-
-        std::unique_ptr<httplib::Client> client = std::make_unique<httplib::Client>(url);
-        client->set_connection_timeout(timeout_seconds);
-        client->set_read_timeout(timeout_seconds);
-        client->set_write_timeout(timeout_seconds);
-
-#ifdef YUZU_BUNDLED_OPENSSL
-        client->load_ca_cert_store(kCert, sizeof(kCert));
-#endif
-
-        if (client == nullptr) {
-            LOG_ERROR(Common, "Invalid URL {}{}", url, path);
-            return {};
-        }
-
-        httplib::Request request{
-            .method = "GET",
-            .path = path,
-        };
-
-        client->set_follow_location(true);
-        httplib::Result result = client->send(request);
-
-        if (!result) {
-            LOG_ERROR(Common, "GET to {}{} returned null", url, path);
-            return {};
-        }
-
-        const auto& response = result.value();
-        if (response.status >= 400) {
-            LOG_ERROR(Common, "GET to {}{} returned error status code: {}", url, path,
-                      response.status);
-            return {};
-        }
-        if (!response.has_header("content-type")) {
-            LOG_ERROR(Common, "GET to {}{} returned no content", url, path);
-            return {};
-        }
-
-        return response.body;
-    } catch (std::exception& e) {
-        LOG_ERROR(Common, "GET to {}{} failed during update check: {}", url, path, e.what());
-        return std::nullopt;
-    }
+    return Fetch(url, path).body;
 }
 
-std::vector<Release> GetReleases() {
-    const auto body = GetReleasesBody();
-
-    if (!body) {
-        LOG_WARNING(Common, "Failed to get stable releases");
-        return {};
-    }
-
-    const std::string_view body_str = body.value();
-    const auto url = fmt::format("https://{}", Common::g_build_auto_update_stable_api);
-    return Release::ListFromJson(body_str, url, Common::g_build_auto_update_stable_repo);
+static bool IsUnreserved(unsigned char ch) {
+    return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') ||
+           ch == '-' || ch == '_' || ch == '.' || ch == '~';
 }
 
-std::optional<Release> GetLatestRelease() {
-    const auto releases_path =  Common::g_build_auto_update_api_path;
+// Percent-encode a branch name for a URL path, keeping the slashes between its segments.
+static std::string EncodeBranch(const std::string& branch) {
+    std::string encoded;
+    for (const auto ch : branch) {
+        const auto uch = static_cast<unsigned char>(ch);
+        if (IsUnreserved(uch) || ch == '/') {
+            encoded.push_back(ch);
+        } else {
+            encoded += fmt::format("%{:02X}", uch);
+        }
+    }
+    return encoded;
+}
+
+RemoteHeadResult GetBranchHead(const std::string& branch) {
     const auto url = fmt::format("https://{}", Common::g_build_auto_update_api);
+    const auto path = fmt::format("/repos/{}/branches/{}", Common::g_build_auto_update_repo,
+                                  EncodeBranch(branch));
+    const auto response = Fetch(url, path);
 
-    const auto body = MakeRequest(url, releases_path);
-    if (!body) {
-        LOG_WARNING(Common, "Failed to get latest release");
-        return std::nullopt;
+    if (!response.body) {
+        return {.status = response.status};
     }
 
-    const std::string_view body_str = body.value();
-    return Release::FromJson(body_str, url, Common::g_build_auto_update_repo);
+    return {.head = RemoteHead::FromBranchJson(std::string_view{*response.body}),
+            .status = response.status};
 }
 
-std::optional<std::string> GetReleasesBody() {
-    const auto releases_path =
-        fmt::format("/{}/{}/releases", Common::g_build_auto_update_stable_api_path,
-                    Common::g_build_auto_update_stable_repo);
-    const auto url = fmt::format("https://{}", Common::g_build_auto_update_stable_api);
+RemoteHeadResult GetPullRequestHead(u64 number) {
+    const auto url = fmt::format("https://{}", Common::g_build_auto_update_api);
+    const auto path =
+        fmt::format("/repos/{}/pulls/{}", Common::g_build_auto_update_repo, number);
+    const auto response = Fetch(url, path);
 
-    return MakeRequest(url, releases_path);
+    if (!response.body) {
+        return {.status = response.status};
+    }
+
+    return {.head = RemoteHead::FromPullJson(std::string_view{*response.body}),
+            .status = response.status};
+}
+
+BranchList GetBranches() {
+    constexpr std::size_t RecentBranchCount = 15;
+    const auto url = fmt::format("https://{}", Common::g_build_auto_update_api);
+    const auto activity = Fetch(
+        url, fmt::format("/repos/{}/activity?per_page=100", Common::g_build_auto_update_repo));
+    if (activity.body) {
+        auto names = RecentBranchesFromActivityJson(*activity.body, RecentBranchCount);
+        if (!names.empty()) {
+            return {.names = std::move(names), .ok = true, .status = activity.status};
+        }
+    }
+
+    const auto path =
+        fmt::format("/repos/{}/branches?per_page=100", Common::g_build_auto_update_repo);
+    const auto response = Fetch(url, path);
+
+    if (!response.body) {
+        LOG_WARNING(Common, "Failed to get branches");
+        return {.status = response.status};
+    }
+
+    return {.names = BranchNamesFromJson(std::string_view{*response.body}),
+            .ok = true,
+            .status = response.status};
+}
+
+BranchList GetAllBranches(std::size_t max_pages) {
+    const auto url = fmt::format("https://{}", Common::g_build_auto_update_api);
+    BranchList list;
+    for (std::size_t page = 1; page <= max_pages; ++page) {
+        const auto response = Fetch(url, fmt::format("/repos/{}/branches?per_page=100&page={}",
+                                                     Common::g_build_auto_update_repo, page));
+        list.status = response.status;
+        if (!response.body) {
+            // A later page failing still leaves the names read so far.
+            list.ok = page > 1;
+            return list;
+        }
+        auto names = BranchNamesFromJson(std::string_view{*response.body});
+        const bool last = names.size() < 100;
+        list.names.insert(list.names.end(), std::make_move_iterator(names.begin()),
+                          std::make_move_iterator(names.end()));
+        if (last)
+            break;
+    }
+    list.ok = true;
+    return list;
+}
+
+CommitList GetBranchCommits(const std::string& branch, std::size_t limit) {
+    const auto url = fmt::format("https://{}", Common::g_build_auto_update_api);
+    const auto path = fmt::format("/repos/{}/commits?sha={}&per_page={}",
+                                  Common::g_build_auto_update_repo, EncodeBranch(branch),
+                                  std::clamp<std::size_t>(limit, 1, 100));
+    const auto response = Fetch(url, path);
+    if (!response.body)
+        return {.status = response.status};
+
+    return {.commits = CommitsFromJson(std::string_view{*response.body}),
+            .ok = true,
+            .status = response.status};
+}
+
+CommitList GetPullRequestCommits(u64 number) {
+    const auto url = fmt::format("https://{}", Common::g_build_auto_update_api);
+    const auto path = fmt::format("/repos/{}/pulls/{}/commits?per_page=100",
+                                  Common::g_build_auto_update_repo, number);
+    const auto response = Fetch(url, path);
+    if (!response.body)
+        return {.status = response.status};
+
+    // Listed oldest first.
+    auto commits = CommitsFromJson(std::string_view{*response.body});
+    std::ranges::reverse(commits);
+    return {.commits = std::move(commits), .ok = true, .status = response.status};
 }
 
 } // namespace Common::Net

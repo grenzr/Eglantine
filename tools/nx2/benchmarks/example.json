@@ -1,0 +1,130 @@
+{
+  "baseline": "emulated",
+  "repeats": 2,
+  "cases": [
+    {
+      "id": "oot-save",
+      "title": "The Legend of Zelda: Ocarina of Time",
+      "program_id": "0400486024DEC000",
+      "game": "The Legend of Zelda Ocarina of TIme [04004860224DEC000].nup",
+      "expected_scene": "Gameplay after loading the numbered entry in the load menu; verify start.png",
+      "save_slots": 6,
+      "boot": [
+        {"wait_s": 84},
+        {"steps": [{"frames": 12, "buttons": ["A"]}]},
+        {"wait_s": 9},
+        {"select_save_slot": true},
+        {"steps": [{"frames": 12, "buttons": ["A"]}]},
+        {"wait_s": 4},
+        {"steps": [{"frames": 12, "buttons": ["A"]}]},
+        {"max_luma": 0.12, "timeout_s": 20},
+        {"min_luma": 0.3, "timeout_s": 90}
+      ],
+      "measure": [
+        {"frames": 120, "right_stick": [0.65, 0]},
+        {"frames": 120, "right_stick": [-0.65, 0]},
+        {"frames": 180, "left_stick": [0, 1]},
+        {"frames": 180, "left_stick": [-1, 0]},
+        {"frames": 180, "left_stick": [0, -1]},
+        {"frames": 180, "left_stick": [1, 0]}
+      ]
+    },
+    {
+      "id": "mkw-mushroom-cup",
+      "title": "Mario Kart World",
+      "program_id": "0400C3F00006E000",
+      "game": "MKW/MKW1.8.0.nup",
+      "expected_scene": "Mushroom Cup opening race at Mario Bros. Circuit, default menus and 50cc; verify start.png",
+      "boot": [
+        {"wait_s": 35},
+        {"steps": [{"frames": 18, "buttons": ["L", "R"]}]},
+        {"wait_s": 5},
+        {"steps": [{"frames": 12, "buttons": ["A"]}]},
+        {"wait_s": 3},
+        {"steps": [{"frames": 12, "buttons": ["A"]}]},
+        {"wait_s": 3},
+        {"steps": [{"frames": 12, "buttons": ["A"]}]},
+        {"wait_s": 3},
+        {"steps": [{"frames": 12, "buttons": ["A"]}]},
+        {"wait_s": 3},
+        {"steps": [{"frames": 12, "buttons": ["A"]}]},
+        {"wait_s": 3},
+        {"steps": [{"frames": 12, "buttons": ["A"]}]},
+        {"wait_text": "start grand prix", "timeout_s": 60, "steps": [
+          {"frames": 18, "buttons": ["A"]},
+          {"frames": 60}
+        ]},
+        {"steps": [{"frames": 18, "buttons": ["A"]}]},
+        {"max_luma": 0.12, "timeout_s": 30},
+        {"min_luma": 0.25, "timeout_s": 60},
+        {"steps": [{"frames": 240}]}
+      ],
+      "measure": [
+        {"frames": 180, "buttons": ["A"]},
+        {"frames": 120, "buttons": ["A"], "left_stick": [0.3, 0]},
+        {"frames": 180, "buttons": ["A"]},
+        {"frames": 120, "buttons": ["A"], "left_stick": [-0.3, 0]},
+        {"frames": 180, "buttons": ["A"]}
+      ]
+    },
+    {
+      "id": "raiders-reticle-tutorial",
+      "title": "Splatoon Raiders",
+      "program_id": "0400380020056000",
+      "game": "SplatoonRaiders/SR.nup",
+      "expected_scene": "Opening island at the English line-up-the-reticle prompt",
+      "boot": [
+        {"wait_s": 10},
+        {"steps": [
+          {"frames": 12, "buttons": ["Plus"]},
+          {"frames": 12},
+          {"frames": 12, "buttons": ["A"]},
+          {"frames": 30},
+          {"frames": 12, "buttons": ["A"]},
+          {"frames": 30},
+          {"frames": 12, "buttons": ["A"]}
+        ]},
+        {"wait_text": "line up", "timeout_s": 110, "steps": [
+          {"frames": 10, "buttons": ["A"]},
+          {"frames": 20},
+          {"frames": 10, "buttons": ["A"]},
+          {"frames": 20},
+          {"frames": 10, "buttons": ["A"]}
+        ]}
+      ],
+      "measure": [
+        {"frames": 600}
+      ]
+    },
+    {
+      "id": "raiders-opening-island",
+      "title": "Splatoon Raiders",
+      "program_id": "0400380020056000",
+      "game": "SplatoonRaiders/SR.nup",
+      "expected_scene": "Opening beach after the motion-aim tutorial, with the Reset Camera prompt in English",
+      "enabled": false,
+      "boot": [
+        {"wait_s": 10},
+        {"steps": [
+          {"frames": 12, "buttons": ["Plus"]},
+          {"frames": 12},
+          {"frames": 12, "buttons": ["A"]},
+          {"frames": 30},
+          {"frames": 12, "buttons": ["A"]},
+          {"frames": 30},
+          {"frames": 12, "buttons": ["A"]}
+        ]},
+        {"wait_text": "camera", "timeout_s": 100}
+      ],
+      "measure": [
+        {"frames": 180, "left_stick": [0, 1]},
+        {"frames": 120, "left_stick": [0.48, 0.65], "right_stick": [0.2, 0]},
+        {"frames": 180, "left_stick": [-0.6, 0.8], "right_stick": [-0.26, 0]},
+        {"frames": 150, "left_stick": [0, 1]},
+        {"frames": 150, "left_stick": [0.25, 0.8], "buttons": ["ZR"]},
+        {"frames": 240, "left_stick": [0, 1], "buttons": ["ZR"]},
+        {"frames": 240, "left_stick": [-0.2, 0.8], "buttons": ["ZR"]}
+      ]
+    }
+  ]
+}

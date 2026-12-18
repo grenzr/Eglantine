@@ -1,10 +1,22 @@
 # AGENTS
 
-Read and follow the AI policy found in `docs/policies/AI.md`, and the coding policies found in `docs/policies/Coding.md`.
+Read and follow the AI policy found in `docs/policies/AI.mdx`, and the coding policies found in `docs/policies/Coding.mdx`.
 
-Do not, under any circumstances, ever submit PRs or push commits on behalf of the user.
+When the user asks, you may create local commits, open pull requests, or file issues on their behalf. Follow the [AI policy](docs/policies/AI.mdx) and use the [default PR template](.github/PULL_REQUEST_TEMPLATE.md) for pull requests. Push commits only when the user explicitly authorizes it.
 
 Keep comments to a reasonable level. Do not overexplain or add/remove comments from unrelated parts of the codebase.
+
+## Documentation
+
+Documentation is part of the change, not a follow-up. Whenever a change alters
+user-visible or developer-facing behavior, settings, defaults, commands, paths,
+environment variables, or workflows, update the matching page under `docs/` in
+the same commit. If no page exists, add one and link it from `docs/index.mdx`
+and the relevant user or developer index. Verify claims against the current
+source and check links in the pages you change. All documentation content
+lives under `docs/`. The site rebuild runs through
+`.github/workflows/docs-dispatch.yml` when documentation changes reach
+`nx2` or `nx2-experimental`.
 
 ## Switch 2 (NX2) work
 
@@ -20,3 +32,7 @@ Keep comments to a reasonable level. Do not overexplain or add/remove comments f
 - The shader lab (`tools/nx2/shader_lab.py`) saves what you name to your local copy (`EDEN_NX2_CATALOG_DIR`, default `%APPDATA%\eglantine\nx2-catalog` or `~/.local/share/eglantine/nx2-catalog`), which carries over between builds and checkouts. Programs identified another way (debug server rejects, frame dumps): `python3 -I tools/nx2/catalog.py add --title <program id> --key <key> [--hash <hash>] --object "..." --how "..."`.
 - **Every commit uploads the catalogue when yours has more.** Before each commit run `python3 -I tools/nx2/catalog.py status`. If it exits 1 (your local copy has entries the repo copy lacks, or newer ones), run `python3 -I tools/nx2/catalog.py merge` and commit the changed `tools/nx2/catalog/*.json` as its own commit (`tools/nx2: catalogue: <game>: <n> programs`) next to your work, so it goes up with the same push. If the repo copy already has everything, change nothing. `merge` only adds and updates; never delete entries from the repo copy.
 - Names, stages and short notes only: no shader code, textures, dumps or other game data.
+
+## VTX-HLE
+
+The VTX-HLE graphics path (`src/core/hle/nvn/`, `src/video_core/nvn/`, `src/video_core/renderer_vulkan/nvn/`, `src/common/vtx_hle_settings.*`, the `nvn_*` host shaders and `src/tests/nvn/`) comes from FUKKO by Vortex727. Any commit or release that copies or adapts it keeps `vtx-hle/NOTICE`, the SPDX headers of those files and the credit line "VTX-HLE by Vortex727 (https://github.com/Vortex727/FUKKO)". See `vtx-hle/README.md`.

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2025 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -184,6 +187,15 @@ public:
     virtual std::vector<s16> ReleaseBuffer(u64 num_samples);
 
     /**
+     * Take recorded samples out of the stream without the input gain ReleaseBuffer applies.
+     * Switch 2 sysmix input streams carry the capture device as-is; the game sets its own gain.
+     *
+     * @param num_samples - Number of samples wanted, zero-padded when fewer are buffered.
+     * @return Vector of recorded samples, exactly num_samples long.
+     */
+    std::vector<s16> PopSamples(u64 num_samples);
+
+    /**
      * Empty out the buffer queue.
      */
     void ClearQueue();
@@ -222,7 +234,14 @@ protected:
      */
     void SignalPause();
 
-protected:
+    /**
+     * Consume buffers in real time and discard them, for a backend that could not open its
+     * device. Without a consumer the ADSP runs unpaced and AppendBuffer blocks once the queue
+     * is full, which freezes games that wait on the renderer.
+     */
+    void StartSilentDevice();
+    void StopSilentDevice();
+
     /// Core system
     Core::System& system;
     /// Type of this stream
@@ -267,6 +286,7 @@ private:
     /// Signalled when ring buffer entries are consumed
     std::condition_variable_any release_cv;
     std::mutex release_mutex;
+    std::jthread silent_device;
 };
 
 using SinkStreamPtr = std::unique_ptr<SinkStream>;

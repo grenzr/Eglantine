@@ -32,6 +32,7 @@ using WatchpointArray = std::array<Kernel::DebugWatchpoint, Core::Hardware::NUM_
 enum class HaltReason : u64 {
     StepThread = 0x00000001,
     DataAbort = 0x00000004,
+    CodeGenerationFailure = 0x00000008,
     BreakLoop = 0x02000000,
     SupervisorCall = 0x04000000,
     InstructionBreakpoint = 0x08000000,

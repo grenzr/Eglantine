@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -28,20 +31,20 @@ Id EmitUndefU1(EmitContext& ctx) {
     return UndefIsZero() ? ctx.false_value : ctx.OpUndef(ctx.U1);
 }
 
-Id EmitUndefU8(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+Id EmitUndefU8(EmitContext& ctx) {
+    return ctx.RejectUnsupportedInstruction();
 }
 
-Id EmitUndefU16(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+Id EmitUndefU16(EmitContext& ctx) {
+    return ctx.RejectUnsupportedInstruction();
 }
 
 Id EmitUndefU32(EmitContext& ctx) {
     return UndefIsZero() ? ctx.u32_zero_value : ctx.OpUndef(ctx.U32[1]);
 }
 
-Id EmitUndefU64(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+Id EmitUndefU64(EmitContext& ctx) {
+    return ctx.RejectUnsupportedInstruction();
 }
 
 } // namespace Shader::Backend::SPIRV

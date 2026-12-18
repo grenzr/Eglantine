@@ -1,21 +1,24 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // SPDX-FileCopyrightText: 2018 Citra Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <optional>
 #include <string>
 
-#include <QEventLoop>
 #include <boost/algorithm/string/replace.hpp>
-#include "common/httplib.h"
 
-#include <discord_rpc.h>
 #include <fmt/format.h>
 
 #include "common/common_types.h"
+#include "common/httplib.h"
 #include "common/string_util.h"
 #include "core/core.h"
 #include "core/file_sys/control_metadata.h"
@@ -24,17 +27,30 @@
 
 #include "discord_impl.h"
 
-#ifdef YUZU_BUNDLED_OPENSSL
-#include <openssl/cert.h>
-#endif
+#include "common/net/ca_store.h"
 
 namespace DiscordRPC {
 
 namespace {
 
+// The application registered for Eglantine's presence; it supplies the name
+// and the assets Discord resolves for external image URLs.
+constexpr char APPLICATION_ID[] = "1566479696022081606";
+
 // Community-maintained names and covers, keyed by title ID: <TITLEID>.txt and <TITLEID>.png
 constexpr char COVERS_HOST[] = "raw.githubusercontent.com";
 constexpr char COVERS_PATH[] = "/mushymeow/eglantine-covers/main/";
+
+// Fallback covers used by the game compatibility page, keyed by title name.
+constexpr char BOXART_HOST[] = "raw.githubusercontent.com";
+constexpr char BOXART_PATH[] = "/eden-emulator/boxart/refs/heads/master/img/";
+
+constexpr char DEFAULT_DISCORD_TEXT[] = "Eglantine is an emulator for the Nintendo Switch";
+constexpr char DEFAULT_DISCORD_IMAGE[] =
+    "https://raw.githubusercontent.com/Djihads80/Eglantine/refs/heads/nx2/dist/Eglantine.png";
+
+constexpr char DOWNLOAD_BUTTON_TEXT[] = "Download Eglantine";
+constexpr char DOWNLOAD_BUTTON_URL[] = "https://eglantine-emu.org";
 
 std::optional<std::string> FetchFromCovers(const std::string& file_name, bool want_body) {
     httplib::SSLClient client(COVERS_HOST);
@@ -42,9 +58,7 @@ std::optional<std::string> FetchFromCovers(const std::string& file_name, bool wa
     client.set_read_timeout(3);
     client.set_follow_location(true);
 
-#ifdef YUZU_BUNDLED_OPENSSL
-    client.load_ca_cert_store(kCert, sizeof(kCert));
-#endif
+    Common::Net::ConfigureCaStore(client);
 
     const std::string path = std::string{COVERS_PATH} + file_name;
     const auto res = want_body ? client.Get(path) : client.Head(path);
@@ -54,22 +68,26 @@ std::optional<std::string> FetchFromCovers(const std::string& file_name, bool wa
     return res->body;
 }
 
+bool RemoteImageExists(const std::string& host, const std::string& path) {
+    httplib::SSLClient client(host);
+    client.set_connection_timeout(3);
+    client.set_read_timeout(3);
+    client.set_follow_location(true);
+
+    Common::Net::ConfigureCaStore(client);
+
+    const auto res = client.Head(path);
+    return res && res->status == 200;
+}
+
 } // namespace
 
-DiscordImpl::DiscordImpl(Core::System& system_) : system{system_} {
-    DiscordEventHandlers handlers{};
-    // The number is the client ID for Eglantine, it's used for images and the
-    // application name
-    Discord_Initialize("1566479696022081606", &handlers, 1, nullptr);
-}
+DiscordImpl::DiscordImpl(Core::System& system_) : system{system_}, ipc{APPLICATION_ID} {}
 
-DiscordImpl::~DiscordImpl() {
-    Discord_ClearPresence();
-    Discord_Shutdown();
-}
+DiscordImpl::~DiscordImpl() = default;
 
 void DiscordImpl::Pause() {
-    Discord_ClearPresence();
+    ipc.ClearActivity();
 }
 
 std::string DiscordImpl::GetGameString(const std::string& title) {
@@ -98,28 +116,23 @@ std::string DiscordImpl::GetGameString(const std::string& title) {
     return icon_name;
 }
 
-static constexpr char DEFAULT_DISCORD_TEXT[] = "Eglantine is an emulator for the Nintendo Switch";
-static constexpr char DEFAULT_DISCORD_IMAGE[] =
-    "https://raw.githubusercontent.com/Djihads80/Eglantine/refs/heads/nx2/dist/Eglantine.png";
-
 void DiscordImpl::UpdateGameStatus(std::string_view game_url, bool has_boxart) {
     const std::string url = std::string{has_boxart ? game_url : DEFAULT_DISCORD_IMAGE};
-    s64 start_time = std::chrono::duration_cast<std::chrono::seconds>(
-                         std::chrono::system_clock::now().time_since_epoch())
-                         .count();
-    DiscordRichPresence presence{};
-
-    presence.largeImageKey = url.c_str();
-    presence.largeImageText = game_title.c_str();
-    presence.smallImageKey = DEFAULT_DISCORD_IMAGE;
-    presence.smallImageText = DEFAULT_DISCORD_TEXT;
-    presence.state = game_title.c_str();
-    presence.status_display_type = DiscordStatusDisplayType_State;
-    const std::string details =
+    const s64 start_time = std::chrono::duration_cast<std::chrono::seconds>(
+                               std::chrono::system_clock::now().time_since_epoch())
+                               .count();
+    Ipc::Activity activity;
+    activity.state = game_title;
+    activity.details =
         game_version.empty() ? "Currently in game" : fmt::format("Version {}", game_version);
-    presence.details = details.c_str();
-    presence.startTimestamp = start_time;
-    Discord_UpdatePresence(&presence);
+    activity.large_image = url;
+    activity.large_text = game_title;
+    activity.small_image = DEFAULT_DISCORD_IMAGE;
+    activity.small_text = DEFAULT_DISCORD_TEXT;
+    activity.start_timestamp = start_time;
+    activity.status_display_type = Ipc::StatusDisplayType::State;
+    activity.buttons.push_back({DOWNLOAD_BUTTON_TEXT, DOWNLOAD_BUTTON_URL});
+    ipc.SetActivity(activity);
 }
 
 void DiscordImpl::Update() {
@@ -150,41 +163,24 @@ void DiscordImpl::Update() {
             return;
         }
 
-        // Used to format Icon URL for yuzu website game compatibility page
-        std::string icon_name = GetGameString(game_title);
-        auto const game_url = fmt::format(
-            "https://raw.githubusercontent.com/eden-emulator/boxart/refs/heads/master/img/{}.png",
-            icon_name);
-
-        httplib::SSLClient client(game_url);
-        client.set_connection_timeout(3);
-        client.set_read_timeout(3);
-        client.set_follow_location(true);
-
-#ifdef YUZU_BUNDLED_OPENSSL
-        client.load_ca_cert_store(kCert, sizeof(kCert));
-#endif
-
-        httplib::Request request{
-            .method = "HEAD",
-            .path = game_url,
-        };
-
-        auto res = client.send(request);
-        UpdateGameStatus(game_url, res && res->status == 200);
-
+        // Fall back to the boxart used by the game compatibility page
+        const std::string icon_name = GetGameString(game_title);
+        const std::string boxart_path = fmt::format("{}{}.png", BOXART_PATH, icon_name);
+        UpdateGameStatus(fmt::format("https://{}{}", BOXART_HOST, boxart_path),
+                         RemoteImageExists(BOXART_HOST, boxart_path));
         return;
     }
 
-    s64 start_time = std::chrono::duration_cast<std::chrono::seconds>(
-                         std::chrono::system_clock::now().time_since_epoch())
-                         .count();
-    DiscordRichPresence presence{};
-    presence.largeImageKey = DEFAULT_DISCORD_IMAGE;
-    presence.largeImageText = DEFAULT_DISCORD_TEXT;
-    presence.status_display_type = DiscordStatusDisplayType_Name;
-    presence.details = "Currently not in game";
-    presence.startTimestamp = start_time;
-    Discord_UpdatePresence(&presence);
+    const s64 start_time = std::chrono::duration_cast<std::chrono::seconds>(
+                               std::chrono::system_clock::now().time_since_epoch())
+                               .count();
+    Ipc::Activity activity;
+    activity.details = "Currently not in game";
+    activity.large_image = DEFAULT_DISCORD_IMAGE;
+    activity.large_text = DEFAULT_DISCORD_TEXT;
+    activity.start_timestamp = start_time;
+    activity.status_display_type = Ipc::StatusDisplayType::Name;
+    activity.buttons.push_back({DOWNLOAD_BUTTON_TEXT, DOWNLOAD_BUTTON_URL});
+    ipc.SetActivity(activity);
 }
 } // namespace DiscordRPC

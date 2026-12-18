@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -27,9 +30,13 @@ namespace Loader {
  */
 class AppLoader_DeconstructedRomDirectory final : public AppLoader {
 public:
-    explicit AppLoader_DeconstructedRomDirectory(FileSys::VirtualFile main_file, bool override_update_ = false);
+    enum class ExeFSPatching { None, ModsOnly, UpdatesAndMods };
+
+    explicit AppLoader_DeconstructedRomDirectory(
+        FileSys::VirtualFile main_file, ExeFSPatching patching_ = ExeFSPatching::None);
     // Overload to accept exefs directory. Must contain 'main' and 'main.npdm'
-    explicit AppLoader_DeconstructedRomDirectory(FileSys::VirtualDir directory, bool override_update_ = false);
+    explicit AppLoader_DeconstructedRomDirectory(
+        FileSys::VirtualDir directory, ExeFSPatching patching_ = ExeFSPatching::None);
 
     /**
      * Identifies whether or not the given file is a deconstructed ROM directory.
@@ -48,6 +55,8 @@ public:
     LoadResult Load(Kernel::KProcess& process, Core::System& system) override;
 
     ResultStatus ReadRomFS(FileSys::VirtualFile& out_dir) override;
+    ResultStatus ReadProgramIds(std::vector<u64>& out_program_ids) override;
+    ResultStatus ReadProgramRomFS(u64 program_id, FileSys::VirtualFile& out_file) override;
     ResultStatus ReadIcon(std::vector<u8>& out_buffer) override;
     ResultStatus ReadProgramId(u64& out_program_id) override;
     ResultStatus ReadTitle(std::string& title) override;
@@ -72,7 +81,11 @@ private:
     std::optional<FileSys::NACP> control; ///< control.nacp next to the dump, if it has one
     std::string romfs_version;            ///< "1.8.0" from the RomFS's Product.180 tables, if any
     u64 title_id{};
-    bool override_update;
+    ExeFSPatching patching;
+
+    FileSys::VirtualDir dump_root; ///< The game folder, for its dlc/
+    /// Programs of a multi-program dump (program/<index>/ folders) and their romfs/
+    std::vector<std::pair<u64, FileSys::VirtualDir>> dump_programs;
 
     Modules modules;
 };

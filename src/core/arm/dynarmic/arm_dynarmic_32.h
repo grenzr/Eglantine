@@ -61,6 +61,8 @@ public:
     ArmDynarmic32(System& system, bool uses_wall_clock, Kernel::KProcess* process, DynarmicExclusiveMonitor& exclusive_monitor, std::size_t core_index);
     ~ArmDynarmic32() override;
 
+    [[nodiscard]] bool IsInitialized() const { return m_jit.has_value(); }
+
     Architecture GetArchitecture() const override {
         return Architecture::AArch32;
     }
@@ -94,7 +96,7 @@ private:
     friend class DynarmicCallbacks32;
     friend class DynarmicCP15;
 
-    void MakeJit(Common::PageTable* page_table);
+    bool MakeJit(Common::PageTable* page_table);
 
     std::optional<DynarmicCallbacks32> m_cb{};
     std::shared_ptr<DynarmicCP15> m_cp15{};

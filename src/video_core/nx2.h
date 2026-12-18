@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -6,13 +9,18 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <functional>
 #include <map>
 #include <mutex>
+#include <string>
 #include <utility>
 #include <vector>
 
 #include "common/common_types.h"
+#include "common/container/unordered_map.h"
+#include "common/thread.h"
+#include "video_core/nx2_perf.h"
 
 namespace Tegra {
 
@@ -28,9 +36,29 @@ inline std::atomic<bool> g_nx2_ampere{false};
 inline constexpr u64 Nx2WrittenPageBits = 12;
 inline std::array<std::atomic<u64>, (u64{1} << (36 - Nx2WrittenPageBits)) / 64> g_nx2_gpu_written_pages{};
 
+// The same, one bit per 1 MiB: the split front's early MME DMA reads fall back to the drain for
+// any read in a region the GPU has written. A queued dispatch can write a page of such a region
+// for the first time before its bit is set (Ocarina's indirect draw arguments did).
+inline constexpr u64 Nx2WrittenRegionBits = 20;
+inline std::array<std::atomic<u64>, (u64{1} << (36 - Nx2WrittenRegionBits)) / 64>
+    g_nx2_gpu_written_regions{};
+
 inline void Nx2MarkGpuWritten(u64 device_address, u64 size) {
     if (size == 0) {
         return;
+    }
+    {
+        const u64 last_region =
+            std::min<u64>((device_address + size - 1) >> Nx2WrittenRegionBits,
+                          g_nx2_gpu_written_regions.size() * 64 - 1);
+        for (u64 region = device_address >> Nx2WrittenRegionBits; region <= last_region;
+             ++region) {
+            auto& word = g_nx2_gpu_written_regions[region / 64];
+            const u64 bit = u64{1} << (region % 64);
+            if ((word.load(std::memory_order_relaxed) & bit) == 0) {
+                word.fetch_or(bit, std::memory_order_relaxed);
+            }
+        }
     }
     const u64 last = std::min<u64>((device_address + size - 1) >> Nx2WrittenPageBits,
                                    g_nx2_gpu_written_pages.size() * 64 - 1);
@@ -53,6 +81,38 @@ inline void Nx2MarkGpuWritten(u64 device_address, u64 size) {
 inline std::array<std::atomic<u64>, (u64{1} << (36 - Nx2WrittenPageBits)) / 64> g_nx2_command_list_pages{};
 inline std::atomic<bool> g_nx2_has_command_list_pages{false};
 
+// Shaders in graphics pipeline stages that write storage buffers or command list pages.
+// Checked on the split GPU thread's front to identify writer draws and note them with split.NoteWriter().
+// Sized to 65,536 bits (1,024 64-bit words, 8 KiB), indexed via a fast multiplicative hash of the
+// 32-bit low shader address (which is aligned to 128/256 bytes in native Switch 2 drivers).
+inline constexpr size_t Nx2WriterShaderBits = 65536;
+inline std::array<std::atomic<u64>, Nx2WriterShaderBits / 64> g_nx2_graphics_writer_shaders{};
+inline std::atomic<bool> g_nx2_has_graphics_writer_shaders{false};
+
+inline void Nx2MarkGraphicsWriterShader(u32 addr_low) {
+    if (addr_low == 0) {
+        return;
+    }
+    const u32 hash = (addr_low >> 6) * 0x9e3779b9u;
+    const u32 bit_index = hash & (Nx2WriterShaderBits - 1);
+    auto& word = g_nx2_graphics_writer_shaders[bit_index / 64];
+    const u64 bit = u64{1} << (bit_index % 64);
+    if ((word.load(std::memory_order_relaxed) & bit) == 0) {
+        word.fetch_or(bit, std::memory_order_release);
+        g_nx2_has_graphics_writer_shaders.store(true, std::memory_order_release);
+    }
+}
+
+[[nodiscard]] inline bool Nx2IsGraphicsWriterShader(u32 addr_low) {
+    if (addr_low == 0 || !g_nx2_has_graphics_writer_shaders.load(std::memory_order_acquire)) {
+        return false;
+    }
+    const u32 hash = (addr_low >> 6) * 0x9e3779b9u;
+    const u32 bit_index = hash & (Nx2WriterShaderBits - 1);
+    const u64 word = g_nx2_graphics_writer_shaders[bit_index / 64].load(std::memory_order_relaxed);
+    return (word & (u64{1} << (bit_index % 64))) != 0;
+}
+
 inline void Nx2MarkCommandListPage(u64 device_address) {
     const u64 page = device_address >> Nx2WrittenPageBits;
     if (page >= g_nx2_command_list_pages.size() * 64) {
@@ -74,6 +134,110 @@ inline void Nx2MarkCommandListPage(u64 device_address) {
     return (g_nx2_command_list_pages[page / 64].load(std::memory_order_relaxed) >> (page % 64)) & 1;
 }
 
+// Nx2Perf MacroReadWriterSet: graphics draws the back proved write no guest memory, so the
+// split front's early MME DMA reads need not wait for them. A proof holds for the exact program
+// addresses a draw binds (Nx2DrawPrograms, built from the registers on both threads) and for one
+// program epoch: the epoch moves whenever the shader cache drops a program, and whenever a write
+// that the shader cache only applies later (CPU writes into GPU-modified buffers, accumulated
+// invalidations) reaches a page holding proven code. A proof from an older epoch proves nothing,
+// so an address that later holds other code is never trusted. Epoch 0 is never valid.
+inline std::atomic<u64> g_nx2_code_epoch{1};
+
+inline void Nx2BumpCodeEpoch() {
+    g_nx2_code_epoch.fetch_add(1, std::memory_order_acq_rel);
+}
+
+// Device pages (4 KiB) holding code of a proven program (same layout as g_nx2_gpu_written_pages).
+inline std::array<std::atomic<u64>, (u64{1} << (36 - Nx2WrittenPageBits)) / 64> g_nx2_proven_code_pages{};
+inline std::atomic<bool> g_nx2_has_proven_code{false};
+
+inline void Nx2MarkProvenCode(u64 device_address, u64 size) {
+    if (size == 0) {
+        return;
+    }
+    const u64 last = std::min<u64>((device_address + size - 1) >> Nx2WrittenPageBits,
+                                   g_nx2_proven_code_pages.size() * 64 - 1);
+    for (u64 page = device_address >> Nx2WrittenPageBits; page <= last; ++page) {
+        auto& word = g_nx2_proven_code_pages[page / 64];
+        const u64 bit = u64{1} << (page % 64);
+        if ((word.load(std::memory_order_relaxed) & bit) == 0) {
+            word.fetch_or(bit, std::memory_order_release);
+        }
+    }
+    g_nx2_has_proven_code.store(true, std::memory_order_release);
+}
+
+[[nodiscard]] inline bool Nx2IsProvenCode(u64 device_address, u64 size) {
+    if (size == 0 || !g_nx2_has_proven_code.load(std::memory_order_acquire)) {
+        return false;
+    }
+    const u64 last = std::min<u64>((device_address + size - 1) >> Nx2WrittenPageBits,
+                                   g_nx2_proven_code_pages.size() * 64 - 1);
+    for (u64 page = device_address >> Nx2WrittenPageBits; page <= last; ++page) {
+        if ((g_nx2_proven_code_pages[page / 64].load(std::memory_order_acquire) >> (page % 64)) & 1) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// A write whose invalidation the shader cache applies later reached [device_address, +size).
+inline void Nx2NoteDeferredCodeWrite(u64 device_address, u64 size) {
+    if (Nx2IsProvenCode(device_address, size)) {
+        Nx2BumpCodeEpoch();
+    }
+}
+
+/// The programs a graphics draw binds, as Maxwell3D::Nx2DrawPrograms computes them from the
+/// registers: per program slot, its GPU address (0 when disabled).
+struct Nx2DrawPrograms {
+    std::array<u64, 6> addresses{};
+    u64 memory_id{};
+    u64 map_serial{};
+    bool native{};
+
+    bool operator==(const Nx2DrawPrograms&) const = default;
+};
+
+struct Nx2NonWriterSet {
+    struct Hash {
+        size_t operator()(const Nx2DrawPrograms& key) const noexcept {
+            u64 hash = key.memory_id * 0x9e3779b97f4a7c15ULL ^ key.map_serial ^ (key.native ? 1 : 0);
+            for (const u64 address : key.addresses) {
+                hash = (hash ^ address) * 0xff51afd7ed558ccdULL;
+                hash ^= hash >> 32;
+            }
+            return static_cast<size_t>(hash);
+        }
+    };
+    std::mutex mutex;
+    Common::unordered_map<Nx2DrawPrograms, u64, Hash> proofs;
+    std::atomic<u64> version{1}; ///< Moves on every insert (the front caches its lookups)
+};
+
+inline Nx2NonWriterSet& Nx2NonWriters() {
+    static Nx2NonWriterSet set;
+    return set;
+}
+
+/// Whether the back proved, in program epoch `epoch`, that a draw binding `programs` writes no
+/// guest memory.
+[[nodiscard]] inline bool Nx2IsNonWriterDraw(const Nx2DrawPrograms& programs, u64 epoch) {
+    auto& set = Nx2NonWriters();
+    std::scoped_lock lock{set.mutex};
+    const auto it = set.proofs.find(programs);
+    return it != set.proofs.end() && it->second == epoch;
+}
+
+inline void Nx2InsertNonWriterDraw(const Nx2DrawPrograms& programs, u64 epoch) {
+    auto& set = Nx2NonWriters();
+    {
+        std::scoped_lock lock{set.mutex};
+        set.proofs.insert_or_assign(programs, epoch);
+    }
+    set.version.fetch_add(1, std::memory_order_release);
+}
+
 /// A new emulation session starts: no page has been written by its GPU yet.
 inline void Nx2ClearGpuWrittenPages() {
     for (auto& word : g_nx2_gpu_written_pages) {
@@ -83,6 +247,59 @@ inline void Nx2ClearGpuWrittenPages() {
         word.store(0, std::memory_order_relaxed);
     }
     g_nx2_has_command_list_pages.store(false, std::memory_order_relaxed);
+    for (auto& word : g_nx2_graphics_writer_shaders) {
+        word.store(0, std::memory_order_relaxed);
+    }
+    g_nx2_has_graphics_writer_shaders.store(false, std::memory_order_relaxed);
+    Nx2BumpCodeEpoch(); // No proof of the last session holds
+    {
+        auto& set = Nx2NonWriters();
+        std::scoped_lock lock{set.mutex};
+        set.proofs.clear();
+    }
+}
+
+// Query results written when their host work completes (counter reports, delayed fence
+// releases): per 16-byte slot hash, how many result writes the back queued and how many ran.
+// Equal counts mean the words in memory are final, so the split's front can read them without
+// draining the back (lichii #179, 166c21d96c). A hash collision only makes a read wait longer.
+inline constexpr u64 Nx2AsyncReportSlots = u64{1} << 16;
+inline std::array<std::atomic<u32>, Nx2AsyncReportSlots> g_nx2_async_reports_issued{};
+inline std::array<std::atomic<u32>, Nx2AsyncReportSlots> g_nx2_async_reports_completed{};
+
+/// A new emulation session starts: counter reports the previous one abandoned are not pending.
+inline void Nx2ClearAsyncReports() {
+    for (auto& count : g_nx2_async_reports_issued) {
+        count.store(0, std::memory_order_relaxed);
+    }
+    for (auto& count : g_nx2_async_reports_completed) {
+        count.store(0, std::memory_order_relaxed);
+    }
+}
+
+[[nodiscard]] inline u64 Nx2AsyncReportSlot(u64 device_address) {
+    return (device_address >> 4) % Nx2AsyncReportSlots;
+}
+
+[[nodiscard]] inline bool Nx2AsyncReportsSettled(u64 device_address, u64 size) {
+    for (u64 slot = device_address >> 4; slot <= (device_address + size - 1) >> 4; ++slot) {
+        const u64 index = slot % Nx2AsyncReportSlots;
+        if (g_nx2_async_reports_completed[index].load(std::memory_order_acquire) !=
+            g_nx2_async_reports_issued[index].load(std::memory_order_acquire)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+[[nodiscard]] inline bool Nx2IsGpuWrittenRegion(u64 device_address) {
+    const u64 region = device_address >> Nx2WrittenRegionBits;
+    if (region >= g_nx2_gpu_written_regions.size() * 64) {
+        return false;
+    }
+    return (g_nx2_gpu_written_regions[region / 64].load(std::memory_order_relaxed) >>
+            (region % 64)) &
+           1;
 }
 
 [[nodiscard]] inline bool Nx2IsGpuWritten(u64 device_address) {
@@ -97,8 +314,22 @@ inline void Nx2ClearGpuWrittenPages() {
 // region and GPU acquires read the same offsets in the first page (the CPU polls the second).
 // Something on the console copies one into the other; until that is known, the puller mirrors
 // releases that land in a second page. Every queue has such a region, so keep a small table.
+// Any two-page allocation is taken for one, though, and first-page words can have releases of
+// their own: Yoshi and the Mysterious Book releases a counter into the first word of a region
+// whose second page gets another queue's progress. Mirrored over it, the counter jumped back and
+// forth between the two sequences, and the game, reading it between releases, corrupted its heap
+// (2162-0001 after the first movie). A word that is released to directly is never mirrored into.
 inline constexpr size_t Nx2MaxSemaphoreRegions = 32;
 inline std::array<std::atomic<u64>, Nx2MaxSemaphoreRegions> g_nx2_semaphore_regions{}; // starts
+/// Per region, the first-page words (bit per 4 bytes) that a release wrote directly.
+inline std::array<std::array<std::atomic<u64>, 0x1000 / 4 / 64>, Nx2MaxSemaphoreRegions>
+    g_nx2_semaphore_direct{};
+
+inline void Nx2ClearSemaphoreDirect(size_t region) {
+    for (auto& bits : g_nx2_semaphore_direct[region]) {
+        bits.store(0, std::memory_order_relaxed);
+    }
+}
 
 inline void Nx2AddSemaphoreRegion(u64 start) {
     for (auto& region : g_nx2_semaphore_regions) {
@@ -106,9 +337,14 @@ inline void Nx2AddSemaphoreRegion(u64 start) {
             return;
         }
     }
-    for (auto& region : g_nx2_semaphore_regions) {
+    for (size_t i = 0; i < g_nx2_semaphore_regions.size(); ++i) {
+        if (g_nx2_semaphore_regions[i].load() != 0) {
+            continue;
+        }
+        // A free slot: forget the words of the region it held before.
+        Nx2ClearSemaphoreDirect(i);
         u64 expected = 0;
-        if (region.compare_exchange_strong(expected, start)) {
+        if (g_nx2_semaphore_regions[i].compare_exchange_strong(expected, start)) {
             return;
         }
     }
@@ -124,9 +360,38 @@ inline void Nx2RemoveSemaphoreRegion(u64 start) {
 
 /// A new emulation session starts: no queue has a region yet.
 inline void Nx2ClearSemaphoreRegions() {
-    for (auto& region : g_nx2_semaphore_regions) {
-        region.store(0);
+    for (size_t i = 0; i < g_nx2_semaphore_regions.size(); ++i) {
+        g_nx2_semaphore_regions[i].store(0);
+        Nx2ClearSemaphoreDirect(i);
     }
+}
+
+/// Set while the puller writes a mirror copy, so the copy doesn't count as a direct release.
+inline thread_local bool g_nx2_writing_mirror = false;
+
+/// A release (not a mirror) writes `size` bytes at `address`. Returns true the first time it lands
+/// on first-page words of a semaphore region, which are not mirrored into from then on. The puller
+/// calls it for its own releases before choosing their mirror, and the back again when it runs
+/// them, with every other engine's release.
+inline bool Nx2NoteSemaphoreRelease(u64 address, u64 size) {
+    for (size_t i = 0; i < g_nx2_semaphore_regions.size(); ++i) {
+        const u64 start = g_nx2_semaphore_regions[i].load(std::memory_order_relaxed);
+        if (start == 0 || address + size <= start || address >= start + 0x1000) {
+            continue;
+        }
+        const u64 first = (std::max)(address, start) - start;
+        const u64 end = (std::min)(address + size, start + 0x1000) - start;
+        bool marked = false;
+        for (u64 word = first / 4; word < (end + 3) / 4; ++word) {
+            const u64 bit = u64{1} << (word % 64);
+            auto& bits = g_nx2_semaphore_direct[i][word / 64];
+            if ((bits.load(std::memory_order_relaxed) & bit) == 0) {
+                marked |= (bits.fetch_or(bit, std::memory_order_relaxed) & bit) == 0;
+            }
+        }
+        return marked;
+    }
+    return false;
 }
 
 // Switch 2 sparse regions (nx2:gpu 214, word 7 bit 0x200: title 1's terrain texture arrays and
@@ -190,6 +455,17 @@ inline void Nx2SparseRegionCreated(u64 gpu_address, u64 size, u64 block_size) {
     std::scoped_lock lk{g_nx2_sparse_state_mutex};
     g_nx2_sparse_state[gpu_address] = {size, block_size,
                                        std::vector<bool>((size + block_size - 1) / block_size)};
+}
+
+/// An initially GPU-only pool now has explicit tiles. Let the renderer bind only resident tiles,
+/// while preserving the written/mapped state of pools that were sparse from creation.
+inline void Nx2SparseRegionTiled(u64 gpu_address, u64 size, u64 block_size) {
+    Nx2AddSparseSpan(gpu_address, size);
+    std::scoped_lock lk{g_nx2_sparse_state_mutex};
+    if (!g_nx2_sparse_state.contains(gpu_address)) {
+        g_nx2_sparse_state[gpu_address] = {
+            size, block_size, std::vector<bool>((size + block_size - 1) / block_size)};
+    }
 }
 
 inline void Nx2SparseRegionDestroyed(u64 gpu_address) {
@@ -333,19 +609,65 @@ inline bool Nx2SparseUnwritten(u64 gpu_address, u64 size) {
     return true;
 }
 
-/// GPU VA in the first page that mirrors a release at `address`, or 0.
-inline u64 Nx2SemaphoreMirror(u64 address) {
-    for (const auto& region : g_nx2_semaphore_regions) {
-        const u64 start = region.load(std::memory_order_relaxed);
-        if (start == 0) {
+/// GPU VA in the first page that mirrors a `size`-byte release at `address`, or 0 (also when a
+/// first-page word the copy would write has releases of its own).
+inline u64 Nx2SemaphoreMirror(u64 address, u64 size) {
+    for (size_t i = 0; i < g_nx2_semaphore_regions.size(); ++i) {
+        const u64 start = g_nx2_semaphore_regions[i].load(std::memory_order_relaxed);
+        if (start == 0 || address < start + 0x1000 || address >= start + 0x2000) {
             continue;
         }
-        if (address >= start + 0x1000 && address < start + 0x2000) {
-            return address - 0x1000;
+        const u64 first = address - start - 0x1000;
+        const u64 end = (std::min<u64>)(first + size, 0x1000);
+        for (u64 word = first / 4; word < (end + 3) / 4; ++word) {
+            if ((g_nx2_semaphore_direct[i][word / 64].load(std::memory_order_relaxed) >>
+                 (word % 64)) &
+                1) {
+                return 0;
+            }
         }
+        return address - 0x1000;
     }
     return 0;
 }
+
+/// pending_wake: the GPU thread's 1 ms sleep while a channel waits on an acquire ends at once
+/// when a command is queued or a release latches a waiter. The timeout bounds a missed wake.
+namespace Nx2PendingWake {
+enum Reason : u32 { ByPush = 1, ByLatch = 2 };
+
+inline bool On() {
+    static const bool on = VideoCommon::Nx2Perf::On(VideoCommon::Nx2Perf::Opt::PendingWake);
+    return on;
+}
+
+inline Common::Event wake_event;
+inline std::atomic<bool> front_sleeping{};
+inline std::atomic<u32> wake_reasons{};
+inline std::atomic<u64> push_seq{};
+inline std::atomic<u64> latch_seq{};
+inline std::atomic<s64> last_latch_ns{}; ///< Steady clock of the last latch (0: consumed)
+/// EDEN_NX2_PERF_VERIFY: resumes after a wake with the word unmet and nothing latched.
+inline std::atomic<u64> verify_unmet{};
+/// GPU thread only: the next pending poll follows a wake (Verify checks its resumes).
+inline bool verify_resume{};
+
+inline s64 NowNs() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+/// Bumps `seq`, then wakes the front if it sleeps. The front sets front_sleeping before it
+/// re-reads the counters (both seq_cst): it sees the bump or this sees the flag.
+inline void Wake(std::atomic<u64>& seq, u32 reason) {
+    seq.fetch_add(1, std::memory_order_seq_cst);
+    if (front_sleeping.load(std::memory_order_seq_cst)) {
+        wake_reasons.fetch_or(reason, std::memory_order_relaxed);
+        wake_event.Set();
+    }
+}
+} // namespace Nx2PendingWake
 
 /// Channels suspended on a semaphore acquire. A console channel polls and sees every release;
 /// Eden writes releases in bursts when fences signal and resumes waiters only between command
@@ -362,10 +684,11 @@ public:
         return waiters;
     }
 
-    void Add(const void* owner, u64 device_address, u32 value, u32 operation) {
+    void Add(const void* owner, u64 device_address, u32 value, u32 operation,
+             bool latched = false) {
         std::scoped_lock lk{mutex};
         std::erase_if(waiters, [owner](const Waiter& w) { return w.owner == owner; });
-        waiters.push_back({owner, device_address, value, operation, false});
+        waiters.push_back({owner, device_address, value, operation, latched});
         count.store(waiters.size(), std::memory_order_release);
     }
 
@@ -387,16 +710,44 @@ public:
                                    [owner](const Waiter& w) { return w.owner == owner && w.latched; });
     }
 
+    /// What happened to a semaphore release, for the report of an acquire waiting 2 s (#927).
+    enum class Event : u32 { Queued, Written, Dropped };
+
+    /// Records a release queued behind a fence, or one dropped before its write.
+    void Note(u64 device_address, u32 value, Event event) {
+        const u64 index = history_head.fetch_add(1, std::memory_order_relaxed) % history.size();
+        auto& slot = history[index];
+        slot.address.store(device_address, std::memory_order_relaxed);
+        slot.value.store(value, std::memory_order_relaxed);
+        slot.event.store(static_cast<u32>(event), std::memory_order_relaxed);
+        slot.ns.store(static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                           std::chrono::steady_clock::now().time_since_epoch())
+                                           .count()),
+                      std::memory_order_relaxed);
+    }
+
+    /// The recent events on the 16 bytes around `device_address`, newest first.
+    [[nodiscard]] std::string Describe(u64 device_address) const;
+
     /// A GPU write of `value` to the u32 at `device_address`.
     void OnWrite(u64 device_address, u32 value) {
+        Note(device_address, value, Event::Written);
         if (count.load(std::memory_order_acquire) == 0) {
             return;
         }
-        std::scoped_lock lk{mutex};
-        for (auto& w : waiters) {
-            if (w.address == device_address && !w.latched && Matches(w, value)) {
-                w.latched = true;
+        bool latched = false;
+        {
+            std::scoped_lock lk{mutex};
+            for (auto& w : waiters) {
+                if (w.address == device_address && !w.latched && Matches(w, value)) {
+                    w.latched = true;
+                    latched = true;
+                }
             }
+        }
+        if (latched && Nx2PendingWake::On()) {
+            Nx2PendingWake::last_latch_ns.store(Nx2PendingWake::NowNs(), std::memory_order_relaxed);
+            Nx2PendingWake::Wake(Nx2PendingWake::latch_seq, Nx2PendingWake::ByLatch);
         }
     }
 
@@ -425,6 +776,15 @@ private:
     std::mutex mutex;
     std::vector<Waiter> waiters;
     std::atomic<size_t> count{};
+
+    struct HistorySlot {
+        std::atomic<u64> address{};
+        std::atomic<u64> ns{};
+        std::atomic<u32> value{};
+        std::atomic<u32> event{};
+    };
+    std::array<HistorySlot, 512> history{};
+    std::atomic<u64> history_head{};
 };
 
 } // namespace Tegra

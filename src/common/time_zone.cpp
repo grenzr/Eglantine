@@ -5,11 +5,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <chrono>
-#include <exception>
 #include <iomanip>
 #include <map>
 #include <sstream>
-#include <stdexcept>
 #include <fmt/chrono.h>
 #include <fmt/core.h>
 
@@ -85,11 +83,11 @@ std::string FindSystemTimeZone() {
 
         const s64 tz_index = (hours * 100 + minutes_off) * (is_dst ? 100 : 1);
 
-        try {
-            return off_timezones.at(tz_index);
-        } catch (std::out_of_range&) {
-            LOG_ERROR(Common, "Time zone {} not handled, defaulting to hour offset.", tz_index);
+        const auto timezone = off_timezones.find(tz_index);
+        if (timezone != off_timezones.end()) {
+            return timezone->second;
         }
+        LOG_ERROR(Common, "Time zone {} not handled, defaulting to hour offset.", tz_index);
     }
 
     // For some reason the Etc/GMT times are reversed. GMT+6 contains -21600 as its offset,

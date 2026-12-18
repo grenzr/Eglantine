@@ -74,7 +74,7 @@ public:
     H264& operator=(H264&&) = delete;
 
     /// Compose the H264 frame for FFmpeg decoding
-    [[nodiscard]] std::span<const u8> ComposeFrame() override;
+    [[nodiscard]] std::optional<std::span<const u8>> ComposeFrame() override;
 
     std::tuple<u64, u64> GetProgressiveOffsets() override;
     std::tuple<u64, u64, u64, u64> GetInterlacedOffsets() override;

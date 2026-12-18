@@ -25,6 +25,14 @@ TEST_CASE("ParamPackage", "[common]") {
     REQUIRE(copy.Get("jkl", "") == "$$:1:$2$,3");
     REQUIRE(copy.Get("mno", "uvw") == "uvw");
     REQUIRE(copy.Get("abc", 42) == 42);
+    REQUIRE(copy.Get("abc", 1.0f) == 1.0f);
+
+    copy.Set("int_overflow", "999999999999999999999");
+    copy.Set("float_overflow", "1e999");
+    copy.Set("numeric_prefix", " +12suffix");
+    REQUIRE(copy.Get("int_overflow", 42) == 42);
+    REQUIRE(copy.Get("float_overflow", 1.0f) == 1.0f);
+    REQUIRE(copy.Get("numeric_prefix", 0) == 12);
 }
 
 } // namespace Common

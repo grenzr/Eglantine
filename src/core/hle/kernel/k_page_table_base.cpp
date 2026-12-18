@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -201,7 +204,7 @@ Result KPageTableBase::InitializeForKernel(bool is_64_bit, KVirtualAddress start
                                                m_memory_block_slab_manager));
 }
 
-Result KPageTableBase::InitializeForProcess(Svc::CreateProcessFlag as_type, bool enable_aslr, bool enable_das_merge, bool from_back, KMemoryManager::Pool pool, KProcessAddress code_address, size_t code_size, KSystemResource* system_resource, KResourceLimit* resource_limit, Core::Memory::Memory& memory, KProcessAddress aslr_space_start) {
+Result KPageTableBase::InitializeForProcess(Svc::CreateProcessFlag as_type, bool enable_aslr, bool enable_das_merge, bool from_back, KMemoryManager::Pool pool, KProcessAddress code_address, size_t code_size, KSystemResource* system_resource, KResourceLimit* resource_limit, Core::Memory::Memory& memory, KProcessAddress aslr_space_start, u64 program_id) {
     // Calculate region extents.
     const size_t as_width = GetAddressSpaceWidth(as_type);
     const KProcessAddress start = 0;
@@ -217,7 +220,7 @@ Result KPageTableBase::InitializeForProcess(Svc::CreateProcessFlag as_type, bool
         return KAddressSpaceInfo::GetAddressSpaceStart(m_address_space_width, type);
     };
     auto GetSpaceSize = [&](KAddressSpaceInfo::Type type) {
-        return KAddressSpaceInfo::GetAddressSpaceSize(m_address_space_width, type);
+        return KAddressSpaceInfo::GetAddressSpaceSize(m_address_space_width, type, program_id);
     };
 
     // Set our bit width and heap/alias sizes.
@@ -3248,6 +3251,11 @@ Result KPageTableBase::WriteDebugMemory(KProcessAddress dst_address, KProcessAdd
         R_UNLESS(can_debug, ResultInvalidCurrentMemory);
     }
 
+    // The copy below writes the process' memory through host pointers: tell the page tracker.
+    SCOPE_EXIT {
+        m_memory->NotifyHostWrite(GetInteger(dst_address), size);
+    };
+
     // Get the impl.
     auto& impl = this->GetImpl();
     auto& src_memory = GetCurrentMemory(m_system.Kernel());
@@ -4022,6 +4030,11 @@ Result KPageTableBase::CopyMemoryFromKernelToLinear(KProcessAddress dst_addr, si
             dst_addr, size, dst_state_mask, dst_state, dst_test_perm, dst_test_perm,
             dst_attr_mask | KMemoryAttribute::Uncached, dst_attr));
 
+        // The copy writes the process' memory through host pointers: tell the page tracker.
+        SCOPE_EXIT {
+            m_memory->NotifyHostWrite(GetInteger(dst_addr), size);
+        };
+
         auto& impl = this->GetImpl();
 
         // Begin traversal.
@@ -4107,6 +4120,12 @@ Result KPageTableBase::CopyMemoryFromHeapToHeap(
         R_TRY(dst_page_table.CheckMemoryStateContiguous(
             dst_addr, size, dst_state_mask, dst_state, dst_test_perm, dst_test_perm,
             dst_attr_mask | KMemoryAttribute::Uncached, dst_attr));
+
+        // The copy writes the destination process' memory through host pointers: tell its page
+        // tracker.
+        SCOPE_EXIT {
+            dst_page_table.m_memory->NotifyHostWrite(GetInteger(dst_addr), size);
+        };
 
         // Get implementations.
         auto& src_impl = src_page_table.GetImpl();
@@ -4239,6 +4258,12 @@ Result KPageTableBase::CopyMemoryFromHeapToHeapWithoutCheckDestination(
         R_TRY(src_page_table.CheckMemoryStateContiguous(
             src_addr, size, src_state_mask, src_state, src_test_perm, src_test_perm,
             src_attr_mask | KMemoryAttribute::Uncached, src_attr));
+
+        // The copy writes the destination process' memory through host pointers: tell its page
+        // tracker.
+        SCOPE_EXIT {
+            dst_page_table.m_memory->NotifyHostWrite(GetInteger(dst_addr), size);
+        };
 
         // Destination state is intentionally unchecked.
 

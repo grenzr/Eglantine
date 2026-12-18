@@ -32,7 +32,7 @@ public:
     virtual ~DebuggerBackend() = default;
 
     /// Can be invoked from a callback to synchronously wait for more data.
-    /// Will return as soon as least one byte is received. Reads up to 4096 bytes.
+    /// Reads up to 4096 bytes. Returns an empty span if the client read fails or ends.
     virtual std::span<const u8> ReadFromClient() = 0;
 
     /// Can be invoked from a callback to write data to the client.

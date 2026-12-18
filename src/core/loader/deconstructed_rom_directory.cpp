@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -101,6 +104,59 @@ FileSys::VirtualDir FindLooseRomFSDirectory(const FileSys::VirtualDir& parent) {
     return nullptr;
 }
 
+bool EqualsIgnoreCase(std::string_view a, std::string_view b) {
+    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
+               return std::tolower(static_cast<unsigned char>(x)) ==
+                      std::tolower(static_cast<unsigned char>(y));
+           });
+}
+
+FileSys::VirtualDir FindSubdirectory(const FileSys::VirtualDir& parent, std::string_view name) {
+    if (parent == nullptr) {
+        return nullptr;
+    }
+    for (const auto& dir : parent->GetSubdirectories()) {
+        if (EqualsIgnoreCase(dir->GetName(), name)) {
+            return dir;
+        }
+    }
+    return nullptr;
+}
+
+std::optional<u64> ParseNumber(std::string_view name, int base) {
+    u64 value{};
+    const auto [ptr, ec] = std::from_chars(name.data(), name.data() + name.size(), value, base);
+    if (name.empty() || ec != std::errc{} || ptr != name.data() + name.size()) {
+        return std::nullopt;
+    }
+    return value;
+}
+
+// Builds a RomFS image from an extracted romfs/ directory.
+FileSys::VirtualFile BuildLooseRomFS(const FileSys::VirtualDir& romfs_dir) {
+    if (romfs_dir == nullptr) {
+        return nullptr;
+    }
+    // Building it walks every file and keeps an object for each (title 1: 206k files, ~150
+    // MiB), so loaders of the same directory share one build while any of them holds it.
+    static std::mutex cache_mutex;
+    static std::map<std::string, std::weak_ptr<FileSys::VfsFile>> cache;
+    std::scoped_lock lk{cache_mutex};
+    auto& cached = cache[romfs_dir->GetFullPath()];
+    if (auto built = cached.lock()) {
+        return built;
+    }
+    LOG_INFO(Loader, "Using RomFS directory {}", romfs_dir->GetFullPath());
+    const auto started = std::chrono::steady_clock::now();
+    auto built = FileSys::CreateRomFS(romfs_dir);
+    LOG_INFO(Loader, "Loose RomFS image ready: elapsed_ms={}",
+             std::chrono::duration_cast<std::chrono::milliseconds>(
+                 std::chrono::steady_clock::now() - started)
+                 .count());
+    cached = built;
+    return built;
+}
+
 // RomFS for a loose ExeFS: the first .romfs file next to main, else a romfs/ directory next to
 // the exefs/ directory (the usual layout of an extracted title).
 FileSys::VirtualFile FindLooseRomFS(const FileSys::VirtualDir& exefs_dir) {
@@ -113,29 +169,7 @@ FileSys::VirtualFile FindLooseRomFS(const FileSys::VirtualDir& exefs_dir) {
         }
     }
 
-    const auto build_from = [](const FileSys::VirtualDir& romfs_dir) -> FileSys::VirtualFile {
-        if (romfs_dir == nullptr) {
-            return nullptr;
-        }
-        // Building it walks every file and keeps an object for each (title 1: 206k files, ~150
-        // MiB), so loaders of the same directory share one build while any of them holds it.
-        static std::mutex cache_mutex;
-        static std::map<std::string, std::weak_ptr<FileSys::VfsFile>> cache;
-        std::scoped_lock lk{cache_mutex};
-        auto& cached = cache[romfs_dir->GetFullPath()];
-        if (auto built = cached.lock()) {
-            return built;
-        }
-        LOG_INFO(Loader, "Using RomFS directory next to the ExeFS");
-        const auto started = std::chrono::steady_clock::now();
-        auto built = FileSys::CreateRomFS(romfs_dir);
-        LOG_INFO(Loader, "Loose RomFS image ready: elapsed_ms={}",
-                 std::chrono::duration_cast<std::chrono::milliseconds>(
-                     std::chrono::steady_clock::now() - started)
-                     .count());
-        cached = built;
-        return built;
-    };
+    const auto build_from = BuildLooseRomFS;
 
     if (const auto parent = exefs_dir->GetParentDirectory()) {
         if (const auto romfs_dir = FindLooseRomFSDirectory(parent)) {
@@ -203,6 +237,148 @@ FileSys::VirtualFile FindLooseRomFS(const FileSys::VirtualDir& exefs_dir) {
     return nullptr;
 }
 
+// updates/<version>/ directories of a dump root or add-on folder, newest first.
+std::vector<FileSys::VirtualDir> UpdatesNewestFirst(const FileSys::VirtualDir& parent) {
+    std::vector<std::pair<u64, FileSys::VirtualDir>> versions;
+    if (const auto updates = FindSubdirectory(parent, "updates")) {
+        for (const auto& dir : updates->GetSubdirectories()) {
+            if (const auto version = ParseNumber(dir->GetName(), 10)) {
+                versions.emplace_back(*version, dir);
+            }
+        }
+    }
+    std::ranges::sort(versions, [](const auto& a, const auto& b) { return a.first > b.first; });
+    std::vector<FileSys::VirtualDir> out;
+    for (auto& [version, dir] : versions) {
+        out.push_back(std::move(dir));
+    }
+    return out;
+}
+
+// Where a loose ExeFS sits in a dump. Multi-program dumps keep each program of the application
+// in <storage>/program/<index>/ (exefs, romfs, control), with <storage> being base/ or
+// updates/<version>/; older dumps put exefs/ and romfs/ in <storage> directly.
+struct LooseDumpPlace {
+    FileSys::VirtualDir root;    ///< The game folder holding base/, updates/ and dlc/
+    FileSys::VirtualDir storage; ///< base/, updates/<version>/ or the root itself
+    bool program_layout{};
+};
+
+LooseDumpPlace LocateInDump(const FileSys::VirtualDir& exefs_dir) {
+    LooseDumpPlace place;
+    const auto content = exefs_dir != nullptr ? exefs_dir->GetParentDirectory() : nullptr;
+    if (content == nullptr) {
+        return place;
+    }
+    place.storage = content;
+    if (const auto programs = content->GetParentDirectory();
+        programs != nullptr && ParseNumber(content->GetName(), 10) &&
+        EqualsIgnoreCase(programs->GetName(), "program")) {
+        if (const auto storage = programs->GetParentDirectory()) {
+            place.storage = storage;
+            place.program_layout = true;
+        }
+    }
+    place.root = place.storage;
+    const auto parent = place.storage->GetParentDirectory();
+    if (parent == nullptr) {
+        return place;
+    }
+    if (EqualsIgnoreCase(place.storage->GetName(), "base")) {
+        place.root = parent;
+    } else if (ParseNumber(place.storage->GetName(), 10) &&
+               EqualsIgnoreCase(parent->GetName(), "updates")) {
+        if (const auto root = parent->GetParentDirectory()) {
+            place.root = root;
+        }
+    }
+    return place;
+}
+
+// The other programs of a multi-program dump, for OpenDataStorageWithProgramIndex. Programs come
+// from the launched program's storage, and from base/ when that storage lacks them; dumped
+// updates hold complete trees, so nothing is layered.
+std::vector<std::pair<u64, FileSys::VirtualDir>> FindDumpPrograms(const LooseDumpPlace& place) {
+    if (!place.program_layout) {
+        return {};
+    }
+    std::map<u64, FileSys::VirtualDir> by_index;
+    const auto add_from = [&](const FileSys::VirtualDir& storage) {
+        const auto program_dirs = FindSubdirectory(storage, "program");
+        if (program_dirs == nullptr) {
+            return;
+        }
+        for (const auto& dir : program_dirs->GetSubdirectories()) {
+            if (const auto index = ParseNumber(dir->GetName(), 10)) {
+                by_index.try_emplace(*index, dir);
+            }
+        }
+    };
+    add_from(place.storage);
+    add_from(FindSubdirectory(place.root, "base"));
+
+    std::vector<std::pair<u64, FileSys::VirtualDir>> programs;
+    for (const auto& [index, dir] : by_index) {
+        const auto exefs = FindSubdirectory(dir, "exefs");
+        const auto npdm = exefs != nullptr ? exefs->GetFile("main.npdm") : nullptr;
+        FileSys::ProgramMetadata metadata;
+        if (npdm == nullptr || metadata.Load(npdm) != ResultStatus::Success) {
+            continue;
+        }
+        programs.emplace_back(metadata.GetTitleID(), FindLooseRomFSDirectory(dir));
+    }
+    return programs;
+}
+
+// The romfs/ of a dump storage, directly or in its program/0/.
+FileSys::VirtualDir StorageRomFSDirectory(const FileSys::VirtualDir& storage) {
+    if (const auto romfs = FindLooseRomFSDirectory(storage)) {
+        return romfs;
+    }
+    const auto programs = FindSubdirectory(storage, "program");
+    return FindLooseRomFSDirectory(programs != nullptr ? programs->GetSubdirectory("0") : nullptr);
+}
+
+// Add-on content of a dump: dlc/<add-on title ID>/<content>/ holds romfs/ directly, or base/
+// and updates/<version>/ (the newest update is a complete tree).
+std::vector<std::pair<u64, FileSys::VirtualFile>> FindDumpAddOns(const FileSys::VirtualDir& root) {
+    std::vector<std::pair<u64, FileSys::VirtualFile>> addons;
+    const auto dlc = FindSubdirectory(root, "dlc");
+    if (dlc == nullptr) {
+        return addons;
+    }
+    for (const auto& title : dlc->GetSubdirectories()) {
+        const auto id = title->GetName().size() == 16 ? ParseNumber(title->GetName(), 16)
+                                                      : std::nullopt;
+        if (!id) {
+            continue;
+        }
+        auto contents = title->GetSubdirectories();
+        std::ranges::sort(contents, {}, [](const auto& dir) { return dir->GetName(); });
+        for (const auto& content : contents) {
+            FileSys::VirtualDir romfs_dir;
+            for (const auto& update : UpdatesNewestFirst(content)) {
+                if ((romfs_dir = StorageRomFSDirectory(update)) != nullptr) {
+                    break;
+                }
+            }
+            if (romfs_dir == nullptr) {
+                romfs_dir = StorageRomFSDirectory(FindSubdirectory(content, "base"));
+            }
+            if (romfs_dir == nullptr) {
+                romfs_dir = StorageRomFSDirectory(content);
+            }
+            if (romfs_dir != nullptr) {
+                if (auto romfs = BuildLooseRomFS(romfs_dir)) {
+                    addons.emplace_back(*id, std::move(romfs));
+                    break;
+                }
+            }
+        }
+    }
+    return addons;
+}
+
 // The newest three-digit tag in a directory's file names of the form <prefix>NNN.<anything>.
 std::string NewestProductTag(const FileSys::VirtualDir& dir, std::string_view prefix) {
     std::string best;
@@ -252,28 +428,21 @@ std::string RomFSProductVersion(const FileSys::VirtualDir& romfs_dir) {
 }
 
 // Loose ExeFS dumps carry no control data, but icon/nacp sidecars can be dropped next to the
-// ExeFS or in the game folder above it (<game>/exefs/main, <game>/base/exefs/main and
-// <game>/updates/<title id>/exefs/main layouts).
+// ExeFS or in the game folder above it (<game>/exefs/main, <game>/base/exefs/main,
+// <game>/updates/<title id>/exefs/main and <storage>/program/<index>/exefs/main layouts), or in
+// a control/ folder at any of those levels. The game folder comes last.
 std::vector<FileSys::VirtualDir> FindSidecarDirs(const FileSys::VirtualDir& exefs_dir) {
-    const auto equals_ignore_case = [](const std::string& a, std::string_view b) {
-        return a.size() == b.size() &&
-               std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
-                   return std::tolower(static_cast<unsigned char>(x)) ==
-                          std::tolower(static_cast<unsigned char>(y));
-               });
-    };
-
-    std::vector<FileSys::VirtualDir> dirs{exefs_dir};
-    for (auto dir = exefs_dir; dirs.size() < 4;) {
+    std::vector<FileSys::VirtualDir> levels{exefs_dir};
+    for (auto dir = exefs_dir; levels.size() < 6;) {
         const auto parent = dir->GetParentDirectory();
         if (parent == nullptr) {
             break;
         }
         const auto& name = parent->GetName();
-        dirs.push_back(parent);
+        levels.push_back(parent);
         const bool storage_level =
-            equals_ignore_case(name, "base") || equals_ignore_case(name, "update") ||
-            equals_ignore_case(name, "updates") ||
+            EqualsIgnoreCase(name, "base") || EqualsIgnoreCase(name, "update") ||
+            EqualsIgnoreCase(name, "updates") || EqualsIgnoreCase(name, "program") ||
             (!name.empty() &&
              name.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos);
         if (!storage_level) {
@@ -281,14 +450,22 @@ std::vector<FileSys::VirtualDir> FindSidecarDirs(const FileSys::VirtualDir& exef
         }
         dir = parent;
     }
+
+    std::vector<FileSys::VirtualDir> dirs;
+    for (const auto& level : levels) {
+        if (const auto control = FindSubdirectory(level, "control")) {
+            dirs.push_back(control);
+        }
+        dirs.push_back(level);
+    }
     return dirs;
 }
 
 } // namespace
 
 AppLoader_DeconstructedRomDirectory::AppLoader_DeconstructedRomDirectory(FileSys::VirtualFile file_,
-                                                                         bool override_update_)
-    : AppLoader(std::move(file_)), override_update(override_update_) {
+                                                                         ExeFSPatching patching_)
+    : AppLoader(std::move(file_)), patching(patching_) {
     const auto file_dir = file->GetContainingDirectory();
     const auto sidecar_dirs = FindSidecarDirs(file_dir);
 
@@ -360,12 +537,16 @@ AppLoader_DeconstructedRomDirectory::AppLoader_DeconstructedRomDirectory(FileSys
     if (const auto title_dir = file_dir->GetParentDirectory()) {
         romfs_version = RomFSProductVersion(FindLooseRomFSDirectory(title_dir));
     }
+
+    const auto place = LocateInDump(file_dir);
+    dump_root = place.root;
+    dump_programs = FindDumpPrograms(place);
 }
 
 AppLoader_DeconstructedRomDirectory::AppLoader_DeconstructedRomDirectory(
-    FileSys::VirtualDir directory, bool override_update_)
+    FileSys::VirtualDir directory, ExeFSPatching patching_)
     : AppLoader(directory->GetFile("main")), dir(std::move(directory)),
-      override_update(override_update_) {
+      patching(patching_) {
     romfs_exefs_dir = dir;
 }
 
@@ -415,10 +596,11 @@ AppLoader_DeconstructedRomDirectory::LoadResult AppLoader_DeconstructedRomDirect
         return {result, {}};
     }
 
-    if (override_update) {
+    if (patching != ExeFSPatching::None) {
         const FileSys::PatchManager patch_manager(
             metadata.GetTitleID(), system.GetFileSystemController(), system.GetContentProvider());
-        dir = patch_manager.PatchExeFS(dir);
+        dir = patching == ExeFSPatching::ModsOnly ? patch_manager.PatchExeFSMods(dir)
+                                                 : patch_manager.PatchExeFS(dir);
     }
 
     // Reread in case PatchExeFS affected the main.npdm
@@ -535,6 +717,14 @@ AppLoader_DeconstructedRomDirectory::LoadResult AppLoader_DeconstructedRomDirect
     }
 
     if (standalone) {
+        // The dump's dlc/ folder, published before the guest can enumerate add-on content.
+        if (auto addons = FindDumpAddOns(dump_root); !addons.empty()) {
+            for (const auto& [id, addon] : addons) {
+                LOG_INFO(Loader, "Loose add-on content {:016X} from the dump", id);
+            }
+            FileSys::SetLooseAOC(std::move(addons), metadata.GetTitleID());
+        }
+
         // Without this, fsp-srv SetCurrentProcess fails with ResultTargetNotFound.
         system.GetFileSystemController().RegisterProcess(
             process.GetProcessId(), metadata.GetTitleID(),
@@ -554,6 +744,32 @@ ResultStatus AppLoader_DeconstructedRomDirectory::ReadRomFS(FileSys::VirtualFile
 
     out_dir = romfs;
     return ResultStatus::Success;
+}
+
+ResultStatus AppLoader_DeconstructedRomDirectory::ReadProgramIds(
+    std::vector<u64>& out_program_ids) {
+    if (dump_programs.size() < 2) {
+        return ResultStatus::ErrorNotImplemented;
+    }
+    out_program_ids.clear();
+    for (const auto& [id, romfs_dir] : dump_programs) {
+        out_program_ids.push_back(id);
+    }
+    return ResultStatus::Success;
+}
+
+ResultStatus AppLoader_DeconstructedRomDirectory::ReadProgramRomFS(u64 program_id,
+                                                                   FileSys::VirtualFile& out_file) {
+    if (program_id == title_id) {
+        return ReadRomFS(out_file);
+    }
+    for (const auto& [id, romfs_dir] : dump_programs) {
+        if (id == program_id) {
+            out_file = BuildLooseRomFS(romfs_dir);
+            return out_file != nullptr ? ResultStatus::Success : ResultStatus::ErrorNoRomFS;
+        }
+    }
+    return ResultStatus::ErrorNoRomFS;
 }
 
 ResultStatus AppLoader_DeconstructedRomDirectory::ReadIcon(std::vector<u8>& out_buffer) {

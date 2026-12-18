@@ -66,7 +66,7 @@ void InstallFirmware(const QString& location, bool recursive) {
 
     // Check for a reasonable number of .nca files (don't hardcode them, just see if there's some in
     // there.)
-    std::filesystem::path firmware_source_path = location.toStdString();
+    const std::filesystem::path firmware_source_path{location.toStdU16String()};
     if (!Common::FS::IsDir(firmware_source_path)) {
         return;
     }
@@ -119,14 +119,14 @@ void InstallFirmware(const QString& location, bool recursive) {
     int i = 0;
     for (const auto& firmware_src_path : out) {
         i++;
-        auto firmware_src_vfile =
-            vfs->OpenFile(firmware_src_path.generic_string(), FileSys::OpenMode::Read);
-        auto firmware_dst_vfile =
-            firmware_vdir->CreateFileRelative(firmware_src_path.filename().string());
+        const auto source = Common::FS::PathToUTF8String(firmware_src_path);
+        const auto filename = Common::FS::PathToUTF8String(firmware_src_path.filename());
+        auto firmware_src_vfile = vfs->OpenFile(source, FileSys::OpenMode::Read);
+        auto firmware_dst_vfile = firmware_vdir->CreateFileRelative(filename);
 
         if (!VfsRawCopy(firmware_src_vfile, firmware_dst_vfile)) {
             LOG_ERROR(Frontend, "Failed to copy firmware file {} to {} in registered folder!",
-                      firmware_src_path.generic_string(), firmware_src_path.filename().string());
+                      source, filename);
             success = false;
         }
 
@@ -188,7 +188,7 @@ QString UnzipFirmwareToTmp(const QString& location) {
         return QString();
     }
 
-    QString qCacheDir = QString::fromStdString(tmp.string());
+    QString qCacheDir = QString::fromStdU16String(tmp.u16string());
 
     QFile zip(location);
 
@@ -326,7 +326,7 @@ void FixProfiles() {
     QtCommon::Frontend::Critical(
         tr("Orphaned Profiles Detected!"),
         tr("UNEXPECTED BAD THINGS MAY HAPPEN IF YOU DON'T READ THIS!<br>"
-           "Eden has detected the following save directories with no attached profile:<br>"
+           "Eglantine has detected the following save directories with no attached profile:<br>"
            "%1<br><br>"
            "The following profiles are valid:<br>"
            "%2<br><br>"
@@ -498,7 +498,7 @@ bool CheckKeys() {
     if (!ContentManager::AreKeysPresent()) {
         QtCommon::Frontend::Information(
             tr("Keys not installed"),
-            tr("Install decryption keys and restart Eden before attempting to install firmware."));
+            tr("Install decryption keys and restart Eglantine before attempting to install firmware."));
         return false;
     }
 

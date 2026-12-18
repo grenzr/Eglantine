@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -8,6 +11,8 @@
 
 #include <array>
 #include <atomic>
+#include <set>
+#include <string_view>
 #include <vector>
 #include <QByteArray>
 #include <QMetaType>
@@ -39,8 +44,6 @@ extern template class Setting<unsigned long long>;
 
 namespace UISettings {
 
-bool IsDarkTheme();
-
 struct ContextualShortcut {
     std::string keyseq;
     std::string controller_keyseq;
@@ -54,25 +57,20 @@ struct Shortcut {
     ContextualShortcut shortcut;
 };
 
-enum class Theme {
-    Default,
-    DefaultColorful,
-    Dark,
-    DarkColorful,
-    MidnightBlue,
-    MidnightBlueColorful,
+struct Theme {
+    const char* name;
+    const char* id;
+    bool dark;
+    bool branded;
+    /// GPU accuracy status badge fills; 0 uses the palette accent.
+    u32 gpu_fast_color = 0;
+    u32 gpu_accurate_color = 0;
 };
 
-static constexpr Theme default_theme{
-#ifdef _WIN32
-    Theme::DarkColorful
-#else
-    Theme::DefaultColorful
-#endif
-};
-
-using Themes = std::array<std::pair<const char*, const char*>, 6>;
-extern const Themes themes;
+inline constexpr char system_theme[] = "system";
+inline constexpr char default_theme[] = "system";
+extern const std::array<Theme, 5> themes;
+const Theme& GetTheme(std::string_view id);
 
 struct GameDir {
     std::string path;
@@ -100,6 +98,7 @@ struct Values {
     Setting<bool> fullscreen{linkage, false, "fullscreen", Category::Ui};
     Setting<bool> show_filter_bar{linkage, true, "showFilterBar", Category::Ui};
     Setting<bool> show_status_bar{linkage, true, "showStatusBar", Category::Ui};
+    Setting<bool> show_session_timer{linkage, true, "showSessionTimer", Category::Ui};
 
     SwitchableSetting<ConfirmStop> confirm_before_stopping{linkage,
                                                            ConfirmStop::Ask_Always,
@@ -110,6 +109,7 @@ struct Values {
                                                            true};
 
     Setting<bool> first_start{linkage, true, "firstStart", Category::Ui};
+    std::set<u64> skipped_recommended_settings;
     Setting<bool> pause_when_in_background{linkage,
                                            false,
                                            "pauseWhenInBackground",
@@ -140,6 +140,15 @@ struct Values {
 
     Setting<bool> check_for_updates{linkage, true, "check_for_updates", Category::UiGeneral};
 
+    // Unset until a tagged release or daily build first runs, then only the user changes it
+    Setting<Settings::UpdateChannel> update_channel{linkage, Settings::UpdateChannel::Unset,
+                                                    "update_channel", Category::UiGeneral};
+    // Which build updates and tester builds download; Auto keeps the one this build is
+    Setting<Settings::UpdateVariant> update_variant{linkage, Settings::UpdateVariant::Auto,
+                                                    "update_variant", Category::UiGeneral};
+    // Tag of the release the user chose not to be reminded of
+    Setting<std::string> skipped_update{linkage, {}, "skipped_update", Category::Ui};
+
     // Linux/MinGW may support (requires libdl support)
     SwitchableSetting<bool> enable_gamemode{linkage,
 #ifndef _MSC_VER
@@ -155,13 +164,13 @@ struct Values {
 #endif
 
     // Discord RPC
-    Setting<bool> enable_discord_presence{linkage, false, "enable_discord_presence", Category::Ui};
+    Setting<bool> enable_discord_presence{linkage, true, "enable_discord_presence", Category::Ui};
 
     // logging
     Setting<bool> show_console{linkage, false, "showConsole", Category::Ui};
 
     // Screenshots
-    Setting<bool> enable_screenshot_save_as{linkage, true, "enable_screenshot_save_as",
+    Setting<bool> enable_screenshot_save_as{linkage, false, "enable_screenshot_save_as",
                                             Category::Screenshots};
     Setting<u32> screenshot_height{linkage, 0, "screenshot_height", Category::Screenshots};
 
@@ -208,12 +217,44 @@ struct Values {
 
     // Game List
     Setting<bool> show_add_ons{linkage, true, "show_add_ons", Category::UiGameList};
+    /// Icon sizes per game list mode; game_icon_size is the tree's. Read them through
+    /// GameIconSize(), which keeps old configs (None, Small) inside the current range.
     Setting<u32, true> game_icon_size{linkage, 64, 0, 512, "game_icon_size", Category::UiGameList};
-    Setting<u32, true> folder_icon_size{linkage, 48, 8, 512, "folder_icon_size", Category::UiGameList};
+    Setting<u32, true> grid_icon_size{linkage, 128, 0, 512, "grid_icon_size", Category::UiGameList};
+    Setting<u32, true> carousel_icon_size{
+        linkage, 256, 0, 512, "carousel_icon_size", Category::UiGameList};
+    Setting<u32, true> folder_icon_size{
+        linkage, 48, 8, 512, "folder_icon_size", Category::UiGameList};
     Setting<u8> row_1_text_id{linkage, 3, "row_1_text_id", Category::UiGameList};
     Setting<u8> row_2_text_id{linkage, 2, "row_2_text_id", Category::UiGameList};
-    Setting<Settings::GameListMode> game_list_mode{linkage, Settings::GameListMode::TreeView, "game_list_mode", Category::UiGameList};
+    Setting<Settings::GameListMode> game_list_mode{linkage, Settings::GameListMode::TreeView,
+                                                   "game_list_mode", Category::UiGameList};
     Setting<bool> show_game_name{linkage, true, "show_game_name", Category::UiGameList};
+    /// Draws the Switch / Switch 2 frame around game icons in the grid and carousel views.
+    Setting<bool> game_icon_borders{linkage, true, "game_icon_borders", Category::UiGameList};
+    /// The frame game cards wear when icon borders are on: 0 the console border, 1 the
+    /// cartridge.
+    Setting<u8> game_cartridge_kind{linkage, 0, "game_cartridge_kind", Category::UiGameList};
+    /// The carousel shows the centered game's banner, blurred, behind the cards when it has one.
+    Setting<bool> carousel_banner_background{linkage, false, "carousel_banner_background",
+                                             Category::UiGameList};
+    /// How many stacked cards the carousel shows on each side of the centered one.
+    Setting<u8> carousel_side_count{linkage, 6, "carousel_side_count", Category::UiGameList};
+    /// Widths the home screen sidebars were dragged to, in logical pixels.
+    Setting<u32, true> home_details_panel_width{
+        linkage, 340, 280, 800, "home_details_panel_width", Category::UiGameList};
+    Setting<u32, true> home_customize_panel_width{
+        linkage, 340, 280, 800, "home_customize_panel_width", Category::UiGameList};
+    Setting<std::string> home_background{linkage, {}, "home_background", Category::UiGameList};
+    QStringList recent_home_backgrounds;
+    /// The home screen background's fill: 0 picture, 1 solid color, 2 two-color gradient.
+    Setting<u8> home_background_kind{linkage, 0, "home_background_kind", Category::UiGameList};
+    /// The solid background color, or the gradient's start color, as "#rrggbb".
+    Setting<std::string> home_background_color{linkage, "#313946", "home_background_color",
+                                               Category::UiGameList};
+    /// The gradient's end color, as "#rrggbb".
+    Setting<std::string> home_background_color2{linkage, "#15171e", "home_background_color2",
+                                                Category::UiGameList};
 
     std::atomic_bool is_game_list_reload_pending{false};
     Setting<bool> cache_game_list{linkage, true, "cache_game_list", Category::UiGameList};
@@ -221,8 +262,18 @@ struct Values {
     QVector<u64> favorited_ids;
     QMap<u64, QDir> ryujinx_link_paths;
 
+    Setting<bool> show_shader_status_overlay{linkage, false, "show_shader_status_overlay",
+                                             Category::UiGameList};
+
     // perf overlay
     Setting<bool> show_perf_overlay{linkage, false, "show_perf_overlay", Category::UiGameList};
+    /// Item order and visibility for the overlay; a leading '-' hides an item. The default must
+    /// match PerfOverlayDefaultLayout in yuzu/render/perf_overlay_layout.h.
+    Setting<std::string> perf_overlay_layout{
+        linkage, "stats,graph,-specs,resources,-temps,threads,limiter", "perf_overlay_layout",
+        Category::UiGameList};
+    /// The overlay's starting corner: 0 top left, 1 top right, 2 bottom left, 3 bottom right.
+    Setting<u8> perf_overlay_position{linkage, 0, "perf_overlay_position", Category::UiGameList};
 
     // Size & File Types Column
     Setting<bool> show_size{linkage, true, "show_size", Category::UiGameList};
@@ -231,8 +282,11 @@ struct Values {
     // Play time
     Setting<bool> show_play_time{linkage, true, "show_play_time", Category::UiGameList};
 
+    Setting<bool> show_path{linkage, true, "show_path", Category::UiGameList};
+
     // misc
     Setting<bool> show_fw_warning{linkage, true, "show_fw_warning", Category::Miscellaneous};
+    Setting<bool> check_legacy_paths{linkage, true, "check_legacy_paths", Category::UiGeneral};
 
     bool configuration_applied;
     bool reset_to_defaults;
@@ -242,6 +296,17 @@ struct Values {
 extern Values values;
 
 u32 CalculateWidth(u32 height, Settings::AspectRatio ratio);
+
+/// Game icon sizes run from MinGameIconSize to MaxGameIconSize in GameIconSizeStep steps.
+constexpr u32 MinGameIconSize = 64;
+constexpr u32 MaxGameIconSize = 256;
+constexpr u32 GameIconSizeStep = 32;
+
+Settings::Setting<u32, true>& GameIconSizeSetting(Settings::GameListMode mode);
+/// The mode's icon size, snapped into the range above.
+u32 GameIconSize(Settings::GameListMode mode);
+/// The icon size of the current game list mode.
+u32 GameIconSize();
 
 void SaveWindowState();
 void RestoreWindowState(std::unique_ptr<QtConfig>& qtConfig);

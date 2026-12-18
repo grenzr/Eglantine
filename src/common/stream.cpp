@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2020 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include <stdexcept>
 #include "common/common_types.h"
 #include "common/stream.h"
 
@@ -26,11 +25,11 @@ void Stream::Seek(s32 offset, SeekOrigin origin) {
     }
 }
 
-u8 Stream::ReadByte() {
+std::optional<u8> Stream::ReadByte() {
     if (position < buffer.size()) {
         return buffer[position++];
     } else {
-        throw std::out_of_range("Attempting to read a byte not within the buffer range");
+        return std::nullopt;
     }
 }
 

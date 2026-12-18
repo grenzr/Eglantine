@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -12,6 +15,8 @@
 #include <type_traits>
 
 #include "common/common_types.h"
+#include "video_core/buffer_cache/buffer_bytes_equal.h"
+#include "video_core/nx2_draw_stats.h"
 
 namespace VideoCommon {
 
@@ -40,6 +45,11 @@ concept StreamUniformReusable = requires(R& runtime, u32 size) {
     return enabled;
 }
 
+[[nodiscard]] inline bool AdaptiveUniformStreamEnabled() noexcept {
+    static constexpr bool enabled = true;
+    return enabled;
+}
+
 template <class Ref>
 class UniformStreamReuse {
 public:
@@ -51,6 +61,8 @@ public:
         Ref ref{};
         u64 tick{};
         u32 size{}; // 0: nothing streamed yet
+        u32 misses{};
+        u32 cooldown{};
         std::array<u8, MaxBytes> bytes{};
     };
 
@@ -59,11 +71,18 @@ public:
             for (Slot& slot : stage) {
                 slot.size = 0;
                 slot.tick = 0;
+                slot.misses = 0;
+                slot.cooldown = 0;
             }
+        }
+        for (Slot& slot : compute_slots) {
+            slot.size = 0;
+            slot.tick = 0;
         }
     }
 
     std::array<std::array<Slot, NumSlots>, NumStages> slots{};
+    std::array<Slot, NumSlots> compute_slots{};
     std::array<u8, MaxBytes> scratch{};
 };
 
@@ -97,6 +116,83 @@ template <class Runtime, class DeviceMemory>
     }
     Reuse& reuse = UniformStreamReuseState<typename Runtime::StreamUniformRef>();
     typename Reuse::Slot& slot = reuse.slots[stage][index];
+    const bool adaptive = AdaptiveUniformStreamEnabled();
+    if (adaptive && slot.cooldown != 0) {
+        --slot.cooldown;
+        const std::span<u8> span = runtime.BindMappedUniformBuffer(stage, binding_index, size);
+        device_memory.ReadBlockUnsafe(device_addr, span.data(), size);
+        return true;
+    }
+    u8* const scratch = reuse.scratch.data();
+    const u8* source = nullptr;
+    static constexpr bool direct_compare = true;
+    if constexpr (requires { device_memory.GetSpan(device_addr, size); }) {
+        if (direct_compare) {
+            source = device_memory.GetSpan(device_addr, size);
+        }
+    }
+    const bool direct = source != nullptr;
+    if (!direct) {
+        device_memory.ReadBlockUnsafe(device_addr, scratch, size);
+        source = scratch;
+    }
+
+    const bool same_bytes =
+        slot.size == size && BufferBytesEqual(slot.bytes.data(), source, size);
+    const bool same_tick = same_bytes && slot.tick == runtime.CurrentTick();
+    if (VideoCommon::Nx2DrawStats::Enabled()) [[unlikely]] {
+        // EDEN_NX2_BIND_STATS: binds through the reuse, how many were reused, and how many had
+        // the same bytes but a command buffer boundary in between.
+        VideoCommon::Nx2DrawStats::Note(VideoCommon::Nx2DrawStats::Site::UniformSmallBinds,
+                                        same_tick);
+        if (same_bytes && !same_tick) {
+            VideoCommon::Nx2DrawStats::Note(VideoCommon::Nx2DrawStats::Site::UniformTickMiss,
+                                            false);
+        }
+    }
+    if (same_tick) {
+        slot.misses = 0;
+        runtime.RebindStreamUniform(slot.ref, size);
+        return true;
+    }
+    // Two failed probes: stream once per bind, then try reuse again after 32 binds.
+    if (adaptive && !same_bytes && ++slot.misses == 2) {
+        slot.misses = 0;
+        slot.cooldown = 32;
+        slot.size = 0;
+        const std::span<u8> span = runtime.BindMappedUniformBuffer(stage, binding_index, size);
+        std::memcpy(span.data(), source, size);
+        return true;
+    }
+    if (same_bytes) {
+        slot.misses = 0;
+    }
+    if (direct && !same_bytes) {
+        slot.size = size;
+        std::memcpy(slot.bytes.data(), source, size);
+    }
+    const std::span<u8> span = runtime.BindMappedUniformBuffer(stage, binding_index, size);
+    std::memcpy(span.data(), direct ? slot.bytes.data() : scratch, size);
+    slot.ref = runtime.LastStreamUniformRef();
+    // After the allocation: the tick the stream region is tagged with is the one current now.
+    slot.tick = runtime.CurrentTick();
+    if (!direct && !same_bytes) {
+        slot.size = size;
+        std::memcpy(slot.bytes.data(), scratch, size);
+    }
+    return true;
+}
+
+template <class Runtime, class DeviceMemory>
+[[nodiscard]] bool BindSmallComputeUniformReusing(Runtime& runtime, DeviceMemory& device_memory,
+                                                  u32 index, u32 binding_index, u64 device_addr,
+                                                  u32 size) {
+    using Reuse = UniformStreamReuse<typename Runtime::StreamUniformRef>;
+    if (size == 0 || size > Reuse::MaxBytes || index >= Reuse::NumSlots) {
+        return false;
+    }
+    Reuse& reuse = UniformStreamReuseState<typename Runtime::StreamUniformRef>();
+    typename Reuse::Slot& slot = reuse.compute_slots[index];
     u8* const scratch = reuse.scratch.data();
     device_memory.ReadBlockUnsafe(device_addr, scratch, size);
 
@@ -106,10 +202,9 @@ template <class Runtime, class DeviceMemory>
         runtime.RebindStreamUniform(slot.ref, size);
         return true;
     }
-    const std::span<u8> span = runtime.BindMappedUniformBuffer(stage, binding_index, size);
+    const std::span<u8> span = runtime.BindMappedUniformBuffer(0, binding_index, size);
     std::memcpy(span.data(), scratch, size);
     slot.ref = runtime.LastStreamUniformRef();
-    // After the allocation: the tick the stream region is tagged with is the one current now.
     slot.tick = runtime.CurrentTick();
     if (!same_bytes) {
         slot.size = size;

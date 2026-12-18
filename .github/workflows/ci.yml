@@ -4,11 +4,12 @@ run-name: >-
   ci (${{ github.event_name }}${{ github.event_name == 'pull_request' && format(' #{0}', github.event.pull_request.number) || '' }})
 
 # Entry point of every build. It decides what the run is (daily / rc / stable / branch), then calls
-# one reusable workflow per OS and a final one that publishes the GitHub release.
+# one reusable workflow per platform (Linux, Windows, macOS, Android) and a final one that publishes
+# the GitHub release.
 #
 #   push to nx2 touching VERSION   stable or rc release, aborted when that tag already exists
-#   schedule                       daily build of nx2, aborted when nothing changed since the last one
-#   workflow_dispatch              branch build of the chosen ref (or a forced daily, from nx2)
+#   workflow_dispatch, kind=daily  daily build of the daily branch, started by daily.yml on nx2
+#   workflow_dispatch              branch build of the chosen ref (or a daily, from the daily branch)
 #   pull_request + ci:build label  branch build of a same-repo PR, rebuilt on each push
 on:
   push:
@@ -17,12 +18,10 @@ on:
     paths:
       - VERSION
       - CHANGELOG.md
-  schedule:
-    - cron: "0 3 * * *"
   workflow_dispatch:
     inputs:
       kind:
-        description: What to build (daily is only allowed from nx2)
+        description: What to build (daily is only allowed on the daily branch)
         type: choice
         options: [branch, daily]
         default: branch
@@ -30,6 +29,11 @@ on:
         description: Build Linux binaries
         type: boolean
         default: true
+      linux_arch:
+        description: Linux architectures (base binaries and Nix systems)
+        type: choice
+        options: [both, x86_64, aarch64]
+        default: both
       build_windows:
         description: Build Windows binaries
         type: boolean
@@ -38,11 +42,24 @@ on:
         description: Build macOS binaries
         type: boolean
         default: true
+      build_android:
+        description: Build the Android arm64 APK
+        type: boolean
+        default: true
+      build_nix:
+        description: Build the Nix packages too (yes), not at all (no), or only them (only)
+        type: choice
+        options: [yes, no, only]
+        default: yes
       pgo:
         description: Also build the PGO variants
         type: choice
         options: [none, both, only]
         default: none
+      save_cache:
+        description: Save the compiler and CPM caches at the end of the job (they are always restored)
+        type: boolean
+        default: false
       publish:
         description: Publish the binaries as a GitHub pre-release (otherwise only workflow artifacts)
         type: boolean
@@ -58,7 +75,7 @@ permissions:
 concurrency:
   # Manual and scheduled daily builds share a group; PR and manual branch builds share a group
   # for the source branch so they cannot race while replacing the same rolling release.
-  group: ci-${{ (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || (github.event.action == 'labeled' && github.event.label.name != 'ci:build'))) && format('ignored-{0}', github.run_id) || (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.kind == 'daily')) && 'daily-nx2' || (github.event_name == 'pull_request' && format('branch-{0}', github.event.pull_request.head.ref)) || (github.event_name == 'workflow_dispatch' && format('branch-{0}', github.ref_name)) || format('release-{0}', github.ref) }}
+  group: ci-${{ (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || (github.event.action == 'labeled' && github.event.label.name != 'ci:build'))) && format('ignored-{0}', github.run_id) || (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.kind == 'daily')) && 'daily' || (github.event_name == 'pull_request' && format('branch-{0}', github.event.pull_request.head.ref)) || (github.event_name == 'workflow_dispatch' && format('branch-{0}', github.ref_name)) || format('release-{0}', github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.kind != 'daily') }}
 
 jobs:
@@ -79,6 +96,10 @@ jobs:
       tag: ${{ steps.scheme.outputs.tag }}
       title: ${{ steps.scheme.outputs.title }}
       version: ${{ steps.scheme.outputs.version }}
+      display: ${{ steps.scheme.outputs.display }}
+      display_pgo: ${{ steps.scheme.outputs.display_pgo }}
+      display_store: ${{ steps.scheme.outputs.display_store }}
+      display_pgo_store: ${{ steps.scheme.outputs.display_pgo_store }}
       refspec: ${{ steps.scheme.outputs.refspec }}
       sha: ${{ steps.scheme.outputs.sha }}
       skip: ${{ steps.scheme.outputs.skip }}
@@ -101,11 +122,15 @@ jobs:
         shell: bash
         env:
           TARGET_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          DAILY_BRANCH: ${{ vars.DAILY_BRANCH || 'nx2-experimental' }}
+          INPUT_KIND: ${{ inputs.kind }}
         run: |
           set -euo pipefail
-          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
-            git fetch --no-tags origin nx2:refs/remotes/origin/nx2
-            sha=$(git rev-parse refs/remotes/origin/nx2)
+          # A daily is dispatched on the default branch (so its cache is readable by every ref)
+          # but always builds the daily branch's tip.
+          if [ "$GITHUB_EVENT_NAME" = schedule ] || [ "${INPUT_KIND:-}" = daily ]; then
+            git fetch --no-tags origin "$DAILY_BRANCH:refs/remotes/origin/$DAILY_BRANCH"
+            sha=$(git rev-parse "refs/remotes/origin/$DAILY_BRANCH")
           else
             git fetch --no-tags origin "$TARGET_SHA"
             sha="$TARGET_SHA"
@@ -125,6 +150,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           INPUT_KIND: ${{ inputs.kind }}
           INPUT_PUBLISH: ${{ inputs.publish }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           BUILD_SHA: ${{ steps.target.outputs.sha }}
@@ -135,58 +161,263 @@ jobs:
     needs: prepare
     if: >-
       needs.prepare.outputs.skip != 'true' &&
-      (github.event_name != 'workflow_dispatch' || inputs.build_linux)
+      (github.event_name != 'workflow_dispatch' ||
+       (inputs.build_nix != 'only' && inputs.build_linux))
     uses: ./.github/workflows/build-linux.yml
     with:
       sha: ${{ needs.prepare.outputs.sha }}
       version: ${{ needs.prepare.outputs.version }}
+      display: ${{ needs.prepare.outputs.display }}
+      display_pgo: ${{ needs.prepare.outputs.display_pgo }}
       refspec: ${{ needs.prepare.outputs.refspec }}
       tag: ${{ needs.prepare.outputs.tag }}
       release: ${{ needs.prepare.outputs.kind == 'stable' || needs.prepare.outputs.kind == 'rc' }}
       nightly: ${{ needs.prepare.outputs.nightly == 'true' }}
       pgo: ${{ inputs.pgo || (needs.prepare.outputs.kind == 'branch' && 'none' || 'both') }}
+      # Only branch builds follow their branch; a daily also names one, for its label.
+      follow_branch: ${{ needs.prepare.outputs.kind == 'branch' && needs.prepare.outputs.branch || '' }}
+      arch: ${{ inputs.linux_arch || 'both' }}
+      save_cache: ${{ inputs.save_cache || (needs.prepare.outputs.kind == 'daily') }}
 
   windows:
     name: Windows
     needs: prepare
     if: >-
       needs.prepare.outputs.skip != 'true' &&
-      (github.event_name != 'workflow_dispatch' || inputs.build_windows)
+      (github.event_name != 'workflow_dispatch' ||
+       (inputs.build_nix != 'only' && inputs.build_windows))
     uses: ./.github/workflows/build-windows.yml
     with:
       sha: ${{ needs.prepare.outputs.sha }}
       version: ${{ needs.prepare.outputs.version }}
+      display: ${{ needs.prepare.outputs.display }}
+      display_pgo: ${{ needs.prepare.outputs.display_pgo }}
       refspec: ${{ needs.prepare.outputs.refspec }}
       tag: ${{ needs.prepare.outputs.tag }}
       release: ${{ needs.prepare.outputs.kind == 'stable' || needs.prepare.outputs.kind == 'rc' }}
       nightly: ${{ needs.prepare.outputs.nightly == 'true' }}
       pgo: ${{ inputs.pgo || (needs.prepare.outputs.kind == 'branch' && 'none' || 'both') }}
+      follow_branch: ${{ needs.prepare.outputs.kind == 'branch' && needs.prepare.outputs.branch || '' }}
+      save_cache: ${{ inputs.save_cache || (needs.prepare.outputs.kind == 'daily') }}
 
   macos:
     name: macOS
     needs: prepare
     if: >-
       needs.prepare.outputs.skip != 'true' &&
-      (github.event_name != 'workflow_dispatch' || inputs.build_macos)
+      (github.event_name != 'workflow_dispatch' ||
+       (inputs.build_nix != 'only' && inputs.build_macos))
     uses: ./.github/workflows/build-macos.yml
     with:
       sha: ${{ needs.prepare.outputs.sha }}
       version: ${{ needs.prepare.outputs.version }}
+      display: ${{ needs.prepare.outputs.display }}
       refspec: ${{ needs.prepare.outputs.refspec }}
       tag: ${{ needs.prepare.outputs.tag }}
       release: ${{ needs.prepare.outputs.kind == 'stable' || needs.prepare.outputs.kind == 'rc' }}
       nightly: ${{ needs.prepare.outputs.nightly == 'true' }}
       runner: ${{ vars.MACOS_RUNNER || 'macos-26' }}
+      save_cache: ${{ inputs.save_cache || (needs.prepare.outputs.kind == 'daily') }}
+
+  android:
+    name: Android
+    needs: prepare
+    if: >-
+      needs.prepare.outputs.skip != 'true' &&
+      (github.event_name != 'workflow_dispatch' ||
+       (inputs.build_nix != 'only' && inputs.build_android))
+    uses: ./.github/workflows/build-android.yml
+    with:
+      sha: ${{ needs.prepare.outputs.sha }}
+      display: ${{ needs.prepare.outputs.display }}
+      refspec: ${{ needs.prepare.outputs.refspec }}
+      tag: ${{ needs.prepare.outputs.tag }}
+      release: ${{ needs.prepare.outputs.kind == 'stable' || needs.prepare.outputs.kind == 'rc' }}
+      nightly: ${{ needs.prepare.outputs.nightly == 'true' }}
+      save_cache: ${{ inputs.save_cache || (needs.prepare.outputs.kind == 'daily') }}
+
+  # Nix does not gate a release; its failures are covered by failure-notice,
+  # which marks a Nix-only failure as not release-blocking.
+  nix:
+    name: Nix
+    needs: prepare
+    # A push or a scheduled run builds every system. A manual run needs
+    # build_nix=yes or only (`no` skips this job), and its systems follow the
+    # same Linux/macOS ticks (and the Linux arch choice) that drive the other
+    # OS jobs; with `only` those other OS jobs are skipped instead.
+    if: >-
+      needs.prepare.outputs.skip != 'true' &&
+      (github.event_name != 'workflow_dispatch' ||
+       (inputs.build_nix != 'no' && (inputs.build_linux || inputs.build_macos)))
+    uses: ./.github/workflows/build-nix.yml
+    with:
+      sha: ${{ needs.prepare.outputs.sha }}
+      display: ${{ needs.prepare.outputs.display }}
+      display_pgo: ${{ needs.prepare.outputs.display_pgo }}
+      display_store: ${{ needs.prepare.outputs.display_store }}
+      display_pgo_store: ${{ needs.prepare.outputs.display_pgo_store }}
+      linux: ${{ github.event_name != 'workflow_dispatch' || inputs.build_linux }}
+      macos: ${{ github.event_name != 'workflow_dispatch' || inputs.build_macos }}
+      arch: ${{ inputs.linux_arch || 'both' }}
+      # Same identity inputs the linux job gets, so the Nix binary reports the
+      # same version string as the release it sits next to.
+      refspec: ${{ needs.prepare.outputs.refspec }}
+      tag: ${{ needs.prepare.outputs.tag }}
+      release: ${{ needs.prepare.outputs.kind == 'stable' || needs.prepare.outputs.kind == 'rc' }}
+      nightly: ${{ needs.prepare.outputs.nightly == 'true' }}
+      pgo: ${{ inputs.pgo || (needs.prepare.outputs.kind == 'branch' && 'none' || 'both') }}
+      save_cache: ${{ inputs.save_cache || (needs.prepare.outputs.kind == 'daily') }}
+    secrets:
+      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+
+  # Posts to the CI alerts channel whenever a job in this run fails. Nix is
+  # included; when it is the only failure the notice also says that it does
+  # not block release publication, matching Nix's non-gating role.
+  failure-notice:
+    name: CI failure notice
+    needs: [prepare, linux, windows, macos, android, nix, release]
+    if: always() && contains(needs.*.result, 'failure')
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+    steps:
+      - name: Announce the failure
+        shell: bash
+        env:
+          WEBHOOK: ${{ secrets.DISCORD_DEV_WEBHOOK_URL }}
+          NEEDS: ${{ toJSON(needs) }}
+          GH_TOKEN: ${{ github.token }}
+          PING: "662640180494073887"
+        run: |
+          set -uo pipefail
+          URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          SHA="${GITHUB_SHA::7}"
+          FAILED=$(jq -r '[to_entries[] | select(.value.result == "failure") | .key] | join(",")' <<<"$NEEDS")
+          FAILED_NAMES=$(jq -r '
+            {prepare: "Prepare scheme", linux: "Linux", windows: "Windows",
+             macos: "macOS", android: "Android", nix: "Nix",
+             release: "Publish release"} as $names
+            | [to_entries[] | select(.value.result == "failure")]
+            | "**Failed jobs**\n" + (
+                if length == 0 then "- Unknown job"
+                else map("- **" + ($names[.key] // .key) + "**") | join("\n")
+                end)' <<<"$NEEDS")
+          NIX_ONLY=false
+          if [ "$FAILED" = "nix" ]; then NIX_ONLY=true; fi
+
+          # Pull the failure output first. The annotation and the step summary should name the
+          # real diagnostic instead of only the step's "Process completed with exit code N" line.
+          # Logs can lag behind a run, so fall back to the job annotations and then to a bare link.
+          LOG=$(mktemp)
+          gh run view "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --log-failed >"$LOG" 2>/dev/null || true
+          ERROR_TEXT=$(sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' "$LOG" |
+            cut -f3- |
+            grep -E '##\[error\]|(^|[[:space:]])(fatal error|error|Error|ERROR|Exception|FAILED|FAILURE)[: ]|CMake Error|npm ERR!' |
+            sed -E 's/^##\[error\]//' |
+            awk 'NF' | tail -n 12) || true
+          rm -f "$LOG"
+          if [ -z "$ERROR_TEXT" ]; then
+            JOBS=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs" --paginate \
+              --jq '.jobs[] | select(.conclusion == "failure") | .check_run_url' 2>/dev/null || true)
+            ERROR_TEXT=$(
+              while read -r check_url; do
+                [ -n "$check_url" ] || continue
+                gh api "${check_url#https://api.github.com}/annotations" --jq '.[].message' 2>/dev/null || true
+              done <<<"$JOBS" | awk 'NF' | tail -n 12
+            ) || true
+          fi
+          [ -n "$ERROR_TEXT" ] || ERROR_TEXT="No error lines found; open the run for the full logs."
+          if [ ${#ERROR_TEXT} -gt 900 ]; then ERROR_TEXT="${ERROR_TEXT:0:900}…"; fi
+          FIRST_ERROR=${ERROR_TEXT%%$'\n'*}
+          if [ ${#FIRST_ERROR} -gt 300 ]; then FIRST_ERROR="${FIRST_ERROR:0:300}…"; fi
+
+          # The annotations are the part that works with no setup at all.
+          if [ "$NIX_ONLY" = true ]; then
+            echo "::warning::Nix failed on ${GITHUB_REF_NAME} (${SHA}, ${GITHUB_EVENT_NAME}) and is the only failed job. Nix does not gate release publication. ${URL}"
+          else
+            echo "::error::CI failed on ${GITHUB_REF_NAME} (${SHA}, ${GITHUB_EVENT_NAME}). Failed jobs: ${FAILED}. ${URL}"
+          fi
+          if [ -n "$FIRST_ERROR" ]; then
+            FIRST_ERROR=${FIRST_ERROR//'%'/'%25'}
+            FIRST_ERROR=${FIRST_ERROR//$'\r'/}
+            if [ "$NIX_ONLY" = true ]; then
+              echo "::warning::${FIRST_ERROR}"
+            else
+              echo "::error::${FIRST_ERROR}"
+            fi
+          fi
+          {
+            echo "### CI failure"
+            echo
+            echo "$FAILED_NAMES"
+            echo
+            echo "${URL}"
+            echo
+            echo '```text'
+            echo "$ERROR_TEXT"
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+          # Same idiom as the release notice in release.yml, pointed at the CI
+          # alerts webhook instead of the public release channel.
+          if [ -z "$WEBHOOK" ]; then echo "No DISCORD_DEV_WEBHOOK_URL secret, skipping."; exit 0; fi
+
+          if [ "$NIX_ONLY" = true ]; then
+            IMPACT="Not release-blocking; Nix does not gate release publication."
+          else
+            IMPACT="Release publication is blocked."
+          fi
+          TITLE="CI failed on ${GITHUB_REF_NAME}"
+          if [ ${#TITLE} -gt 250 ]; then TITLE="${TITLE:0:250}…"; fi
+          CONTENT="<@${PING}> ${TITLE} (${SHA})"
+
+          jq -n \
+            --arg content "$CONTENT" \
+            --arg title "$TITLE" \
+            --arg url "$URL" \
+            --arg branch "$GITHUB_REF_NAME" \
+            --arg sha "$SHA" \
+            --arg event "$GITHUB_EVENT_NAME" \
+            --arg jobs "$FAILED_NAMES" \
+            --arg impact "$IMPACT" \
+            --arg error "$ERROR_TEXT" \
+            --arg ping "$PING" \
+            --argjson ts "$(date +%s)" '
+            {
+              content: $content,
+              allowed_mentions: {users: [$ping]},
+              embeds: [{
+                title: ("❌ " + $title),
+                url: $url,
+                color: 15548997,
+                description: $jobs,
+                fields: [
+                  {name: "Branch", value: ("`" + $branch + "`"), inline: true},
+                  {name: "Commit", value: ("`" + $sha + "`"), inline: true},
+                  {name: "Event", value: $event, inline: true},
+                  {name: "Release impact", value: $impact},
+                  {name: "Build error", value: ("```\n" + $error + "\n```")}
+                ],
+                timestamp: ($ts | todate),
+                footer: {text: "Eglantine CI"}
+              }]
+            }' |
+            curl -fsS -H "Content-Type: application/json" -d @- "$WEBHOOK" ||
+            echo "::warning::Could not post the CI failure notice to Discord."
+          exit 0
 
   # Publishes only when every OS that ran succeeded (skipped OSes don't count).
   release:
     name: Publish release
-    needs: [prepare, linux, windows, macos]
+    needs: [prepare, linux, windows, macos, android]
     if: >-
       always() &&
       needs.prepare.result == 'success' &&
       needs.prepare.outputs.skip != 'true' &&
       needs.prepare.outputs.publish == 'true' &&
+      (github.event_name != 'workflow_dispatch' || inputs.build_nix != 'only') &&
       !contains(needs.*.result, 'failure') &&
       !contains(needs.*.result, 'cancelled')
     permissions:
@@ -194,6 +425,7 @@ jobs:
     uses: ./.github/workflows/release.yml
     secrets:
       DISCORD_WEBHOOK_URL: ${{ github.event_name != 'pull_request' && secrets.DISCORD_WEBHOOK_URL || '' }}
+      DISCORD_FORUM_WEBHOOK_URL: ${{ github.event_name != 'pull_request' && secrets.DISCORD_FORUM_WEBHOOK_URL || '' }}
     with:
       kind: ${{ needs.prepare.outputs.kind }}
       tag: ${{ needs.prepare.outputs.tag }}

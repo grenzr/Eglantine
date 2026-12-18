@@ -13,6 +13,7 @@
 #include <functional>
 #include <limits>
 #include <optional>
+#include <string_view>
 #include <tuple>
 #include <vector>
 
@@ -161,7 +162,7 @@ u32 GenRandomArmInst(u32 pc, bool is_last_inst) {
         std::vector<InstructionGenerator> generators;
         std::vector<InstructionGenerator> invalid;
     } instructions = [] {
-        const std::vector<std::tuple<std::string, const char*>> list{
+        static constexpr std::pair<std::string_view, const char*> list[]{
 #define INST(fn, name, bitstring) {#fn, bitstring},
 #include "dynarmic/frontend/A32/decoder/arm.inc"
 #include "dynarmic/frontend/A32/decoder/asimd.inc"
@@ -227,7 +228,7 @@ std::vector<u16> GenRandomThumbInst(u32 pc, bool is_last_inst, A32::ITState it_s
         std::vector<InstructionGenerator> generators;
         std::vector<InstructionGenerator> invalid;
     } instructions = [] {
-        const std::vector<std::tuple<std::string, const char*>> list{
+        static constexpr std::pair<std::string_view, const char*> list[]{
 #define INST(fn, name, bitstring) {#fn, bitstring},
 #include "dynarmic/frontend/A32/decoder/thumb16.inc"
 #include "dynarmic/frontend/A32/decoder/thumb32.inc"
@@ -325,12 +326,12 @@ std::vector<u16> GenRandomThumbInst(u32 pc, bool is_last_inst, A32::ITState it_s
     }
 }
 
-u32 GenRandomA64Inst(u64 pc, bool is_last_inst) {
+YUZU_NO_INLINE u32 GenRandomA64Inst(u64 pc, bool is_last_inst) {
     static const struct InstructionGeneratorInfo {
         std::vector<InstructionGenerator> generators;
         std::vector<InstructionGenerator> invalid;
     } instructions = [] {
-        const std::vector<std::tuple<std::string, const char*>> list{
+        static constexpr std::pair<std::string_view, const char*> list[]{
 #define INST(fn, name, bitstring) {#fn, bitstring},
 #include "dynarmic/frontend/A64/decoder/a64.inc"
 #undef INST
@@ -340,7 +341,7 @@ u32 GenRandomA64Inst(u64 pc, bool is_last_inst) {
         std::vector<InstructionGenerator> invalid;
 
         // List of instructions not to test
-        const std::vector<std::string> do_not_test{
+        const std::vector<std::string_view> do_not_test{
             // Dynarmic and QEMU currently differ on how the exclusive monitor's address range works.
             "STXR",
             "STLXR",

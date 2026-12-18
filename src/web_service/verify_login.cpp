@@ -14,7 +14,10 @@ bool VerifyLogin(const std::string& host, const std::string& username, const std
     if (reply.empty()) {
         return false;
     }
-    nlohmann::json json = nlohmann::json::parse(reply);
+    const auto json = nlohmann::json::parse(reply, nullptr, false);
+    if (!json.is_object()) {
+        return false;
+    }
     const auto iter = json.find("username");
 
     if (iter == json.end()) {

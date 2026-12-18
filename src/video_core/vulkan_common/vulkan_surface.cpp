@@ -11,9 +11,10 @@
 
 namespace Vulkan {
 
-vk::SurfaceKHR CreateSurface(
+VkResult TryCreateSurface(
     const vk::Instance& instance,
-    [[maybe_unused]] const Core::Frontend::EmuWindow::WindowSystemInfo& window_info) {
+    [[maybe_unused]] const Core::Frontend::EmuWindow::WindowSystemInfo& window_info,
+    vk::SurfaceKHR& surface) {
     [[maybe_unused]] const vk::InstanceDispatch& dld = instance.Dispatch();
     VkSurfaceKHR unsafe_surface = VkSurfaceKHR{};
 
@@ -24,10 +25,13 @@ vk::SurfaceKHR CreateSurface(
                                                    nullptr, 0, nullptr, hWnd};
         const auto vkCreateWin32SurfaceKHR = reinterpret_cast<PFN_vkCreateWin32SurfaceKHR>(
             dld.vkGetInstanceProcAddr(*instance, "vkCreateWin32SurfaceKHR"));
-        if (!vkCreateWin32SurfaceKHR ||
-            vkCreateWin32SurfaceKHR(*instance, &win32_ci, nullptr, &unsafe_surface) != VK_SUCCESS) {
+        const VkResult result =
+            vkCreateWin32SurfaceKHR
+                ? vkCreateWin32SurfaceKHR(*instance, &win32_ci, nullptr, &unsafe_surface)
+                : VK_ERROR_INITIALIZATION_FAILED;
+        if (result != VK_SUCCESS) {
             LOG_ERROR(Render_Vulkan, "Failed to initialize Win32 surface");
-            throw vk::Exception(VK_ERROR_INITIALIZATION_FAILED);
+            return result;
         }
     }
 #elif defined(__APPLE__)
@@ -38,11 +42,15 @@ vk::SurfaceKHR CreateSurface(
             .flags = 0,
             .pLayer = static_cast<const CAMetalLayer*>(window_info.render_surface),
         };
-        const auto vkCreateMetalSurfaceEXT = reinterpret_cast<PFN_vkCreateMetalSurfaceEXT>(dld.vkGetInstanceProcAddr(*instance, "vkCreateMetalSurfaceEXT"));
-        if (!vkCreateMetalSurfaceEXT ||
-            vkCreateMetalSurfaceEXT(*instance, &metal_ci, nullptr, &unsafe_surface) != VK_SUCCESS) {
+        const auto vkCreateMetalSurfaceEXT = reinterpret_cast<PFN_vkCreateMetalSurfaceEXT>(
+            dld.vkGetInstanceProcAddr(*instance, "vkCreateMetalSurfaceEXT"));
+        const VkResult result =
+            vkCreateMetalSurfaceEXT
+                ? vkCreateMetalSurfaceEXT(*instance, &metal_ci, nullptr, &unsafe_surface)
+                : VK_ERROR_INITIALIZATION_FAILED;
+        if (result != VK_SUCCESS) {
             LOG_ERROR(Render_Vulkan, "Failed to initialize Metal surface");
-            throw vk::Exception(VK_ERROR_INITIALIZATION_FAILED);
+            return result;
         }
     }
 #elif defined(__ANDROID__)
@@ -52,11 +60,13 @@ vk::SurfaceKHR CreateSurface(
             reinterpret_cast<ANativeWindow*>(window_info.render_surface)};
         const auto vkCreateAndroidSurfaceKHR = reinterpret_cast<PFN_vkCreateAndroidSurfaceKHR>(
             dld.vkGetInstanceProcAddr(*instance, "vkCreateAndroidSurfaceKHR"));
-        if (!vkCreateAndroidSurfaceKHR ||
-            vkCreateAndroidSurfaceKHR(*instance, &android_ci, nullptr, &unsafe_surface) !=
-                VK_SUCCESS) {
+        const VkResult result =
+            vkCreateAndroidSurfaceKHR
+                ? vkCreateAndroidSurfaceKHR(*instance, &android_ci, nullptr, &unsafe_surface)
+                : VK_ERROR_INITIALIZATION_FAILED;
+        if (result != VK_SUCCESS) {
             LOG_ERROR(Render_Vulkan, "Failed to initialize Android surface");
-            throw vk::Exception(VK_ERROR_INITIALIZATION_FAILED);
+            return result;
         }
     }
 #elif defined(__HAIKU__)
@@ -66,14 +76,16 @@ vk::SurfaceKHR CreateSurface(
             .pNext = nullptr,
             .flags = 0,
             .connection = static_cast<xcb_connection_t*>(window_info.display_connection),
-            .window = xcb_window_t(uintptr_t(window_info.render_surface))
-        };
+            .window = xcb_window_t(uintptr_t(window_info.render_surface))};
         const auto vkCreateXcbSurfaceKHR = reinterpret_cast<PFN_vkCreateXcbSurfaceKHR>(
             dld.vkGetInstanceProcAddr(*instance, "vkCreateXcbSurfaceKHR"));
-        if (!vkCreateXcbSurfaceKHR ||
-            vkCreateXcbSurfaceKHR(*instance, &xcb_ci, nullptr, &unsafe_surface) != VK_SUCCESS) {
+        const VkResult result =
+            vkCreateXcbSurfaceKHR
+                ? vkCreateXcbSurfaceKHR(*instance, &xcb_ci, nullptr, &unsafe_surface)
+                : VK_ERROR_INITIALIZATION_FAILED;
+        if (result != VK_SUCCESS) {
             LOG_ERROR(Render_Vulkan, "Failed to initialize Xcb surface");
-            throw vk::Exception(VK_ERROR_INITIALIZATION_FAILED);
+            return result;
         }
     }
 #else
@@ -84,10 +96,13 @@ vk::SurfaceKHR CreateSurface(
             reinterpret_cast<Window>(window_info.render_surface)};
         const auto vkCreateXlibSurfaceKHR = reinterpret_cast<PFN_vkCreateXlibSurfaceKHR>(
             dld.vkGetInstanceProcAddr(*instance, "vkCreateXlibSurfaceKHR"));
-        if (!vkCreateXlibSurfaceKHR ||
-            vkCreateXlibSurfaceKHR(*instance, &xlib_ci, nullptr, &unsafe_surface) != VK_SUCCESS) {
+        const VkResult result =
+            vkCreateXlibSurfaceKHR
+                ? vkCreateXlibSurfaceKHR(*instance, &xlib_ci, nullptr, &unsafe_surface)
+                : VK_ERROR_INITIALIZATION_FAILED;
+        if (result != VK_SUCCESS) {
             LOG_ERROR(Render_Vulkan, "Failed to initialize Xlib surface");
-            throw vk::Exception(VK_ERROR_INITIALIZATION_FAILED);
+            return result;
         }
     }
     if (window_info.type == Core::Frontend::WindowSystemType::Wayland) {
@@ -97,20 +112,23 @@ vk::SurfaceKHR CreateSurface(
             static_cast<wl_surface*>(window_info.render_surface)};
         const auto vkCreateWaylandSurfaceKHR = reinterpret_cast<PFN_vkCreateWaylandSurfaceKHR>(
             dld.vkGetInstanceProcAddr(*instance, "vkCreateWaylandSurfaceKHR"));
-        if (!vkCreateWaylandSurfaceKHR ||
-            vkCreateWaylandSurfaceKHR(*instance, &wayland_ci, nullptr, &unsafe_surface) !=
-                VK_SUCCESS) {
+        const VkResult result =
+            vkCreateWaylandSurfaceKHR
+                ? vkCreateWaylandSurfaceKHR(*instance, &wayland_ci, nullptr, &unsafe_surface)
+                : VK_ERROR_INITIALIZATION_FAILED;
+        if (result != VK_SUCCESS) {
             LOG_ERROR(Render_Vulkan, "Failed to initialize Wayland surface");
-            throw vk::Exception(VK_ERROR_INITIALIZATION_FAILED);
+            return result;
         }
     }
 #endif
 
     if (!unsafe_surface) {
         LOG_ERROR(Render_Vulkan, "Presentation not supported on this platform");
-        throw vk::Exception(VK_ERROR_INITIALIZATION_FAILED);
+        return VK_ERROR_INITIALIZATION_FAILED;
     }
-    return vk::SurfaceKHR(unsafe_surface, *instance, dld);
+    surface = vk::SurfaceKHR(unsafe_surface, *instance, dld);
+    return VK_SUCCESS;
 }
 
 } // namespace Vulkan

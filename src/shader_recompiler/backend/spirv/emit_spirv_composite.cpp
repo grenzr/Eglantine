@@ -114,28 +114,28 @@ Id EmitCompositeInsertF32x4(EmitContext& ctx, Id composite, Id object, u32 index
     return ctx.OpCompositeInsert(ctx.F32[4], object, composite, index);
 }
 
-void EmitCompositeConstructF64x2(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+void EmitCompositeConstructF64x2(EmitContext& ctx) {
+    ctx.RejectUnsupportedInstruction();
 }
 
-void EmitCompositeConstructF64x3(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+void EmitCompositeConstructF64x3(EmitContext& ctx) {
+    ctx.RejectUnsupportedInstruction();
 }
 
-void EmitCompositeConstructF64x4(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+void EmitCompositeConstructF64x4(EmitContext& ctx) {
+    ctx.RejectUnsupportedInstruction();
 }
 
-void EmitCompositeExtractF64x2(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+void EmitCompositeExtractF64x2(EmitContext& ctx) {
+    ctx.RejectUnsupportedInstruction();
 }
 
-void EmitCompositeExtractF64x3(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+void EmitCompositeExtractF64x3(EmitContext& ctx) {
+    ctx.RejectUnsupportedInstruction();
 }
 
-void EmitCompositeExtractF64x4(EmitContext&) {
-    throw NotImplementedException("SPIR-V Instruction");
+void EmitCompositeExtractF64x4(EmitContext& ctx) {
+    ctx.RejectUnsupportedInstruction();
 }
 
 Id EmitCompositeInsertF64x2(EmitContext& ctx, Id composite, Id object, u32 index) {

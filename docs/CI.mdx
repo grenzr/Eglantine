@@ -1,0 +1,111 @@
+---
+title: CI and Release Guide
+description: Eglantine CI pipeline and release workflow documentation
+---
+
+# Eglantine CI and release guide
+
+The `ci` workflow builds Linux, Windows, macOS, and Android packages, optionally builds Nix packages, and can publish a GitHub Release. Reusable platform workflows upload artifacts; `release` assembles them and publishes only when its conditions pass.
+
+## What runs when
+
+| Workflow/event | Build selection | Publish behavior |
+| --- | --- | --- |
+| `ci`: push to `nx2` changing `VERSION` or `CHANGELOG.md` | Release candidate or stable build, based on `VERSION` | Publishes unless the version tag/release already exists or the changelog section is empty |
+| `daily`: scheduled at `03:00 UTC`, or manually dispatched | Uses `vars.DAILY_BRANCH`, defaulting to `nx2-experimental`; skips if the latest daily release already points to its tip | Dispatches `ci` on the default branch with `kind=daily` and `pgo=both`, building the daily branch's tip |
+| `ci`: Actions → Run workflow | Branch build, or daily build of the configured daily branch, dispatched from the daily branch or the default branch | Publishes by default; `publish` can disable the release |
+| `ci`: same-repository pull request labeled `ci:build`, synchronized, or reopened | Builds the PR head commit | Publishes a rolling branch pre-release |
+| `ci`: fork pull request | No build | No publication |
+
+:::warning[First-merge and CI-only caveats]
+
+- The `ci` workflow only runs on `nx2` pushes that change `VERSION` or `CHANGELOG.md`; ordinary source pushes do not trigger it.
+- A version-triggered push fails in preflight if the matching changelog section is absent or empty.
+- `daily` must exist on the default branch for GitHub's schedule to run. Scheduled runs can be delayed, and GitHub may disable schedules after 60 days without activity on a public repository.
+- The `ci:build` label authorizes a write-enabled publishing path for same-repository PR code. Add it only after reviewing that code as trusted. Fork PRs are intentionally excluded.
+- Build artifacts are retained for seven days. Only published releases persist beyond that.
+
+:::
+
+## CI build options
+
+The `ci` manual dispatch offers these options:
+
+| Input | Values | Default and behavior |
+| --- | --- | --- |
+| `kind` | `branch`, `daily` | `branch`; daily is allowed from the configured daily branch or the default branch |
+| `build_linux`, `build_windows`, `build_macos`, `build_android` | Boolean | All `true`; selects platform builds |
+| `linux_arch` | `both`, `x86_64`, `aarch64` | `both`; also selects Linux systems for the Nix job |
+| `build_nix` | `yes`, `no`, `only` | `yes`; `only` skips the regular platform builds |
+| `pgo` | `none`, `both`, `only` | `none`; controls PGO variants on Linux and Windows |
+| `save_cache` | Boolean | `false`; caches are restored regardless |
+| `publish` | Boolean | `true`; when false, only workflow artifacts are produced |
+
+Version pushes and scheduled builds request both PGO variants. Branch builds default to no PGO variants. macOS does not have a PGO build.
+
+## Platform jobs and artifacts
+
+The reusable workflows upload artifacts named with the build commit SHA. The release workflow strips that SHA and puts the release tag in its place, so every published file names the release it came from: `eglantine-<sha>-linux-x86_64.AppImage` is published as `eglantine_v1.0.1_linux-x86_64.AppImage`, the Windows ZIP as `eglantine_v1.0.1_windows-x86_64.zip`, and a daily build as `eglantine_daily-20261211_windows-x86_64.zip`.
+
+| Platform | Jobs and outputs | Artifact name |
+| --- | --- | --- |
+| Linux x86_64 and aarch64 | Standard builds produce AppImage and `.tar.gz`; optional PGO builds produce the same formats | `eglantine-linux-x86_64-<sha>`, `eglantine-linux-aarch64-<sha>`; PGO names append `-pgo` before the SHA |
+| Windows x86_64 | Standard MSVC `.zip`; optional MinGW/clang PGO `.zip` | `eglantine-windows-x86_64-<sha>`; PGO appends `-pgo` before the SHA |
+| macOS Apple Silicon | App bundle `.zip` and `.dmg`; runner defaults to `macos-26` and can be overridden with `MACOS_RUNNER` | `eglantine-macos-arm64-<sha>` |
+| Android arm64 | Release APK from the `mainline` flavor, built and signed the same way a local `assembleMainlineRelease` build is | `eglantine-android-arm64-<sha>` |
+| Nix | Optional Nix packages; this job does not gate release publication | No platform release artifact is uploaded by this job |
+
+:::note[Package requirements]
+
+Linux AppImages require glibc 2.39 or newer. Linux tarballs use system Qt. Windows packages include deployed runtime dependencies. macOS packages are ad-hoc signed, not notarized. Android APKs are signed with the debug key unless a release keystore is configured, so they install over previous builds but cannot be uploaded to the Play Store.
+
+:::
+
+## Build caches
+
+CPM downloads and compiler objects (ccache or sccache, whichever the job uses) are restored and saved by `.github/actions/setup-build`. GitHub only lets a run restore caches from its own ref or the default branch, so the daily build is dispatched **on the default branch** even though it builds the daily branch's tip: it is the only frequent build, and writing its cache in the default-branch scope is what keeps release builds, branch builds, and pull requests warm. Each daily replaces the previous snapshot, and `restore-keys` pick the newest matching entry, so a build that runs after a daily compiles only what changed since then.
+
+`NIGHTLY_BUILD` is deliberately not a global compile definition. The compiler cache hashes the command line, so a nightly build (dailies and branch builds) and a release build would otherwise never share objects. Nightly metadata lives in the generated `scm_rev.cpp` (`Common::g_is_nightly_build`); only the Android JNI target defines `NIGHTLY_BUILD`.
+
+## Failure notifications
+
+Each desktop build job captures its compiler output in `build.log` and, when the build fails, `tools/ci/annotate-build-errors.sh` turns the first compiler errors into `::error` annotations attached to the source file and line, and writes them to the job's step summary. The failing step's log still has the full output. Fresh builds delete the log when they succeed, so a later packaging failure is not reported as a compiler error.
+
+When any job in a `ci` run fails, the `failure-notice` job posts an embed to the CI alerts channel through the `DISCORD_DEV_WEBHOOK_URL` secret and pings the maintainer user configured in `.github/workflows/ci.yml`. The embed lists the failed jobs, branch, commit, triggering event, whether the failure blocks release publication, and a trimmed excerpt of the build error from the failed logs. It links back to the workflow run. The run annotation and step summary also include the first extracted error line, rather than only the step's exit code.
+
+Nix failures are included. When Nix is the only failed job, the notice is marked as not release-blocking, because Nix does not gate release publication. If the webhook secret is not configured, the workflow still writes the failure annotation and step summary.
+
+## Versioned releases
+
+`VERSION` must contain one semantic version on one line: `X.Y.Z` or `X.Y.Z-rcN`, without leading zeroes in numeric components. `ci` uses it to form `vX.Y.Z` or `vX.Y.Z-rcN`. A stable release is marked latest; an RC is a pre-release. The release job reads the matching version section from `CHANGELOG.md`.
+
+### Creating a release
+
+1. Add release notes under `## [Unreleased]`.
+2. Open Actions → `bump-version` → Run workflow, and select `major`, `minor`, `patch`, `rc`, or `release`.
+3. The workflow updates `VERSION` and `CHANGELOG.md`, pushes `release/vX.Y.Z[-rcN]`, and opens or updates a PR into `nx2`.
+4. Review and merge the PR. The resulting `VERSION` change triggers `ci`.
+5. Test RC binaries before selecting `release` to promote that candidate to stable.
+
+`major`, `minor`, and `patch` start an RC and move the non-empty `[Unreleased]` notes into its version section. They are rejected while `VERSION` is already an RC. `rc` increments the candidate number; `release` removes the RC suffix and dates the changelog heading. The workflow does not merge its PR. Merge or close the current release PR before starting another bump.
+
+:::warning[First versioned release]
+
+The matching changelog section must contain real, non-blank notes before the version-triggered build can publish. Confirm the intended initial version and release notes with maintainers before merging a first version bump.
+
+:::
+
+## Branch builds and cleanup
+
+For a `ci:build` PR, CI checks out the PR head commit, not GitHub's synthetic merge commit. Branch builds publish rolling pre-releases; repeated builds replace the same branch release. Their tags are `branch-<slug>`. The `cleanup-branch` workflow removes releases when a same-repository PR closes or a branch is deleted, and also sweeps orphaned releases weekly (`Monday 04:30 UTC`) or when manually dispatched.
+
+Fork PR code is not built or published by the base repository. Contributors can run `ci` manually in their own fork; any release belongs to that fork.
+
+## Troubleshooting
+
+- **`ci` or `bump-version` is missing from Actions:** the workflow must be present on the repository's default branch.
+- **Scheduled build does not start:** check that `daily` is on the default branch and scheduled Actions are enabled; schedules can be delayed or disabled after inactivity.
+- **Version build is skipped:** check the `VERSION` syntax and whether its tag/release already exists.
+- **Release notes preflight fails:** ensure the matching `## [X.Y.Z]` changelog section has at least one non-blank entry.
+- **Bump workflow cannot create a PR:** enable GitHub Actions permission to create and approve pull requests, or create the release PR manually.
+- **A branch pre-release remains:** run Actions → `cleanup-branch` → Run workflow to sweep orphaned releases.

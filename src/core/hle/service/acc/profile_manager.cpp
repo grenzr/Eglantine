@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -55,7 +58,7 @@ ProfileManager::ProfileManager() {
 
     // Create an user if none are present
     if (user_count == 0) {
-        CreateNewUser(UUID::MakeRandom(), "Eden");
+        CreateNewUser(UUID::MakeRandom(), "Eglantine");
         WriteUserSaveFile();
     }
 
@@ -147,11 +150,16 @@ Result ProfileManager::CreateNewUser(UUID uuid, const ProfileUsername& username)
 Result ProfileManager::CreateNewUser(UUID uuid, const std::string& username) {
     ProfileUsername username_output{};
 
-    if (username.size() > username_output.size()) {
-        std::copy_n(username.begin(), username_output.size(), username_output.begin());
-    } else {
-        std::copy(username.begin(), username.end(), username_output.begin());
+    std::size_t length = username.size();
+    if (length > username_output.size()) {
+        // Names are UTF-8, so shorten on a character boundary instead of splitting a sequence
+        length = username_output.size();
+        while (length > 0 && (static_cast<u8>(username[length]) & 0xC0) == 0x80) {
+            --length;
+        }
     }
+    std::copy(username.begin(), username.begin() + static_cast<std::ptrdiff_t>(length),
+              username_output.begin());
     return CreateNewUser(uuid, username_output);
 }
 
@@ -361,6 +369,24 @@ bool ProfileManager::RemoveUser(UUID uuid) {
     return RemoveProfileAtIndex(*index);
 }
 
+bool ProfileManager::SetProfileUsername(UUID uuid, const std::string& username) {
+    if (username.empty() || username.size() > profile_username_size) {
+        LOG_ERROR(Service_ACC, "Refusing a {}-byte profile name, the field holds {} bytes",
+                  username.size(), profile_username_size);
+        return false;
+    }
+
+    ProfileBase profile{};
+    if (!GetProfileBase(uuid, profile)) {
+        return false;
+    }
+
+    std::fill(profile.username.begin(), profile.username.end(), '\0');
+    std::copy(username.begin(), username.end(), profile.username.begin());
+
+    return SetProfileBase(uuid, profile);
+}
+
 bool ProfileManager::SetProfileBase(UUID uuid, const ProfileBase& profile_new) {
     const auto index = GetUserIndex(uuid);
     if (!index || profile_new.user_uuid.IsInvalid()) {
@@ -558,31 +584,31 @@ std::vector<std::string> ProfileManager::FindOrphanedProfiles()
 
             // first off, we should always clear empty profiles
             // 99% of the time these are useless. If not, they are recreated anyways...
-            const auto is_empty = [&entry, &override]() -> bool {
-                try {
-                    for (const auto& file : fs::recursive_directory_iterator(entry.path())) {
-                        // TODO: .yuzu_save_size is a weird file that gets created by certain games
-                        // I have no idea what its purpose is, but TEMPORARY SOLUTION: just mark the profile as valid if
-                        // this file exists (???) e.g. for SSBU
-                        // In short: if .yuzu_save_size is the ONLY file in a profile it's probably fine to keep
-                        if (file.path().filename().string() == FileSys::GetSaveDataSizeFileName())
-                            override = true;
-
-                        // if there are any regular files (NOT directories) there, do NOT delete it :p
-                        // Also: check for symlinks
-                        if (file.is_regular_file() || Common::FS::IsSymlink(file.path()))
-                            return false;
-                    }
-                } catch (const fs::filesystem_error& e) {
-                    // if we get an error--no worries, just pretend it's not empty
-                    return true;
+            std::error_code error;
+            bool is_empty = true;
+            for (fs::recursive_directory_iterator it{entry.path(), error}, end;
+                 !error && it != end; it.increment(error)) {
+                if (it->path().filename() == FileSys::GetSaveDataSizeFileName()) {
+                    override = true;
                 }
-
+                const auto status = it->symlink_status(error);
+                if (!error && (fs::is_regular_file(status) || fs::is_symlink(status))) {
+                    is_empty = false;
+                    break;
+                }
+            }
+            if (error) {
+                LOG_WARNING(Service_ACC, "Could not inspect save profile {}: {}", uuid,
+                            error.message());
                 return true;
-            }();
+            }
 
             if (is_empty) {
-                fs::remove_all(entry);
+                fs::remove_all(entry.path(), error);
+                if (error) {
+                    LOG_WARNING(Service_ACC, "Could not remove empty save profile {}: {}", uuid,
+                                error.message());
+                }
                 return true;
             }
 

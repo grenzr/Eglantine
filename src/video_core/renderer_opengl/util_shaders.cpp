@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -78,6 +81,7 @@ void UtilShaders::ASTCDecode(Image& image, const StagingBufferMap& map,
     program_manager.BindComputeProgram(astc_decoder_program.handle);
     glFlushMappedNamedBufferRange(map.buffer, map.offset, image.guest_size_bytes);
     glUniform2ui(1, tile_size.width, tile_size.height);
+    glUniform1ui(8, VideoCore::Surface::IsPixelFormatSRGB(image.info.format));
 
     // Ensure buffer data is valid before dispatching
     glFlush();

@@ -1,0 +1,650 @@
+# Dynarmic Design Documentation
+
+Dynarmic is a dynamic recompiler with A32 and A64 frontends. The current source includes
+multiple host backends, including x64.
+
+Users of this library interact with it primarily through the interface provided in
+[`src/dynarmic/interface`](https://github.com/Eglantine-Community/Eglantine/tree/nx2/src/dynarmic/src/dynarmic/interface). Users specify how Dynarmic's CPU core interacts with
+the rest of their system providing an implementation of the relevant `UserCallbacks` interface.
+Users setup the CPU state using member functions of `Jit`, then call `Jit::Execute` to start CPU
+execution. The callbacks defined on `UserCallbacks` may be called from dynamically generated code,
+so users of the library should not depend on the stack being in a walkable state for unwinding.
+
+* A32: [`Jit`](https://github.com/Eglantine-Community/Eglantine/blob/nx2/src/dynarmic/src/dynarmic/interface/A32/a32.h), [`UserCallbacks`](https://github.com/Eglantine-Community/Eglantine/blob/nx2/src/dynarmic/src/dynarmic/interface/A32/config.h)
+* A64: [`Jit`](https://github.com/Eglantine-Community/Eglantine/blob/nx2/src/dynarmic/src/dynarmic/interface/A64/a64.h), [`UserCallbacks`](https://github.com/Eglantine-Community/Eglantine/blob/nx2/src/dynarmic/src/dynarmic/interface/A64/config.h)
+
+Dynarmic reads instructions from memory through the frontend's code-memory reader (for A32 this
+is `TranslateCallbacks::MemoryReadCode`; A64 uses a `MemoryReadCodeFuncType`). The resulting
+instructions pass through several stages:
+
+| Stage | Purpose |
+| --- | --- |
+| Decode | Identify instruction encodings and extract their fields. |
+| Translate | Generate typed IR for a basic block. |
+| Optimize | Run IR optimization passes to remove redundant operations and improve code. |
+| Emit | Lower IR to host code using the selected backend. |
+| Execute | Enter the emitted block; dispatch and block-linking determine subsequent execution. |
+
+Using the A32 frontend with the x64 backend as an example:
+
+* Decoding uses the decoder tables and visitor dispatch in
+  [`src/dynarmic/frontend/A32/decoder/{arm.h,thumb16.h,thumb32.h}`](https://github.com/Eglantine-Community/Eglantine/tree/nx2/src/dynarmic/src/dynarmic/frontend/A32/decoder).
+* Translation is implemented by the visitors in [`src/dynarmic/frontend/A32/translate/translate_{arm,thumb}.cpp`](https://github.com/Eglantine-Community/Eglantine/tree/nx2/src/dynarmic/src/dynarmic/frontend/A32/translate).
+  [`A32::Translate`](https://github.com/Eglantine-Community/Eglantine/blob/nx2/src/dynarmic/src/dynarmic/frontend/A32/translate/a32_translate.cpp) builds an IR block from a location descriptor and code reader.
+* The IR is under [`src/dynarmic/ir/`](https://github.com/Eglantine-Community/Eglantine/tree/nx2/src/dynarmic/src/dynarmic/ir).
+* Optimization passes are in [`src/dynarmic/ir/opt_passes.cpp`](https://github.com/Eglantine-Community/Eglantine/blob/nx2/src/dynarmic/src/dynarmic/ir/opt_passes.cpp).
+* The x64 backend's `EmitX64` and architecture-specific emitters are under [`src/dynarmic/backend/x64/`](https://github.com/Eglantine-Community/Eglantine/tree/nx2/src/dynarmic/src/dynarmic/backend/x64).
+* The x64 backend executes generated code through `BlockOfCode::RunCode`, declared in `block_of_code.h`.
+
+:::note[Backend coverage]
+The x64 backend is one supported backend, not the only one; the current source also contains
+ARM64, LoongArch64, and RISC-V 64 backends.
+:::
+
+## Decoder
+
+The decoder is a double dispatch decoder. Each instruction is represented by a line in the relevant
+instruction table. Here is an example line from [`arm.h`](https://github.com/Eglantine-Community/Eglantine/blob/nx2/src/dynarmic/src/dynarmic/frontend/A32/decoder/arm.h):
+
+```cpp
+INST(&V::arm_ADC_imm,     "ADC (imm)",           "cccc0010101Snnnnddddrrrrvvvvvvvv")
+```
+
+(Details on this instruction can be found in section A8.8.1 of the ARMv7-A manual. This is encoding A1.)
+
+The first argument to INST is the member function to call on the visitor. The second argument is a user-readable
+instruction name. The third argument is a bit-representation of the instruction.
+
+### Instruction Bit-Representation
+
+Each character in the bitstring represents a bit. A `0` means that that bitposition **must** contain a zero. A `1`
+means that that bitposition **must** contain a one. A `-` means we don't care about the value at that bitposition.
+A string of the same character represents a field. In the above example, the first four bits `cccc` represent the
+four-bit-long cond field of the ARM Add with Carry (immediate) instruction.
+
+The visitor would have to have a function named `arm_ADC_imm` with 6 arguments, one for each field (`cccc`, `S`,
+`nnnn`, `dddd`, `rrrr`, `vvvvvvvv`). If there is a mismatch of field number with argument number, a compile-time
+error results.
+
+## Translator
+
+The translator is a visitor that uses the decoder to decode instructions. The translator generates IR code with the
+help of the [`IREmitter` class](https://github.com/Eglantine-Community/Eglantine/blob/nx2/src/dynarmic/src/dynarmic/ir/ir_emitter.h). An example of a translation function follows:
+
+```cpp
+bool ArmTranslatorVisitor::arm_ADC_imm(Cond cond, bool S, Reg n, Reg d, int rotate, Imm8 imm8) {
+    u32 imm32 = ArmExpandImm(rotate, imm8);
+
+    // ADC{S} instruction: ADC{S}&lt;c&gt; &lt;Rd&gt;, &lt;Rn&gt;, #&lt;imm&gt;
+
+    if (ConditionPassed(cond)) {
+        auto result = ir.AddWithCarry(ir.GetRegister(n), ir.Imm32(imm32), ir.GetCFlag());
+
+        if (d == Reg::PC) {
+            ASSERT(!S);
+            ir.ALUWritePC(result.result);
+            ir.SetTerm(IR::Term::ReturnToDispatch{});
+            return false;
+        }
+
+        ir.SetRegister(d, result.result);
+        if (S) {
+            ir.SetNFlag(ir.MostSignificantBit(result.result));
+            ir.SetZFlag(ir.IsZero(result.result));
+            ir.SetCFlag(result.carry);
+            ir.SetVFlag(result.overflow);
+        }
+    }
+
+    return true;
+}
+```
+
+where `ir` is an `IREmitter`. Its member functions construct
+an IR microinstruction.
+
+## Intermediate Representation
+
+Dynarmic uses an ordered SSA intermediate representation. It is very vaguely similar to those found in other
+similar projects like redream, nucleus, and xenia. Major differences are: (1) the abundance of context
+microinstructions  whereas those projects generally only have two (`load_context`/`store_context`), (2) the
+explicit handling of flags as their own values, and (3) very different basic block edge handling.
+
+The intention of the context microinstructions and explicit flag handling is to allow for future optimizations. The
+differences in the way edges are handled are a quirk of the current implementation and dynarmic will likely add a
+function analyser in the medium-term future.
+
+Dynarmic's intermediate representation is typed. Each microinstruction may take zero or more arguments and may
+return zero or more arguments. A subset of the microinstructions available is documented below.
+
+A complete list of microinstructions can be found in [src/dynarmic/ir/opcodes.inc](https://github.com/Eglantine-Community/Eglantine/blob/nx2/src/dynarmic/src/dynarmic/ir/opcodes.inc).
+
+The below lists some commonly used microinstructions.
+
+### Immediate: `Imm{U1, U8, U32, RegRef}`
+
+```text
+<u1> ImmU1(u1 value)
+<u8> ImmU8(u8 value)
+<u32> ImmU32(u32 value)
+<RegRef> ImmRegRef(Arm::Reg gpr)
+```
+
+These instructions take a `bool`, `u8` or `u32` value and wraps it up in an IR node so that they can be used
+by the IR.
+
+### Context: `{Get,Set}Register`
+
+```text
+<u32> GetRegister(<RegRef> reg)
+<void> SetRegister(<RegRef> reg, <u32> value)
+```
+
+Gets and sets `JitState::Reg[reg]`. Note that `SetRegister(Arm::Reg::R15, _)` is disallowed by IRBuilder.
+Use `{ALU,BX}WritePC` instead.
+
+Note that sequences like `SetRegister(R4, _)` followed by `GetRegister(R4)` are
+optimized away.
+
+### Context: `{Get,Set}{N,Z,C,V}Flag`
+
+```text
+<u1> GetNFlag()
+    <void> SetNFlag(<u1> value)
+    <u1> GetZFlag()
+    <void> SetZFlag(<u1> value)
+    <u1> GetCFlag()
+    <void> SetCFlag(<u1> value)
+    <u1> GetVFlag()
+<void> SetVFlag(<u1> value)
+```
+
+Gets and sets bits in `JitState::Cpsr`. Similarly to registers redundant get/sets are optimized away.
+
+### Context: BXWritePC
+
+```text
+<void> BXWritePC(<u32> value)
+```
+
+This should probably be the last instruction in a translation block unless you're doing something fancy.
+
+This microinstruction sets R15 and CPSR.T as appropriate.
+
+### Callback: CallSupervisor
+
+```text
+<void> CallSupervisor(<u32> svc_imm32)
+```
+
+This should probably be the last instruction in a translation block unless you're doing something fancy.
+
+### Calculation: `LastSignificant{Half,Byte}`
+
+```text
+<u16> LeastSignificantHalf(<u32> value)
+<u8> LeastSignificantByte(<u32> value)
+```
+
+Extract a u16 and u8 respectively from a u32.
+
+### Calculation: MostSignificantBit, IsZero
+
+```text
+<u1> MostSignificantBit(<u32> value)
+<u1> IsZero(<u32> value)
+```
+
+These are used to implement ARM flags N and Z. These can often be optimized away by the backend into a host flag read.
+
+### Calculation: LogicalShiftLeft
+
+```text
+(<u32> result, <u1> carry_out) LogicalShiftLeft(<u32> operand, <u8> shift_amount, <u1> carry_in)
+```
+
+Pseudocode:
+
+```text
+    if shift_amount == 0:
+        return (operand, carry_in)
+
+    x = operand * (2 ** shift_amount)
+    result = Bits<31,0>(x)
+    carry_out = Bit<32>(x)
+
+    return (result, carry_out)
+```
+
+This follows ARM semantics. Note `shift_amount` is not masked to 5 bits (like `SHL` does on x64).
+
+### Calculation: LogicalShiftRight
+
+```text
+(<u32> result, <u1> carry_out) LogicalShiftLeft(<u32> operand, <u8> shift_amount, <u1> carry_in)
+```
+
+Pseudocode:
+
+```text
+    if shift_amount == 0:
+        return (operand, carry_in)
+
+    x = ZeroExtend(operand, from_size: 32, to_size: shift_amount+32)
+    result = Bits<shift_amount+31,shift_amount>(x)
+    carry_out = Bit<shift_amount-1>(x)
+
+    return (result, carry_out)
+```
+
+This follows ARM semantics. Note `shift_amount` is not masked to 5 bits (like `SHR` does on x64).
+
+### Calculation: ArithmeticShiftRight
+
+```text
+(<u32> result, <u1> carry_out) ArithmeticShiftRight(<u32> operand, <u8> shift_amount, <u1> carry_in)
+```
+
+Pseudocode:
+
+```text
+    if shift_amount == 0:
+        return (operand, carry_in)
+
+    x = SignExtend(operand, from_size: 32, to_size: shift_amount+32)
+    result = Bits<shift_amount+31,shift_amount>(x)
+    carry_out = Bit<shift_amount-1>(x)
+
+    return (result, carry_out)
+```
+
+This follows ARM semantics. Note `shift_amount` is not masked to 5 bits (like `SAR` does on x64).
+
+### Calcuation: RotateRight
+
+```text
+(<u32> result, <u1> carry_out) RotateRight(<u32> operand, <u8> shift_amount, <u1> carry_in)
+```
+
+Pseudocode:
+
+```text
+    if shift_amount == 0:
+        return (operand, carry_in)
+
+    shift_amount %= 32
+    result = (operand << shift_amount) | (operand >> (32 - shift_amount))
+    carry_out = Bit<31>(result)
+
+    return (result, carry_out)
+```
+
+### Calculation: AddWithCarry
+
+```text
+(<u32> result, <u1> carry_out, <u1> overflow) AddWithCarry(<u32> a, <u32> b, <u1> carry_in)
+```
+
+a + b + carry_in
+
+### Calculation: SubWithCarry
+
+```text
+(<u32> result, <u1> carry_out, <u1> overflow) SubWithCarry(<u32> a, <u32> b, <u1> carry_in)
+```
+
+This has equivalent semantics to `AddWithCarry(a, Not(b), carry_in)`.
+
+a - b - !carry_in
+
+### Calculation: And
+
+```text
+<u32> And(<u32> a, <u32> b)
+```
+
+### Calculation: Eor
+
+```text
+<u32> Eor(<u32> a, <u32> b)
+```
+
+Exclusive OR (i.e.: XOR)
+
+### Calculation: Or
+
+```text
+<u32> Or(<u32> a, <u32> b)
+```
+
+### Calculation: Not
+
+```text
+<u32> Not(<u32> value)
+```
+
+### Callback: `{Read,Write}Memory{8,16,32,64}`
+
+```cpp
+<u8> ReadMemory8(<u32> vaddr)
+<u8> ReadMemory16(<u32> vaddr)
+<u8> ReadMemory32(<u32> vaddr)
+<u8> ReadMemory64(<u32> vaddr)
+<void> WriteMemory8(<u32> vaddr, <u8> value_to_store)
+<void> WriteMemory16(<u32> vaddr, <u16> value_to_store)
+<void> WriteMemory32(<u32> vaddr, <u32> value_to_store)
+<void> WriteMemory64(<u32> vaddr, <u64> value_to_store)
+```
+
+Memory access.
+
+### Terminal: ReturnToDispatch
+
+```cpp
+SetTerm(IR::Term::ReturnToDispatch{})
+```
+
+This terminal instruction returns control to the dispatcher.
+The dispatcher will use the value in R15 to determine what comes next.
+
+### Terminal: LinkBlock
+
+```cpp
+SetTerm(IR::Term::LinkBlock{next})
+```
+
+This terminal instruction jumps to the basic block described by `next` if we have enough
+cycles remaining. If we do not have enough cycles remaining, we return to the
+dispatcher, which will return control to the host.
+
+### Terminal: LinkBlockFast
+
+```cpp
+SetTerm(IR::Term::LinkBlockFast{next})
+```
+
+This terminal instruction jumps to the basic block described by `next` unconditionally.
+
+:::warning[Backend invariant]
+`LinkBlockFast` must only be emitted when the jump is guaranteed not to hang, including in
+the presence of other optimizations. The `IR::Term::LinkBlockFast` source comment narrows
+this in practice to forward jumps to short blocks.
+:::
+
+### Terminal: PopRSBHint
+
+```cpp
+SetTerm(IR::Term::PopRSBHint{})
+```
+
+This terminal instruction checks the current location descriptor against RSB entries.
+If RSB lookup fails, control is returned to the dispatcher.
+This is an optimization for faster function calls. A backend that doesn't support
+this optimization or doesn't have a RSB may choose to implement this exactly as
+`ReturnToDispatch`.
+
+### Terminal: If
+
+```cpp
+SetTerm(IR::Term::If{cond, term_then, term_else})
+```
+
+This terminal instruction conditionally executes one terminal or another depending
+on the run-time state of the ARM flags.
+
+## Register Allocation (x64 Backend)
+
+`HostLoc`s contain values. A `HostLoc` ("host value location") is either a host CPU register or a host spill location.
+
+Values once set cannot be changed. Values can however be moved by the register allocator between `HostLoc`s. This is
+handled by the register allocator itself and code that uses the register allocator need not and should not move values
+between registers.
+
+The register allocator is based on three concepts: `Use`, `Def` and `Scratch`.
+
+* `Use`: The use of a value.
+* `Define`: The definition of a value, this is the only time when a value is set.
+* `Scratch`: Allocate a register that can be freely modified as one wishes.
+
+Note that `Use`ing a value decrements its `use_count` by one. When the `use_count` reaches zero the value is discarded and no longer exists.
+
+The member functions on `RegAlloc` are just a combination of the above concepts.
+
+The x64 allocator's `any_gpr` set excludes `%rsp` and `%r15`; `%r15` holds the JIT-state
+pointer. Its `any_xmm` set excludes `%xmm0`, `%xmm1`, and `%xmm2`, reserved for instruction
+and memory-access scratch. `%r13` and `%r14` are in the allocator's GPR set.
+
+The layout convenes `%r15` as the JIT state pointer - while it may be tempting to turn it into a synthetic pointer, keeping an entire register (out of 12 available) is preferable over inlining a directly computed immediate.
+
+Do NEVER modify `%r15`, we must make it clear that this register is "immutable" for the entirety of the JIT block duration.
+
+### `Scratch`
+
+```cpp
+Xbyak::Reg64 ScratchGpr(BlockOfCode& code);
+Xbyak::Reg64 ScratchGpr(BlockOfCode& code, HostLoc desired_location);
+Xbyak::Xmm ScratchXmm(BlockOfCode& code);
+```
+
+The allocator chooses a scratch register. You may modify it; its allocation ends at the end of the IR-instruction scope.
+
+### Pure `Use`
+
+```cpp
+Xbyak::Reg64 UseGpr(BlockOfCode& code, Argument& arg);
+Xbyak::Xmm UseXmm(BlockOfCode& code, Argument& arg);
+OpArg UseOpArg(BlockOfCode& code, Argument& arg);
+void Use(BlockOfCode& code, Argument& arg, HostLoc host_loc);
+```
+
+At runtime, the value corresponding to `arg` will be placed a register. The actual register is determined by
+which one of the above functions is called. `UseGpr` places it in an unused GPR, `UseXmm` places it
+in an unused XMM register, `UseOpArg` might be in a register or might be a memory location, and `Use` allows
+you to specify a specific register (GPR or XMM) to use.
+
+This register **must not** have it's value changed.
+
+### `UseScratch`
+
+```cpp
+Xbyak::Reg64 UseScratchGpr(BlockOfCode& code, Argument& arg);
+Xbyak::Xmm UseScratchXmm(BlockOfCode& code, Argument& arg);
+void UseScratch(BlockOfCode& code, Argument& arg, HostLoc host_loc);
+```
+
+At runtime, the value corresponding to `arg` will be placed a register. The actual register is determined by
+which one of the above functions is called. `UseScratchGpr` places it in an unused GPR, `UseScratchXmm` places it
+in an unused XMM register, and `UseScratch` allows you to specify a specific register (GPR or XMM) to use.
+
+The return value is the register allocated to you.
+
+You are free to modify the value in the register. The register is discarded at the end of the allocation scope.
+
+### `Define` as register
+
+A `Define` is the defintion of a value. This is the only time when a value may be set.
+
+```cpp
+void DefineValue(IR::Inst* inst, const Xbyak::Reg& reg);
+```
+
+By calling `DefineValue`, you are stating that you wish to define the value for `inst`, and you have written the
+value to the specified register `reg`.
+
+### `Define`ing as an alias of a different value
+
+Adding a `Define` to an existing value.
+
+```cpp
+void DefineValue(IR::Inst* inst, Argument& arg);
+```
+
+You are declaring that the value for `inst` is the same as the value for `arg`. No host machine instructions are
+emitted.
+
+## When to use each?
+
+* Prefer `Use` to `UseScratch` where possible.
+* Prefer the `OpArg` variants where possible.
+* Prefer to **not** use the specific `HostLoc` variants where possible.
+
+## Return Stack Buffer Optimization (x64 Backend)
+
+One of the optimizations that dynarmic does is block-linking. Block-linking is done when
+the destination address of a jump is available at JIT-time. Instead of returning to the
+dispatcher at the end of a block we can perform block-linking: just jump directly to the
+next block. This is beneficial because returning to the dispatcher can often be quite
+expensive.
+
+What should we do in cases when we can't predict the destination address? The eponymous
+example is when executing a return statement at the end of a function; the return address
+is not statically known at compile time.
+
+We deal with this by using a return stack buffer: When we execute a call instruction,
+we push our prediction onto the RSB. When we execute a return instruction, we pop a
+prediction off the RSB. If the prediction is a hit, we immediately jump to the relevant
+compiled block. Otherwise, we return to the dispatcher.
+
+This is the essential idea behind this optimization.
+
+## Location descriptor identity
+
+The PC alone does not always identify a compiled block: architecture-specific state is
+also part of the location descriptor. Its packed value is used for RSB matching.
+
+The packed-value implementation is in `frontend/A32/a32_location_descriptor.h` and
+`frontend/A64/a64_location_descriptor.h`.
+
+## Our implementation isn't actually a stack
+
+The x64 backend's RSB is implemented as a ring buffer.
+
+### RSB Structure
+
+The RSB is implemented as a ring buffer. `rsb_ptr` is the index of the insertion
+point. Each element in `rsb_location_descriptors` is a `UniqueHash` and they
+each correspond to an element in `rsb_codeptrs`. `rsb_codeptrs` contains the
+host addresses for the corresponding the compiled blocks.
+
+The current x64 A32 and A64 JIT-state definitions use an eight-entry ring buffer;
+its size is required to be a power of two.
+
+```cpp
+struct A32JitState {
+    // ...
+
+    static constexpr size_t RSB_SIZE = 8; // MUST be a power of 2.
+    u32 rsb_ptr = 0;
+    std::array<u64, RSB_SIZE> rsb_location_descriptors;
+    std::array<u64, RSB_SIZE> rsb_codeptrs;
+    void ResetRSB();
+
+    // ...
+};
+```
+
+### RSB Push
+
+We insert our prediction at the insertion point iff the RSB doesn't already
+contain a prediction with the same `UniqueHash`.
+
+```cpp
+void EmitX64::EmitPushRSB(IR::Block&, IR::Inst* inst) {
+    using namespace Xbyak::util;
+
+    ASSERT(inst->GetArg(0).IsImmediate());
+    u64 imm64 = inst->GetArg(0).GetU64();
+
+    Xbyak::Reg64 code_ptr_reg = reg_alloc.ScratchGpr(code, {HostLoc::RCX});
+    Xbyak::Reg64 loc_desc_reg = reg_alloc.ScratchGpr(code);
+    Xbyak::Reg32 index_reg = reg_alloc.ScratchGpr(code).cvt32();
+    u64 code_ptr = unique_hash_to_code_ptr.find(imm64) != unique_hash_to_code_ptr.end()
+                    ? u64(unique_hash_to_code_ptr[imm64])
+                    : u64(code->GetReturnFromRunCodeAddress());
+
+    code->mov(index_reg, dword[code.ABI_JIT_PTR + offsetof(JitState, rsb_ptr)]);
+    code->add(index_reg, 1);
+    code->and_(index_reg, u32(JitState::RSB_SIZE - 1));
+
+    code->mov(loc_desc_reg, u64(imm64));
+    CodePtr patch_location = code->getCurr<CodePtr>();
+    patch_unique_hash_locations[imm64].emplace_back(patch_location);
+    code->mov(code_ptr_reg, u64(code_ptr)); // This line has to match up with EmitX64::Patch.
+    code->EnsurePatchLocationSize(patch_location, 10);
+
+    Xbyak::Label label;
+    for (size_t i = 0; i < JitState::RSB_SIZE; ++i) {
+        code->cmp(loc_desc_reg, qword[code.ABI_JIT_PTR + offsetof(JitState, rsb_location_descriptors) + i * sizeof(u64)]);
+        code->je(label, code->T_SHORT);
+    }
+
+    code->mov(dword[code.ABI_JIT_PTR + offsetof(JitState, rsb_ptr)], index_reg);
+    code->mov(qword[code.ABI_JIT_PTR + index_reg.cvt64() * 8 + offsetof(JitState, rsb_location_descriptors)], loc_desc_reg);
+    code->mov(qword[code.ABI_JIT_PTR + index_reg.cvt64() * 8 + offsetof(JitState, rsb_codeptrs)], code_ptr_reg);
+    code->L(label);
+}
+```
+
+In pseudocode:
+
+```cpp
+    for (i := 0 .. RSB_SIZE-1)
+        if (rsb_location_descriptors[i] == imm64)
+        goto label;
+    rsb_ptr++;
+    rsb_ptr %= RSB_SIZE;
+    rsb_location_desciptors[rsb_ptr] = imm64; //< The UniqueHash
+    rsb_codeptr[rsb_ptr] = /* codeptr corresponding to the UniqueHash */;
+label:
+```
+
+## RSB Pop
+
+To check if a predicition is in the RSB, we linearly scan the RSB.
+
+```cpp
+void EmitX64::EmitTerminalPopRSBHint(IR::Term::PopRSBHint, IR::LocationDescriptor initial_location) {
+    using namespace Xbyak::util;
+
+    // This calculation has to match up with IREmitter::PushRSB
+    code->mov(ecx, MJitStateReg(Arm::Reg::PC));
+    code->shl(rcx, 32);
+    code->mov(ebx, dword[code.ABI_JIT_PTR + offsetof(JitState, FPSCR_mode)]);
+    code->or_(ebx, dword[code.ABI_JIT_PTR + offsetof(JitState, CPSR_et)]);
+    code->or_(rbx, rcx);
+
+    code->mov(rax, u64(code->GetReturnFromRunCodeAddress()));
+    for (size_t i = 0; i < JitState::RSB_SIZE; ++i) {
+        code->cmp(rbx, qword[code.ABI_JIT_PTR + offsetof(JitState, rsb_location_descriptors) + i * sizeof(u64)]);
+        code->cmove(rax, qword[code.ABI_JIT_PTR + offsetof(JitState, rsb_codeptrs) + i * sizeof(u64)]);
+    }
+
+    code->jmp(rax);
+}
+```
+
+In pseudocode:
+
+```cpp
+rbx := ComputeUniqueHash()
+rax := ReturnToDispatch
+for (i := 0 .. RSB_SIZE-1)
+    if (rbx == rsb_location_descriptors[i])
+        rax = rsb_codeptrs[i]
+goto rax
+```
+
+## Fast memory (Fastmem)
+
+With fastmem enabled and supported by the host exception handler, the x64 emitter can use
+direct host memory accesses via the configured fastmem pointer. Faulting accesses are routed
+through the backend exception-handler callback and can fall back to ordinary memory callbacks;
+configuration also controls recompilation after a fastmem failure. Fastmem is conditional on
+both configuration and platform support.
+
+![Host to guest translation](./HostToGuest.svg)
+
+![Fastmem translation](./Fastmem.svg)
+
+The implementation is in `backend/exception_handler_*` and the x64 memory emitter
+(`backend/x64/emit_x64_memory.cpp.inc`).

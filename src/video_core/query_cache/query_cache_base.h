@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -6,10 +9,12 @@
 
 #pragma once
 
+#include <cstdlib>
 #include <functional>
 #include <mutex>
 #include <optional>
 #include <span>
+#include "video_core/page_filter.h"
 #include "common/container/unordered_map.h"
 #include <utility>
 
@@ -17,6 +22,8 @@
 #include "common/bit_field.h"
 #include "common/common_types.h"
 #include "video_core/control/channel_state_cache.h"
+#include "video_core/gpu_split.h"
+#include "video_core/nx2_gpu_side.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/query_cache/query_base.h"
 #include "video_core/query_cache/types.h"
@@ -41,6 +48,9 @@ class QueryCacheBase : public VideoCommon::ChannelSetupCaches<VideoCommon::Chann
     using RuntimeType = typename Traits::RuntimeType;
 
 public:
+    /// Device pages this cache ever registered objects on (InnerInvalidation skips the rest).
+    VideoCommon::PageFilter page_filter;
+
     union QueryLocation {
         BitField<27, 5, u32> stream_id;
         BitField<0, 27, u32> query_id;
@@ -63,14 +73,30 @@ public:
     }
 
     void FlushRegion(VAddr addr, std::size_t size) {
+        if (SemiFlushRegion(addr, size)) {
+            RequestGuestHostSync();
+        }
+    }
+
+    /// Writes out the finalized reports in the region. True when some still wait for host results.
+    bool SemiFlushRegion(VAddr addr, std::size_t size) {
         bool result = false;
         IterateCache<false>(addr, size, [this, &result](QueryLocation location) {
             result |= SemiFlushQueryDirty(location);
             return result;
         });
-        if (result) {
-            RequestGuestHostSync();
+        return result;
+    }
+
+    /// Vulkan may publish a copied result without waiting for unrelated fence callbacks.
+    bool TryFlushHostQueryRegion(VAddr addr, std::size_t size);
+
+    static bool HostQueryReadbackEnabled() {
+        if constexpr (requires { Traits::HAS_HOST_QUERY_READBACK; }) {
+            return Traits::HAS_HOST_QUERY_READBACK &&
+                   Nx2GpuSide::On(Nx2GpuSide::Opt::QueryReadback);
         }
+        return false;
     }
 
     static u64 BuildMask(std::span<const QueryType> types) {
@@ -125,11 +151,21 @@ protected:
     void IterateCache(VAddr addr, std::size_t size, Func&& func) {
         static constexpr bool RETURNS_BOOL =
             std::is_same_v<std::invoke_result<Func, QueryLocation>, bool>;
+        if (size == 0) {
+            return;
+        }
+        static constexpr bool filter_pages = true;
+        if (filter_pages && GpuSplit::OnBackThread() && !page_filter.Any(addr, size)) {
+            return;
+        }
         const u64 addr_begin = addr;
         const u64 addr_end = addr_begin + size;
 
-        const u64 page_end = addr_end >> Core::DEVICE_PAGEBITS;
+        const u64 page_end = (addr_end - 1) >> Core::DEVICE_PAGEBITS;
         std::scoped_lock lock(cache_mutex);
+        if (cached_queries.empty()) {
+            return;
+        }
         for (u64 page = addr_begin >> Core::DEVICE_PAGEBITS; page <= page_end; ++page) {
             const u64 page_start = page << Core::DEVICE_PAGEBITS;
             const auto in_range = [page_start, addr_begin, addr_end](const u32 query_location) {
@@ -142,10 +178,12 @@ protected:
                 continue;
             }
             auto& contents = it->second;
+            bool matched = false;
             for (auto& query : contents) {
                 if (!in_range(query.first)) {
                     continue;
                 }
+                matched = true;
                 if constexpr (RETURNS_BOOL) {
                     if (func(query.second)) {
                         return;
@@ -154,11 +192,18 @@ protected:
                     func(query.second);
                 }
             }
+            // Only pages with a query in the range: the scan above already found none elsewhere.
             if constexpr (remove_from_cache) {
+                if (!matched) {
+                    continue;
+                }
                 const auto in_range2 = [&](const std::pair<u32, QueryLocation>& pair) {
                     return in_range(pair.first);
                 };
                 erase_if(contents, in_range2);
+                if (contents.empty()) {
+                    cached_queries.erase(it);
+                }
             }
         }
     }

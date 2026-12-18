@@ -10,7 +10,7 @@ namespace Dynarmic {
 struct SpinLock {
     void Lock() noexcept;
     void Unlock() noexcept;
-    volatile int storage = 0;
+    int storage = 0;
 };
 
 }  // namespace Dynarmic

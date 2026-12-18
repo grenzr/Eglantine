@@ -11,6 +11,7 @@
 #include <QStandardItem>
 #include <QStandardItemModel>
 #include "common/common_types.h"
+#include "qt_common/icons.h"
 
 namespace Column {
 enum List {
@@ -43,7 +44,7 @@ public:
     QVariant data(int role) const override {
         if (role == Qt::DecorationRole) {
             bool has_password = data(PasswordRole).toBool();
-            return has_password ? QIcon::fromTheme(QStringLiteral("lock")).pixmap(16) : QIcon();
+            return has_password ? QtCommon::Icons::Pixmap(QStringLiteral("lock"), 16) : QIcon();
         }
         if (role != Qt::DisplayRole) {
             return LobbyItem::data(role);
@@ -94,7 +95,7 @@ public:
         if (!smdh_icon.isNull()) {
             setData(smdh_icon, GameIconRole);
         } else {
-            setData(QIcon::fromTheme(QStringLiteral("chip")).pixmap(32), GameIconRole);
+            setData(QtCommon::Icons::Pixmap(QStringLiteral("chip"), 32), GameIconRole);
         }
     }
 

@@ -1,0 +1,93 @@
+# Audio
+
+Configure audio from the emulator's **Audio** settings. The available controls differ
+between the desktop and Android apps.
+
+## Output engines
+
+| Engine | What it does |
+| --- | --- |
+| **Auto** | Selects an available backend. When both Cubeb and SDL3 are built in, Auto prefers Cubeb unless its reported minimum latency is more than three times the target sample count; then it selects SDL3. |
+| **Cubeb** | Uses the Cubeb audio backend. |
+| **SDL3** | Uses the SDL3 audio backend. On Android, SDL3 requests OpenSL ES first and retries with SDL's default audio driver if initialization fails. |
+| **Null** | Creates a silent audio sink. |
+
+The build determines which engines are available, so this list may be shorter in
+some builds. Android defaults to SDL3; other platforms default to Auto.
+
+:::note[Auto is not a latency control]
+Auto's backend choice uses the backend's reported latency. There is no user-facing
+latency slider in the current audio settings.
+:::
+
+## Devices and sound mode
+
+On desktop, open **Settings → Audio**. Choose an output engine, then select an
+**Output Device** and (where available) an **Input Device**. **Auto** uses the
+system-default device. Device lists are populated for the selected engine; if you
+change engines, check the device selection again.
+
+**Sound Output Mode** is a separate system-audio option: **Mono**, **Stereo**, or
+**Surround**. The selected mode is switchable between global and per-game settings.
+Input-device selection is for audio capture/input; it does not select the playback
+device.
+
+On Android, the Audio settings currently expose **Output engine** and **Volume**.
+The Android settings screen does not expose desktop-style device selectors or the
+sound output mode.
+
+## Volume and mute
+
+| Setting | Details |
+| --- | --- |
+| **Volume** | Scales output volume from 0% to 200%; the default is 100%. |
+| **Mute audio** | Desktop checkbox that mutes audio. |
+
+Android's **Volume** control also uses percent units. Adjusting emulator volume
+does not replace the operating system's device-volume controls.
+
+## Audio renderer accuracy
+
+The default-quality resampler uses a filter matched to the conversion ratio.
+The renderer also preserves left and right channels in stereo circular-buffer
+recordings and applies the light limiter's selected processing mode.
+
+The legacy and Switch 2 Opus services share a decoder worker. Their requests
+are processed one at a time, and invalid decoder setup is reported as an
+audio error.
+
+## Troubleshooting
+
+- If there is no sound, check that **Mute audio** is off, emulator volume is above
+  zero, and the operating system's output device is not muted.
+- If sound is going to the wrong device, select the intended **Output Device** on
+  desktop, or use the system-default device by choosing **Auto**.
+- If the selected engine or device cannot open, try **Auto** or another listed
+  engine.
+- For capture/input issues, check the **Input Device** separately from the output.
+- If audio crackles, becomes robotic, or drifts out of sync, test another output
+  engine/device and check whether the game is maintaining a stable frame rate. If it
+  continues, note the engine, device, build, game, and whether the problem worsens
+  over time. A Pokopia report described gradual audio distortion despite stable FPS
+  ([issue #515](https://github.com/Eglantine-Community/Eglantine/issues/515)); it
+  does not establish a universal workaround.
+- If a particular game has no sound while other games do, verify its sound mode and
+  audio settings, then test the latest release. A no-audio report for Pokopia was
+  marked fixed, but its comments do not identify a reproducible user-side fix
+  ([issue #312](https://github.com/Eglantine-Community/Eglantine/issues/312)).
+- For sound that breaks up alongside judder, compare behavior with and without
+  other presentation/performance changes, reverting one change at a time. A Mario
+  Kart World report linked crackle to judder under alternating swap intervals
+  ([issue #278](https://github.com/Eglantine-Community/Eglantine/issues/278));
+  do not assume the same cause applies to other games.
+
+If the issue persists, attach the emulator log and describe the selected output
+engine/device, OS audio device, game, build, and steps to reproduce. For game-specific
+graphics/rendering symptoms, see [GPU troubleshooting](./GpuTroubleshooting.mdx) and
+[known game issues](./KnownGameIssues.mdx) where available.
+
+:::warning[Linux environment-variable advice]
+The old tip that `PULSE_SERVER=none` forces Cubeb to use ALSA is not verified by
+the current emulator source. The audio backend code does not implement that
+environment-variable behavior, so this page does not recommend setting it.
+:::

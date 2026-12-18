@@ -12,6 +12,8 @@ namespace Vulkan {
 
 class Device;
 
+[[nodiscard]] VkResult BuildShader(const Device& device, std::span<const u32> code,
+                                   vk::ShaderModule& module);
 vk::ShaderModule BuildShader(const Device& device, std::span<const u32> code);
 
 } // namespace Vulkan

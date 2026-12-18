@@ -1,0 +1,31 @@
+# Orphaned Profiles
+
+## Cause
+
+A profile is stored in the NAND profile map, while account save directories are associated with a profile UUID. A save directory is orphaned when it contains data but its UUID is not present in the profile map. This can happen after profile data is lost or when saves are left behind during a migration. Earlier Eden and Yuzu versions could also read profile data from the wrong location when a non-default NAND directory was configured; the startup flow now reloads profile data after configuration and migration.
+
+The normal account-save layout is under `user/save/0000000000000000/<profile UUID>/<title ID>`. The UUID directory is the association; changing a profile name in the UI does not change that UUID.
+
+## Detection
+
+At startup, Eglantine checks save directories against the registered profile UUIDs. If it finds orphaned directories, it shows **Orphaned Profiles Detected!**, lists orphaned and valid UUIDs, and opens the save folder after you dismiss the warning.
+
+The check may remove empty profile directories automatically. Directories with files or symlinks are treated as non-empty; a `.yuzu_save_size` file also causes a directory to be excluded from the orphan list.
+
+## Resolution
+
+:::danger[Back up first]
+Close Eglantine and make a separate copy of the entire NAND save data before moving, merging, or deleting anything. Do not rely on the orphan warning or its automatic check as a backup. A mistaken move or overwrite can make saves unusable or destroy data.
+:::
+
+1. Use the UUID lists in the warning to identify orphaned directories and registered profiles. Do not assume that the newest or largest directory is the right one.
+2. Compare the save contents in the orphaned directory with the registered profile's directory. Preserve a separate backup of both.
+3. If the registered profile's corresponding save directory is empty and you have confirmed the orphan contains the desired saves, copy the orphan's **contents** into the registered profile's directory. Keep the registered UUID directory name; do not rename a profile directory to an arbitrary or guessed UUID.
+4. If both directories contain saves, copy them into a separate working copy first. Resolve any same-path conflicts yourself, retaining whichever files you need. Test the result before removing anything from the original NAND.
+5. Only remove orphaned data after confirming that the recovered saves work and that your backup is intact.
+
+You can manage registered profiles in **Emulation > Configure > System > Profiles**. This dialog can add, edit, select, and delete profiles, but it does not merge orphaned save data or attach an existing orphan directory to a profile. Creating a new profile generates a new UUID, so copying data into it requires using that profile's actual UUID directory.
+
+:::warning
+Deleting a profile in the profile manager removes its profile-map entry; do not treat that action as a save-recovery method. Keep your backup until you have verified the saves you care about.
+:::

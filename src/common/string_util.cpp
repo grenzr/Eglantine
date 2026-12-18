@@ -126,7 +126,7 @@ std::u16string UTF8ToUTF16(std::string_view input) {
 }
 
 std::u32string UTF8ToUTF32(std::string_view input) {
-    std::wstring_convert<std::codecvt_utf8<char32_t>, char32_t> convert;
+    std::wstring_convert<std::codecvt_utf8<char32_t>, char32_t> convert("", U"[Encoding error]");
     return convert.from_bytes(input.data(), input.data() + input.size());
 }
 

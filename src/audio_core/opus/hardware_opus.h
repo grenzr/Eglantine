@@ -20,6 +20,7 @@ class OpusDecoder;
 class HardwareOpus {
 public:
     HardwareOpus(Core::System& system);
+    explicit HardwareOpus(ADSP::OpusDecoder::OpusDecoder& decoder);
     Result RegisterDecoder(OpusDecoder* decoder);
     void UnregisterDecoder(OpusDecoder* decoder);
 
@@ -44,10 +45,9 @@ public:
     Result UnmapMemory(void* buffer, u64 buffer_size);
 
 private:
-    Core::System& system;
-    std::mutex mutex;
+    std::mutex registration_mutex;
     std::array<OpusDecoder*, 24> decoders{};
     ADSP::OpusDecoder::OpusDecoder& opus_decoder;
-    ADSP::OpusDecoder::SharedMemory shared_memory;
+    ADSP::OpusDecoder::SharedMemory& shared_memory;
 };
 } // namespace AudioCore::OpusDecoder

@@ -1,10 +1,15 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // SPDX-FileCopyrightText: Copyright 2018 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <memory>
+#include <mutex>
 #include "common/assert.h"
 #include "common/common_types.h"
 #include "common/logging.h"
@@ -29,6 +34,19 @@ RomFSFactory::RomFSFactory(Loader::AppLoader& app_loader, ContentProvider& provi
     }
 
     updatable = app_loader.IsRomFSUpdatable();
+
+    // Containers with several programs serve the others to OpenDataStorageWithProgramIndex.
+    std::vector<u64> program_ids;
+    if (app_loader.ReadProgramIds(program_ids) == Loader::ResultStatus::Success &&
+        program_ids.size() > 1) {
+        for (const u64 id : program_ids) {
+            VirtualFile romfs;
+            if (app_loader.ReadProgramRomFS(id, romfs) == Loader::ResultStatus::Success &&
+                romfs != nullptr) {
+                program_romfs.emplace_back(id, std::move(romfs));
+            }
+        }
+    }
 }
 
 RomFSFactory::~RomFSFactory() = default;
@@ -77,17 +95,127 @@ VirtualFile RomFSFactory::OpenPatchedRomFS(u64 title_id, ContentRecordType type)
 VirtualFile RomFSFactory::OpenPatchedRomFSWithProgramIndex(u64 title_id, u8 program_index,
                                                            ContentRecordType type) const {
     const auto res_title_id = GetBaseTitleIDWithProgramIndex(title_id, program_index);
+    if (type != ContentRecordType::Program) {
+        return OpenPatchedRomFS(res_title_id, type);
+    }
 
-    return OpenPatchedRomFS(res_title_id, type);
+    // A program of the running game file (multi-program NUP or .nx), else installed content.
+    const auto open_program = [this, type](u64 id) -> VirtualFile {
+        for (const auto& [program, romfs] : program_romfs) {
+            if (program == id) {
+                // Updates are already applied by the container; this adds LayeredFS mods.
+                const PatchManager patch_manager{id, filesystem_controller, content_provider};
+                auto layered = patch_manager.PatchRomFS(nullptr, romfs, type, nullptr);
+                return layered != nullptr ? layered : romfs;
+            }
+        }
+        return OpenPatchedRomFS(id, type);
+    };
+    if (auto romfs = open_program(res_title_id)) {
+        return romfs;
+    }
+
+    // A Switch 2 Edition is program index 1 or later of its application; the index 0 it asks
+    // for is the Switch 1 game (as Lichii and Orchid map it).
+    const u64 switch1_id = GetSwitch1ApplicationID(res_title_id);
+    if (program_index != 0 || (title_id & 0xF) == 0 || switch1_id == res_title_id) {
+        return nullptr;
+    }
+    if (auto romfs = open_program(switch1_id)) {
+        LOG_INFO(Service_FS,
+                 "Program {:016X} (index 0) is not present: serving the Switch 1 application "
+                 "{:016X} to the Switch 2 Edition {:016X}",
+                 res_title_id, switch1_id, title_id);
+        return romfs;
+    }
+    // Dumps of a Switch 2 Edition usually carry the game data in the edition's own RomFS.
+    auto own = OpenCurrentProcess(title_id);
+    if (own != nullptr) {
+        LOG_WARNING(Service_FS,
+                    "Program {:016X} (index 0) and the Switch 1 application {:016X} are not "
+                    "present: serving the running program {:016X}'s own RomFS instead. Files "
+                    "only the Switch 1 game has will be missing",
+                    res_title_id, switch1_id, title_id);
+    }
+    return own;
+}
+
+namespace {
+// One global set, cleared on every boot and shutdown; only one title runs at a time.
+std::mutex loose_aoc_mutex;
+std::vector<std::pair<u64, VirtualFile>> loose_aoc;
+std::vector<std::pair<u64, VirtualFile>> loose_aoc_aliases;
+} // namespace
+
+void SetLooseAOC(std::vector<std::pair<u64, VirtualFile>> entries, u64 program_id) {
+    std::scoped_lock lk{loose_aoc_mutex};
+    loose_aoc = std::move(entries);
+    loose_aoc_aliases.clear();
+
+    const u64 native_base = GetBaseTitleID(program_id);
+    const u64 legacy_base = GetSwitch1ApplicationID(native_base);
+    if (native_base == legacy_base || (program_id & 0xF) == 0) {
+        return;
+    }
+
+    // The guest may use either platform ID for the same edition add-on. Preserve both
+    // authored packages when present, and alias only the missing counterpart.
+    for (const auto& [id, romfs] : loose_aoc) {
+        const u64 base = GetBaseTitleID(id);
+        if ((base != native_base && base != legacy_base) ||
+            id != GetAOCBaseTitleID(base) + GetAOCID(id)) {
+            continue;
+        }
+        const u64 counterpart =
+            GetAOCBaseTitleID(base == native_base ? legacy_base : native_base) + GetAOCID(id);
+        if (std::ranges::find(loose_aoc, counterpart,
+                              &std::pair<u64, VirtualFile>::first) == loose_aoc.end()) {
+            loose_aoc_aliases.emplace_back(counterpart, romfs);
+        }
+    }
+}
+
+std::vector<u64> GetLooseAOCTitleIDs() {
+    std::scoped_lock lk{loose_aoc_mutex};
+    std::vector<u64> ids;
+    for (const auto& [id, romfs] : loose_aoc) {
+        ids.push_back(id);
+    }
+    for (const auto& [id, romfs] : loose_aoc_aliases) {
+        ids.push_back(id);
+    }
+    return ids;
 }
 
 VirtualFile RomFSFactory::Open(u64 title_id, StorageId storage, ContentRecordType type) const {
-    const std::shared_ptr<NCA> res = GetEntry(title_id, storage, type);
-    if (res == nullptr) {
-        return nullptr;
+    if (type == ContentRecordType::Data) {
+        std::scoped_lock lk{loose_aoc_mutex};
+        for (const auto& [id, romfs] : loose_aoc) {
+            if (id == title_id) {
+                LOG_INFO(Service_FS, "Serving loose add-on content {:016X}", title_id);
+                return romfs;
+            }
+        }
     }
 
-    return res->GetRomFS();
+    const std::shared_ptr<NCA> res = GetEntry(title_id, storage, type);
+    if (res != nullptr) {
+        if (auto romfs = res->GetRomFS()) {
+            return romfs;
+        }
+    }
+
+    if (type == ContentRecordType::Data) {
+        std::scoped_lock lk{loose_aoc_mutex};
+        for (const auto& [id, romfs] : loose_aoc_aliases) {
+            if (id == title_id) {
+                LOG_INFO(Service_FS, "Serving Switch 2 Edition add-on content {:016X} via alias",
+                         title_id);
+                return romfs;
+            }
+        }
+    }
+    return nullptr;
 }
 
 std::shared_ptr<NCA> RomFSFactory::GetEntry(u64 title_id, StorageId storage,

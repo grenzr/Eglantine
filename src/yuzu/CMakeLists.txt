@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 # SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 # SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -77,12 +80,16 @@ add_executable(yuzu
     configuration/nvidia_dlss_panel.cpp
     configuration/nvidia_dlss_panel.h
     configuration/configure_graphics.ui
+    configuration/configure_frame_generation.cpp
+    configuration/configure_frame_generation.h
     configuration/configure_graphics_advanced.cpp
     configuration/configure_graphics_advanced.h
     configuration/configure_graphics_advanced.ui
     configuration/configure_graphics_extensions.cpp
     configuration/configure_graphics_extensions.h
     configuration/configure_graphics_extensions.ui
+    configuration/configure_performance.cpp
+    configuration/configure_performance.h
     configuration/configure_hotkeys.cpp
     configuration/configure_hotkeys.h
     configuration/configure_hotkeys.ui
@@ -112,6 +119,8 @@ add_executable(yuzu
     configuration/configure_per_game.cpp
     configuration/configure_per_game.h
     configuration/configure_per_game.ui
+    configuration/configure_per_game_tweaks.cpp
+    configuration/configure_per_game_tweaks.h
     configuration/configure_per_game_addons.cpp
     configuration/configure_per_game_addons.h
     configuration/configure_per_game_addons.ui
@@ -140,6 +149,8 @@ add_executable(yuzu
     configuration/configure_ui.cpp
     configuration/configure_ui.h
     configuration/configure_ui.ui
+    configuration/configure_hd_rumble.cpp
+    configuration/configure_hd_rumble.h
     configuration/configure_vibration.cpp
     configuration/configure_vibration.h
     configuration/configure_vibration.ui
@@ -150,6 +161,8 @@ add_executable(yuzu
     configuration/input_profiles.h
     configuration/shared_widget.cpp
     configuration/shared_widget.h
+    configuration/vtx_hle_grey.cpp
+    configuration/vtx_hle_grey.h
     debugger/console.cpp
     debugger/console.h
     debugger/controller.cpp
@@ -168,7 +181,6 @@ add_executable(yuzu
     install_dialog.h
     loading_screen.cpp
     loading_screen.h
-    loading_screen.ui
 
     main.cpp
 
@@ -196,6 +208,7 @@ add_executable(yuzu
     multiplayer/state.cpp
     multiplayer/state.h
     multiplayer/validation.h
+    nx2_switches.h
     startup_checks.cpp
     startup_checks.h
     set_play_time_dialog.cpp
@@ -224,6 +237,8 @@ add_executable(yuzu
     yuzu.rc
     migration_dialog.h migration_dialog.cpp
     nup_dialogs.h nup_dialogs.cpp
+    music_extract_dialog.h music_extract_dialog.cpp
+    shader_warm_dialog.h shader_warm_dialog.cpp
     migration_worker.h migration_worker.cpp
     libqt_common.h libqt_common.cpp
 
@@ -233,25 +248,56 @@ add_executable(yuzu
     data_widget.ui
     ryujinx_dialog.h ryujinx_dialog.cpp ryujinx_dialog.ui
     main_window.h main_window.cpp main.ui
+    recommended_settings_dialog.h recommended_settings_dialog.cpp
 
     configuration/system/new_user_dialog.h configuration/system/new_user_dialog.cpp configuration/system/new_user_dialog.ui
     configuration/system/profile_avatar_dialog.h configuration/system/profile_avatar_dialog.cpp
     configuration/addon/mod_select_dialog.h configuration/addon/mod_select_dialog.cpp configuration/addon/mod_select_dialog.ui
 
-    render/performance_overlay.h render/performance_overlay.cpp render/performance_overlay.ui
+    render/game_overlay_surface.h
+    render/performance_overlay.h render/performance_overlay.cpp
+    render/shader_status_overlay.h render/shader_status_overlay.cpp
+    render/perf_overlay_layout.h
+    render/perf_sampler.h render/perf_sampler.cpp
+    updater/download.h updater/download.cpp
     updater/update_dialog.h updater/update_dialog.cpp updater/update_dialog.ui
     game/common.h
     game/carousel.h game/carousel.cpp
+    game/home_background.h game/home_background.cpp
+    game/home_customize_panel.h game/home_customize_panel.cpp
+    game/home_side_panel.h game/home_side_panel.cpp
+    game/menu_icons.h game/menu_icons.cpp
+    game/game_details_panel.h game/game_details_panel.cpp
+    game/game_details_info.h
+    game/add_on_list.h game/add_on_list.cpp
+    game/game_artwork.h game/game_artwork.cpp
 )
 
 set_target_properties(yuzu PROPERTIES OUTPUT_NAME "eglantine")
 
 # Shipped next to the executable: the NX2 switches a GUI launch cannot set another way. Read at
-# startup (LoadNx2Switches in main.cpp); a user copy in %APPDATA%\eden overrides it.
+# startup (LoadNx2Switches in main.cpp); a user copy in %APPDATA%\eglantine overrides it.
 add_custom_command(TARGET yuzu POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${PROJECT_SOURCE_DIR}/dist/nx2_switches.txt" "$<TARGET_FILE_DIR:yuzu>/nx2_switches.txt"
     VERBATIM)
+
+# HD Rumble ships as its own library, not linked in, so it can be left out of a build or swapped
+# for a newer one without rebuilding the emulator. On Windows it has to sit beside the executable:
+# that is where LoadLibrary looks, and the loader prefers the executable's directory precisely so a
+# user can drop in a different renhdrum.dll. RENHDRUM_DLL is the library the packager bundles;
+# RENHDRUM_LIBRARY in the environment still wins over it, and so does a file next to the exe when
+# the build embeds no path (which is the case on Windows).
+if (WIN32 AND ENABLE_RENHDRUM AND RENHDRUM_DLL)
+    if (NOT EXISTS "${RENHDRUM_DLL}")
+        message(FATAL_ERROR "RENHDRUM_DLL does not exist: ${RENHDRUM_DLL}")
+    endif()
+    add_custom_command(TARGET yuzu POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${RENHDRUM_DLL}" "$<TARGET_FILE_DIR:yuzu>/renhdrum.dll"
+        COMMENT "Bundling renhdrum.dll next to the emulator"
+        VERBATIM)
+endif()
 
 if (YUZU_CRASH_DUMPS)
     target_sources(yuzu PRIVATE
@@ -274,10 +320,23 @@ if (CXX_CLANG)
 endif()
 
 file(GLOB_RECURSE ICONS ${PROJECT_SOURCE_DIR}/dist/icons/*)
-file(GLOB_RECURSE THEMES ${PROJECT_SOURCE_DIR}/dist/qt_themes/*)
+set(THEMES
+    ${PROJECT_SOURCE_DIR}/dist/qt_themes/default/default.qrc
+    ${PROJECT_SOURCE_DIR}/dist/icons/ui/ui.qrc
+)
 
 if (ENABLE_UPDATE_CHECKER)
     target_compile_definitions(yuzu PUBLIC ENABLE_UPDATE_CHECKER)
+    target_sources(yuzu PRIVATE
+        updater/tester_build_dialog.cpp updater/tester_build_dialog.h
+        updater/tester_build_launcher.cpp updater/tester_build_launcher.h
+        updater/tester_build_monitor.cpp updater/tester_build_monitor.h
+        configuration/update_settings_panel.cpp configuration/update_settings_panel.h
+        configuration/experimental_builds_panel.cpp configuration/experimental_builds_panel.h
+        updater/tester_build_main.cpp updater/tester_build_main.h
+        updater/tester_build_runner.cpp updater/tester_build_runner.h
+        updater/version_manager_dialog.cpp updater/version_manager_dialog.h)
+    target_link_libraries(yuzu PRIVATE QuaZip::QuaZip)
 endif()
 
 if (ENABLE_QT_TRANSLATION)
@@ -416,6 +475,13 @@ elseif(WIN32)
 endif()
 
 target_link_libraries(yuzu PRIVATE nlohmann_json::nlohmann_json)
+
+if (ENABLE_MCP_SERVER)
+    target_sources(yuzu PRIVATE mcp_host_qt.cpp mcp_host_qt.h
+        configuration/configure_mcp.cpp configuration/configure_mcp.h)
+    target_link_libraries(yuzu PRIVATE mcp)
+    target_compile_definitions(yuzu PRIVATE YUZU_ENABLE_MCP)
+endif()
 target_link_libraries(yuzu PRIVATE common core input_common frontend_common network video_core qt_common)
 target_link_libraries(yuzu PRIVATE Boost::headers Qt6::Widgets Qt6::Charts Qt6::Concurrent)
 # Unpacks NVIDIA's files from the Streamline release (nvidia_dlss_panel.cpp).
@@ -459,7 +525,14 @@ if (WIN32 AND NOT YUZU_USE_BUNDLED_QT)
     endif()
     if (WINDEPLOYQT_EXECUTABLE)
         set(YUZU_EXE_DIR "$<TARGET_FILE_DIR:yuzu>")
-        add_custom_command(TARGET yuzu POST_BUILD COMMAND ${WINDEPLOYQT_EXECUTABLE} "$<TARGET_FILE:yuzu>" --dir "${YUZU_EXE_DIR}" --libdir "${YUZU_EXE_DIR}" --plugindir "${YUZU_EXE_DIR}/plugins" --no-compiler-runtime --no-opengl-sw --no-system-d3d-compiler --no-translations --verbose 0)
+        # MSYS2's Qt also has the GLib network information plugin. It pulls in GIO, which reads every
+        # app and mail client registration in the registry as soon as it loads, so malware sandboxes
+        # flag the package. Windows uses the Network List Manager plugin instead.
+        set(YUZU_WINDEPLOYQT_EXTRA_ARGS "")
+        if (MINGW)
+            set(YUZU_WINDEPLOYQT_EXTRA_ARGS --exclude-plugins qglib)
+        endif()
+        add_custom_command(TARGET yuzu POST_BUILD COMMAND ${WINDEPLOYQT_EXECUTABLE} "$<TARGET_FILE:yuzu>" --dir "${YUZU_EXE_DIR}" --libdir "${YUZU_EXE_DIR}" --plugindir "${YUZU_EXE_DIR}/plugins" --no-compiler-runtime --no-opengl-sw --no-system-d3d-compiler --no-translations --verbose 1 ${YUZU_WINDEPLOYQT_EXTRA_ARGS})
     else()
         message(WARNING "windeployqt not found: copy the Qt DLLs next to the executable yourself")
     endif()
@@ -482,7 +555,24 @@ if (NOT MSVC AND (APPLE OR NOT YUZU_STATIC_BUILD))
         $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-missing-field-initializers>)
 endif()
 
+if (CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$" AND NOT MSVC)
+    set_property(SOURCE startup_checks.cpp APPEND PROPERTY COMPILE_OPTIONS -fno-exceptions)
+endif()
+
 # Remember that the linker is incredibly stupid.
 target_link_libraries(yuzu PRIVATE OpenSSL::SSL OpenSSL::Crypto SDL3::SDL3)
 
+# NX archive conversion and editing (nx_tools.cpp) runs nxformat in the process, linked statically,
+# or in MinGW builds loaded from nxformat.dll next to the executable.
+if (TARGET eglantine_nxformat)
+    target_sources(yuzu PRIVATE nx_tools.h nx_tools.cpp)
+    target_link_libraries(yuzu PRIVATE eglantine_nxformat)
+    target_compile_definitions(yuzu PRIVATE EGLANTINE_NX_TOOLS)
+    if (MINGW)
+        target_sources(yuzu PRIVATE nx_tools_loader.cpp)
+        add_custom_command(TARGET yuzu POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${EGLANTINE_NXFORMAT_DLL}"
+                    "$<TARGET_FILE_DIR:yuzu>")
+    endif()
+endif()
 create_target_directory_groups(yuzu)

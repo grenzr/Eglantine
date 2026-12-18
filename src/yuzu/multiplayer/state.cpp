@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: Copyright 2018 Citra Emulator Project
@@ -12,6 +15,7 @@
 #include "common/logging.h"
 #include "core/core.h"
 #include "qt_common/config/uisettings.h"
+#include "qt_common/icons.h"
 #include "yuzu/game/game_list.h"
 #include "yuzu/multiplayer/client_room.h"
 #include "yuzu/multiplayer/direct_connect.h"
@@ -115,26 +119,26 @@ void MultiplayerState::SetNotificationStatus(NotificationStatus status) {
 void MultiplayerState::UpdateNotificationStatus() {
     switch (notification_status) {
     case NotificationStatus::Uninitialized:
-        status_icon->setPixmap(QIcon::fromTheme(QStringLiteral("disconnected")).pixmap(16));
+        status_icon->setPixmap(QtCommon::Icons::Pixmap(QStringLiteral("disconnected"), 16));
         status_text->setText(tr("Not Connected. Click here to find a room!"));
         leave_room->setEnabled(false);
         show_room->setEnabled(false);
         break;
     case NotificationStatus::Disconnected:
-        status_icon->setPixmap(QIcon::fromTheme(QStringLiteral("disconnected")).pixmap(16));
+        status_icon->setPixmap(QtCommon::Icons::Pixmap(QStringLiteral("disconnected"), 16));
         status_text->setText(tr("Not Connected"));
         leave_room->setEnabled(false);
         show_room->setEnabled(false);
         break;
     case NotificationStatus::Connected:
-        status_icon->setPixmap(QIcon::fromTheme(QStringLiteral("connected")).pixmap(16));
+        status_icon->setPixmap(QtCommon::Icons::Pixmap(QStringLiteral("connected"), 16));
         status_text->setText(tr("Connected"));
         leave_room->setEnabled(true);
         show_room->setEnabled(true);
         break;
     case NotificationStatus::Notification:
         status_icon->setPixmap(
-            QIcon::fromTheme(QStringLiteral("connected_notification")).pixmap(16));
+            QtCommon::Icons::Pixmap(QStringLiteral("connected_notification"), 16));
         status_text->setText(tr("New Messages Received"));
         leave_room->setEnabled(true);
         show_room->setEnabled(true);
@@ -220,13 +224,13 @@ void MultiplayerState::OnSaveConfig() {
 void MultiplayerState::UpdateThemedIcons() {
     if (show_notification) {
         status_icon->setPixmap(
-            QIcon::fromTheme(QStringLiteral("connected_notification")).pixmap(16));
+            QtCommon::Icons::Pixmap(QStringLiteral("connected_notification"), 16));
     } else if (current_state == Network::RoomMember::State::Joined ||
                current_state == Network::RoomMember::State::Moderator) {
 
-        status_icon->setPixmap(QIcon::fromTheme(QStringLiteral("connected")).pixmap(16));
+        status_icon->setPixmap(QtCommon::Icons::Pixmap(QStringLiteral("connected"), 16));
     } else {
-        status_icon->setPixmap(QIcon::fromTheme(QStringLiteral("disconnected")).pixmap(16));
+        status_icon->setPixmap(QtCommon::Icons::Pixmap(QStringLiteral("disconnected"), 16));
     }
     if (client_room)
         client_room->UpdateIconDisplay();
@@ -242,6 +246,8 @@ void MultiplayerState::OnViewLobby() {
     if (lobby == nullptr) {
         lobby = new Lobby(this, game_list_model, announce_multiplayer_session, system);
         connect(lobby, &Lobby::SaveConfig, this, &MultiplayerState::OnSaveConfig);
+        connect(lobby, &Lobby::RequestProfileConfiguration, this,
+                &MultiplayerState::RequestProfileConfiguration);
     }
     lobby->RefreshLobby();
     BringWidgetToFront(lobby);
@@ -251,6 +257,8 @@ void MultiplayerState::OnCreateRoom() {
     if (host_room == nullptr) {
         host_room = new HostRoomWindow(this, game_list_model, announce_multiplayer_session, system);
         connect(host_room, &HostRoomWindow::SaveConfig, this, &MultiplayerState::OnSaveConfig);
+        connect(host_room, &HostRoomWindow::RequestProfileConfiguration, this,
+                &MultiplayerState::RequestProfileConfiguration);
     }
     BringWidgetToFront(host_room);
 }
@@ -315,6 +323,8 @@ void MultiplayerState::OnDirectConnectToRoom() {
         direct_connect = new DirectConnectWindow(system, this);
         connect(direct_connect, &DirectConnectWindow::SaveConfig, this,
                 &MultiplayerState::OnSaveConfig);
+        connect(direct_connect, &DirectConnectWindow::RequestProfileConfiguration, this,
+                &MultiplayerState::RequestProfileConfiguration);
     }
     BringWidgetToFront(direct_connect);
 }

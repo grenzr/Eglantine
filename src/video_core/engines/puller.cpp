@@ -1,16 +1,22 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // SPDX-FileCopyrightText: 2022 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include <atomic>
+#include <chrono>
 #include <cstdlib>
+#include <atomic>
+#include <optional>
 
 #include "common/assert.h"
 #include "common/logging.h"
 #include "common/settings.h"
 #include "core/core.h"
+#include "video_core/nx2_perf.h"
 #include "video_core/nx2_profile.h"
 #include "video_core/control/channel_state.h"
 #include "video_core/dma_pusher.h"
@@ -26,6 +32,36 @@
 #include "video_core/nx2.h"
 #include "video_core/rasterizer_interface.h"
 
+namespace Tegra {
+
+std::string Nx2SemaphoreWaiters::Describe(u64 device_address) const {
+    static constexpr std::array<const char*, 3> names{"queued", "written", "dropped"};
+    const u64 block = device_address & ~u64{0xf};
+    const u64 head = history_head.load(std::memory_order_relaxed);
+    const u64 now = static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                          std::chrono::steady_clock::now().time_since_epoch())
+                                          .count());
+    std::string text;
+    u32 shown = 0;
+    for (u64 i = 0; i < history.size() && i < head && shown < 8; ++i) {
+        const auto& slot = history[(head - 1 - i) % history.size()];
+        const u64 address = slot.address.load(std::memory_order_relaxed);
+        if ((address & ~u64{0xf}) != block) {
+            continue;
+        }
+        const u32 event = slot.event.load(std::memory_order_relaxed);
+        const u64 ns = slot.ns.load(std::memory_order_relaxed);
+        text += fmt::format("{}{} {:#x} at +{:#x} {} ms ago", shown == 0 ? "" : "; ",
+                            event < names.size() ? names[event] : "?",
+                            slot.value.load(std::memory_order_relaxed), address & 0xf,
+                            now > ns ? (now - ns) / 1'000'000 : 0);
+        ++shown;
+    }
+    return text.empty() ? std::string{"none in the last 512 releases"} : text;
+}
+
+} // namespace Tegra
+
 namespace Tegra::Engines {
 
 namespace {
@@ -34,38 +70,164 @@ constexpr u32 Gf100BindClassMask = 0xffff;
 constexpr u32 Gf100BindValidMask =  0x1f0000 | Gf100BindClassMask;
 
 // Reads a semaphore word, flushing a GPU-written copy out of the buffer cache first.
-u32 ReadSemaphoreWord(DmaPusher& dma_pusher, GPUVAddr address) {
-    if (const auto device = dma_pusher.memory_manager.GpuToCpuAddress(address);
-        device && dma_pusher.rasterizer->MustFlushRegion(*device, sizeof(u32),
-                                                          VideoCommon::CacheType::BufferCache)) {
+u32 ReadSemaphoreWord(MemoryManager& memory, VideoCore::RasterizerInterface& rasterizer,
+                      GPUVAddr address) {
+    if (const auto device = memory.GpuToCpuAddress(address);
+        device && rasterizer.MustFlushRegion(*device, sizeof(u32),
+                                             VideoCommon::CacheType::BufferCache)) {
         // The flush downloads through the Vulkan scheduler, which the split's back owns.
-        VideoCommon::GpuSplit::Get().Run([rasterizer = dma_pusher.rasterizer, device = *device] {
-            rasterizer->FlushRegion(device, sizeof(u32), VideoCommon::CacheType::BufferCache);
-        });
+        VideoCommon::GpuSplit::Get().Run(
+            [&rasterizer, device = *device] {
+                rasterizer.FlushRegion(device, sizeof(u32), VideoCommon::CacheType::BufferCache);
+            },
+            VideoCommon::DrainSite::SemaphoreFlush);
     }
-    return dma_pusher.memory_manager.Read<u32>(address);
+    return memory.Read<u32>(address);
+}
+
+u32 ReadSemaphoreWord(DmaPusher& dma_pusher, GPUVAddr address) {
+    return ReadSemaphoreWord(dma_pusher.memory_manager, *dma_pusher.rasterizer, address);
 }
 
 // With the GPU thread split (gpu_split.h) the rasterizer belongs to the back thread: work that
 // only feeds it runs there in order; reads of what it wrote first wait for it (DrainBack).
 template <typename Func>
-void OnBack(const Func& func) {
+void OnBack(const Func& func,
+            VideoCommon::GpuSplit::Effect effect = VideoCommon::GpuSplit::Effect::Unknown) {
     if (auto& split = VideoCommon::GpuSplit::Get(); split.Active()) {
-        split.Defer(func);
+        split.Defer(func, effect);
     } else {
         func();
     }
 }
 
-void DrainBack() {
-    VideoCommon::GpuSplit::Get().Drain();
+// A semaphore release: it writes the payload (and timestamp) at `address` and nothing else.
+template <typename Func>
+void OnBackRelease(DmaPusher& dma_pusher, GPUVAddr address, u32 payload, bool is_fence,
+                    const Func& func) {
+    auto& split = VideoCommon::GpuSplit::Get();
+    if (!split.Active()) {
+        func();
+        return;
+    }
+    split.Defer(func, VideoCommon::GpuSplit::Effect::None);
+    if (VideoCommon::GpuSplit::AcquireKnownReleaseEnabled()) {
+        split.NoteRelease(dma_pusher.memory_manager, address, is_fence ? 4 : 16, payload,
+                          VideoCommon::GpuSplit::PayloadReleaseSynchronous(is_fence));
+        return;
+    }
+    split.NoteWrite(dma_pusher.memory_manager, address, 16, VideoCommon::GpuSplit::WriteKind::Other);
+    // Fence releases go through the query cache and can land later than the back runs them:
+    // early reads of these bytes wait for the result (lichii #179, 166c21d96c).
+    if (const auto device = dma_pusher.memory_manager.GpuToCpuAddress(address)) {
+        split.NoteAsyncWrite(*device, 16);
+    }
+}
+
+std::optional<bool> AcquireKnownRelease(DmaPusher& dma_pusher, GPUVAddr address,
+                                        const auto& matches) {
+    using VideoCommon::GpuSplit;
+    if (!GpuSplit::AcquireKnownReleaseEnabled()) {
+        return std::nullopt;
+    }
+    auto& split = GpuSplit::Get();
+    const u64 consumed = split.RetireWrites();
+    const auto& writes = split.Writes();
+    if (!split.FrontMacros() || !VideoCommon::Nx2Perf::On(
+                                   VideoCommon::Nx2Perf::Opt::MacroReadEarly) ||
+        (address & 3) != 0 || !split.MappingsSettled(consumed) ||
+        (address < Tegra::g_nx2_sparse_high.load(std::memory_order_relaxed) &&
+         Tegra::g_nx2_sparse_low.load(std::memory_order_relaxed) < address + sizeof(u32)) ||
+        !GpuSplit::PayloadReleaseSynchronous(true)) {
+        return std::nullopt;
+    }
+    const auto device = dma_pusher.memory_manager.GpuToCpuAddress(address);
+    if (!device) {
+        return std::nullopt;
+    }
+    const bool writer_set =
+        VideoCommon::Nx2Perf::On(VideoCommon::Nx2Perf::Opt::MacroReadWriterSet);
+    if (writer_set && writes.LastGpu() > consumed &&
+        (!writes.DrawsValid(consumed, Tegra::g_nx2_code_epoch.load(std::memory_order_acquire)) ||
+         writes.AnyPendingWrite(consumed, writes.LastGpu(), [](u64 begin, u64 end) {
+             return Tegra::Nx2IsProvenCode(begin, end - begin);
+         }))) {
+        return std::nullopt;
+    }
+    const u64 slot = *device & ~u64{0xf};
+    if (split.HasAsyncWrite(slot, 16) > consumed || !Tegra::Nx2AsyncReportsSettled(slot, 16)) {
+        return std::nullopt;
+    }
+    const auto release = writes.ReleaseTo(*device, consumed, writer_set);
+    return release ? std::optional<bool>{matches(release->value)} : std::nullopt;
+}
+
+// Most Ampere acquires wait on words the guest CPU released long before (OoT: ~88% are met in
+// memory with no release to them queued), yet each drained the whole back first. Here the front
+// waits only for the queued entries that could write the word: unknown-effect entries, noted
+// writes to its 16 bytes and draws/dispatches not proven to write no memory (as the early MME DMA
+// read does, Maxwell3D::FrontDmaReadEarly). Then a page no GPU work ever wrote cannot have a newer
+// copy in the buffer cache, and with no pending query result for the word, memory holds what a
+// drained read would see. Returns true when the word meets the acquire; false falls back to the
+// drained check (which then also covers an unmet word).
+bool AcquireEarly(DmaPusher& dma_pusher, GPUVAddr address, const auto& matches) {
+    auto& split = VideoCommon::GpuSplit::Get();
+    if (!split.FrontMacros() ||
+        !VideoCommon::Nx2Perf::On(VideoCommon::Nx2Perf::Opt::MacroReadEarly) ||
+        (address & 3) != 0) {
+        return false;
+    }
+    // Deferred maps must run before translating the semaphore, as for early MME reads.
+    split.SettleWrites();
+    if (address < Tegra::g_nx2_sparse_high.load(std::memory_order_relaxed) &&
+        Tegra::g_nx2_sparse_low.load(std::memory_order_relaxed) < address + sizeof(u32)) {
+        return false;
+    }
+    const auto device = dma_pusher.memory_manager.GpuToCpuAddress(address);
+    if (!device) {
+        return false;
+    }
+    const auto gpu_written_word = [&] {
+        return Tegra::Nx2IsGpuWrittenRegion(*device) || Tegra::Nx2IsGpuWritten(*device);
+    };
+    if (gpu_written_word()) {
+        return false;
+    }
+    const u64 slot_begin = *device & ~u64{0xf};
+    const u64 slot_end = slot_begin + 0x10;
+    const bool writer_set =
+        VideoCommon::Nx2Perf::On(VideoCommon::Nx2Perf::Opt::MacroReadWriterSet);
+    const u64 target = writer_set ? split.Writes().WriterReadTarget(slot_begin, slot_end)
+                                  : split.ReadTarget(slot_begin, slot_end);
+    split.WaitUntil(target, VideoCommon::DrainSite::AcquireTrigger);
+    const u64 consumed_now = split.ConsumedNow();
+    if (writer_set && split.Writes().LastGpu() > consumed_now) {
+        const u64 epoch = Tegra::g_nx2_code_epoch.load(std::memory_order_acquire);
+        if (!split.Writes().DrawsValid(consumed_now, epoch) ||
+            split.Writes().AnyPendingWrite(consumed_now, split.Writes().LastGpu(),
+                                          [](u64 begin, u64 end) {
+                                              return Tegra::Nx2IsProvenCode(begin, end - begin);
+                                          })) {
+            return false;
+        }
+    }
+    if (gpu_written_word() || split.HasAsyncWrite(slot_begin, slot_end - slot_begin) > consumed_now ||
+        !Tegra::Nx2AsyncReportsSettled(slot_begin, slot_end - slot_begin)) {
+        return false;
+    }
+    return matches(dma_pusher.memory_manager.Read<u32>(address));
+}
+
+void DrainBack(VideoCommon::DrainSite site = VideoCommon::DrainSite::Acquire) {
+    VideoCommon::GpuSplit::Get().WaitForPending(site);
 }
 
 // The fence manager records into the scheduler and downloads the CPU's writes over GPU data:
 // the back's state, which a drained back still uses from its idle hook (it submits).
 void ReleaseFences(DmaPusher& dma_pusher) {
     VideoCommon::GpuSplit::Get().Run(
-        [rasterizer = dma_pusher.rasterizer] { rasterizer->ReleaseFences(); });
+        [rasterizer = dma_pusher.rasterizer] { rasterizer->ReleaseFences(); },
+        VideoCommon::DrainSite::FenceRelease);
 }
 
 } // Anonymous namespace
@@ -87,13 +249,60 @@ bool Puller::CanResumeAcquire(DmaPusher& dma_pusher) {
     if (!pending_acquire) {
         return true;
     }
+    namespace Profile = VideoCommon::Nx2Profile;
+    Profile::Add(Profile::Counter::AcquirePolls, 1);
+    const bool met = PollAcquire(dma_pusher);
+    if (met) {
+        Profile::Add(Profile::Counter::AcquirePollsMet, 1);
+        if (Nx2PendingWake::verify_resume) [[unlikely]] {
+            // pending_wake (Verify): a resume after a wake must still be met or latched.
+            DrainBack(VideoCommon::DrainSite::AcquirePoll);
+            const u32 word = ReadSemaphoreWord(dma_pusher, pending_acquire->address);
+            if (!pending_acquire->Matches(word) && !Nx2SemaphoreWaiters::Get().Latched(this)) {
+                const u64 count = Nx2PendingWake::verify_unmet.fetch_add(1) + 1;
+                if (count <= 64) {
+                    LOG_ERROR(HW_GPU,
+                              "Nx2Perf pending_wake: resumed unmet: channel {} semaphore {:#x} "
+                              "(op {}, {:#x}, now {:#x}) ({} differences)",
+                              dma_pusher.channel_state.bind_id, pending_acquire->address,
+                              pending_acquire->operation, pending_acquire->value, word, count);
+                }
+            }
+        }
+    }
+    return met;
+}
+
+bool Puller::PollAcquire(DmaPusher& dma_pusher) {
+    if (pending_acquire->registration_position > VideoCommon::GpuSplit::Get().ConsumedNow()) {
+        return false;
+    }
+    // A latched release resumes the channel whatever the word holds now: only the log below
+    // reads it, so drain for it only while that log is still printing.
+    static std::atomic<u32> rescued{};
+    if (Nx2SemaphoreWaiters::Get().Latched(this) &&
+        (pending_acquire->deferred_check || rescued.load(std::memory_order_relaxed) >= 64)) {
+        return true;
+    }
+    if (!Nx2SemaphoreWaiters::Get().Latched(this) &&
+        VideoCommon::GpuSplit::Get().Active()) {
+        if (const auto known = AcquireKnownRelease(
+                dma_pusher, pending_acquire->address,
+                [this](u32 word) { return pending_acquire->Matches(word); })) {
+            return *known;
+        }
+    }
+    if (VideoCommon::GpuSplit::Get().Active() &&
+        AcquireEarly(dma_pusher, pending_acquire->address,
+                     [this](u32 word) { return pending_acquire->Matches(word); })) {
+        return true;
+    }
     // The release may still be queued for the split GPU thread's back half (and the caches
     // ReadSemaphoreWord asks are its state).
-    DrainBack();
+    DrainBack(VideoCommon::DrainSite::AcquirePoll);
     const u32 current = ReadSemaphoreWord(dma_pusher, pending_acquire->address);
     if (Nx2SemaphoreWaiters::Get().Latched(this)) {
-        if (static std::atomic<u32> rescued{};
-            !pending_acquire->Matches(current) && rescued.fetch_add(1) < 64) {
+        if (!pending_acquire->Matches(current) && rescued.fetch_add(1) < 64) {
             LOG_INFO(HW_GPU, "Channel {} met semaphore {:#x} value {:#x} at its release (now {:#x})",
                      dma_pusher.channel_state.bind_id, pending_acquire->address,
                      pending_acquire->value, current);
@@ -132,6 +341,12 @@ bool Puller::CanResumeAcquire(DmaPusher& dma_pusher) {
                     dma_pusher.memory_manager.Read<u32>((pending_acquire->address & ~GPUVAddr{0xf}) + 4),
                     dma_pusher.memory_manager.Read<u32>((pending_acquire->address & ~GPUVAddr{0xf}) + 8),
                     dma_pusher.memory_manager.Read<u32>((pending_acquire->address & ~GPUVAddr{0xf}) + 12));
+        if (device) {
+            // A release queued but never written waits on a host fence; none queued was never
+            // issued (or went another way); a dropped one was invalidated before its write.
+            LOG_WARNING(HW_GPU, "  recent releases there: {}",
+                        Nx2SemaphoreWaiters::Get().Describe(*device));
+        }
     }
     return false;
 }
@@ -211,12 +426,17 @@ void Puller::ProcessFenceActionMethod(DmaPusher& dma_pusher) {
     case Puller::FenceOperation::Acquire:
         // UNIMPLEMENTED_MSG("Channel Scheduling pending.");
         // WaitFence(regs.fence_action.syncpoint_id, regs.fence_value);
-        OnBack([rasterizer = dma_pusher.rasterizer] { rasterizer->ReleaseFences(); });
+        OnBack([rasterizer = dma_pusher.rasterizer] { rasterizer->ReleaseFences(); },
+               VideoCommon::GpuSplit::Effect::None);
+        VideoCommon::GpuSplit::Get().NoteSync();
         break;
     case Puller::FenceOperation::Increment:
-        OnBack([rasterizer = dma_pusher.rasterizer, id = static_cast<u32>(regs.fence_action.syncpoint_id.Value())] {
-            rasterizer->SignalSyncPoint(id);
-        });
+        OnBack(
+            [rasterizer = dma_pusher.rasterizer,
+             id = static_cast<u32>(regs.fence_action.syncpoint_id.Value())] {
+                rasterizer->SignalSyncPoint(id);
+            },
+            VideoCommon::GpuSplit::Effect::None);
         break;
     default:
         UNIMPLEMENTED_MSG("Unimplemented operation {}", regs.fence_action.op.Value());
@@ -243,25 +463,55 @@ void Puller::ProcessSemaphoreTriggerMethod(DmaPusher& dma_pusher) {
     if (op == GpuSemaphoreOperation::WriteLong) {
         const GPUVAddr sequence_address{regs.semaphore_address.SemaphoreAddress()};
         const u32 payload = regs.semaphore_sequence;
-        // RELEASE_SIZE (bit 24) set means a 4-byte release without the timestamp; writing 16
-        // bytes there clobbers the words next to it (Switch 2 packs semaphores tightly).
-        const auto properties = g_nx2_ampere && (regs.semaphore_trigger & (1U << 24)) != 0
+        // RELEASE_SIZE selects a 4-byte payload instead of a 16-byte timestamped release.
+        const auto properties = (regs.semaphore_trigger & (1U << 24)) != 0
                                     ? VideoCommon::QueryPropertiesFlags::IsAFence
                                     : VideoCommon::QueryPropertiesFlags::HasTimeout;
-        const GPUVAddr mirror = g_nx2_ampere ? Nx2SemaphoreMirror(sequence_address) : 0;
+        const u64 release_size =
+            True(properties & VideoCommon::QueryPropertiesFlags::IsAFence) ? 4 : 16;
+        // This release's own words first: a later release into the second page must not copy
+        // over them, also before the back has run this one.
+        if (g_nx2_ampere && Nx2NoteSemaphoreRelease(sequence_address, release_size)) {
+            LOG_INFO(HW_GPU,
+                     "Switch 2 semaphore {:#x} has releases of its own: no mirror copies into it",
+                     sequence_address);
+        }
+        const GPUVAddr mirror =
+            g_nx2_ampere ? Nx2SemaphoreMirror(sequence_address, release_size) : 0;
         if (mirror != 0) {
             LOG_DEBUG(HW_GPU, "Switch 2 semaphore {:#x}={:#x} mirrored to {:#x}", sequence_address, payload, mirror);
-        }
-        OnBack([rasterizer = dma_pusher.rasterizer, sequence_address, mirror, properties, payload] {
-            rasterizer->Query(sequence_address, VideoCommon::QueryType::Payload, properties, payload, 0);
-            if (mirror != 0) {
-                rasterizer->Query(mirror, VideoCommon::QueryType::Payload, properties, payload, 0);
+            if (!VideoCommon::GpuSplit::AcquireKnownReleaseEnabled()) {
+                VideoCommon::GpuSplit::Get().NoteWrite(
+                    dma_pusher.memory_manager, mirror, 16, VideoCommon::GpuSplit::WriteKind::Other);
             }
-        });
-    } else if (g_nx2_ampere) {
-        // Switch 2 waits on semaphores the CPU (or another channel) releases, e.g. once it has
-        // written the commands this channel runs next: suspend the channel until the value is
-        // met instead of reading ahead (approach from changes.patch).
+        }
+        OnBackRelease(dma_pusher, sequence_address, payload,
+                      True(properties & VideoCommon::QueryPropertiesFlags::IsAFence),
+                      [rasterizer = dma_pusher.rasterizer, sequence_address, mirror, properties, payload,
+                       release_size] {
+                          rasterizer->Query(sequence_address, VideoCommon::QueryType::Payload, properties, payload, 0);
+                          // Other engines' releases are marked as the back runs them: one queued
+                          // ahead of this release may have marked the copy's words since the front
+                          // chose it.
+                          if (mirror != 0 && Nx2SemaphoreMirror(sequence_address, release_size) == mirror) {
+                              g_nx2_writing_mirror = true;
+                              rasterizer->Query(mirror, VideoCommon::QueryType::Payload, properties, payload, 0);
+                              g_nx2_writing_mirror = false;
+                          }
+                      });
+        // After the release's entry was sent, so its position covers it.
+        if (auto& split = VideoCommon::GpuSplit::Get(); mirror != 0 && split.Active()) {
+            if (VideoCommon::GpuSplit::AcquireKnownReleaseEnabled()) {
+                const bool is_fence = True(properties & VideoCommon::QueryPropertiesFlags::IsAFence);
+                split.NoteRelease(dma_pusher.memory_manager, mirror, is_fence ? 4 : 16, payload,
+                                  VideoCommon::GpuSplit::PayloadReleaseSynchronous(
+                                      is_fence));
+            } else if (const auto device = dma_pusher.memory_manager.GpuToCpuAddress(mirror)) {
+                split.NoteAsyncWrite(*device, 16);
+            }
+        }
+    } else {
+        // Allow the CPU or another channel to satisfy this wait before reading further commands.
         PendingAcquire acquire{
             .address = regs.semaphore_address.SemaphoreAddress(),
             .value = regs.semaphore_sequence,
@@ -276,8 +526,71 @@ void Puller::ProcessSemaphoreTriggerMethod(DmaPusher& dma_pusher) {
             return;
         }
         VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::AcquireChecks, 1);
-        DrainBack();
-        if (acquire.Matches(ReadSemaphoreWord(dma_pusher, acquire.address))) {
+        if (VideoCommon::GpuSplit::Get().Active()) {
+            if (const auto known = AcquireKnownRelease(
+                    dma_pusher, acquire.address,
+                    [&acquire](u32 word) { return acquire.Matches(word); })) {
+                if (*known) {
+                    return;
+                }
+                pending_acquire = acquire;
+                dma_pusher.suspensions.fetch_add(1, std::memory_order_release);
+                VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::AcquireWaits, 1);
+                auto& split = VideoCommon::GpuSplit::Get();
+                const auto device = dma_pusher.memory_manager.GpuToCpuAddress(acquire.address);
+                // Register after the predicted write, so older releases cannot latch this wait.
+                split.Defer(
+                    [this, device, value = acquire.value, operation = acquire.operation,
+                     rasterizer = dma_pusher.rasterizer] {
+                        if (device) {
+                            Nx2SemaphoreWaiters::Get().Add(this, *device, value, operation);
+                        }
+                        rasterizer->ReleaseFences();
+                    },
+                    VideoCommon::GpuSplit::Effect::None);
+                pending_acquire->registration_position = split.WritePosition();
+                split.Publish();
+                return;
+            }
+        }
+        if (VideoCommon::GpuSplit::Get().Active() &&
+            AcquireEarly(dma_pusher, acquire.address,
+                         [&acquire](u32 word) { return acquire.Matches(word); })) {
+            return;
+        }
+        static const bool defer_check = [] {
+            const char* value = std::getenv("EDEN_NX2_DEFER_ACQUIRE");
+            return value && value[0] == '1';
+        }();
+        auto& split = VideoCommon::GpuSplit::Get();
+        if (defer_check && split.Active() && split.FrontMacros() &&
+            op == GpuSemaphoreOperation::AcquireGequal &&
+            split.ConsumedNow() < split.WritePosition()) {
+            // Check the word in order on the back. The front can feed other channels meanwhile.
+            acquire.deferred_check = true;
+            split.Defer([this, acquire, memory = &dma_pusher.memory_manager,
+                         rasterizer = dma_pusher.rasterizer] {
+                const bool met = acquire.Matches(ReadSemaphoreWord(*memory, *rasterizer,
+                                                                    acquire.address));
+                const auto device = memory->GpuToCpuAddress(acquire.address);
+                if (device || met) {
+                    Nx2SemaphoreWaiters::Get().Add(this, device.value_or(0), acquire.value,
+                                                  acquire.operation, met);
+                }
+                if (!met) {
+                    rasterizer->ReleaseFences();
+                }
+            });
+            acquire.registration_position = split.WritePosition();
+            pending_acquire = acquire;
+            dma_pusher.suspensions.fetch_add(1, std::memory_order_release);
+            VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::AcquireWaits, 1);
+            split.Publish();
+            return;
+        }
+        DrainBack(VideoCommon::DrainSite::AcquireTrigger);
+        const u32 drained = ReadSemaphoreWord(dma_pusher, acquire.address);
+        if (acquire.Matches(drained)) {
             return;
         }
         // Registered before the fences run, so a release among them that meets the value counts
@@ -294,45 +607,17 @@ void Puller::ProcessSemaphoreTriggerMethod(DmaPusher& dma_pusher) {
         } else {
             waiters.Remove(this);
         }
-    } else {
-        DrainBack();
-        do {
-            const u32 word = dma_pusher.memory_manager.Read<u32>(regs.semaphore_address.SemaphoreAddress());
-            regs.acquire_source = true;
-            regs.acquire_value = regs.semaphore_sequence;
-            if (op == GpuSemaphoreOperation::AcquireEqual) {
-                regs.acquire_active = true;
-                regs.acquire_mode = false;
-                if (word != regs.acquire_value) {
-                    ReleaseFences(dma_pusher);
-                    continue;
-                }
-            } else if (op == GpuSemaphoreOperation::AcquireGequal) {
-                regs.acquire_active = true;
-                regs.acquire_mode = true;
-                if (word < regs.acquire_value) {
-                    ReleaseFences(dma_pusher);
-                    continue;
-                }
-            } else if (op == GpuSemaphoreOperation::AcquireMask) {
-                if (word && regs.semaphore_sequence == 0) {
-                    ReleaseFences(dma_pusher);
-                    continue;
-                }
-            } else {
-                LOG_ERROR(HW_GPU, "Invalid semaphore operation");
-            }
-        } while (false);
     }
 }
 
 void Puller::ProcessSemaphoreRelease(DmaPusher& dma_pusher) {
     const GPUVAddr sequence_address{regs.semaphore_address.SemaphoreAddress()};
     const u32 payload = regs.semaphore_release;
-    OnBack([rasterizer = dma_pusher.rasterizer, sequence_address, payload] {
-        rasterizer->Query(sequence_address, VideoCommon::QueryType::Payload,
-                          VideoCommon::QueryPropertiesFlags::IsAFence, payload, 0);
-    });
+    OnBackRelease(dma_pusher, sequence_address, payload, true,
+                  [rasterizer = dma_pusher.rasterizer, sequence_address, payload] {
+                      rasterizer->Query(sequence_address, VideoCommon::QueryType::Payload,
+                                        VideoCommon::QueryPropertiesFlags::IsAFence, payload, 0);
+                  });
 }
 
 void Puller::ProcessSemaphoreAcquire(DmaPusher& dma_pusher) {
@@ -358,13 +643,20 @@ void Puller::ProcessSemaphoreExecute(DmaPusher& dma_pusher, u32 argument) {
     const u32 payload = regs.reg_array[0x19];
     const u32 operation = argument & 7;
     if (operation == 1) { // RELEASE
-        OnBack([rasterizer = dma_pusher.rasterizer, address, payload] {
+        OnBackRelease(dma_pusher, address, payload, true, [rasterizer = dma_pusher.rasterizer, address, payload] {
             rasterizer->Query(address, VideoCommon::QueryType::Payload,
                               VideoCommon::QueryPropertiesFlags::IsAFence, payload, 0);
         });
         return;
     }
     // Acquires: check once after flushing pending fences; never block the GPU thread on them.
+    // The check only feeds the warning below: drain for it during the first checks only.
+    static std::atomic<u32> reported{};
+    static std::atomic<u32> checks{};
+    if (reported.load(std::memory_order_relaxed) >= 8 ||
+        checks.fetch_add(1, std::memory_order_relaxed) >= 256) {
+        return;
+    }
     DrainBack();
     ReleaseFences(dma_pusher);
     const u32 word = dma_pusher.memory_manager.Read<u32>(address);
@@ -375,7 +667,6 @@ void Puller::ProcessSemaphoreExecute(DmaPusher& dma_pusher, u32 argument) {
                        : operation == 5 ? (word & payload) == 0
                                         : true;
     if (!ready) {
-        static std::atomic<u32> reported{};
         if (reported.fetch_add(1) < 8) {
             LOG_WARNING(HW_GPU, "SEM_EXECUTE op {} at {:#x}: {:#x} vs {:#x} not met, continuing",
                         operation, address, word, payload);
@@ -406,13 +697,16 @@ void Puller::CallPullerMethod(DmaPusher& dma_pusher, const MethodCall& method_ca
     case BufferMethods::WrcacheFlush:
         break;
     case BufferMethods::RefCnt:
-        OnBack([rasterizer = dma_pusher.rasterizer] { rasterizer->SignalReference(); });
+        OnBack([rasterizer = dma_pusher.rasterizer] { rasterizer->SignalReference(); },
+               VideoCommon::GpuSplit::Effect::None);
         break;
     case BufferMethods::SyncpointOperation:
         ProcessFenceActionMethod(dma_pusher);
         break;
     case BufferMethods::WaitForIdle:
-        OnBack([rasterizer = dma_pusher.rasterizer] { rasterizer->WaitForIdle(); });
+        OnBack([rasterizer = dma_pusher.rasterizer] { rasterizer->WaitForIdle(); },
+               VideoCommon::GpuSplit::Effect::None);
+        VideoCommon::GpuSplit::Get().NoteSync();
         break;
     case BufferMethods::SemaphoreOperation: {
         ProcessSemaphoreTriggerMethod(dma_pusher);
@@ -428,7 +722,8 @@ void Puller::CallPullerMethod(DmaPusher& dma_pusher, const MethodCall& method_ca
     }
     case BufferMethods::MemOpB: {
         // Implement this better.
-        OnBack([rasterizer = dma_pusher.rasterizer] { rasterizer->InvalidateGPUCache(); });
+        OnBack([rasterizer = dma_pusher.rasterizer] { rasterizer->InvalidateGPUCache(); },
+               VideoCommon::GpuSplit::Effect::None);
         break;
     }
     case BufferMethods::MemOpC:

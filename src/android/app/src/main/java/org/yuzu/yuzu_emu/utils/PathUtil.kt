@@ -36,6 +36,39 @@ object PathUtil {
     }
 
     /**
+     * Converts a content:// URI of a single document to a real filesystem path, for the tools
+     * that write next to a file (NUP packing, extraction and metadata edits). Returns null for
+     * providers that expose no path.
+     */
+    fun getRealPathFromDocumentUri(uri: Uri): String? {
+        if (uri.scheme == "file") {
+            return uri.path
+        }
+
+        val docId = try {
+            DocumentsContract.getDocumentId(uri)
+        } catch (_: Exception) {
+            try {
+                DocumentsContract.getTreeDocumentId(uri)
+            } catch (_: Exception) {
+                return null
+            }
+        }
+
+        val volume = docId.substringBefore(":", "")
+        val relativePath = docId.substringAfter(":", "")
+        if (relativePath.isEmpty()) {
+            return null
+        }
+
+        val root = when (volume) {
+            "primary" -> android.os.Environment.getExternalStorageDirectory().absolutePath
+            else -> getRemovableStoragePath(volume) ?: return null
+        }
+        return "$root/$relativePath"
+    }
+
+    /**
      * Validates that a path is a valid, writable directory.
      * Creates the directory if it doesn't exist.
      */

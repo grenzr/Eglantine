@@ -2,8 +2,9 @@
 
 Eglantine has lots of different ways that you can contribute to its efforts, even without knowing how to write code:
 
-- Join our [Discord](https://discord.gg/XkS5NVPTUY) community
-- Submit [bug reports or feature requests](https://github.com/Djihads80/Eglantine/issues)
+- Donate on [OpenCollective](https://opencollective.com/eglantine-community)
+- Join our [Discord](https://discord.gg/eglantine) community
+- Submit [bug reports or feature requests](https://github.com/Eglantine-Community/Eglantine/issues)
 - Improve documentation or share reproducible testing results
 - Contribute to our [translation efforts](./dist/languages/README.md)
 
@@ -13,7 +14,7 @@ Eglantine is free, open-source, copyleft software, licensed under the terms of t
 
 ### Policies
 
-- We are trialing a slightly relaxed AI policy to allow high-quality contributors to use AI *responsibly*. Please read our [detailed AI policy](docs/policies/AI.md) for more info.
+- Read the [AI policy](docs/policies/AI.mdx) before using AI to prepare or submit a contribution.
 - Usage of any form of profanity or otherwise unsavory language is generally discouraged.
   - This is primarily because it rarely helps to actually understand what's going on.
   - Remember that your comments should be focused and actually address what's happening. With very few exceptions, expletives are actively detrimental at best.
@@ -36,12 +37,12 @@ Submit a pull request to [Djihads80/Eglantine](https://github.com/Djihads80/Egla
 
 1. Fork the Eglantine repository to your GitHub account.
 2. Clone your fork and create a branch for your change based on Eglantine's `nx2` branch.
-3. Make a focused change, following the policies above and the [coding guidelines](docs/policies/Coding.md).
-4. Review and test your changes. For code changes, follow the [build documentation](docs/Build.md) for your platform and verify the affected behavior. For documentation changes, preview the Markdown and check the instructions and links.
+3. Make a focused change, following the policies above and the [coding guidelines](docs/policies/Coding.mdx).
+4. Review and test your changes. For code changes, follow the [build documentation](docs/Build.mdx) for your platform and verify the affected behavior. For documentation changes, preview the Markdown and check the instructions and links.
 5. Commit your changes and push your branch to your fork.
 6. Open a pull request from your branch to `Djihads80/Eglantine`, selecting `nx2` as the base branch. Explain the problem, the change, and how you verified it, and link any related issue.
 
-Before opening a pull request, make sure your branch is up-to-date with Eglantine's `nx2` branch. Follow the [AI policy](docs/policies/AI.md), including its requirements for human-written commit messages and pull request descriptions, disclosure, review, testing, and sign-off.
+Before opening a pull request, make sure your branch is up-to-date with Eglantine's `nx2` branch. Follow the [AI policy](docs/policies/AI.mdx), including its requirements for pull request disclosure, review, testing, and sign-off. Use the [default pull request template](.github/PULL_REQUEST_TEMPLATE.md).
 
 ## Non-code Contributions
 

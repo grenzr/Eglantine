@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -8,8 +11,10 @@
 #include <array>
 #include <cstddef>
 #include <cstring>
+#include <span>
 
 #include "common/assert.h"
+#include "common/game_ids.h"
 #include "common/hex_util.h"
 #include "common/logging.h"
 #include "common/settings.h"
@@ -29,6 +34,7 @@
 #include "core/file_sys/vfs/vfs_layered.h"
 #include "core/file_sys/vfs/vfs_vector.h"
 #include "core/hle/service/filesystem/filesystem.h"
+#include "core/hle/service/nx2_oot_time.h"
 #include "core/hle/service/ns/language.h"
 #include "core/hle/service/set/settings_server.h"
 #include "core/loader/loader.h"
@@ -43,6 +49,56 @@ constexpr u32 SINGLE_BYTE_MODULUS = 0x100;
 constexpr std::array<const char*, 14> EXEFS_FILE_NAMES{
     "main",    "main.npdm", "rtld",    "sdk",     "subsdk0", "subsdk1", "subsdk2",
     "subsdk3", "subsdk4",   "subsdk5", "subsdk6", "subsdk7", "subsdk8", "subsdk9",
+};
+
+struct BuiltinPatchWord {
+    size_t module_offset;
+    u32 original;
+    u32 replacement;
+};
+
+/// All of a patch's words apply together, or none of them do.
+struct BuiltinPatch {
+    std::string_view name;
+    u64 title_id;
+    std::string_view module;
+    std::string_view build_id;
+    std::span<const BuiltinPatchWord> words;
+};
+
+constexpr std::array OCARINA_MAX_RESOLUTION{
+    BuiltinPatchWord{0x805BD0, 0x360041E8, 0x1400020F}, // tbz w8, #0, 0x80640c -> b 0x80640c
+};
+
+constexpr std::array OCARINA_REAL_TIME{
+    BuiltinPatchWord{Service::Nx2OotTime::DeltaOffset, 0x00000000, 0x3F800000}, // 1.0f
+    BuiltinPatchWord{Service::Nx2OotTime::LoadDeltaOffset, 0x00000000,
+                     0x1CFFFFE8}, // ldr s8, 0x3c461e0
+    BuiltinPatchWord{Service::Nx2OotTime::ReturnOffset, 0x00000000, 0x172A82B8}, // b 0x6e6cc8
+    // fdiv s8, s1, s0 -> b 0x3c461e4
+    BuiltinPatchWord{Service::Nx2OotTime::HookOffset, 0x1E201828,
+                     Service::Nx2OotTime::HookInstruction},
+};
+
+constexpr std::array BUILTIN_PATCHES{
+    // Ocarina of Time takes its "dynamic resolution disabled" path, so the 3D renders at full scale
+    // instead of following the GPU-time controller down to its 480p floor.
+    BuiltinPatch{
+        .name = "Max Resolution (built-in)",
+        .title_id = Common::GameIds::OcarinaOfTimeProgramId,
+        .module = "main",
+        .build_id = "E0F3CCFAF50065AE4EA01EB5AEB13B1A45DA3348",
+        .words = OCARINA_MAX_RESOLUTION,
+    },
+    // Ocarina of Time's frame delta comes from the measured frame time, so it doesn't run in slow
+    // motion below 60 fps: see nx2_oot_time.h.
+    BuiltinPatch{
+        .name = "Real-time speed (built-in)",
+        .title_id = Common::GameIds::OcarinaOfTimeProgramId,
+        .module = "main",
+        .build_id = "E0F3CCFAF50065AE4EA01EB5AEB13B1A45DA3348",
+        .words = OCARINA_REAL_TIME,
+    },
 };
 
 enum class TitleVersionFormat : u8 {
@@ -125,6 +181,31 @@ bool IsVersionedExternalUpdateDisabled(const std::vector<std::string>& disabled,
            std::find(disabled.cbegin(), disabled.cend(), "Update") != disabled.cend();
 }
 
+std::vector<ExternalUpdateEntry> ListVersionedUpdates(const ContentProviderUnion& provider,
+                                                       u64 update_tid) {
+    std::vector<ExternalUpdateEntry> updates;
+    if (const auto* external = provider.GetExternalProvider()) {
+        updates = external->ListUpdateVersions(update_tid);
+    }
+    if (const auto* manual = static_cast<const ManualContentProvider*>(
+            provider.GetSlotProvider(ContentProviderUnionSlot::FrontendManual));
+        manual && updates.empty()) {
+        updates = manual->ListUpdateVersions(update_tid);
+    }
+    if (const auto* archive = static_cast<const ManualContentProvider*>(
+            provider.GetSlotProvider(ContentProviderUnionSlot::GameArchive))) {
+        for (auto& update : archive->ListUpdateVersions(update_tid)) {
+            if (std::ranges::none_of(updates, [&](const auto& existing) {
+                    return existing.version == update.version;
+                })) {
+                updates.push_back(std::move(update));
+            }
+        }
+        std::ranges::sort(updates, std::greater{}, &ExternalUpdateEntry::version);
+    }
+    return updates;
+}
+
 std::string GetUpdateVersionStringFromSlot(const ContentProvider* provider, u64 update_tid) {
     if (provider == nullptr) {
         return {};
@@ -204,55 +285,28 @@ VirtualDir PatchManager::PatchExeFS(VirtualDir exefs) const {
     const auto disabled = GetDisabledAddons();
 
     bool update_disabled = true;
-    std::optional<u32> enabled_version;
-    bool checked_external = false;
-    bool checked_manual = false;
-
+    VirtualFile update_raw;
+    const ContentProvider* update_provider = &content_provider;
     const auto* content_union = static_cast<const ContentProviderUnion*>(&content_provider);
     const auto update_tid = GetUpdateTitleID(title_id);
-
-    if (content_union) {
-        // First, check ExternalContentProvider
-        const auto* external_provider = content_union->GetExternalProvider();
-        if (external_provider) {
-            const auto update_versions = external_provider->ListUpdateVersions(update_tid);
-
-            if (!update_versions.empty()) {
-                checked_external = true;
-                for (const auto& update_entry : update_versions) {
-                    if (!IsVersionedExternalUpdateDisabled(disabled, update_entry.version)) {
-                        update_disabled = false;
-                        enabled_version = update_entry.version;
-                        break;
-                    }
+    const auto updates = ListVersionedUpdates(*content_union, update_tid);
+    for (const auto& update : updates) {
+        if (!IsVersionedExternalUpdateDisabled(disabled, update.version)) {
+            update_disabled = false;
+            update_raw = update.files[size_t(ContentRecordType::Program)];
+            if (!update_raw) {
+                const auto* manual = static_cast<const ManualContentProvider*>(
+                    content_union->GetSlotProvider(ContentProviderUnionSlot::FrontendManual));
+                if (manual) {
+                    update_raw = manual->GetEntryForVersion(update_tid, ContentRecordType::Program,
+                                                            update.version);
                 }
             }
-        }
-
-        // Also check ManualContentProvider (for Android)
-        if (!checked_external) {
-            const auto* manual_provider = static_cast<const ManualContentProvider*>(
-                content_union->GetSlotProvider(ContentProviderUnionSlot::FrontendManual));
-            if (manual_provider) {
-                const auto manual_update_versions = manual_provider->ListUpdateVersions(update_tid);
-
-                if (!manual_update_versions.empty()) {
-                    checked_manual = true;
-                    for (const auto& update_entry : manual_update_versions) {
-                        if (!IsVersionedExternalUpdateDisabled(disabled, update_entry.version)) {
-                            update_disabled = false;
-                            enabled_version = update_entry.version;
-                            break;
-                        }
-                    }
-                }
-            }
+            break;
         }
     }
 
-    // check for original NAND style
-    // Check NAND if: no external updates exist, OR all external updates are disabled
-    if (!checked_external && !checked_manual) {
+    if (updates.empty()) {
         // Only enable NAND update if it exists AND is not disabled
         // We need to check if an update actually exists in the content provider
         const bool has_nand_update = content_provider.HasEntry(update_tid, ContentRecordType::Program);
@@ -279,11 +333,13 @@ VirtualDir PatchManager::PatchExeFS(VirtualDir exefs) const {
                     slot == ContentProviderUnionSlot::SysNAND) {
                     if (!nand_disabled) {
                         update_disabled = false;
+                        update_provider = content_union->GetSlotProvider(slot);
                         break;
                     }
                 } else if (slot == ContentProviderUnionSlot::SDMC) {
                     if (!sdmc_disabled) {
                         update_disabled = false;
+                        update_provider = content_union->GetSlotProvider(slot);
                         break;
                     }
                 }
@@ -291,42 +347,23 @@ VirtualDir PatchManager::PatchExeFS(VirtualDir exefs) const {
         }
     }
 
-    // Game Updates
-    std::unique_ptr<NCA> update = nullptr;
-
-    // If we have a specific enabled version from external provider, use it
-    if (enabled_version.has_value() && content_union) {
-        const auto* external_provider = content_union->GetExternalProvider();
-        if (external_provider) {
-            auto file = external_provider->GetEntryForVersion(update_tid, ContentRecordType::Program, *enabled_version);
-            if (file != nullptr) {
-                update = std::make_unique<NCA>(file);
-            }
-        }
-
-        // Also try ManualContentProvider
-        if (update == nullptr) {
-            const auto* manual_provider = static_cast<const ManualContentProvider*>(
-                content_union->GetSlotProvider(ContentProviderUnionSlot::FrontendManual));
-            if (manual_provider) {
-                auto file = manual_provider->GetEntryForVersion(update_tid, ContentRecordType::Program, *enabled_version);
-                if (file != nullptr) {
-                    update = std::make_unique<NCA>(file);
-                }
-            }
+    if (!update_disabled) {
+        const auto update = update_raw ? std::make_unique<NCA>(update_raw)
+                                       : update_provider->GetEntry(update_tid, ContentRecordType::Program);
+        if (update != nullptr && update->GetExeFS() != nullptr) {
+            LOG_INFO(Loader, "    ExeFS: Update ({}) applied successfully",
+                     FormatTitleVersion(content_provider.GetEntryVersion(update_tid).value_or(0)));
+            exefs = update->GetExeFS();
         }
     }
+    return PatchExeFSMods(std::move(exefs));
+}
 
-    // Fallback to regular content provider if no external update was loaded
-    if (update == nullptr && !update_disabled) {
-        update = content_provider.GetEntry(update_tid, ContentRecordType::Program);
+VirtualDir PatchManager::PatchExeFSMods(VirtualDir exefs) const {
+    if (exefs == nullptr) {
+        return exefs;
     }
-
-    if (!update_disabled && update != nullptr && update->GetExeFS() != nullptr) {
-        LOG_INFO(Loader, "    ExeFS: Update ({}) applied successfully",
-                 FormatTitleVersion(content_provider.GetEntryVersion(update_tid).value_or(0)));
-        exefs = update->GetExeFS();
-    }
+    const auto disabled = GetDisabledAddons();
 
     // LayeredExeFS
     const auto load_dir = GetModificationLoadRoot();
@@ -463,6 +500,66 @@ std::vector<u8> PatchManager::PatchNSO(const std::vector<u8>& nso, const std::st
         }
     }
 
+    const auto disabled = GetDisabledAddons();
+    for (const auto& patch : BUILTIN_PATCHES) {
+        if (patch.title_id != title_id || patch.module != name) {
+            continue;
+        }
+        if (patch.name == "Max Resolution (built-in)" && Settings::values.nvidia_dlss.GetValue()) {
+            if (Settings::values.nvidia_dlss_quality.GetValue() != Settings::DlssQuality::DLAA) {
+                LOG_INFO(Loader,
+                         "    - Skipping \"{}\": NVIDIA DLSS quality is set to Super Resolution "
+                         "(use DLAA for native 1440p)",
+                         patch.name);
+                continue;
+            }
+        } else if (std::find(disabled.cbegin(), disabled.cend(), patch.name) != disabled.cend()) {
+            LOG_INFO(Loader, "    - Skipping \"{}\": disabled in Add-Ons", patch.name);
+            continue;
+        }
+        if (patch.build_id != build_id) {
+            LOG_INFO(Loader, "    - Skipping \"{}\": build id {} is not {}", patch.name, build_id,
+                     patch.build_id);
+            continue;
+        }
+        const auto word_at = [](const std::vector<u8>& data, size_t offset) -> std::optional<u32> {
+            if (data.size() < offset + sizeof(u32)) {
+                return std::nullopt;
+            }
+            u32 word;
+            std::memcpy(&word, data.data() + offset, sizeof(word));
+            return word;
+        };
+        const bool applies = std::ranges::all_of(patch.words, [&](const BuiltinPatchWord& word) {
+            const size_t offset = sizeof(Loader::NSOHeader) + word.module_offset;
+            const auto original = word_at(nso, offset);
+            if (original != word.original) {
+                LOG_WARNING(Loader,
+                            "    - Skipping \"{}\": {}+{:#x} holds {:#010x}, expected {:#010x}",
+                            patch.name, name, word.module_offset, original.value_or(0),
+                            word.original);
+                return false;
+            }
+            if (const auto modded = word_at(out, offset); modded != word.original) {
+                LOG_INFO(Loader,
+                         "    - Skipping \"{}\": a user mod already patched {}+{:#x} to "
+                         "{:#010x}, the mod's patch is used",
+                         patch.name, name, word.module_offset, modded.value_or(0));
+                return false;
+            }
+            return true;
+        });
+        if (!applies) {
+            continue;
+        }
+        for (const auto& word : patch.words) {
+            std::memcpy(out.data() + sizeof(Loader::NSOHeader) + word.module_offset,
+                        &word.replacement, sizeof(word.replacement));
+            LOG_INFO(Loader, "    - Applying built-in patch \"{}\" at {}+{:#x}", patch.name, name,
+                     word.module_offset);
+        }
+    }
+
     if (out.size() < sizeof(Loader::NSOHeader)) {
         return nso;
     }
@@ -476,6 +573,12 @@ bool PatchManager::HasNSOPatch(const BuildID& build_id_, std::string_view name) 
     const auto build_id = build_id_raw.substr(0, build_id_raw.find_last_not_of('0') + 1);
 
     LOG_INFO(Loader, "Querying NSO patch existence for build_id={}, name={}", build_id, name);
+
+    if (std::ranges::any_of(BUILTIN_PATCHES, [&](const BuiltinPatch& patch) {
+            return patch.title_id == title_id && patch.module == name;
+        })) {
+        return true;
+    }
 
     const auto load_dir = GetModificationLoadRoot();
     if (load_dir == nullptr) {
@@ -628,51 +731,18 @@ VirtualFile PatchManager::PatchRomFS(const NCA* base_nca, VirtualFile base_romfs
     bool update_disabled = true;
     std::optional<u32> enabled_version;
     VirtualFile update_raw = nullptr;
-    bool checked_external = false;
-    bool checked_manual = false;
-
     const auto* content_union = static_cast<const ContentProviderUnion*>(&content_provider);
-    if (content_union) {
-        // First, check ExternalContentProvider
-        const auto* external_provider = content_union->GetExternalProvider();
-        if (external_provider) {
-            const auto update_versions = external_provider->ListUpdateVersions(update_tid);
-
-            if (!update_versions.empty()) {
-                checked_external = true;
-                for (const auto& update_entry : update_versions) {
-                    if (!IsVersionedExternalUpdateDisabled(disabled, update_entry.version)) {
-                        update_disabled = false;
-                        enabled_version = update_entry.version;
-                        update_raw = external_provider->GetEntryForVersion(update_tid, type, update_entry.version);
-                        break;
-                    }
-                }
-            }
-        }
-
-        if (!checked_external) {
-            const auto* manual_provider = static_cast<const ManualContentProvider*>(
-                content_union->GetSlotProvider(ContentProviderUnionSlot::FrontendManual));
-            if (manual_provider) {
-                const auto manual_update_versions = manual_provider->ListUpdateVersions(update_tid);
-
-                if (!manual_update_versions.empty()) {
-                    checked_manual = true;
-                    for (const auto& update_entry : manual_update_versions) {
-                        if (!IsVersionedExternalUpdateDisabled(disabled, update_entry.version)) {
-                            update_disabled = false;
-                            enabled_version = update_entry.version;
-                            update_raw = manual_provider->GetEntryForVersion(update_tid, type, update_entry.version);
-                            break;
-                        }
-                    }
-                }
-            }
+    const auto updates = ListVersionedUpdates(*content_union, update_tid);
+    for (const auto& update : updates) {
+        if (!IsVersionedExternalUpdateDisabled(disabled, update.version)) {
+            update_disabled = false;
+            enabled_version = update.version;
+            update_raw = update.files[size_t(type)];
+            break;
         }
     }
 
-    if (!checked_external && !checked_manual) {
+    if (updates.empty()) {
         const bool nand_disabled = std::find(disabled.cbegin(), disabled.cend(), "Update (NAND)") != disabled.cend();
         const bool sdmc_disabled = std::find(disabled.cbegin(), disabled.cend(), "Update (SDMC)") != disabled.cend();
         const bool generic_disabled = std::find(disabled.cbegin(), disabled.cend(), "Update") != disabled.cend();
@@ -696,13 +766,13 @@ VirtualFile PatchManager::PatchRomFS(const NCA* base_nca, VirtualFile base_romfs
                     slot == ContentProviderUnionSlot::SysNAND) {
                     if (!nand_disabled) {
                         update_disabled = false;
-                        update_raw = content_provider.GetEntryRaw(update_tid, type);
+                        update_raw = content_union->GetSlotProvider(slot)->GetEntryRaw(update_tid, type);
                         break;
                     }
                 } else if (slot == ContentProviderUnionSlot::SDMC) {
                     if (!sdmc_disabled) {
                         update_disabled = false;
-                        update_raw = content_provider.GetEntryRaw(update_tid, type);
+                        update_raw = content_union->GetSlotProvider(slot)->GetEntryRaw(update_tid, type);
                         break;
                     }
                 }
@@ -736,7 +806,8 @@ VirtualFile PatchManager::PatchRomFS(const NCA* base_nca, VirtualFile base_romfs
     return romfs;
 }
 
-std::vector<Patch> PatchManager::GetPatches(VirtualFile update_raw) const {
+std::vector<Patch> PatchManager::GetPatches(
+    VirtualFile update_raw, const std::vector<std::pair<u64, u32>>& packed_add_ons) const {
     if (title_id == 0) {
         return {};
     }
@@ -752,59 +823,18 @@ std::vector<Patch> PatchManager::GetPatches(VirtualFile update_raw) const {
     const auto* content_union = static_cast<const ContentProviderUnion*>(&content_provider);
 
     if (content_union) {
-        // First, check ExternalContentProvider for updates
-        const auto* external_provider = content_union->GetExternalProvider();
-        if (external_provider) {
-            const auto update_versions = external_provider->ListUpdateVersions(update_tid);
-
-            for (const auto& update_entry : update_versions) {
-                std::string version_str = update_entry.version_string;
-                if (version_str.empty()) {
-                    version_str = FormatTitleVersion(update_entry.version);
-                }
-
-                const auto update_disabled =
-                    IsVersionedExternalUpdateDisabled(disabled, update_entry.version);
-
-                Patch update_patch = {.enabled = !update_disabled,
-                                      .name = "Update",
-                                      .version = version_str,
-                                      .type = PatchType::Update,
-                                      .program_id = title_id,
-                                      .title_id = update_tid,
-                                      .source = PatchSource::External,
-                                      .numeric_version = update_entry.version};
-
-                external_update_patches.push_back(update_patch);
-            }
-        }
-
-        const auto* manual_provider = static_cast<const ManualContentProvider*>(
-            content_union->GetSlotProvider(ContentProviderUnionSlot::FrontendManual));
-        if (manual_provider && external_update_patches.empty()) {
-            const auto manual_update_versions = manual_provider->ListUpdateVersions(update_tid);
-
-            for (const auto& update_entry : manual_update_versions) {
-                std::string version_str = update_entry.version_string;
-                if (version_str.empty()) {
-                    version_str = FormatTitleVersion(update_entry.version);
-                }
-
-                const auto update_disabled =
-                    IsVersionedExternalUpdateDisabled(disabled, update_entry.version);
-
-
-                Patch update_patch = {.enabled = !update_disabled,
-                                      .name = "Update",
-                                      .version = version_str,
-                                      .type = PatchType::Update,
-                                      .program_id = title_id,
-                                      .title_id = update_tid,
-                                      .source = PatchSource::External,
-                                      .numeric_version = update_entry.version};
-
-                external_update_patches.push_back(update_patch);
-            }
+        for (const auto& update : ListVersionedUpdates(*content_union, update_tid)) {
+            external_update_patches.push_back({
+                .enabled = !IsVersionedExternalUpdateDisabled(disabled, update.version),
+                .name = "Update",
+                .version = update.version_string.empty() ? FormatTitleVersion(update.version)
+                                                         : update.version_string,
+                .type = PatchType::Update,
+                .program_id = title_id,
+                .title_id = update_tid,
+                .source = PatchSource::External,
+                .numeric_version = update.version,
+            });
         }
 
         if (external_update_patches.size() > 1) {
@@ -830,7 +860,8 @@ std::vector<Patch> PatchManager::GetPatches(VirtualFile update_raw) const {
         for (const auto& [slot, entry] : all_updates) {
             (void)entry;
             if (slot == ContentProviderUnionSlot::External ||
-                slot == ContentProviderUnionSlot::FrontendManual) {
+                slot == ContentProviderUnionSlot::FrontendManual ||
+                slot == ContentProviderUnionSlot::GameArchive) {
                 continue;
             }
 
@@ -1012,12 +1043,28 @@ std::vector<Patch> PatchManager::GetPatches(VirtualFile update_raw) const {
         }
     }
 
+    for (const auto& patch : BUILTIN_PATCHES) {
+        if (patch.title_id != title_id) {
+            continue;
+        }
+        const auto patch_disabled =
+            std::find(disabled.begin(), disabled.end(), patch.name) != disabled.end();
+        out.push_back({.enabled = !patch_disabled,
+                       .name = std::string{patch.name},
+                       .version = "IPS",
+                       .type = PatchType::Mod,
+                       .program_id = title_id,
+                       .title_id = title_id,
+                       .source = PatchSource::Unknown});
+    }
+
     // DLC
     std::vector<ContentProviderEntry> dlc_match;
     bool has_external_dlc = false;
     bool has_nand_dlc = false;
     bool has_sdmc_dlc = false;
     bool has_other_dlc = false;
+    bool has_packed_dlc = false;
     const auto dlc_entries_with_origin =
         content_union->ListEntriesFilterOrigin(std::nullopt, TitleType::AOC, ContentRecordType::Data);
 
@@ -1052,6 +1099,7 @@ std::vector<Patch> PatchManager::GetPatches(VirtualFile update_raw) const {
         switch (slot) {
             case ContentProviderUnionSlot::External:
             case ContentProviderUnionSlot::FrontendManual:
+            case ContentProviderUnionSlot::GameArchive:
                 has_external_dlc = true;
                 break;
             case ContentProviderUnionSlot::UserNAND:
@@ -1066,6 +1114,21 @@ std::vector<Patch> PatchManager::GetPatches(VirtualFile update_raw) const {
                 break;
         }
         dlc_match.push_back(entry);
+    }
+
+    // Add-on content packed with the game's own file (e.g. inside a NUP container) has no NCA in
+    // the content provider; the loader already filtered these against the application they
+    // belong to, so list them alongside the installed entries.
+    for (const auto& [dlc_title_id, version] : packed_add_ons) {
+        if (dlc_title_id == 0 ||
+            std::any_of(dlc_match.begin(), dlc_match.end(),
+                        [dlc_title_id](const ContentProviderEntry& entry) {
+                            return entry.title_id == dlc_title_id;
+                        })) {
+            continue;
+        }
+        has_packed_dlc = true;
+        dlc_match.push_back({dlc_title_id, ContentRecordType::Data});
     }
 
     if (!dlc_match.empty()) {
@@ -1087,6 +1150,9 @@ std::vector<Patch> PatchManager::GetPatches(VirtualFile update_raw) const {
             dlc_source = PatchSource::NAND;
         } else if (has_sdmc_dlc && !has_external_dlc && !has_nand_dlc && !has_other_dlc) {
             dlc_source = PatchSource::SDMC;
+        } else if (has_packed_dlc && !has_external_dlc && !has_nand_dlc && !has_sdmc_dlc &&
+                   !has_other_dlc) {
+            dlc_source = PatchSource::Packed;
         }
 
         out.push_back({.enabled = !dlc_disabled,
@@ -1132,7 +1198,10 @@ PatchManager::Metadata PatchManager::ParseControlNCA(const NCA& nca) const {
         return {};
     }
 
-    const auto romfs = PatchRomFS(&nca, base_romfs, ContentRecordType::Control);
+    return ParseControlRomFS(PatchRomFS(&nca, base_romfs, ContentRecordType::Control));
+}
+
+PatchManager::Metadata PatchManager::ParseControlRomFS(const VirtualFile& romfs) {
     if (romfs == nullptr) {
         return {};
     }

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -7,9 +10,16 @@
 #pragma once
 
 #include <array>
+#include <optional>
+#include <utility>
+#include <vector>
 #include "common/container/unordered_map.h"
 
+#include <span>
+
 #include "common/common_types.h"
+#include "shader_recompiler/frontend/ampere/instruction.h"
+#include "shader_recompiler/frontend/ampere/program_address_map.h"
 #include "shader_recompiler/program_header.h"
 #include "shader_recompiler/shader_info.h"
 #include "shader_recompiler/stage.h"
@@ -67,6 +77,26 @@ struct ConstBufferAddr {
     u32 count;
     bool has_secondary;
     u32 handle_program{~0U}; ///< index in Info::handle_programs for a handle computed per draw
+    /// Set when the dynamic offset is FindUMsb32(mask) * element_stride (+ a constant): the shader
+    /// iterates the set bits of a mask, so it reaches only element_offset + i * element_stride
+    /// for i = element_index in [0, 32). Sampled textures then get a 32-element array.
+    IR::U32 element_index{};
+    u32 element_offset{};
+    u32 element_stride{};
+    bool bindless{};         ///< the handle (`handle`) is only known at run time
+    IR::U32 handle;          ///< with `bindless`: the guest handle word, as the shader computes it
+};
+
+/// Window of 16-byte {u64 address, u32 size, u32 pad} buffer descriptors in the driver bank (c0)
+/// of an NVN2 compute program: `count` consecutive entries starting at byte `base`. NVN2 lays this
+/// bank out per compute shader (push constants, uniform entries, storage entries, ...), so the
+/// recompiler cannot assume a fixed base for it. `active == false` (every legacy environment)
+/// keeps the fixed per-stage base; an active window with `count == 0` means the program has no
+/// buffer entries at all.
+struct NvnBufferWindow {
+    u32 base{};
+    u32 count{};
+    bool active{};
 };
 
 class Environment {
@@ -75,11 +105,22 @@ public:
 
     [[nodiscard]] virtual u64 ReadInstruction(u32 address) = 0;
 
-    [[nodiscard]] virtual u32 TranslateProgramAddress(u32 address) const { return address; }
+    [[nodiscard]] virtual u32 TranslateProgramAddress(u32 address) const {
+        return address;
+    }
 
-    /// A Switch 2 native program lowered to Maxwell instructions. Its storage buffer pointers are
-    /// raw 8-byte arguments in constant buffers, without the NVN descriptor layout.
+    /// A Switch 2 native Ampere program. Its storage buffer pointers are raw 8-byte arguments in
+    /// constant buffers, without the NVN descriptor layout.
     [[nodiscard]] virtual bool IsNativeProgram() const { return false; }
+
+    /// Native Ampere instruction stream when this environment holds a Switch 2 native program.
+    [[nodiscard]] virtual std::optional<Ampere::NativeAmpereView> NativeAmpereProgram() const {
+        return std::nullopt;
+    }
+
+    [[nodiscard]] virtual std::span<const Ampere::NativeRegisterRemap> NativeRegisterRemaps() const {
+        return {};
+    }
 
     /// Native programs: whether the 8-byte constant at (index, offset) is a mapped GPU address.
     /// Native argument tables mix pointers with scalars (sizes, strides).
@@ -91,6 +132,23 @@ public:
         return true;
     }
 
+    /// Native programs: (index, offset) slots classified as non-pointers because they were null.
+    [[nodiscard]] virtual std::vector<std::pair<u32, u32>> NullStoragePointerSlots() const {
+        return {};
+    }
+
+    /// Native programs: pointer-table entries classified as non-pointers because they were not
+    /// mapped, as the keys of their classification.
+    [[nodiscard]] virtual std::vector<u64> UnmappedStoragePointerTableKeys() const {
+        return {};
+    }
+
+    /// Native programs: the classified slots bound as storage buffer pointers, as the sorted keys
+    /// of their classification (direct and pointer-table slots).
+    [[nodiscard]] virtual std::vector<u64> MappedStoragePointerKeys() const {
+        return {};
+    }
+
     [[nodiscard]] virtual u32 ReadCbufValue(u32 cbuf_index, u32 cbuf_offset) = 0;
 
     [[nodiscard]] virtual TextureType ReadTextureType(u32 raw_handle) = 0;
@@ -98,6 +156,9 @@ public:
     [[nodiscard]] virtual TexturePixelFormat ReadTexturePixelFormat(u32 raw_handle) = 0;
 
     [[nodiscard]] virtual bool IsTexturePixelFormatInteger(u32 raw_handle) = 0;
+    [[nodiscard]] virtual bool IsStorageImageFormatInteger(u32 raw_handle) {
+        return IsTexturePixelFormatInteger(raw_handle);
+    }
 
     [[nodiscard]] virtual u32 ReadViewportTransformState() = 0;
 
@@ -113,6 +174,19 @@ public:
 
     [[nodiscard]] virtual std::optional<ReplaceConstant> GetReplaceConstBuffer(u32 bank,
                                                                                u32 offset) = 0;
+
+    /// Compute programs of the NVN2 HLE override this; every other environment keeps the fixed
+    /// per-stage storage buffer table.
+    [[nodiscard]] virtual NvnBufferWindow NvnComputeBufferWindow() const {
+        return {};
+    }
+
+    /// A program VTX-HLE (the NVN2 high-level emulation) replays: its driver bank (c0) is laid out
+    /// by the HLE (task and mesh stages have their own storage tables) and its storage buffers are
+    /// collected with the HLE's rules (raw global memory). The emulated GPU never sets it.
+    [[nodiscard]] virtual bool IsNvnHleProgram() const {
+        return false;
+    }
 
     virtual void Dump(u64 pipeline_hash, u64 shader_hash) = 0;
 

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -9,6 +12,7 @@
 #include <memory>
 #include <vector>
 #include <QDialog>
+#include <QHash>
 #include "configuration/shared_widget.h"
 #include "qt_common/config/shared_translation.h"
 #include "qt_common/util/vk.h"
@@ -23,6 +27,7 @@ class ConfigureAudio;
 class ConfigureCpu;
 class ConfigureDebugTab;
 class ConfigureFilesystem;
+class ConfigureFrameGeneration;
 class ConfigureGeneral;
 class ConfigureGraphics;
 class ConfigureGraphicsAdvanced;
@@ -32,10 +37,18 @@ class ConfigureInput;
 class ConfigureProfileManager;
 class ConfigureSystem;
 class ConfigureNetwork;
+class ConfigureGpu;
+class ConfigurePerformance;
+class ConfigureShaders;
+class ConfigureRam;
 class ConfigureUi;
 class ConfigureWeb;
 
 class HotkeyRegistry;
+
+namespace Performance {
+class State;
+}
 
 namespace InputCommon {
 class InputSubsystem;
@@ -57,12 +70,19 @@ public:
 
     void ApplyConfiguration();
 
+    /// Selects the Profiles tab of the System category.
+    void SelectProfilesTab();
+
 private slots:
     void OnLanguageChanged(const QString& locale);
 
 signals:
     void LanguageChanged(const QString& locale);
     void ExternalContentDirsChanged();
+    // Emitted before the dialog closes as if OK was pressed.
+    void OpenVersionManagerRequested();
+    // Emitted before the dialog closes as if OK was pressed.
+    void LaunchExperimentalBuildRequested(const QString& install_dir);
 
 private:
     void changeEvent(QEvent* event) override;
@@ -76,6 +96,7 @@ private:
 
     std::unique_ptr<Ui::ConfigureDialog> ui;
     HotkeyRegistry& registry;
+    QHash<QWidget*, QWidget*> page_containers;
 
     Core::System& system;
     std::unique_ptr<ConfigurationShared::Builder> builder;
@@ -89,11 +110,16 @@ private:
     std::unique_ptr<ConfigureGeneral> general_tab;
     std::unique_ptr<ConfigureGraphicsAdvanced> graphics_advanced_tab;
     std::unique_ptr<ConfigureGraphicsExtensions> graphics_extensions_tab;
+    std::unique_ptr<ConfigureFrameGeneration> frame_gen_tab;
     std::unique_ptr<ConfigureUi> ui_tab;
     std::unique_ptr<ConfigureGraphics> graphics_tab;
     std::unique_ptr<ConfigureHotkeys> hotkeys_tab;
     std::unique_ptr<ConfigureInput> input_tab;
     std::unique_ptr<ConfigureNetwork> network_tab;
+    std::unique_ptr<Performance::State> performance_state;
+    std::unique_ptr<ConfigureGpu> performance_gpu_tab;
+    std::unique_ptr<ConfigureShaders> performance_shaders_tab;
+    std::unique_ptr<ConfigureRam> performance_ram_tab;
     std::unique_ptr<ConfigureProfileManager> profile_tab;
     std::unique_ptr<ConfigureSystem> system_tab;
     std::unique_ptr<ConfigureWeb> web_tab;

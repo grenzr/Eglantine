@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -55,35 +58,53 @@ VK_DEFINE_HANDLE(VmaPool)
 
 #define FOR_EACH_VK_FEATURE_1_4(FEATURE)
 
+#ifdef VK_EXT_primitive_restart_index
+#define FOR_EACH_VK_PRIMITIVE_RESTART_INDEX_FEATURE(FEATURE)                                        \
+    FEATURE(EXT, PrimitiveRestartIndex, PRIMITIVE_RESTART_INDEX, primitive_restart_index)
+#else
+#define FOR_EACH_VK_PRIMITIVE_RESTART_INDEX_FEATURE(FEATURE)
+#endif
+
+#ifdef VK_KHR_maintenance8
+#define FOR_EACH_VK_MAINTENANCE_8_FEATURE(FEATURE)                                                  \
+    FEATURE(KHR, Maintenance8, MAINTENANCE_8, maintenance8)
+#else
+#define FOR_EACH_VK_MAINTENANCE_8_FEATURE(FEATURE)
+#endif
+
 // Define all features which may be used by the implementation and require an extension here.
 #define FOR_EACH_VK_FEATURE_EXT(FEATURE)                                                           \
     FEATURE(EXT, BorderColorSwizzle, BORDER_COLOR_SWIZZLE, border_color_swizzle)                   \
     FEATURE(EXT, ColorWriteEnable, COLOR_WRITE_ENABLE, color_write_enable)                         \
     FEATURE(EXT, CustomBorderColor, CUSTOM_BORDER_COLOR, custom_border_color)                      \
     FEATURE(EXT, DepthBiasControl, DEPTH_BIAS_CONTROL, depth_bias_control)                         \
+    FEATURE(EXT, DepthClampControl, DEPTH_CLAMP_CONTROL, depth_clamp_control)                      \
     FEATURE(EXT, DepthClipControl, DEPTH_CLIP_CONTROL, depth_clip_control)                         \
     FEATURE(EXT, DescriptorBuffer, DESCRIPTOR_BUFFER, descriptor_buffer)                           \
     FEATURE(EXT, ExtendedDynamicState, EXTENDED_DYNAMIC_STATE, extended_dynamic_state)             \
     FEATURE(EXT, ExtendedDynamicState2, EXTENDED_DYNAMIC_STATE_2, extended_dynamic_state2)         \
     FEATURE(EXT, ExtendedDynamicState3, EXTENDED_DYNAMIC_STATE_3, extended_dynamic_state3)         \
+    FEATURE(EXT, GraphicsPipelineLibrary, GRAPHICS_PIPELINE_LIBRARY, graphics_pipeline_library)    \
     FEATURE(EXT, 4444Formats, 4444_FORMATS, format_a4b4g4r4)                                       \
     FEATURE(EXT, IndexTypeUint8, INDEX_TYPE_UINT8, index_type_uint8)                               \
     FEATURE(EXT, LineRasterization, LINE_RASTERIZATION, line_rasterization)                        \
     FEATURE(EXT, MeshShader, MESH_SHADER, mesh_shader)                                             \
+    FOR_EACH_VK_PRIMITIVE_RESTART_INDEX_FEATURE(FEATURE)                                           \
     FEATURE(EXT, PrimitiveTopologyListRestart, PRIMITIVE_TOPOLOGY_LIST_RESTART,                    \
             primitive_topology_list_restart)                                                       \
     FEATURE(EXT, ProvokingVertex, PROVOKING_VERTEX, provoking_vertex)                              \
     FEATURE(EXT, Robustness2, ROBUSTNESS_2, robustness2)                                           \
     FEATURE(EXT, TransformFeedback, TRANSFORM_FEEDBACK, transform_feedback)                        \
     FEATURE(EXT, VertexInputDynamicState, VERTEX_INPUT_DYNAMIC_STATE, vertex_input_dynamic_state)  \
+    FEATURE(KHR, CooperativeMatrix, COOPERATIVE_MATRIX, cooperative_matrix)                        \
     FEATURE(KHR, Maintenance5, MAINTENANCE_5, maintenance5)                                        \
     FEATURE(KHR, Maintenance6, MAINTENANCE_6, maintenance6)                                        \
+    FOR_EACH_VK_MAINTENANCE_8_FEATURE(FEATURE)                                                     \
     FEATURE(KHR, PipelineExecutableProperties, PIPELINE_EXECUTABLE_PROPERTIES,                     \
             pipeline_executable_properties)                                                        \
     FEATURE(KHR, ShaderQuadControl, SHADER_QUAD_CONTROL, shader_quad_control)                      \
     FEATURE(KHR, WorkgroupMemoryExplicitLayout, WORKGROUP_MEMORY_EXPLICIT_LAYOUT,                  \
             workgroup_memory_explicit_layout)
-
 
 // Define miscellaneous extensions which may be used by the implementation here.
 #define FOR_EACH_VK_EXTENSION(EXTENSION)                                                           \
@@ -91,6 +112,7 @@ VK_DEFINE_HANDLE(VmaPool)
     EXTENSION(EXT, CONDITIONAL_RENDERING, conditional_rendering)                                   \
     EXTENSION(EXT, CONSERVATIVE_RASTERIZATION, conservative_rasterization)                         \
     EXTENSION(EXT, DEPTH_RANGE_UNRESTRICTED, depth_range_unrestricted)                             \
+    EXTENSION(EXT, EXTERNAL_MEMORY_HOST, external_memory_host)                                     \
     EXTENSION(EXT, MEMORY_BUDGET, memory_budget)                                                   \
     EXTENSION(EXT, ROBUSTNESS_2, robustness_2)                                                     \
     EXTENSION(EXT, SAMPLER_FILTER_MINMAX, sampler_filter_minmax)                                   \
@@ -113,8 +135,11 @@ VK_DEFINE_HANDLE(VmaPool)
     EXTENSION(KHR, MAINTENANCE_2, maintenance2)                                                    \
     EXTENSION(KHR, MAINTENANCE_3, maintenance3)                                                    \
     EXTENSION(KHR, MAINTENANCE_7, maintenance7)                                                    \
-    EXTENSION(KHR, MAINTENANCE_8, maintenance8)                                                    \
+    EXTENSION(KHR, PIPELINE_LIBRARY, pipeline_library)                                             \
     EXTENSION(NV, DEVICE_DIAGNOSTICS_CONFIG, device_diagnostics_config)                            \
+    EXTENSION(NV, FRAGMENT_COVERAGE_TO_COLOR, fragment_coverage_to_color)                           \
+    EXTENSION(NV, FRAMEBUFFER_MIXED_SAMPLES, framebuffer_mixed_samples)                            \
+    EXTENSION(EXT, SAMPLE_LOCATIONS, sample_locations)                                             \
     EXTENSION(NV, GEOMETRY_SHADER_PASSTHROUGH, geometry_shader_passthrough)                        \
     EXTENSION(NV, VIEWPORT_ARRAY2, viewport_array2)                                                \
     EXTENSION(NV, VIEWPORT_SWIZZLE, viewport_swizzle)                                              \
@@ -273,11 +298,20 @@ public:
     enum class SeparatePool : u32 {
         SparsePages,
         DeviceBuffers,
+        TransientImages,
     };
     static constexpr VkDeviceSize SeparatePoolBlockSize = 16ULL << 20;
+    static constexpr VkDeviceSize TransientImageBlockSize = 128ULL << 20;
 
     /// The pool of that kind for a memory type, created on first use (null if that failed).
-    VmaPool GetSeparatePool(SeparatePool kind, u32 memory_type) const;
+    /// Null for any allocator `user` but the device's own (externally synchronized) one: a VmaPool
+    /// is used only through the allocator that created it.
+    VmaPool GetSeparatePool(SeparatePool kind, u32 memory_type, VmaAllocator user) const;
+
+    /// Creates another VMA allocator over this device. Unlike GetAllocator(), which is externally
+    /// synchronized, it can be used from any thread (VTX-HLE's replay). The caller destroys it with
+    /// vmaDestroyAllocator() after every allocation made from it has been freed.
+    VmaAllocator CreateThreadSafeAllocator() const;
 
     /// Returns the logical device.
     const vk::Device& GetLogical() const {
@@ -303,6 +337,11 @@ public:
         return graphics_queue;
     }
 
+    /// Nanoseconds per GPU timestamp tick.
+    float GetTimestampPeriod() const {
+        return properties.properties.limits.timestampPeriod;
+    }
+
     /// Returns the main present queue.
     vk::Queue GetPresentQueue() const {
         return present_queue;
@@ -324,6 +363,11 @@ public:
     }
 
     /// Returns the current driver version provided in Vulkan-formatted version numbers.
+    /// Returns the PCI device ID of the physical device.
+    u32 GetDeviceID() const {
+        return properties.properties.deviceID;
+    }
+
     u32 GetDriverVersion() const {
         return properties.properties.driverVersion;
     }
@@ -343,6 +387,21 @@ public:
     }
 
     /// 2D images whose memory can be bound in parts, on the graphics queue.
+    /// Images of `type` whose memory can be bound in parts, on the graphics queue.
+    bool IsSparseResidencyImageSupported(VkImageType type) const {
+        if (!IsSparseBindingSupported()) {
+            return false;
+        }
+        switch (type) {
+        case VK_IMAGE_TYPE_2D:
+            return features.features.sparseResidencyImage2D;
+        case VK_IMAGE_TYPE_3D:
+            return features.features.sparseResidencyImage3D;
+        default:
+            return false;
+        }
+    }
+
     bool IsSparseResidencyImage2DSupported() const {
         return IsSparseBindingSupported() && features.features.sparseResidencyImage2D;
     }
@@ -352,9 +411,10 @@ public:
         return IsSparseResidencyImage2DSupported() && features.features.sparseResidencyAliased;
     }
 
-    /// Whether images with no memory bound may be sampled and used as attachments. AMD's drivers
-    /// fault on it (the GPU hangs shortly after the first such draw), so large images there are
-    /// backed normally. RADV is counted in until someone shows it doesn't need it.
+    /// Whether images with no memory bound may be sampled and used as attachments. AMD's proprietary
+    /// drivers fault on it (the GPU hangs shortly after the first such draw), so large images there
+    /// are backed normally. Mesa RADV is allowed when residencyNonResidentStrict guarantees unbound
+    /// reads return zero and writes are discarded.
     /// EDEN_NX2_SPARSE_UNBACKED=1 allows unbound images on any driver, =0 on none.
     bool CanUseUnbackedSparseImages() const {
         static const char forced = [] {
@@ -365,8 +425,10 @@ public:
             return forced == '1';
         }
         const VkDriverIdKHR id = GetDriverID();
-        return id != VK_DRIVER_ID_AMD_PROPRIETARY && id != VK_DRIVER_ID_AMD_OPEN_SOURCE &&
-               id != VK_DRIVER_ID_MESA_RADV;
+        if (id == VK_DRIVER_ID_MESA_RADV) {
+            return properties.properties.sparseProperties.residencyNonResidentStrict == VK_TRUE;
+        }
+        return id != VK_DRIVER_ID_AMD_PROPRIETARY && id != VK_DRIVER_ID_AMD_OPEN_SOURCE;
     }
 
     /// Whether a pipeline cache can be read while pipelines build into it, as Vulkan allows. Intel's
@@ -405,6 +467,10 @@ public:
         return properties.properties.limits.maxStorageBufferRange;
     }
 
+    VkDeviceSize GetMaxUniformBufferRange() const {
+        return properties.properties.limits.maxUniformBufferRange;
+    }
+
     std::array<u32, 3> GetMaxComputeWorkGroupCount() const {
         const auto& count = properties.properties.limits.maxComputeWorkGroupCount;
         return {count[0], count[1], count[2]};
@@ -418,6 +484,7 @@ public:
 #define FN_MAX_LIMIT_LIST \
     FN_MAX_LIMIT_ELEM(ComputeSharedMemorySize) \
     FN_MAX_LIMIT_ELEM(PerStageDescriptorSampledImages) \
+    FN_MAX_LIMIT_ELEM(PerStageDescriptorStorageBuffers) \
     FN_MAX_LIMIT_ELEM(PerStageResources) \
     FN_MAX_LIMIT_ELEM(DescriptorSetSamplers) \
     FN_MAX_LIMIT_ELEM(DescriptorSetUniformBuffers) \
@@ -426,7 +493,10 @@ public:
     FN_MAX_LIMIT_ELEM(DescriptorSetStorageBuffersDynamic) \
     FN_MAX_LIMIT_ELEM(DescriptorSetSampledImages) \
     FN_MAX_LIMIT_ELEM(DescriptorSetStorageImages) \
-    FN_MAX_LIMIT_ELEM(DescriptorSetInputAttachments)
+    FN_MAX_LIMIT_ELEM(DescriptorSetInputAttachments) \
+    FN_MAX_LIMIT_ELEM(FramebufferWidth) \
+    FN_MAX_LIMIT_ELEM(FramebufferHeight) \
+    FN_MAX_LIMIT_ELEM(FramebufferLayers)
 #define FN_MAX_LIMIT_ELEM(name) \
     u32 GetMax##name() const { return properties.properties.limits.max##name; }
 FN_MAX_LIMIT_LIST
@@ -485,7 +555,13 @@ FN_MAX_LIMIT_LIST
 
     /// Returns true if the device supports float16 natively.
     bool IsFloat16Supported() const {
-        return features.shader_float16_int8.shaderFloat16;
+        return float16_math;
+    }
+
+    /// Whether the GPU itself supports float16 shaders, before guest workarounds turn it off.
+    /// Host-only shaders (frame generation) can still use it.
+    bool IsHostFloat16Supported() const {
+        return host_float16_supported;
     }
 
     /// Returns true if the device can run shaders built against the Vulkan memory model.
@@ -612,6 +688,27 @@ FN_MAX_LIMIT_LIST
         return extensions.viewport_swizzle;
     }
 
+    bool IsNvFragmentCoverageToColorSupported() const {
+        return extensions.fragment_coverage_to_color;
+    }
+
+    bool IsNvFramebufferMixedSamplesSupported() const {
+        return extensions.framebuffer_mixed_samples;
+    }
+
+    const VkPhysicalDeviceSampleLocationsPropertiesEXT& SampleLocationProperties() const {
+        return properties.sample_locations;
+    }
+
+    VkSampleCountFlags GetFramebufferRasterSampleCounts() const {
+        return properties.properties.limits.framebufferNoAttachmentsSampleCounts;
+    }
+
+    VkSampleCountFlags GetFramebufferDepthSampleCounts() const {
+        const auto& limits = properties.properties.limits;
+        return limits.framebufferDepthSampleCounts & limits.framebufferStencilSampleCounts;
+    }
+
     /// Returns true if the device supports VK_NV_viewport_array2.
     bool IsNvViewportArray2Supported() const {
         return extensions.viewport_array2;
@@ -625,6 +722,30 @@ FN_MAX_LIMIT_LIST
     /// Returns true if the device supports VK_KHR_uniform_buffer_standard_layout.
     bool IsKhrUniformBufferStandardLayoutSupported() const {
         return extensions.uniform_buffer_standard_layout;
+    }
+
+    /// Returns true if the device supports VK_EXT_external_memory_host (enabled for VTX-HLE only).
+    bool IsExtExternalMemoryHostSupported() const {
+        return extensions.external_memory_host;
+    }
+
+    /// Returns true if vkCmdDrawIndirect may draw more than one command (multiDrawIndirect).
+    bool IsMultiDrawIndirectSupported() const {
+        return features.features.multiDrawIndirect;
+    }
+
+    /// Returns true if vkCmdDrawIndirectCount / vkCmdDrawIndexedIndirectCount are usable
+    /// (VK_KHR_draw_indirect_count is enabled).
+    bool IsKhrDrawIndirectCountSupported() const {
+        return extensions.draw_indirect_count;
+    }
+
+    /// Returns true if graphics pipelines can be fast-linked from VK_EXT_graphics_pipeline_library
+    /// libraries: the extension, fast linking and independent interpolation decorations are all
+    /// supported, and the graphics_pipeline_library setting (or EDEN_NX2_GPL=1), or the
+    /// nvn_pipeline_library setting on VTX-HLE, asked for it.
+    bool IsExtGraphicsPipelineLibrarySupported() const {
+        return extensions.graphics_pipeline_library;
     }
 
     /// Returns true if the device supports VK_KHR_push_descriptor.
@@ -664,6 +785,12 @@ FN_MAX_LIMIT_LIST
                features.features.shaderInt16;
     }
 
+    /// Returns true if the guest's HMMA.16816.F16 can run on the host's cooperative matrices
+    /// (VK_KHR_cooperative_matrix with the same 16x8x16 shape on 16-bit floats, 32-lane subgroups).
+    bool IsCooperativeHmmaSupported() const {
+        return extensions.cooperative_matrix;
+    }
+
     /// Returns true if the device supports VK_KHR_shader_quad_control.
     bool IsKhrShaderQuadControlSupported() const {
         return extensions.shader_quad_control && features.shader_quad_control.shaderQuadControl;
@@ -677,6 +804,11 @@ FN_MAX_LIMIT_LIST
     /// Returns the largest patch size (control points, and TCS output vertices) a pipeline allows.
     u32 GetMaxTessellationPatchSize() const {
         return properties.properties.limits.maxTessellationPatchSize;
+    }
+
+    /// VK_EXT_mesh_shader limits (zero without the extension).
+    const VkPhysicalDeviceMeshShaderPropertiesEXT& MeshShaderProperties() const {
+        return properties.mesh_shader;
     }
 
     /// Returns true if the device supports task and mesh shaders (VK_EXT_mesh_shader).
@@ -699,6 +831,12 @@ FN_MAX_LIMIT_LIST
     bool IsPatchListPrimitiveRestartSupported() const {
         return features.primitive_topology_list_restart.primitiveTopologyPatchListRestart;
     }
+
+#ifdef VK_EXT_primitive_restart_index
+    bool IsPrimitiveRestartIndexSupported() const {
+        return features.primitive_restart_index.primitiveRestartIndex;
+    }
+#endif
 
     /// Returns true if the device supports VK_EXT_index_type_uint8.
     bool IsExtIndexTypeUint8Supported() const {
@@ -756,6 +894,10 @@ FN_MAX_LIMIT_LIST
     /// Returns true if the device supports VK_EXT_depth_clip_control.
     bool IsExtDepthClipControlSupported() const {
         return extensions.depth_clip_control;
+    }
+
+    bool IsExtDepthClampControlSupported() const {
+        return extensions.depth_clamp_control;
     }
 
     /// Returns true if the device supports VK_EXT_depth_bias_control.
@@ -898,8 +1040,20 @@ FN_MAX_LIMIT_LIST
         return features.features.alphaToOne != VK_FALSE;
     }
 
+    bool SupportsDynamicState2PatchControlPoints() const {
+        return dynamic_state2_patch_control_points;
+    }
+
     bool SupportsDynamicState3DepthClampEnable() const {
         return dynamic_state3_depth_clamp_enable;
+    }
+
+    bool SupportsDynamicState3PolygonMode() const {
+        return dynamic_state3_polygon_mode;
+    }
+
+    bool SupportsDynamicState3ProvokingVertexMode() const {
+        return dynamic_state3_provoking_vertex_mode;
     }
 
     bool SupportsDynamicState3LogicOpEnable() const {
@@ -972,12 +1126,32 @@ FN_MAX_LIMIT_LIST
                features.shader_atomic_int64.shaderSharedInt64Atomics;
     }
 
+    bool IsExtExternalMemoryHost() const {
+        return extensions.external_memory_host;
+    }
+
     bool IsExtConditionalRendering() const {
         return extensions.conditional_rendering;
     }
 
     bool IsExtAstcDecodeModeSupported() const {
         return extensions.astc_decode_mode;
+    }
+
+    /// VTX-HLE's bindless texture table (shader_recompiler/bindless_table.h): the device updates
+    /// sampled-image and sampler descriptors after binding while unused, indexes them with
+    /// non-uniform values, and holds the table's descriptors in one set.
+    bool IsBindlessTableSupported() const;
+
+    /// Texture arrays of the emulated path's table (renderer_vulkan/vk_bindless_table.h).
+    static constexpr u32 EMULATED_BINDLESS_TABLE_ARRAYS = 4;
+
+    /// The emulated path's bindless table: the same features as VTX-HLE's table, with limits for
+    /// its EMULATED_BINDLESS_TABLE_ARRAYS texture arrays only.
+    bool IsEmulatedBindlessTableSupported() const;
+
+    const VkPhysicalDeviceDescriptorIndexingProperties& GetDescriptorIndexingProperties() const {
+        return properties.descriptor_indexing;
     }
 
     /// Returns true if descriptor bindings is partially bound.
@@ -1047,6 +1221,9 @@ FN_MAX_LIMIT_LIST
     }
 
     u64 GetDeviceMemoryUsage() const;
+
+    /// Size of the main device-local heap (EDEN_NX2_VRAM_LIMIT_MIB applied).
+    u64 GetMainHeapSize() const;
 
     /// The driver's current memory budget for this process (VK_EXT_memory_budget), in
     /// GetDeviceMemoryUsage() terms: the usage at which the main device-local heap reaches its
@@ -1159,7 +1336,11 @@ FN_MAX_LIMIT_LIST
 
     /// Returns true if the device supports VK_KHR_maintenance8.
     bool IsKhrMaintenance8Supported() const {
-        return extensions.maintenance8;
+#ifdef VK_KHR_maintenance8
+        return features.maintenance8.maintenance8;
+#else
+        return false;
+#endif
     }
 
     /// Returns true if the device supports UINT8 index buffer conversion via compute shader.
@@ -1207,6 +1388,11 @@ FN_MAX_LIMIT_LIST
     void ShutdownGPULogging();
 
 private:
+    VmaAllocator CreateAllocator(bool externally_synchronized) const;
+
+    /// The bindless table features, with limits for `images` sampled images in one set and stage.
+    bool SupportsBindlessTableOf(u32 images) const;
+
     /// Checks if the physical device is suitable and configures the object state
     /// with all necessary info about its properties.
     bool GetSuitability(bool requires_swapchain);
@@ -1249,7 +1435,7 @@ private:
     VkInstance instance;         ///< Vulkan instance.
     VmaAllocator allocator{};    ///< VMA allocator.
     mutable std::mutex separate_pools_mutex;
-    mutable std::array<std::array<VmaPool, VK_MAX_MEMORY_TYPES>, 2> separate_pools{};
+    mutable std::array<std::array<VmaPool, VK_MAX_MEMORY_TYPES>, 3> separate_pools{};
     vk::DeviceDispatch dld;      ///< Device function pointers.
     vk::PhysicalDevice physical; ///< Physical device.
     vk::Device logical;          ///< Logical device.
@@ -1304,8 +1490,13 @@ private:
         VkPhysicalDeviceSubgroupSizeControlProperties subgroup_size_control{};
         VkPhysicalDeviceTransformFeedbackPropertiesEXT transform_feedback{};
         VkPhysicalDeviceMaintenance5PropertiesKHR maintenance5{};
+        VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT graphics_pipeline_library{};
+        VkPhysicalDeviceMeshShaderPropertiesEXT mesh_shader{};
         VkPhysicalDeviceDepthStencilResolveProperties depth_stencil_resolve{};
+        VkPhysicalDeviceSampleLocationsPropertiesEXT sample_locations{};
         VkPhysicalDeviceCustomBorderColorPropertiesEXT custom_border_color{};
+        VkPhysicalDeviceCooperativeMatrixPropertiesKHR cooperative_matrix{};
+        VkPhysicalDeviceDescriptorIndexingProperties descriptor_indexing{};
 
         VkPhysicalDeviceProperties properties{};
     };
@@ -1322,11 +1513,13 @@ private:
     bool is_blit_depth24_stencil8_supported{}; ///< Support for blitting from and to D24S8.
     bool is_blit_depth32_stencil8_supported{}; ///< Support for blitting from and to D32S8.
     bool is_warp_potentially_bigger{};         ///< Host warp size can be bigger than guest.
+    bool float16_math{};                       ///< Shaders may do float16 arithmetic.
     bool is_integrated{};                      ///< Is GPU an iGPU.
     bool is_virtual{};                         ///< Is GPU a virtual GPU.
     bool is_non_gpu{};                         ///< Is SoftwareRasterizer, FPGA, non-GPU device.
     bool has_broken_compute{};                 ///< Compute shaders can cause crashes
     bool has_broken_cube_compatibility{};      ///< Has broken cube compatibility bit
+    bool host_float16_supported{};             ///< shaderFloat16 as the driver reported it
     bool has_broken_descriptor_aliasing{};     ///< Miscompiles descriptors aliased on one binding
     bool has_broken_parallel_compiling{};      ///< Has broken parallel shader compiling.
     bool has_renderdoc{};                      ///< Has RenderDoc attached
@@ -1334,9 +1527,12 @@ private:
     bool has_radeon_gpu_profiler{};            ///< Has Radeon GPU Profiler attached.
     bool supports_d24_depth{};                 ///< Supports D24 depth buffers.
     bool must_emulate_scaled_formats{};        ///< Requires scaled vertex format emulation
+    bool dynamic_state2_patch_control_points{};
     bool dynamic_state3_blending{};            ///< Has blending features of dynamic_state3.
     bool dynamic_state3_enables{};             ///< Has at least one enable feature of dynamic_state3.
     bool dynamic_state3_depth_clamp_enable{};
+    bool dynamic_state3_polygon_mode{};
+    bool dynamic_state3_provoking_vertex_mode{};
     bool dynamic_state3_logic_op_enable{};
     bool dynamic_state3_line_raster_mode{};
     bool dynamic_state3_conservative_raster_mode{};
