@@ -3,7 +3,282 @@
 Goal: a synthesized driver-eye, head-tracked stereoscopic view of MKW 1.0. No built-in
 first-person mode is assumed. This branch remains an experiment, not a playable VR release.
 
-## Current spike checkpoint (10 November 2026, build 68)
+## Current local status (11 November 2026, builds 120-124)
+
+Four session-only switches, all default **off**, each A/B-tested offline (`-NoHeadset`, bench
+frustums, stationary Mario Bros. Circuit start line, mirror on; `vr-tests/ab120`-`ab124`):
+
+- **`stereo_canonical 1`**: the guest's own draws and dispatches run inside a canonical left-eye
+  `ProbeEyeScope` that still performs canonical detection (`detected_geometry`, camera
+  references), so only the right eye is replayed. The restore configure stays under that scope.
+  `FinishFrame` copies the guest's final image into the left output. Frames without a scene target
+  are counted as `canonical_missing` and use the fallback quad. Measured **12.5-12.8 → 15.9-16.2
+  pairs/s (~+25%)** at similar draw counts, zero missing pairs. Eye disparity grids are identical
+  to the two-replay baseline (infinity shift 236 px, near ground 244-264 px), so the left output is
+  a real left eye. The left eye is now the game's full render, including the cloud layer.
+- **`stereo_history 1`**: verified source bug. Eye uploads previously moved previous-frame cameras
+  (bank 4 0x150-0x200, bank 3 0x1c0/0x230) to the eye's own offset and lens. Eyes sample the
+  canonical images as history, which were rendered with the game camera, or with last frame's
+  left eye under `stereo_canonical`. History now describes that render
+  (`TransformCameraBank(..., previous_frustum)`). Linux ASan/UBSan tests cover all three cases.
+  The stationary bench cannot show a motion difference; head motion in the HMD is the real test.
+- **`stereo_camcompute 1`**: replay image-only compute that read the main camera, including 3D
+  outputs (new 3D descriptor remap). Per-key logs show the froxel volume program
+  `01ad1b7420094292` (64x36x256 RGBA16F + R8) carries **no recognised camera form**, so it is not
+  replayed. The switch currently changes nothing; froxel camera layout is still unidentified.
+- **`stereo_bloom 1`**: admit small 16:9 HDR colour levels (RGBA16F/B10G11R11F, width >= 32) as
+  dependency targets. Previously the 480x272...32x17 bloom pyramid was rejected, so eyes added
+  the canonical camera's bloom over a different framing, producing the hazy sky. A first version
+  also admitted the R32 depth pyramid and turned lit geometry into dark silhouettes; it was
+  restricted to HDR colour. The eyes now show a clean blue sky with correct lighting.
+- Remaining eye mismatch: **clouds**. They are drawn in the forward pass (draws ~1404-2176) of
+  the canonical render but are absent from every replayed eye, in both baseline and canonical
+  modes. With `stereo_canonical` only the left eye therefore has clouds. Rejecting the 32
+  recorded forward-pass shaders did not remove them (the manifest list is capped), so the cloud
+  program is still unidentified.
+
+Builds 120-124 passed the Windows GUI build, CTest 1/1 and the standalone ASan/UBSan suite. None
+of these switches has been HMD-tested yet.
+
+## Earlier local status (10 November 2026, build 119)
+
+Build 119 adds session-only **`vr_mirror 0|1`** (default 1), without dropping guest rendering:
+
+- With a running XR presenter, `vr_mirror 0` avoids the desktop frame queue and Windows swapchain
+  presentation. An available continuous pair with valid per-eye frustums and one accelerated
+  display layer goes directly to the existing headset copy/submission path; the desktop-scale
+  composition is omitted as well. The desktop window stops updating; this is not a third eye.
+- Display-source selection and frame-dump bookkeeping still run through `AccelerateDisplay`,
+  otherwise the next pair's final output selection could silently change. Missing pairs and
+  multilayer/nonaccelerated frames use a separately owned offscreen composition image, never a
+  desktop present semaphore, so loading/menu fallback panels continue to work.
+- Guest draws/dispatches, applet capture, requested screenshots, frame notifications and renderer
+  resource ticks are retained. No eye resolution, runtime frustum or game-quality setting changes.
+  Frame generation is not run on the headset-only offscreen path and is not counted as real FPS.
+- `vr` exposes `mirror_frames`, `vr_direct_frames` and `vr_offscreen_frames` for route verification.
+  A null canonical image is accepted only for submitting an already available private pair; a
+  withdrawn pair falls back to event polling rather than an invalid image copy.
+- Windows GUI/CTest 1/1, Linux ASan/UBSan and whitespace checks pass. Standalone tests exercise all
+  **64** presentation-policy combinations, including absent XR, missing pairs, multiple layers
+  and failed display acceleration. The desktop path remains the default outside this opt-in mode.
+- HMD startup validation on owned PID 170656: 54 direct stereo submissions, 416 offscreen frames,
+  374 successful fallback quad submissions and only one initial desktop frame. A prior idle run
+  ended at its 1800s watchdog; a subsequent run that missed the headset at Vulkan startup was
+  stopped rather than treated as a performance result. The successful run followed a fresh
+  Quest 2 probe.
+- Six no-input ON/OFF measurement windows confirm that all three OFF windows record **zero
+  desktop mirror frames**, with direct-pair or offscreen fallback counters advancing instead.
+  However, the user moved through menus/course loading during the measurement: paired rates
+  span roughly 11–49/s across different workloads, so averaging them would be misleading. The
+  first adjacent 3D windows measured **11.87/s ON and 12.10/s OFF**, with different draw counts.
+  No reliable major speedup is established. `mirror119.json` retains the counters and draw counts;
+  this is not a 30/60-FPS gameplay claim. The final setting was restored to **mirror OFF** for the
+  user's continued headset test. The HMD boot helper now selects OFF; offline bench boot keeps ON.
+
+The user's build-118 feedback remains: definite progress, but missing background models/textures
+when looking around, remaining artifacts and very slow rendering. Mirror removal cannot restore
+geometry absent from the game's original visibility/draw lists. The current per-eye draw replay
+still consumes those lists, and image-dependent compute replay deliberately excludes global-memory
+and written-storage side effects. Correct head-tracked/wider visibility generation, streaming/LOD
+and scene-render synchronization remain separate work; skipping the desktop is not a culling fix.
+
+Build 117 fixes a verified missed compute-camera upload:
+
+- Native program `d50866f882ea78b5` (captured shader `23c09011263cf658`) writes a 120x68 R8
+  depth-driven distance mask. Capture `capture-1794337820-003`, dispatch 95, carries a **144-byte
+  bank 3**: camera-to-world at 0, inverse focal lengths and UV-space lens centre at 0x30, and a
+  duplicate camera position at 0x40. The old compute upload gate required at least 0x260 bytes,
+  so this entire camera/lens block stayed canonical in the eye dispatches.
+- A private-upload transform requires the exact size and a matching recent main camera,
+  projection-derived lens and duplicate position. It changes the camera, lens and eye position
+  together; depth, distance/material constants and padding from 0x4c onward remain byte-identical.
+  The scalar UV centre follows the observed shader arithmetic, not the shadow mask's different
+  tangent-space convention. `stereo_depthray 0|1` provides A/B; status counts matching uploads.
+- Build 117 passes Windows GUI/CTest 1/1, Linux ASan/UBSan and whitespace checks. Tests cover both
+  asymmetric lenses, eye offsets, camera/lens/position agreement, untouched tail bytes, malformed
+  and unrecognized blocks, and complete bypass rather than partial mutation when disabled.
+- Stationary race OFF/ON/OFF captures `capture-1794339656-002/003/004`: ON changes **541 left /
+  294 right** R8 cells relative to the first OFF; the second OFF differs by only **4 / 2** cells.
+  This demonstrates a controlled change in the replayed GPU mask, not just a host-side matcher.
+  Zero-separation/native-lens control `-005` (UI retargeting disabled) produces **pixel-identical
+  1920x1080 eyes** and identical R8 masks. Normal separation, UI and the diagnostic frustum were
+  restored afterward. This does **not** establish that the remaining headlight, sky, contact
+  occlusion or temporal artifacts are resolved, nor is it a new headset-quality validation.
+- Build 118 preserves the legacy flat-menu stall counter after its initial wait, rather than
+  restarting that wait after each panel submission. Continuous live fallback already bypasses
+  the wait. Its final Windows GUI build/CTest 1/1 and Linux ASan/UBSan pass. The actual fallback
+  quad still needs a focused/worn-headset test. All owned emulator processes were stopped after
+  the bounded offline tests; firmware, `vr-on.flag`, saved graphics settings and remotes were not
+  changed. No new commits or pushes were made.
+
+Discarded diagnostics/optimizations:
+
+- Build 115's world-scissor expansion did not identify partial world scissors in captured title
+  or race frames; the experiment and control were removed. Two restored shader ablations were
+  inconclusive because the animated title changed scene; neither key is labelled as the headlight.
+- Build 116's exact-bank transformation cache passed equivalence tests and reached 70–94% cache
+  hits, but alternating eight-second offline windows showed no reliable end-to-end improvement:
+  approximately 12 pairs/s at the start line and 20 pairs/s after driving away. It was removed,
+  including its controls and counters. These measurements are **not HMD FPS** and do not meet the
+  30/60 genuine-stereo-FPS goal.
+
+Build 114 addresses two observed presentation failures without changing the fused runtime lenses:
+
+- Missing continuous pairs no longer enter the legacy alternating-eye path. Mono/loading frames
+  use an OpenXR quad visible to both eyes, with the same 3.2m x 1.8m size at 2m as the remapped
+  interface. The runtime supplies each lens's correct projection instead of receiving identical
+  full-view images. `vr` reports successfully submitted quad layers as `panels`.
+- `stereo_live 1 0` runs until explicitly disabled or the process exits. The existing default
+  600-frame and explicit 1..3600-frame diagnostic limits remain available; changing the limit
+  resets its budget. This removes the observed 3600-pair expiry during race loading. Emulator
+  runs are still bounded separately by the owned-process watchdog.
+- Windows GUI build and CTest 1/1, Linux ASan/UBSan and whitespace checks pass. Regression tests
+  compare the fallback quad's projected corners/centre against the per-eye UI mapping with
+  asymmetric lenses, and exercise 10,000 session-budget steps plus exact bounded expiry.
+- An offline run rendered more than 3,700 new pairs without expiry; the later build-116 run
+  exceeded 15,000 total live pairs with session mode still enabled. No re-arming helper was used.
+- The Quest 2 probe reports 2080x2096 per eye, but the new runtime session remains IDLE while
+  the headset is not being worn. Quad submission and visual fusion are therefore **not yet
+  headset-verified**. Offline title capture `capture-1794337411-001` retains one logo/prompt per
+  eye and exposes remaining headlight rectangles and atmospheric differences.
+
+Builds 111–113 performance work:
+
+- Reverted the canonical-descriptor-restore experiment: immediate versus deferred restore did
+  not provide a measured benefit.
+- A first-float prefilter in the camera-form scan is equivalent to the full comparison, including
+  its existing relative tolerance. A randomized equivalence regression catches a deliberately
+  widened-tolerance mutation. Camera override sampling fell from 13.8% to 7.5% on GPUBack.
+- The race start-line bottleneck includes front-thread waits for GPU-written command-list pages.
+  Bursty work left the RTX 3080 Ti at approximately 390MHz/P8. Session-only
+  `EDEN_VR_FORCE_MAX_CLOCK=1` (`start-debug-run.ps1 -MaxClock`) enables the existing renderer turbo
+  mode without changing saved settings; clocks reached approximately 1935MHz/P0. Start-line flat
+  presentation rose from 10.7 to 31–32/s, but stereo remained approximately 12 pairs/s. This is
+  **not** the 30/60 genuine-stereo-FPS target. Build 113 submitted 3600 HMD pairs before the old
+  limit expired, confirming that the limit itself was one source of the race-start stereo loss.
+
+Build 100 was also tested through OpenXR: 110 rendered and submitted pairs in 8.001 seconds,
+**13.75 real pairs/s**, with zero missing pairs and zero new image allocations in the measured
+window. The user found the first menu reasonably good and slightly faster, but character/course
+selection wrong, a duplicated character, and substantial race artifacts. The 30/60 genuine-FPS
+goal remains open; flat race throughput around 32 FPS also indicates a non-stereo bottleneck.
+
+Builds 101–109 address the newly observed camera and selection-screen failures:
+
+- Build 101 accepts the captured race projection's **0.2 near plane**, including its short-range
+  variant. The previous matcher accepted only 0.1 and 1.0 and missed the race camera entirely.
+  Build-101 race capture `capture-1794325206-001` records valid per-eye frustums and **1,985
+  transformed camera draws per eye**, versus zero in the earlier failing race capture. Depth rows
+  are preserved and the near-0.2 case has standalone and captured-bank regression coverage.
+- Character and vehicle previews use a strictly matched 2.0992775/3.7320509, near-0.1 menu
+  projection. Those models now map onto the same head-locked panel as the 2D UI without inheriting
+  the driver/head world translation. This is intentionally limited to the exact preview camera;
+  the race-camera rejection test protects the world path. The measured roughly 264-pixel course/UI
+  shift is consistent with the nominal 2m panel plus the Quest lens asymmetry, not an IPD tune.
+- Course selection has no 3D scene framebuffer, so earlier frames produced no eye targets at all.
+  After the observed offscreen prerender sequence, a validated fullscreen UI family may bootstrap
+  private colour images. Additional observed UI shader families are included by exact camera
+  validation. UI-only frames no longer dereference missing scene/depth attachments.
+- The initial course UI pass is a fullscreen background pass, not the foreground panel. Replaying
+  it produced a second map behind the remapped interface. Build 108 instead clears that private
+  target, omits only its initial background pass, and uses a linear scaled blit of the completed
+  canonical background into the computed per-eye panel rectangle before the foreground pass.
+  `capture-1794329053-001` shows one map, one set of thumbnails/text/icons and no fullscreen
+  duplicate per eye. Character capture `capture-1794327337-001` retains its 3D background and one
+  preview model per eye. Headset comfort for builds 101–109 remains **unverified**.
+- The temporary per-draw UI instrumentation was removed after identifying the background pass;
+  bounded pass-boundary UI progress captures remain available. Build 109 restores the normal
+  capture size/overhead. No resolution reduction, frame generation or reprojection is counted as
+  genuine FPS.
+
+Builds 96–100 add:
+
+- A private graphics-image pool, **256 MiB / 96 entries**, keyed by complete supported creation
+  properties. Only resources returned after the existing pair-completion wait can be reused;
+  the previous presented image stays checked out until its headset blit completes. Views and
+  borrowed framebuffers are released before recycling their attachments. Idle entries may be
+  evicted to maintain the cap. Canonical images, shaders and resolution are unchanged.
+  `stereo_reuse 0|1` provides A/B, and status exposes allocations, reuses and retained bytes.
+- Alternating eight-second no-headset windows in build 96 measured reuse OFF at 15.34/14.87
+  pairs/s and ON at 18.00/17.75, with zero new image allocations in the measured ON windows.
+  Retained image allocations were about 159–189 MiB. Build 98 mode-menu windows measured
+  OFF 16.75/15.37 versus ON 23.44/19.12; the background remains animated, so scene variation
+  still affects individual windows. **These are not headset FPS measurements.**
+- Build-99 zero-separation/original-lens controls `capture-1794322899-003/004/005` produced
+  pixel-identical left/right images with reuse OFF, ON and ON again. UI remapping was disabled
+  for this control. This checks for eye asymmetry/stale reuse, not full canonical equivalence.
+- UI passes can load an existing private colour image while switching framebuffer keys. A
+  compatible single-colour attachment can now be borrowed for those passes; sampled feedback
+  onto that same colour image remains rejected. Postprocess limits are now **20 targets and
+  192 MiB**, allowing the display conversion and UI-depth attachment without dropping the tail.
+- Final eye selection follows the actual displayed source, including the observed same-address,
+  equal-extent UNORM/SRGB display alias. The visible 1920x1080 top-left crop is used instead of
+  the 2560x1440 backing allocation. Unsupported offset crops keep the earlier fallback.
+- Explicitly gated UI vertex families receive a validated pixel-space camera remap onto a
+  head-locked 16:9 panel at nominal 2m binocular depth. This includes lens asymmetry and the
+  runtime eye separation (64mm fallback offline), without applying driver-eye/world offsets.
+  The separate glyph family uses a validated combined 2D model/VP; transforming only icons
+  misaligned the earlier menu experiment. `stereo_ui 0|1` provides A/B.
+- Build 100 `capture-1794323283-001` records 35 UI-camera draws per eye: main-menu text,
+  icons, selection and footer are now together over the stereo scene. Title capture
+  `capture-1794322386-001` shows the logo/prompt in both eyes. Headset comfort and menu
+  coverage beyond these observed families remain **unverified**; not every interface shader
+  or menu has been checked. Headlight rectangles, sun/moon effects and other artifacts persist.
+- Build 100 passes the Windows GUI build, Windows standalone CTest 1/1, Linux ASan/UBSan and
+  targeted whitespace checks. Tests verify the binocular UI mapping, glyph/icon agreement,
+  preserved depth/material bytes and rejection of unrecognized cameras.
+
+Builds 101–109 add menu-preview, race near-plane and UI-bootstrap regressions under the same
+standalone test harness. No firmware update, `vr-on.flag` modification, new commit, remote creation
+or push occurred.
+
+### Rendering corrections through build 95
+
+User-confirmed moving, fused stereo remains the baseline; these newer corrections are **offline
+rendering evidence, not new headset validation**. Fast GPU / 1x are still session-only overrides.
+The runtime's distinct per-eye frustums and the 0.064 diagnostic separation remain unchanged.
+
+- Sky/atmosphere ray reconstruction now receives each eye's inverse projection and camera.
+  Build-85 captures `capture-1794312927-001/002` changed sky correspondence from 0 pixels to
+  about 236 pixels, matching the 235.7-pixel infinity shift of the diagnostic mirrored lenses.
+- Effects can retain multiple main-camera depth ranges in one frame. Remembering only the most
+  recent bank-4 camera missed their earlier VP. A bounded four-reference set raised matched
+  effect/camera-form draws from 2 to 67 per eye in build 89. Matching includes ordinary/transposed
+  camera forms and the measured UV/depth-to-world block; only private eye uploads change.
+- The shadow-mask vertex shader also has its own scalar lens at bank 3, 0x280. Its decoded
+  operations are `ray.x = -NDC.x / fx - centre.x` and the equivalent Y expression, so the
+  replacement centre is `(p2/fx, p6/fy)`, **not** NDC or UV units. The compact camera at 0x1e0
+  and all original lens terms must match a validated reference. `stereo_masklens 0|1` provides
+  A/B; the correction defaults on. Earlier seven-mode diagnostic comparisons were moving-scene
+  experiments, not proof of the coordinate convention.
+- Texture tracing found another missing graph edge: quarter-resolution depth and occlusion
+  remained canonical because the dependency filter excluded 480x270. Replay now includes that
+  exact size, including the observed sparse colour-slot-plus-depth target. Limits are 20 targets
+  and 128 MiB. A broad small-target experiment disturbed lighting and was narrowed again;
+  arbitrary small targets/mip chains remain unsupported. Build 94 capture
+  `capture-1794317238-001` showed cleaner eye renders and warped mask mean absolute G differences
+  of 0.0023 for both eyes. Some contact-shadow/occlusion and sun/moon artifacts remain; no claim
+  of complete deferred lighting or temporal correctness follows from this mask comparison.
+- Profiling identifies image allocation/destruction and synchronization as substantial remaining
+  host costs. Build 95 caches only derived camera forms for the two eye settings, invalidating
+  on reference/pose/frustum changes, and cheaply rejects non-projection blocks before inversion.
+  Eight-second backend samples measured inversion self samples at 2.6% before and 0.5% after,
+  but the animated scenes differ: this is not a controlled end-to-end FPS speedup measurement.
+  Build 94's no-headset timing run was around 20–22 pairs/s; headset throughput is unverified.
+- One completion wait covers a finished pair and the preceding headset blit. `stereo_waits` and
+  `stereo_wait_us` expose its cost. `stereo_bench 1` permits bounded live fallback-FOV pairs without
+  a headset, mirroring the right frustum. It is diagnostic only, not proof of OpenXR submission.
+- Windows GUI build 95, standalone Windows CTest 1/1, and Linux ASan/UBSan tests pass. Regression
+  coverage includes inverse-sky reprojection, both camera depth ranges, UV/depth ray reconstruction,
+  shadow-mask tangent centres, unchanged surrounding bytes, and camera-cache invalidation.
+
+The stereo presenter already blits/submits runtime-frustum pairs over the **full eye image**;
+its startup 16:9 content-rectangle message describes the flat fallback, not this stereo path.
+Wider look-around still needs game-culling and camera integration, not an arbitrary change to the
+fusion baseline. Driver-eye calibration, per-eye history, remaining lighting/compute dependencies,
+resource reuse and playable frame pacing remain open. No firmware, remote creation or push.
+
+## Earlier spike checkpoint (10 November 2026, build 68)
 
 **Live stereo fusion has been confirmed by the user in the intro and Free Roam. Rendering
 quality is not correct yet.** The dated sections below are historical findings, not the
@@ -18,7 +293,8 @@ current implementation status.
   viewer established that a shared guessed frustum was responsible for the earlier failure
   to fuse. The separation baseline is 0.064 diagnostic game units, not a calibrated world scale.
 - `stereo_live 1 [frames]` opts into continuous same-frame geometry replay. It waits for valid
-  headset frustums, defaults to 600 rendered pairs and accepts limits from 1 to 3600. It is
+  headset frustums, defaults to 600 rendered pairs and accepts limits from 1 to 3600, or 0 to
+  continue until explicitly disabled/process exit. It is
   disabled by default; `stereo_live 0` disables it. `status` separates `live_frames` from unique
   successful `live_submitted` pairs. Unsupported/no-camera frames invalidate the live pair.
 - `stereo_probe 1 <separation>` selects the older capture-only path. `stereo_replay`,
@@ -40,6 +316,101 @@ current implementation status.
 Next stage: correct per-eye depth, deferred lighting, culling and temporal history; validate the
 postprocessed eye path in the headset; then remove the diagnostic per-frame allocations and GPU
 waits. Retain the established fusion baseline while investigating those rendering defects.
+
+### Depth and screen dependencies (10 November 2026, builds 69–73)
+
+- The probe readback helper previously rejected depth images. It now records the host depth
+  aspect (D16, D24 or D32), without stencil. Progress captures happen when entering the named
+  scene target, **not necessarily after the preceding scene colour pass**.
+- Build 69 capture `capture-1794300037-003` showed shifted eye-depth silhouettes without the
+  extra silhouettes visible in colour. Eye and canonical depth differed in 92.3% of pixels.
+- Build 70 adds diagnostic `stereo_seed 2`: clear colour while retaining the canonical
+  depth/stencil seed. Captures `capture-1794300498-001/002` retained substantial ghosts in both
+  seed modes. Their left-depth means were 0.858767 and 0.858769. This did not fix ghosting.
+- Build 72 bounded sampled readbacks to screen-sized, uncompressed graphics inputs while a
+  postprocess stereo capture runs. An unrestricted sampled capture had spent its budget on
+  large world textures before reaching the relevant resources. The normal sampled-capture
+  option still requests the unrestricted path.
+- The trace exposed an actual graph break: a depth-only downsample pass consumed private
+  full-resolution depth, but could not produce private half-resolution depth. Later normal
+  and lighting inputs consequently remained canonical. Dependency replay now supports one
+  depth-only attachment as well as the existing one-colour/optional-depth case. Later targets
+  reuse registered private depth instead of copying canonical depth again. Matching includes
+  the complete source image set and render-pass key; incompatible extents/formats are rejected.
+  MRT, non-base subresources and existing resource/size limits remain excluded.
+- Build 73 capture `capture-1794301901-002` replayed 71 dependent graphics draws and recorded
+  per-eye depth/normal/lighting outputs. Capture `-003` showed private half-depth differing from
+  canonical in 92.37% of pixels and left versus right in 73.29%. Inspecting the silhouettes
+  confirmed that the downsample/normal chain now follows the eye view. **The final colour image
+  still has substantial ghosts.** This establishes graph coverage, not complete lighting,
+  correct normals, temporal history, headset image quality or a performance improvement.
+- Disabling shaders `31c81b90c02f1495` and `aa3759a6b406c9a4` separately in build 71 did not
+  remove the ghosts; both rejects were restored. Skipping a producer can retain old resource
+  contents, so these tests do not exclude either resource as a contributor.
+- A further unmodified candidate is the compact bank-4 scalar lens block at 0x10c–0x11c.
+  Six captured main-camera blocks matched focal X, reciprocal X/Y, symmetric vertical FOV
+  and focal Y exactly. The override changes projection matrices but not these scalars. Verify
+  shader reads and their coordinate conventions before changing them; they are not yet a
+  proven cause of the remaining artifacts.
+- Final build 74 includes attachment-shape/size regression tests and a guard preventing stale
+  sampled-image metadata when `stereo_post` is off. Windows GUI build, standalone CTest 1/1,
+  Linux ASan/UBSan and whitespace checks pass. The runtime dependency evidence above is from
+  build 73; build 74 has not been relaunched in-game or tested in the headset.
+
+These tests used a shared **offline diagnostic** frustum and are not new headset-fusion evidence.
+The confirmed per-eye runtime frustums and separation baseline were not changed. The last owned
+emulator was stopped after restoring `stereo_post 0`, `stereo_fov 0 0 0 0` and `stereo_probe 0`.
+New depth/dependency work remains local and uncommitted; no push or remote creation occurred.
+
+### Verified misplaced-shadow correction (10 November 2026, builds 75–79)
+
+**Offline eye captures now correct the large displaced kart-shadow silhouette when
+`stereo_post 1` and `stereo_mask 1` are enabled. This is not full render-quality validation.**
+
+- Native shader operand decoding established that pixel programs `fea72a742e7c11a1` and
+  `51013760b9f28945` reconstruct positions with bank-4 reciprocals at 0x110/0x114 and bank-9
+  projection-centre terms at 0x3e00/0x3e04. Captured bank-9 values were half the original
+  projection's X/Y offsets. Updating matrices alone left those calculations using the old lens.
+- Private eye uploads now update the validated bank-4 scalar lens block and those two bank-9
+  centre floats. Bank 9 requires a validated compact camera in the same eye draw, a recognized
+  block, a valid eye frustum and an unmodified native graphics uniform buffer of at most 64 KiB.
+  No guest or canonical cached buffer is changed. `stereo_lens 0` disables both changes for A/B.
+  Build-75 captures `capture-1794304874-001/002` recorded 0 versus 368 screen-lens draws, but this
+  correction alone did **not** remove the displaced silhouette.
+- Capture `capture-1794304874-003`, zero separation with the original game lens, closely matched
+  the canonical frame outside the HUD. This is a useful replay control, not stereo evidence.
+- The subsequent trace identified why mask shader `31c81b90c02f1495` (native key
+  `2885a1f6aa46aca6`) was skipped: its two colour outputs are **layers 0 and 1 of one 1920x1080
+  image**, not two ordinary single-layer targets. The earlier base-layer guards correctly
+  rejected the unsupported layout; accepting two output slots alone was insufficient.
+- Each private eye now owns a two-layer mask image, preserving the original attachment views
+  and sampled array views. Replacement capacities explicitly bound framebuffer/descriptor
+  ranges to one or two allocated layers. Default callers still allow only one layer. The
+  layer-range checks reject zero counts, overflowing ranges and out-of-allocation views.
+  Both private mask layers can now be captured. Resource accounting counts shared/borrowed
+  images only once while retaining the 12-target/128-MiB dependency-allocation limits.
+- Build-79 captures `capture-1794306586-001/002` and a second A/B `-003/004` showed the large
+  upright, displaced shadow silhouette with `stereo_mask 0`, and a ground shadow beside the
+  eye-view kart with `stereo_mask 1`. The second pair followed a short braking input. These are
+  successive guest frames, not a pixel-identical frozen-frame comparison; nearby objects and
+  animation can move. Both eye mask layers were actually recorded, and the tone-mapped eye
+  output remained selected. Other geometric/colour/history artifacts remain unresolved.
+- Final build 80 passes the Windows GUI build, standalone CTest 1/1, fresh Linux ASan/UBSan
+  tests and whitespace checks. Tests cover scalar reconstruction against the eye projection,
+  A/B bypass, unrecognized/truncated blocks, same-draw camera gating and private layer bounds.
+  Build 80 tightens the two-output exception to the observed shared-image layer-0/1 layout;
+  unrelated MRT layouts remain excluded. Runtime evidence above is from build 79, before this
+  narrowing and an invalid-frustum early-out for bank 9; no new build-80 in-game run was made.
+- The final runtime-only connectivity probe failed at `xrCreateInstance` with `-51`. Headset
+  retesting is therefore blocked by unavailable OpenXR/Link connectivity, not treated as passed.
+
+The main rendering experiment is still default-off (`stereo_post 0`); scalar-lens and mask
+corrections default on when their relevant eye paths are used. No headset fusion, head-tracked
+shadow accuracy, frame pacing or reconnect recovery was established by these offline tests.
+The test launcher now accepts `-NoHeadset` to suppress runtime connection attempts in that child
+process only. The user's existing `C:\Work\vr-on.flag` remains untouched. The last owned run was
+stopped after clearing the fallback FOV and releasing the held pair. No firmware, remote or push
+operation occurred. These additions remain uncommitted.
 
 ## Same-frame geometry milestone (9 November 2026, build 46)
 
