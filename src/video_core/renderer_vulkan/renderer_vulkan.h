@@ -111,6 +111,7 @@ private:
     std::optional<TurboMode> turbo_mode;
 
     Frame applet_frame;
+    Frame vr_frame{}; // offscreen fallback composition; never uses desktop present semaphores
     VrPresenter vr_presenter;
 };
 

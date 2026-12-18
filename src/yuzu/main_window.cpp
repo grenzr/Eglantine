@@ -2016,7 +2016,11 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
 
     const bool vr_fast = qEnvironmentVariableIntValue("EDEN_VR_GPU_FAST") == 1;
     const bool vr_native_resolution = qEnvironmentVariableIntValue("EDEN_VR_RESOLUTION_1X") == 1;
-    if (title_id == Settings::MarioKartWorldProgramId && (vr_fast || vr_native_resolution)) {
+    // MKW's GPU-written command lists make the front wait on the host GPU many times a frame. That
+    // load is too bursty for the driver to leave idle clocks, which lengthens every wait.
+    const bool vr_max_clock = qEnvironmentVariableIntValue("EDEN_VR_FORCE_MAX_CLOCK") == 1;
+    if (title_id == Settings::MarioKartWorldProgramId &&
+        (vr_fast || vr_native_resolution || vr_max_clock)) {
         if (vr_fast) {
             Settings::values.gpu_accuracy.SetGlobal(false);
             Settings::values.gpu_accuracy.SetValue(Settings::GpuAccuracy::Low);
@@ -2025,10 +2029,14 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
             Settings::values.resolution_setup.SetGlobal(false);
             Settings::values.resolution_setup.SetValue(Settings::ResolutionSetup::Res1X);
         }
+        if (vr_max_clock) {
+            Settings::values.renderer_force_max_clock.SetGlobal(false);
+            Settings::values.renderer_force_max_clock.SetValue(true);
+        }
         QtCommon::system->ApplySettings();
         Settings::UpdateGPUAccuracy();
-        LOG_INFO(Config, "VR test launch: Fast={}, 1x={} (session overrides)", vr_fast,
-                 vr_native_resolution);
+        LOG_INFO(Config, "VR test launch: Fast={}, 1x={}, max clock={} (session overrides)",
+                 vr_fast, vr_native_resolution, vr_max_clock);
     }
 
     Settings::LogSettings();

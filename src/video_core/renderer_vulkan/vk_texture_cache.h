@@ -310,13 +310,15 @@ public:
                          ImageView* depth_buffer, VkExtent2D extent, bool is_rescaled);
 
     /// Creates only a framebuffer; the caller owns private, format/extent-compatible attachments
-    /// in Images() order, each single-sampled with mip 0, layer 0 and one layer.
+    /// in Images() order, each single-sampled with mip 0 and one view layer. Optional layer
+    /// capacities permit bounded layer-1 views; omitted capacities mean one-layer images.
     /// Physical render extent and rescaling state are preserved for scaled sources.
-    /// Throws std::invalid_argument for resolving, non-single-sample or non-base-range
+    /// Throws std::invalid_argument for resolving, non-single-sample or unsupported-range
     /// sources, mismatched counts, null handles or a source from another runtime.
     explicit Framebuffer(TextureCacheRuntime& runtime, const Framebuffer& source,
                          std::span<const VkImage> replacement_images,
-                         std::span<const VkImageView> replacement_views);
+                         std::span<const VkImageView> replacement_views,
+                         std::span<const u32> replacement_layers = {});
 
     ~Framebuffer();
 
@@ -672,10 +674,11 @@ public:
     [[nodiscard]] VkImageView StorageView(Shader::TextureType texture_type,
                                           Shader::ImageFormat image_format);
 
-    /// Bounded stereo diagnostic: only identical-format, base-level single-layer 2D views.
+    /// Bounded stereo diagnostic: identical-format, base-level 2D views within caller-owned layers.
     [[nodiscard]] vk::ImageView PrivateDescriptorView(
         VkImage replacement, VkFormat replacement_format, Shader::TextureType texture_type,
-        std::optional<Shader::ImageFormat> storage_format = std::nullopt) const;
+        std::optional<Shader::ImageFormat> storage_format = std::nullopt,
+        u32 replacement_layers = 1) const;
 
     [[nodiscard]] bool IsRescaled() const noexcept;
 

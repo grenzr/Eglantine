@@ -8,6 +8,11 @@
 
 namespace VideoCommon::VR {
 
+inline bool IsPrivateImageLayerRange(unsigned base, unsigned count, unsigned capacity) {
+    return capacity >= 1 && capacity <= 2 && count >= 1 && base < capacity &&
+           count <= capacity - base;
+}
+
 // A descriptor alias group must keep its relative offsets, including overlapping read/write
 // views. Unknown aliases and oversized groups fail closed rather than falling back to guest writes.
 struct ReplayBufferRange {

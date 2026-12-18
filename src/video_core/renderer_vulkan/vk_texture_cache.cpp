@@ -24,6 +24,7 @@
 #include "common/settings.h"
 
 #include "video_core/renderer_vulkan/vk_texture_cache.h"
+#include "video_core/vr_replay_plan.h"
 #include "video_core/nx2.h"
 #include "video_core/gpu_logging/gpu_logging.h"
 
@@ -4137,13 +4138,21 @@ VkImageView ImageView::StorageView(Shader::TextureType texture_type,
 
 vk::ImageView ImageView::PrivateDescriptorView(
     VkImage replacement, VkFormat replacement_format, Shader::TextureType texture_type,
-    std::optional<Shader::ImageFormat> storage_format) const {
+    std::optional<Shader::ImageFormat> storage_format, u32 replacement_layers) const {
     auto ci = descriptor_view_template;
+    if (texture_type == Shader::TextureType::Color2D) {
+        ci.subresourceRange.layerCount = 1;
+    }
+    // A 3D replacement is only registered for a 3D source, whose template is already a 3D view.
+    const bool volume = texture_type == Shader::TextureType::Color3D &&
+                        ci.viewType == VK_IMAGE_VIEW_TYPE_3D && replacement_layers == 1;
     if (!replacement || !ci.image || ci.format != replacement_format ||
         (texture_type != Shader::TextureType::Color2D &&
-         texture_type != Shader::TextureType::ColorArray2D) ||
+         texture_type != Shader::TextureType::ColorArray2D && !volume) ||
         ci.subresourceRange.baseMipLevel != 0 || ci.subresourceRange.levelCount != 1 ||
-        ci.subresourceRange.baseArrayLayer != 0 || ci.subresourceRange.layerCount != 1 ||
+        !VideoCommon::VR::IsPrivateImageLayerRange(ci.subresourceRange.baseArrayLayer,
+                                                  ci.subresourceRange.layerCount,
+                                                  replacement_layers) ||
         samples != VK_SAMPLE_COUNT_1_BIT) {
         return {};
     }
@@ -4450,7 +4459,8 @@ Framebuffer::Framebuffer(TextureCacheRuntime& runtime, ImageView* color_buffer,
 
 Framebuffer::Framebuffer(TextureCacheRuntime& runtime, const Framebuffer& source,
                          std::span<const VkImage> replacement_images,
-                         std::span<const VkImageView> replacement_views)
+                         std::span<const VkImageView> replacement_views,
+                         std::span<const u32> replacement_layers)
     : render_area{source.render_area}, samples{source.samples},
       num_color_buffers{source.num_color_buffers}, num_images{source.num_images},
       image_ranges{source.image_ranges}, rt_map{source.rt_map}, has_depth{source.has_depth},
@@ -4460,12 +4470,15 @@ Framebuffer::Framebuffer(TextureCacheRuntime& runtime, const Framebuffer& source
         samples != VK_SAMPLE_COUNT_1_BIT || render_pass_key.samples != VK_SAMPLE_COUNT_1_BIT ||
         render_pass_key.resolve_color || render_pass_key.resolve_depth_stencil ||
         source.num_resolve_shadows != 0 || num_images == 0 ||
-        replacement_images.size() != num_images || replacement_views.size() != num_images) {
+        replacement_images.size() != num_images || replacement_views.size() != num_images ||
+        (!replacement_layers.empty() && replacement_layers.size() != num_images)) {
         throw std::invalid_argument("Unsupported framebuffer replacement attachments");
     }
     for (u32 index = 0; index < num_images; ++index) {
         const auto& range = image_ranges[index];
-        if (range.baseMipLevel != 0 || range.levelCount != 1 || range.baseArrayLayer != 0 ||
+        const u32 layers = replacement_layers.empty() ? 1u : replacement_layers[index];
+        if (range.baseMipLevel != 0 || range.levelCount != 1 ||
+            !VideoCommon::VR::IsPrivateImageLayerRange(range.baseArrayLayer, range.layerCount, layers) ||
             range.layerCount != 1 || replacement_images[index] == VK_NULL_HANDLE ||
             replacement_views[index] == VK_NULL_HANDLE) {
             throw std::invalid_argument("Invalid framebuffer replacement handle or subresource range");

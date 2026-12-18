@@ -13,6 +13,25 @@ inline bool IsGeometryProbeTarget(unsigned width, unsigned height, unsigned colo
            std::abs(static_cast<float>(width) / height - 16.0f / 9.0f) <= .02f;
 }
 
+// `screen_chain` also admits small screen-proportional levels such as a bloom pyramid.
+inline bool IsStereoDependencyTarget(unsigned width, unsigned height, unsigned colors,
+                                      unsigned images, bool has_depth,
+                                      bool two_color = false, bool screen_chain = false) {
+    const bool chain = screen_chain && width >= 32 && height >= 16 && width < 640 &&
+                       width * 10 >= height * 16 && width * 10 <= height * 20;
+    return (colors <= 1 || (colors == 2 && two_color)) && images != 0 &&
+           images == colors + (has_depth ? 1u : 0u) &&
+           ((width >= 640 && height >= 360 && width <= 4096 && height <= 2400) ||
+            (width == 480 && height == 270) || chain);
+}
+
+// Course selection has no 3D scene framebuffer. Its validated fullscreen UI pass must be allowed
+// to seed private colour images, or the whole screen falls back to one identical image per eye.
+inline bool IsStereoUiBootstrapTarget(unsigned width, unsigned height, unsigned colors,
+                                      unsigned images, bool has_depth) {
+    return width == 1920 && height == 1080 && colors == 1 && images == 1 && !has_depth;
+}
+
 struct GeometryProbeSettings {
     bool enabled{};
     float separation{0.064f}; // diagnostic game units; not a calibrated headset IPD
@@ -28,21 +47,59 @@ struct GeometryProbeSettings {
     // Copy the canonical attachments before replay. Disable for an A/B that starts each eye from
     // black and cleared depth, proving whether leftover canonical pixels cause ghosting.
     bool canonical_seed{true};
+    bool clear_seed_color{}; // diagnostic: preserve the actual depth/stencil seed, clear color only
     // Diagnostic: omit draws whose private eye upload matches the full bank-8 camera layout.
     bool skip_bank8{};
     bool continuous{};
-    unsigned live_frame_limit{600};
+    unsigned live_frame_limit{600}; // 0: run until explicitly disabled or the process exits
     bool replay_postprocess{};
+    bool retarget_lens{true};
+    bool replay_mask{true};
+    bool retarget_sky{true};
+    // Diagnostic: run the live path from the fallback frustum without a headset session.
+    bool bench{};
+    bool reuse_images{true};
+    bool retarget_ui{true};
+    // Experimental: the guest's own render becomes the left eye and only the right is replayed.
+    bool canonical_left{};
+    // Experimental: previous-frame cameras describe the render the sampled history came from.
+    bool history_camera{};
+    // Experimental: replay image-only compute that read the main camera (e.g. froxel volumes).
+    bool camera_compute{};
+    // Experimental: replay small screen-proportional dependent passes (bloom pyramid).
+    bool screen_chain{};
 };
+
+// Needs a scene target from the previous frame: pure UI screens keep their two-eye bootstrap.
+inline bool UseCanonicalLeft(const GeometryProbeSettings& settings, bool rendering,
+                             bool scene_target_seen) {
+    return settings.canonical_left && rendering && scene_target_seen;
+}
 
 struct GeometryEyePose {
     std::array<float, 4> orientation{0, 0, 0, 1};
     std::array<float, 3> position{};
 };
 
+inline EyeFrustum MirrorFrustum(EyeFrustum frustum) {
+    const float left = frustum.tangent[0];
+    frustum.tangent[0] = -frustum.tangent[1];
+    frustum.tangent[1] = -left;
+    return frustum;
+}
+
+inline bool LiveFrustumsReady(const GeometryProbeSettings& settings,
+                              const std::array<EyeFrustum, 2>& headset) {
+    return (headset[0].valid && headset[1].valid) || (settings.bench && settings.fov.valid);
+}
+
 inline bool ShouldRenderGeometryEyes(const GeometryProbeSettings& settings, bool capturing,
                                      bool headset_ready) {
     return settings.enabled && (capturing || (settings.continuous && headset_ready));
+}
+
+inline bool ConsumeLiveFrame(unsigned& remaining) {
+    return remaining != 0 && --remaining == 0;
 }
 
 class GeometryProbeControl {
@@ -75,6 +132,9 @@ public:
     }
     std::atomic<std::uint64_t> live_frames{}, live_missing{}, live_submitted{}, live_guest_frame{};
     std::atomic<std::uint64_t> post_frames{}, post_draws{};
+    std::atomic<std::uint64_t> canonical_frames{}, canonical_missing{};
+    std::atomic<std::uint64_t> wait_calls{}, wait_us{};
+    std::atomic<std::uint64_t> image_reuses{}, image_allocations{}, image_pool_bytes{};
     std::atomic<std::uint64_t> frames{}, draws{}, skipped{}, no_camera{}, seen_capturing{}, seen_active{}, prepare_ok{};
 
 private:

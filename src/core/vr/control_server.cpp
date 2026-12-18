@@ -43,16 +43,29 @@ constexpr char HelpText[] =
     "  vr                   VR presenter tuning and counters\n"
     "  vr_recenter | vr_mount <yaw pitch roll right up forward> | vr_scale <units/m>\n"
     "  vr_ipd <scale> | vr_track <rotation 0|1> <position 0|1> | vr_swap <0|1>\n"
+    "  vr_mirror <0|1>      desktop mirror (default 1); 0 presents only to the headset\n"
     "  vr_fov <left right up down>  degrees\n"
     "  stereo_probe <0|1> [separation [yaw pitch roll right up forward]]\n"
     "                       next frame dump: private geometry eyes, not full VR\n"
     "  stereo_fov <left right up down>  headset-like eye frustum in degrees\n"
     "  stereo_replay <0|1>  1: eyes repeat every replay-safe draw (default), 0: camera draws only\n"
     "  stereo_clears <0|1>  1: mirror deferred attachment clears into eyes (default), 0: load old pass\n"
-    "  stereo_seed <0|1>    1: seed eyes from canonical attachments (default), 0: clear them\n"
+    "  stereo_seed <0|1|2>  1: canonical seed; 0: clear all; 2: clear color, preserve depth seed\n"
     "  stereo_skip8 <0|1>   diagnostic: 1 omits draws matching the full bank-8 camera\n"
-    "  stereo_live <0|1> [frames]  experimental continuous eye pairs, 1..3600 frames (default 600)\n"
+    "  stereo_live <0|1> [frames]  continuous eye pairs, 0=until disabled, 1..3600 bounded (default 600)\n"
+    "  stereo_bench <0|1>   timing only: live pairs from stereo_fov (mirrored right eye) without a headset\n"
+    "  stereo_sky <0|1>     retarget sky/effect/shadow-mask copies of the main camera per eye\n"
     "  stereo_post <0|1>    experimental dependency-linked graphics postprocessing\n"
+    "  stereo_lens <0|1>    retarget validated scalar focal lengths and screen lens centres\n"
+    "  stereo_mask <0|1>    replay the validated two-layer screen mask\n"
+    "  stereo_masklens <0|1> retarget the validated shadow-mask ray lens\n"
+    "  stereo_reuse <0|1>   reuse completed private eye image allocations\n"
+    "  stereo_ui <0|1>      map validated UI camera to a binocular headset panel\n"
+    "  stereo_depthray <0|1> retarget validated compact compute depth camera (default 1)\n"
+    "  stereo_canonical <0|1> experimental: guest render is the left eye, only the right replays\n"
+    "  stereo_history <0|1> experimental: previous-frame cameras follow the sampled history\n"
+    "  stereo_camcompute <0|1> experimental: per-eye image compute that reads the camera\n"
+    "  stereo_bloom <0|1>   experimental: replay small screen-proportional passes (bloom)\n"
     "  apply <pos 0|1> <rot 0|1>\n"
     "  origin               capture current camera position, camera-space offsets\n"
     "  pose <yaw> <pitch> [roll x y z]\n"
@@ -223,14 +236,28 @@ std::string ControlServer::Handle(const std::string& line) {
             << " bank8=" << VideoCommon::VR::camera_override.full_hits.load()
             << " screen=" << VideoCommon::VR::camera_override.screen_hits.load()
             << " stereo_probe=" << VideoCommon::VR::geometry_probe.Snapshot().enabled
-             << " stereo_frames=" << VideoCommon::VR::geometry_probe.frames.load()
+            << " stereo_frames=" << VideoCommon::VR::geometry_probe.frames.load()
+            << " stereo_waits=" << VideoCommon::VR::geometry_probe.wait_calls.load()
+            << " stereo_wait_us=" << VideoCommon::VR::geometry_probe.wait_us.load()
+            << " stereo_image_reuses=" << VideoCommon::VR::geometry_probe.image_reuses.load()
+            << " stereo_image_allocations=" << VideoCommon::VR::geometry_probe.image_allocations.load()
+            << " stereo_image_pool_bytes=" << VideoCommon::VR::geometry_probe.image_pool_bytes.load()
+            << " stereo_depthray=" << VideoCommon::VR::compact_depth_camera.load()
+            << " stereo_depthray_matches=" << VideoCommon::VR::compact_depth_camera_matches.load()
              << " stereo_live=" << VideoCommon::VR::geometry_probe.Snapshot().continuous
+             << " live_limit=" << VideoCommon::VR::geometry_probe.Snapshot().live_frame_limit
              << " live_frames=" << VideoCommon::VR::geometry_probe.live_frames.load()
              << " live_missing=" << VideoCommon::VR::geometry_probe.live_missing.load()
              << " live_submitted=" << VideoCommon::VR::geometry_probe.live_submitted.load()
              << " live_guest_frame=" << VideoCommon::VR::geometry_probe.live_guest_frame.load()
              << " post_frames=" << VideoCommon::VR::geometry_probe.post_frames.load()
              << " post_draws=" << VideoCommon::VR::geometry_probe.post_draws.load()
+             << " stereo_canonical=" << VideoCommon::VR::geometry_probe.Snapshot().canonical_left
+             << " stereo_history=" << VideoCommon::VR::geometry_probe.Snapshot().history_camera
+             << " stereo_camcompute=" << VideoCommon::VR::geometry_probe.Snapshot().camera_compute
+             << " stereo_bloom=" << VideoCommon::VR::geometry_probe.Snapshot().screen_chain
+             << " canonical_frames=" << VideoCommon::VR::geometry_probe.canonical_frames.load()
+             << " canonical_missing=" << VideoCommon::VR::geometry_probe.canonical_missing.load()
             << " stereo_draws=" << VideoCommon::VR::geometry_probe.draws.load()
             << " stereo_skipped=" << VideoCommon::VR::geometry_probe.skipped.load()
             << " stereo_no_camera=" << VideoCommon::VR::geometry_probe.no_camera.load()
@@ -340,7 +367,12 @@ std::string ControlServer::Handle(const std::string& line) {
                 << " game_fov=" << tuning.game_fov << " fov="
                 << tuning.fov[0] << "," << tuning.fov[1] << "," << tuning.fov[2] << ","
                 << tuning.fov[3] << " pairs=" << tuning.pairs.load()
-                << " mono=" << tuning.mono.load() << " duplicates=" << tuning.duplicates.load()
+                << " mono=" << tuning.mono.load() << " panels=" << tuning.panels.load()
+                << " mirror=" << tuning.mirror.load()
+                << " mirror_frames=" << tuning.mirror_frames.load()
+                << " vr_direct_frames=" << tuning.direct_frames.load()
+                << " vr_offscreen_frames=" << tuning.offscreen_frames.load()
+                << " duplicates=" << tuning.duplicates.load()
                 << " stale=" << tuning.stale.load();
             return out.str();
         }
@@ -379,6 +411,14 @@ std::string ControlServer::Handle(const std::string& line) {
             tuning.rotation = rotation != 0;
             tuning.position = position != 0;
             return "OK tracking set";
+        }
+        if (command == "vr_mirror") {
+            int value{};
+            if (!(stream >> value) || (value != 0 && value != 1)) {
+                return "ERR vr_mirror <0|1>";
+            }
+            tuning.mirror.store(value != 0);
+            return value ? "OK desktop mirror enabled" : "OK headset-only presentation enabled";
         }
         if (command == "vr_swap") {
             int value{};
@@ -440,6 +480,28 @@ std::string ControlServer::Handle(const std::string& line) {
         VideoCommon::VR::camera_override.Set(enabled != 0, offset);
         return enabled ? "OK render enabled" : "OK render disabled";
     }
+    if (command == "stereo_mask") {
+        int enabled{};
+        if (!(stream >> enabled) || (enabled != 0 && enabled != 1)) {
+            return "ERR stereo_mask <0|1>";
+        }
+        auto settings = VideoCommon::VR::geometry_probe.Snapshot();
+        settings.replay_mask = enabled != 0;
+        VideoCommon::VR::geometry_probe.Set(settings);
+        return enabled ? "OK compatible two-colour mask replay enabled" :
+                         "OK compatible two-colour mask replay disabled";
+    }
+    if (command == "stereo_lens") {
+        int enabled{};
+        if (!(stream >> enabled) || (enabled != 0 && enabled != 1)) {
+            return "ERR stereo_lens <0|1>";
+        }
+        auto settings = VideoCommon::VR::geometry_probe.Snapshot();
+        settings.retarget_lens = enabled != 0;
+        VideoCommon::VR::geometry_probe.Set(settings);
+        return enabled ? "OK private scalar lens retargeting enabled" :
+                         "OK private scalar lens retargeting disabled";
+    }
     if (command == "stereo_post") {
         int enabled{};
         if (!(stream >> enabled) || (enabled != 0 && enabled != 1)) {
@@ -455,11 +517,11 @@ std::string ControlServer::Handle(const std::string& line) {
         int enabled{};
         unsigned frames{600};
         if (!(stream >> enabled) || (enabled != 0 && enabled != 1)) {
-            return "ERR stereo_live <0|1> [frames 1..3600]";
+            return "ERR stereo_live <0|1> [frames 0..3600; 0=until disabled]";
         }
         stream >> std::ws;
-        if (!stream.eof() && (!(stream >> frames) || frames < 1 || frames > 3600)) {
-            return "ERR live frame limit must be 1..3600";
+        if (!stream.eof() && (!(stream >> frames) || frames > 3600)) {
+            return "ERR live frame limit must be 0..3600 (0=until disabled)";
         }
         auto settings = VideoCommon::VR::geometry_probe.Snapshot();
         settings.enabled = enabled != 0;
@@ -467,8 +529,95 @@ std::string ControlServer::Handle(const std::string& line) {
         settings.live_frame_limit = frames;
         settings.skip_bank8 = false;
         VideoCommon::VR::geometry_probe.Set(settings);
-        return enabled ? "OK bounded live stereo enabled; awaiting headset frustums"
-                       : "OK live stereo disabled";
+        return !enabled ? "OK live stereo disabled"
+               : frames == 0 ? "OK session live stereo enabled; awaiting headset frustums"
+                             : "OK bounded live stereo enabled; awaiting headset frustums";
+    }
+    if (command == "stereo_canonical" || command == "stereo_history" ||
+        command == "stereo_camcompute" || command == "stereo_bloom") {
+        int enabled{};
+        if (!(stream >> enabled) || (enabled != 0 && enabled != 1)) {
+            return "ERR " + command + " <0|1>";
+        }
+        auto settings = VideoCommon::VR::geometry_probe.Snapshot();
+        (command == "stereo_canonical" ? settings.canonical_left
+         : command == "stereo_history" ? settings.history_camera
+         : command == "stereo_bloom"   ? settings.screen_chain
+                                       : settings.camera_compute) = enabled != 0;
+        VideoCommon::VR::geometry_probe.Set(settings);
+        if (command == "stereo_canonical") {
+            return enabled ? "OK guest render is the left eye; right eye replayed"
+                           : "OK both eyes replayed beside the guest render";
+        }
+        if (command == "stereo_bloom") {
+            return enabled ? "OK small screen-proportional passes replayed per eye"
+                           : "OK small dependent passes left canonical";
+        }
+        if (command == "stereo_camcompute") {
+            return enabled ? "OK camera-reading image compute replayed per eye"
+                           : "OK only eye-image-dependent compute replayed";
+        }
+        return enabled ? "OK eye history cameras follow the sampled history"
+                       : "OK eye history cameras use the eye's own camera";
+    }
+    if (command == "stereo_depthray") {
+        int enabled{};
+        if (!(stream >> enabled) || (enabled != 0 && enabled != 1)) {
+            return "ERR stereo_depthray <0|1>";
+        }
+        VideoCommon::VR::compact_depth_camera.store(enabled != 0);
+        return enabled ? "OK compact compute depth camera retargeted"
+                       : "OK compact compute depth camera left canonical";
+    }
+    if (command == "stereo_sky") {
+        int enabled{};
+        if (!(stream >> enabled) || (enabled != 0 && enabled != 1)) {
+            return "ERR stereo_sky <0|1>";
+        }
+        auto settings = VideoCommon::VR::geometry_probe.Snapshot();
+        settings.retarget_sky = enabled != 0;
+        VideoCommon::VR::geometry_probe.Set(settings);
+        return enabled ? "OK inverse sky cameras retargeted per eye"
+                       : "OK inverse sky cameras left canonical";
+    }
+    if (command == "stereo_masklens") {
+        int mode{};
+        if (!(stream >> mode) || mode < 0 || mode > 1) {
+            return "ERR stereo_masklens <0|1>";
+        }
+        VideoCommon::VR::shadow_mask_lens.store(mode != 0, std::memory_order_relaxed);
+        return mode ? "OK shadow-mask lens retargeted per eye" : "OK shadow-mask lens canonical";
+    }
+    if (command == "stereo_bench") {
+        int enabled{};
+        if (!(stream >> enabled) || (enabled != 0 && enabled != 1)) {
+            return "ERR stereo_bench <0|1>";
+        }
+        auto settings = VideoCommon::VR::geometry_probe.Snapshot();
+        settings.bench = enabled != 0;
+        VideoCommon::VR::geometry_probe.Set(settings);
+        return enabled ? "OK live pairs may use stereo_fov without a headset (timing only)"
+                       : "OK live pairs require headset frustums";
+    }
+    if (command == "stereo_reuse") {
+        int enabled{};
+        if (!(stream >> enabled) || (enabled != 0 && enabled != 1)) {
+            return "ERR stereo_reuse <0|1>";
+        }
+        auto settings = VideoCommon::VR::geometry_probe.Snapshot();
+        settings.reuse_images = enabled != 0;
+        VideoCommon::VR::geometry_probe.Set(settings);
+        return enabled ? "OK completed private eye images reused" : "OK private eye images not reused";
+    }
+    if (command == "stereo_ui") {
+        int enabled{};
+        if (!(stream >> enabled) || (enabled != 0 && enabled != 1)) {
+            return "ERR stereo_ui <0|1>";
+        }
+        auto settings = VideoCommon::VR::geometry_probe.Snapshot();
+        settings.retarget_ui = enabled != 0;
+        VideoCommon::VR::geometry_probe.Set(settings);
+        return enabled ? "OK validated UI cameras mapped per eye" : "OK UI cameras canonical";
     }
     if (command == "stereo_skip8") {
         int enabled{};
@@ -483,12 +632,16 @@ std::string ControlServer::Handle(const std::string& line) {
     }
     if (command == "stereo_seed") {
         int enabled{};
-        if (!(stream >> enabled) || (enabled != 0 && enabled != 1)) {
-            return "ERR stereo_seed <1 canonical attachment seed | 0 black color and cleared depth>";
+        if (!(stream >> enabled) || enabled < 0 || enabled > 2) {
+            return "ERR stereo_seed <1 canonical seed | 0 clear all | 2 clear color only>";
         }
         auto settings = VideoCommon::VR::geometry_probe.Snapshot();
         settings.canonical_seed = enabled != 0;
+        settings.clear_seed_color = enabled == 2;
         VideoCommon::VR::geometry_probe.Set(settings);
+        if (enabled == 2) {
+            return "OK eyes clear color only; actual depth/stencil seed retained";
+        }
         return enabled ? "OK eyes seed from canonical attachments"
                        : "OK eyes start from black color and cleared depth";
     }

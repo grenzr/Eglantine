@@ -194,6 +194,8 @@ struct VrPresenter::Impl {
     bool fresh[2]{};
     // The held pair fills each whole eye image with that eye's own lens frustum.
     bool submit_full{};
+    bool submit_panel{};
+    XrPosef panel_pose{{0, 0, 0, 1}, {0, 0, -VideoCommon::VR::UiPanelDistance}};
     uint64_t held_serial{};
     uint64_t live_submitted_serial{};
     XrPosef held_pose[2]{};
@@ -917,6 +919,7 @@ void VrPresenter::SubmitEye(VkImage image, VkFormat format, VkExtent2D extent) {
     // A captured same-frame pair is the only source of genuinely different eye images today; show
     // it with the frustum it was rendered with instead of duplicating the mono frame.
     // Hold it: one capture is a still pair, but it is a real per-eye render rather than a duplicate.
+    d.submit_panel = false;
     if (stereo_present.ready) {
         if (stereo_present.serial != d.held_serial) {
             // Keep the eye poses from when the pair arrived, so the still stays fixed in the
@@ -948,8 +951,14 @@ void VrPresenter::SubmitEye(VkImage image, VkFormat format, VkExtent2D extent) {
         d.AdvanceFrame();
         return;
     }
+    if (image == VK_NULL_HANDLE) {
+        // A headset-only submit has no canonical fallback if the pair was withdrawn meanwhile.
+        d.AdvanceFrame();
+        return;
+    }
     d.submit_full = false;
-    if (serial == 0) {
+    const bool live = VideoCommon::VR::geometry_probe.Snapshot().continuous;
+    if (serial == 0 && !live) {
         // Nothing newly rendered with a VR camera: a repeated present, or a frame without the
         // 3D camera at all (menus, loading). Only the latter is shown, after a short wait.
         tuning.duplicates.fetch_add(1);
@@ -959,8 +968,9 @@ void VrPresenter::SubmitEye(VkImage image, VkFormat format, VkExtent2D extent) {
         }
     }
     const auto& latch = d.latches[serial % d.latches.size()];
-    if (serial == 0 || latch.serial != serial) {
-        // No 3D camera in this frame (menus, loading): show it flat to both eyes.
+    if (live || serial == 0 || latch.serial != serial) {
+        // Missing live pairs must not enter the legacy alternating-eye path. A single quad lets
+        // the runtime project the flat image through each lens at the same depth/size as the UI.
         if (serial != 0 && latch.serial != serial) {
             tuning.stale.fetch_add(1);
         }
@@ -970,10 +980,11 @@ void VrPresenter::SubmitEye(VkImage image, VkFormat format, VkExtent2D extent) {
             d.Dump(image, extent, "mono", serial, -1, d.last_eye_pose[0], fov);
         }
         d.BlitInto(0, image, extent);
-        d.BlitInto(1, image, extent);
-        d.submitted_pose[0] = d.last_eye_pose[0];
-        d.submitted_pose[1] = d.last_eye_pose[1];
-        d.submitted_fov[0] = d.submitted_fov[1] = fov;
+        const auto centre = Scale(Add(d.last_eye_pose[0].position, d.last_eye_pose[1].position), .5f);
+        d.panel_pose.orientation = d.last_eye_pose[0].orientation;
+        d.panel_pose.position = Add(centre, QRot(d.panel_pose.orientation,
+                                                {0, 0, -VideoCommon::VR::UiPanelDistance}));
+        d.submit_panel = true;
         d.fresh[0] = d.fresh[1] = true;
         d.consumed_serial = serial;
         d.SubmitPair();
@@ -1022,9 +1033,22 @@ void VrPresenter::Impl::SubmitPair() {
     end.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
     std::array<XrCompositionLayerProjectionView, 2> layer_views{};
     XrCompositionLayerProjection projection{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+    XrCompositionLayerQuad panel{XR_TYPE_COMPOSITION_LAYER_QUAD};
     const XrCompositionLayerBaseHeader* layers[] = {
         reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection)};
-    if (frame.shouldRender != XR_FALSE) {
+    if (frame.shouldRender != XR_FALSE && d.submit_panel) {
+        panel.space = d.space;
+        panel.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+        panel.subImage.swapchain = eyes[0].swapchain;
+        panel.subImage.imageRect.offset = {eyes[0].content_offset.x, eyes[0].content_offset.y};
+        panel.subImage.imageRect.extent = {static_cast<int32_t>(eyes[0].content_extent.width),
+                                          static_cast<int32_t>(eyes[0].content_extent.height)};
+        panel.pose = d.panel_pose;
+        panel.size = {2 * VideoCommon::VR::UiPanelHalfWidth, 2 * VideoCommon::VR::UiPanelHalfHeight};
+        layers[0] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&panel);
+        end.layerCount = 1;
+        end.layers = layers;
+    } else if (frame.shouldRender != XR_FALSE) {
         for (size_t e = 0; e < 2; ++e) {
             layer_views[e].type = XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;
             // The pose and field of view each image was rendered with, so the compositor can
@@ -1050,6 +1074,9 @@ void VrPresenter::Impl::SubmitPair() {
         end.layers = layers;
     }
     const XrResult end_result = d.EndFrame(d.session, &end);
+    if (XR_SUCCEEDED(end_result) && frame.shouldRender != XR_FALSE && d.submit_panel) {
+        VideoCommon::VR::vr_tuning.panels.fetch_add(1);
+    }
     if (XR_SUCCEEDED(end_result) && frame.shouldRender != XR_FALSE &&
         stereo_present.ready && stereo_present.continuous &&
         d.held_serial != d.live_submitted_serial) {

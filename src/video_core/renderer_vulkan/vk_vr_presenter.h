@@ -71,6 +71,7 @@ public:
 
     /// Copies the finished game image into this frame's eye swapchain, then latches the next eye
     /// and its camera offset for the frame the guest is about to draw.
+    /// A null image submits only an available private pair, never a mono fallback.
     void SubmitEye(VkImage image, VkFormat format, VkExtent2D extent);
 
     void Shutdown();

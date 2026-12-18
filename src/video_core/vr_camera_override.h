@@ -19,6 +19,10 @@ namespace VideoCommon::VR {
 
 using Matrix = std::array<float, 16>;
 
+inline constexpr float UiPanelDistance = 2.0f;
+inline constexpr float UiPanelHalfWidth = .8f * UiPanelDistance;
+inline constexpr float UiPanelHalfHeight = .45f * UiPanelDistance;
+
 inline Matrix Identity() {
     return {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
 }
@@ -52,6 +56,7 @@ inline Matrix RigidInverse(const Matrix& a) {
 struct EyeFrustum {
     std::array<float, 4> tangent{}; // left, right, up, down
     bool valid{};
+    bool operator==(const EyeFrustum&) const = default;
 };
 
 struct CameraOffset {
@@ -64,6 +69,7 @@ struct CameraOffset {
     // Per-eye asymmetric projection terms. Rendering both eyes with the game's own symmetric
     // lens is why they previously looked like the same view.
     EyeFrustum frustum{};
+    bool operator==(const CameraOffset&) const = default;
 };
 
 inline Matrix LocalTransform(const CameraOffset& offset) {
@@ -229,7 +235,8 @@ inline bool IsMainCameraProjection(const Matrix& projection) {
         }
     }
     const float near_plane = projection[11] / (projection[10] - 1.0f);
-    return std::abs(near_plane - .1f) < .002f || std::abs(near_plane - 1.0f) < .01f;
+    return std::abs(near_plane - .1f) < .002f || std::abs(near_plane - .2f) < .004f ||
+           std::abs(near_plane - 1.0f) < .01f;
 }
 
 inline std::array<float, 4> CameraFieldOfView(const Matrix& projection) {
@@ -287,15 +294,46 @@ inline bool InvertMatrix4(const Matrix& in, Matrix& out) {
     return true;
 }
 
+// Character/vehicle selection renders its preview models with this exact camera. It is a menu
+// preview, not the driver's world camera: applying the driver translation gives the model extreme
+// disparity. Map its original NDC onto the same nominal 2 m panel as the 2D interface instead.
+inline bool IsMenuPreviewProjection(const Matrix& p) {
+    return IsMainCameraProjection(p) && std::abs(p[0] - 2.0992775f) < 1e-4f &&
+           std::abs(p[5] - 3.7320509f) < 1e-4f && std::abs(p[2]) < 1e-5f &&
+           std::abs(p[6]) < 1e-5f && std::abs(p[10] + 1.00002f) < 1e-5f &&
+           std::abs(p[11] + .200002f) < 1e-5f;
+}
+
+inline bool ComposePanelProjection(const Matrix& original, const EyeFrustum& frustum,
+                                   float eye_x, Matrix& out) {
+    std::array<float, 4> p;
+    if (!frustum.valid || !std::isfinite(eye_x) || !ProjectionTerms(frustum, p)) {
+        return false;
+    }
+    Matrix remap = Identity();
+    remap[0] = p[0] * UiPanelHalfWidth / UiPanelDistance;
+    remap[5] = p[2] * UiPanelHalfHeight / UiPanelDistance;
+    remap[3] = -p[1] - p[0] * eye_x / UiPanelDistance;
+    remap[7] = -p[3];
+    out = Multiply(remap, original);
+    return true;
+}
+
 // Only the two MKW 1.0 camera-bank layouts established by frame captures are accepted.
 // This changes a private uniform-stream copy, never guest or cached GPU memory.
 // Large compact banks also carry the previous frame's camera block (view 0x150, VP 0x180,
 // projection 0x1c0, camera 0x200) for motion vectors. It gets `previous_offset`, the offset the
 // previous frame was rendered with: in frame-sequential stereo that is the other eye.
+// A non-null panel_eye_x selects the strictly validated menu-preview mapping above.
+// With a previous_offset, previous_frustum is the lens the history was rendered with (null or
+// invalid: the game's own); otherwise the history takes the current offset and frustum.
 inline bool TransformCameraBank(std::span<std::uint8_t> bytes, unsigned bank,
                                 const CameraOffset& offset,
                                 const CameraOffset* previous_offset = nullptr,
-                                const EyeFrustum* frustum = nullptr) {
+                                const EyeFrustum* frustum = nullptr,
+                                bool retarget_lens = true,
+                                const float* panel_eye_x = nullptr,
+                                const EyeFrustum* previous_frustum = nullptr) {
     const bool compact = bank == 4;
     if ((!compact && bank != 8) || bytes.size() < (compact ? 0xb0U : 0xc0U)) {
         return false;
@@ -309,9 +347,11 @@ inline bool TransformCameraBank(std::span<std::uint8_t> bytes, unsigned bank,
     if (!IsRigidView(view)) {
         return false;
     }
-    if (!IsMainCameraProjection(projection)) {
+    if (!IsMainCameraProjection(projection) ||
+        (panel_eye_x != nullptr && !IsMenuPreviewProjection(projection))) {
         return false;
     }
+    const bool panel = panel_eye_x != nullptr;
     const Matrix calculated_vp = Multiply(projection, view);
     for (size_t i = 0; i < 16; ++i) {
         if (!std::isfinite(old_vp[i]) ||
@@ -319,13 +359,19 @@ inline bool TransformCameraBank(std::span<std::uint8_t> bytes, unsigned bank,
             return false;
         }
     }
-    const Matrix camera = Multiply(RigidInverse(view), LocalTransform(offset));
-    const Matrix new_view = RigidInverse(camera);
+    const Matrix camera = panel ? RigidInverse(view)
+                                : Multiply(RigidInverse(view), LocalTransform(offset));
+    const Matrix new_view = panel ? view : RigidInverse(camera);
     Matrix eye_projection = projection;
     Matrix inverse_eye_projection;
     const bool use_frustum = frustum != nullptr && frustum->valid;
-    if (use_frustum && (!ComposeEyeProjection(projection, *frustum, eye_projection) ||
-                        !InvertMatrix4(eye_projection, inverse_eye_projection))) {
+    if (use_frustum &&
+        (!(panel ? ComposePanelProjection(projection, *frustum, *panel_eye_x, eye_projection)
+                 : ComposeEyeProjection(projection, *frustum, eye_projection)) ||
+         !InvertMatrix4(eye_projection, inverse_eye_projection))) {
+        return false;
+    }
+    if (panel && !use_frustum) {
         return false;
     }
     const Matrix new_vp = Multiply(eye_projection, new_view);
@@ -341,6 +387,25 @@ inline bool TransformCameraBank(std::span<std::uint8_t> bytes, unsigned bank,
     };
     if (compact) {
         store(0xb0, camera.data(), 48);
+        if (use_frustum && retarget_lens && !panel && bytes.size() >= 0x120) {
+            // Captured MKW bank 4 duplicates its lens here. Position-reconstruction shaders
+            // multiply NDC by these reciprocals, independently of the projection matrix.
+            std::array<float, 5> lens{};
+            std::memcpy(lens.data(), bytes.data() + 0x10c, sizeof(lens));
+            const std::array expected{projection[0], 1.0f / projection[0],
+                1.0f / projection[5], 2.0f * std::atan(1.0f / projection[5]), projection[5]};
+            bool matches = true;
+            for (size_t i = 0; i < lens.size(); ++i) {
+                matches = matches && std::isfinite(lens[i]) &&
+                          std::abs(lens[i] - expected[i]) < 1e-4f;
+            }
+            if (matches) {
+                const std::array replacement{eye_projection[0], 1.0f / eye_projection[0],
+                    1.0f / eye_projection[5], 2.0f * std::atan(1.0f / eye_projection[5]),
+                    eye_projection[5]};
+                std::memcpy(bytes.data() + 0x10c, replacement.data(), sizeof(replacement));
+            }
+        }
         if (bytes.size() >= 0x230) {
             Matrix previous_view = Identity(), previous_projection{}, old_previous_vp{};
             std::memcpy(previous_view.data(), bytes.data() + 0x150, 48);
@@ -348,16 +413,21 @@ inline bool TransformCameraBank(std::span<std::uint8_t> bytes, unsigned bank,
             std::memcpy(old_previous_vp.data(), bytes.data() + 0x180, 64);
             Matrix new_previous_vp = old_previous_vp;
             const bool have_previous = IsRigidView(previous_view);
+            const EyeFrustum* history_frustum =
+                previous_offset != nullptr ? previous_frustum : frustum;
+            const bool history_lens = history_frustum != nullptr && history_frustum->valid;
             if (have_previous) {
-                const Matrix previous_camera = Multiply(
+                const Matrix previous_camera = panel ? RigidInverse(previous_view) : Multiply(
                     RigidInverse(previous_view),
                     LocalTransform(previous_offset != nullptr ? *previous_offset : offset));
-                const Matrix new_previous_view = RigidInverse(previous_camera);
+                const Matrix new_previous_view = panel ? previous_view : RigidInverse(previous_camera);
                 Matrix previous_eye_projection = previous_projection;
-                if (use_frustum) {
+                if (history_lens) {
                     Matrix inverse_previous_projection;
-                    if (!ComposeEyeProjection(previous_projection, *frustum,
-                                              previous_eye_projection) ||
+                    if (!(panel ? ComposePanelProjection(previous_projection, *history_frustum,
+                                                         *panel_eye_x, previous_eye_projection)
+                                : ComposeEyeProjection(previous_projection, *history_frustum,
+                                                       previous_eye_projection)) ||
                         !InvertMatrix4(previous_eye_projection, inverse_previous_projection)) {
                         return false;
                     }
@@ -365,7 +435,7 @@ inline bool TransformCameraBank(std::span<std::uint8_t> bytes, unsigned bank,
                 new_previous_vp = Multiply(previous_eye_projection, new_previous_view);
                 std::memcpy(bytes.data() + 0x150, new_previous_view.data(), 48);
                 std::memcpy(bytes.data() + 0x180, new_previous_vp.data(), 64);
-                if (use_frustum) {
+                if (history_lens) {
                     std::memcpy(bytes.data() + 0x1c0, previous_eye_projection.data(), 64);
                 }
                 std::memcpy(bytes.data() + 0x200, previous_camera.data(), 48);
@@ -396,9 +466,398 @@ inline bool TransformCameraBank(std::span<std::uint8_t> bytes, unsigned bank,
     return true;
 }
 
+inline bool TransformScreenLensBank(std::span<std::uint8_t> bytes, const Matrix& original,
+                                    const EyeFrustum& frustum) {
+    Matrix projected{};
+    if (bytes.size() < 0x3e10 || !IsMainCameraProjection(original) ||
+        !ComposeEyeProjection(original, frustum, projected)) {
+        return false;
+    }
+    std::array<float, 4> centre{};
+    std::array<float, 2> inverse_extent{};
+    std::memcpy(centre.data(), bytes.data() + 0x3e00, sizeof(centre));
+    std::memcpy(inverse_extent.data(), bytes.data() + 0x3dd0, sizeof(inverse_extent));
+    for (float value : centre) {
+        if (!std::isfinite(value)) {
+            return false;
+        }
+    }
+    if (!(inverse_extent[0] > 0 && inverse_extent[0] < 1) ||
+        !(inverse_extent[1] > 0 && inverse_extent[1] < 1) ||
+        std::abs(inverse_extent[1] / inverse_extent[0] - 16.0f / 9.0f) > .02f ||
+        std::abs(centre[0] - original[2] * .5f) > 1e-5f ||
+        std::abs(centre[1] - original[6] * .5f) > 1e-5f ||
+        std::abs(centre[2] - .5f) > 1e-5f || std::abs(centre[3]) > 1e-5f) {
+        return false;
+    }
+    // Native reconstruction adds these to UV before 2*UV-1, then uses bank 4's 1/fx,1/fy.
+    const std::array replacement{projected[2] * .5f, projected[6] * .5f};
+    std::memcpy(bytes.data() + 0x3e00, replacement.data(), sizeof(replacement));
+    return true;
+}
+
+// MKW sky/atmosphere draws rebuild view rays per pixel from an inverse main-camera projection
+// followed directly by the 3x4 camera-to-world matrix (bank 4 at 0x00/0x40, bank 3 at
+// 0xe0/0x120). Each such pair gets the eye's inverse projection and camera.
+inline size_t TransformInverseCameraBlocks(std::span<std::uint8_t> bytes,
+                                           const CameraOffset& offset,
+                                           const EyeFrustum* frustum = nullptr) {
+    size_t count = 0;
+    for (size_t at = 0; at + 0x70 <= bytes.size();) {
+        Matrix inverse_projection, projection, camera = Identity();
+        std::memcpy(inverse_projection.data(), bytes.data() + at, 64);
+        std::memcpy(camera.data(), bytes.data() + at + 0x40, 48);
+        // A perspective inverse has nine structural zeros and row 2 ending in -1. Reject the
+        // many unrelated aligned blocks before attempting a general inverse.
+        bool inverse_shape = inverse_projection[0] > 0 && inverse_projection[5] > 0 &&
+            std::abs(inverse_projection[11] + 1) < 1e-5f;
+        for (size_t i : {1u, 2u, 4u, 6u, 8u, 9u, 10u, 12u, 13u}) {
+            inverse_shape = inverse_shape && std::isfinite(inverse_projection[i]) &&
+                            std::abs(inverse_projection[i]) < 1e-6f;
+        }
+        if (!inverse_shape || !InvertMatrix4(inverse_projection, projection) ||
+            !IsMainCameraProjection(projection) || !IsRigidView(camera)) {
+            at += 16;
+            continue;
+        }
+        Matrix eye_inverse_projection = inverse_projection;
+        if (frustum != nullptr && frustum->valid) {
+            Matrix eye_projection;
+            if (!ComposeEyeProjection(projection, *frustum, eye_projection) ||
+                !InvertMatrix4(eye_projection, eye_inverse_projection)) {
+                return count;
+            }
+        }
+        const Matrix eye_camera = Multiply(camera, LocalTransform(offset));
+        std::memcpy(bytes.data() + at, eye_inverse_projection.data(), 64);
+        std::memcpy(bytes.data() + at + 0x40, eye_camera.data(), 48);
+        ++count;
+        at += 0x70;
+    }
+    return count;
+}
+
+// The frame's original main camera, from the last validated bank-4 upload.
+struct CameraReference {
+    Matrix view = Identity();
+    Matrix projection{};
+    bool valid{};
+    bool operator==(const CameraReference&) const = default;
+};
+
+// Other passes (effects, shadow mask, sun, fog) carry copies of the main camera in their own
+// layouts. A 16-byte aligned block equal to one of the reference camera's forms is replaced with
+// the same form of the eye camera: view, camera-to-world (3x4 rows suffice for these two),
+// projection, view-projection, their inverses, and the transposed 4x4 forms.
+struct CameraForm {
+    Matrix from, to;
+    size_t rows;
+};
+
+inline std::vector<CameraForm> BuildCameraForms(std::span<const CameraReference> references,
+                                               const CameraOffset& offset,
+                                               const EyeFrustum* frustum) {
+    const auto transpose = [](const Matrix& m) {
+        Matrix t;
+        for (size_t row = 0; row < 4; ++row) {
+            for (size_t col = 0; col < 4; ++col) {
+                t[col * 4 + row] = m[row * 4 + col];
+            }
+        }
+        return t;
+    };
+    // A frame can draw with several main cameras that differ only in depth range; all forms are
+    // matched in one pass so a replaced block is never matched again by another reference.
+    std::vector<CameraForm> forms;
+    forms.reserve(references.size() * 13);
+    for (const CameraReference& reference : references) {
+        if (!reference.valid) {
+            continue;
+        }
+        const Matrix camera = RigidInverse(reference.view);
+        const Matrix eye_camera = Multiply(camera, LocalTransform(offset));
+        const Matrix eye_view = RigidInverse(eye_camera);
+        Matrix eye_projection = reference.projection;
+        if (frustum != nullptr && frustum->valid &&
+            !ComposeEyeProjection(reference.projection, *frustum, eye_projection)) {
+            continue;
+        }
+        Matrix inverse_projection, eye_inverse_projection;
+        if (!InvertMatrix4(reference.projection, inverse_projection) ||
+            !InvertMatrix4(eye_projection, eye_inverse_projection)) {
+            continue;
+        }
+        const size_t first = forms.size();
+        forms.push_back({reference.view, eye_view, 3});
+        forms.push_back({camera, eye_camera, 3});
+        forms.push_back({reference.projection, eye_projection, 4});
+        forms.push_back({Multiply(reference.projection, reference.view),
+                         Multiply(eye_projection, eye_view), 4});
+        forms.push_back({inverse_projection, eye_inverse_projection, 4});
+        forms.push_back({Multiply(camera, inverse_projection),
+                         Multiply(eye_camera, eye_inverse_projection), 4});
+        // Screen UV (origin top-left) and view depth to world, as MKW's half-resolution shadow
+        // receivers hold it: [R * A | camera position], A mapping UV to the view-space ray.
+        const auto uv_to_world = [](const Matrix& c, const Matrix& p) {
+            const float a00 = -2.0f / p[0], a02 = (1.0f - p[2]) / p[0];
+            const float a11 = 2.0f / p[5], a12 = -(1.0f + p[6]) / p[5];
+            Matrix m = Identity();
+            for (size_t row = 0; row < 3; ++row) {
+                m[row * 4] = c[row * 4] * a00;
+                m[row * 4 + 1] = c[row * 4 + 1] * a11;
+                m[row * 4 + 2] = c[row * 4] * a02 + c[row * 4 + 1] * a12 + c[row * 4 + 2];
+                m[row * 4 + 3] = c[row * 4 + 3];
+            }
+            return m;
+        };
+        const size_t single = forms.size();
+        for (size_t i = first; i < single; ++i) {
+            forms.push_back({transpose(forms[i].from), transpose(forms[i].to), 4});
+        }
+        forms.push_back({uv_to_world(camera, reference.projection),
+                         uv_to_world(eye_camera, eye_projection), 3});
+    }
+    return forms;
+}
+
+inline size_t TransformCameraForms(std::span<std::uint8_t> bytes,
+                                   std::span<const CameraReference> references,
+                                   const CameraOffset& offset, const EyeFrustum* frustum) {
+    if (bytes.size() < 48) {
+        return 0;
+    }
+    struct Cache {
+        std::vector<CameraReference> references;
+        CameraOffset offset;
+        EyeFrustum frustum;
+        std::vector<CameraForm> forms;
+        bool valid{};
+    };
+    // Draws alternate left/right, while the frame camera/eye poses stay fixed. Cache only the
+    // derived forms (never guest bank bytes), invalidating on any camera, pose or lens change.
+    static thread_local std::array<Cache, 2> caches;
+    static thread_local size_t next{};
+    const EyeFrustum lens = frustum ? *frustum : EyeFrustum{};
+    auto found = std::ranges::find_if(caches, [&](const Cache& c) {
+        return c.valid && c.offset == offset && c.frustum == lens &&
+               std::ranges::equal(c.references, references);
+    });
+    if (found == caches.end()) {
+        found = caches.begin() + next;
+        next = (next + 1) % caches.size();
+        found->references.assign(references.begin(), references.end());
+        found->offset = offset;
+        found->frustum = lens;
+        found->forms = BuildCameraForms(references, offset, frustum);
+        found->valid = true;
+    }
+    const auto& forms = found->forms;
+    if (forms.empty()) {
+        return 0;
+    }
+    const auto close = [](float value, float expected) {
+        return std::isfinite(value) &&
+               std::abs(value - expected) <= 1e-4f * (1.0f + std::abs(expected));
+    };
+    size_t count = 0;
+    for (size_t at = 0; at + 48 <= bytes.size();) {
+        size_t matched_rows = 0;
+        // Almost no aligned block matches. Rejecting on the first float, which the full
+        // comparison checks first anyway, avoids copying every block once per form.
+        float first;
+        std::memcpy(&first, bytes.data() + at, sizeof(first));
+        for (const CameraForm& form : forms) {
+            const size_t length = form.rows * 16;
+            if (at + length > bytes.size() || !close(first, form.from[0])) {
+                continue;
+            }
+            std::array<float, 16> block{};
+            std::memcpy(block.data(), bytes.data() + at, length);
+            bool equal = true;
+            for (size_t i = 1; equal && i < form.rows * 4; ++i) {
+                equal = close(block[i], form.from[i]);
+            }
+            if (equal) {
+                std::memcpy(bytes.data() + at, form.to.data(), length);
+                matched_rows = form.rows;
+                break;
+            }
+        }
+        if (matched_rows != 0) {
+            ++count;
+            at += matched_rows * 16;
+        } else {
+            at += 16;
+        }
+    }
+    return count;
+}
+
+// MKW's shadow-mask draw (bank 3, 0x280) rebuilds view positions from its own copy of the lens:
+// a 16-byte block {centre x, centre y, 1/fx, 1/fy}, centre zero for the symmetric game lens.
+// Vertex shader c0cebee7ecc43358 computes ray.x = -NDC.x * block.z - block.x (and y
+// likewise); its centre is in tangent units, not NDC or UV. Require the matching camera too.
+inline std::atomic<bool> shadow_mask_lens{true};
+
+inline bool TransformShadowMaskLens(std::span<std::uint8_t> bytes,
+                                    std::span<const CameraReference> references,
+                                    const EyeFrustum& frustum) {
+    if (bytes.size() < 0x290 || !frustum.valid) {
+        return false;
+    }
+    std::array<float, 4> block;
+    Matrix original_camera = Identity();
+    std::memcpy(block.data(), bytes.data() + 0x280, sizeof(block));
+    std::memcpy(original_camera.data(), bytes.data() + 0x1e0, 48);
+    for (float v : block) {
+        if (!std::isfinite(v)) {
+            return false;
+        }
+    }
+    for (const CameraReference& reference : references) {
+        Matrix eye;
+        if (!reference.valid || !IsMainCameraProjection(reference.projection) ||
+            std::abs(block[0] - reference.projection[2] / reference.projection[0]) > 2e-5f ||
+            std::abs(block[1] - reference.projection[6] / reference.projection[5]) > 2e-5f ||
+            std::abs(block[2] * reference.projection[0] - 1.0f) > 2e-5f ||
+            std::abs(block[3] * reference.projection[5] - 1.0f) > 2e-5f ||
+            !ComposeEyeProjection(reference.projection, frustum, eye)) {
+            continue;
+        }
+        const Matrix expected_camera = RigidInverse(reference.view);
+        bool matches = true;
+        for (size_t i = 0; i < 12; ++i) {
+            matches = matches && std::isfinite(original_camera[i]) &&
+                std::abs(original_camera[i] - expected_camera[i]) <=
+                    1e-4f * (1 + std::abs(expected_camera[i]));
+        }
+        if (!matches) {
+            continue;
+        }
+        const std::array replacement{eye[2] / eye[0], eye[6] / eye[5],
+                                     1.0f / eye[0], 1.0f / eye[5]};
+        std::memcpy(bytes.data() + 0x280, replacement.data(), sizeof(replacement));
+        return true;
+    }
+    return false;
+}
+
+inline std::atomic<bool> compact_depth_camera{true};
+inline std::atomic<std::uint64_t> compact_depth_camera_matches{};
+
+// d50866f882ea78b5 reconstructs world positions from depth using this compact compute bank.
+// Its lens centre is added to UV before 2*UV-1, unlike the shadow mask's tangent-space centre.
+inline bool TransformCompactDepthCamera(std::span<std::uint8_t> bytes,
+                                        std::span<const CameraReference> references,
+                                        const CameraOffset& offset, const EyeFrustum& frustum) {
+    if (bytes.size() != 0x90 || !frustum.valid) {
+        return false;
+    }
+    Matrix camera = Identity();
+    std::array<float, 4> lens;
+    std::array<float, 3> position;
+    std::memcpy(camera.data(), bytes.data(), 48);
+    std::memcpy(lens.data(), bytes.data() + 0x30, sizeof(lens));
+    std::memcpy(position.data(), bytes.data() + 0x40, sizeof(position));
+    if (!IsRigidView(camera)) {
+        return false;
+    }
+    const auto close = [](float value, float expected) {
+        return std::isfinite(value) &&
+               std::abs(value - expected) <= 1e-4f * (1 + std::abs(expected));
+    };
+    for (size_t i = 0; i < 3; ++i) {
+        if (!close(position[i], camera[i * 4 + 3])) {
+            return false;
+        }
+    }
+    for (const auto& reference : references) {
+        const auto& p = reference.projection;
+        Matrix eye_projection;
+        if (!reference.valid || !IsMainCameraProjection(p) ||
+            !close(lens[0], 1 / p[0]) || !close(lens[1], 1 / p[5]) ||
+            !close(lens[2], p[2] * .5f) || !close(lens[3], p[6] * .5f) ||
+            !ComposeEyeProjection(p, frustum, eye_projection)) {
+            continue;
+        }
+        const Matrix expected = RigidInverse(reference.view);
+        bool matches = true;
+        for (size_t i = 0; i < 12; ++i) {
+            matches = matches && close(camera[i], expected[i]);
+        }
+        if (!matches) {
+            continue;
+        }
+        const Matrix eye_camera = Multiply(camera, LocalTransform(offset));
+        const std::array eye_lens{1 / eye_projection[0], 1 / eye_projection[5],
+                                  eye_projection[2] * .5f, eye_projection[6] * .5f};
+        const std::array eye_position{eye_camera[3], eye_camera[7], eye_camera[11]};
+        std::memcpy(bytes.data(), eye_camera.data(), 48);
+        std::memcpy(bytes.data() + 0x30, eye_lens.data(), sizeof(eye_lens));
+        std::memcpy(bytes.data() + 0x40, eye_position.data(), sizeof(eye_position));
+        return true;
+    }
+    return false;
+}
+
+// Validated pixel-space UI camera used by the explicitly gated MKW UI vertex shaders.
+inline bool TransformUiCamera(std::span<std::uint8_t> bytes, const EyeFrustum& frustum,
+                               float eye_x, bool combined = false) {
+    if (bytes.size() < 64 || !frustum.valid || !std::isfinite(eye_x)) {
+        return false;
+    }
+    Matrix original;
+    std::memcpy(original.data(), bytes.data(), 64);
+    for (float v : original) {
+        if (!std::isfinite(v)) {
+            return false;
+        }
+    }
+    // The observed MKW UI shaders use a pixel-space perspective camera 1303 units behind
+    // the canvas. This is not a world camera and must never take the driver/head offset.
+    if (std::abs(original[10] + 1.0002f) > 1e-4f ||
+        std::abs(original[11] - 1301.9358f) > .02f ||
+        std::abs(original[14] + 1) > 1e-5f ||
+        std::abs(original[15] - 1303.6753f) > .02f) {
+        return false;
+    }
+    for (size_t i : {2u, 6u, 8u, 9u, 12u, 13u}) {
+        if (std::abs(original[i]) > 1e-5f) {
+            return false;
+        }
+    }
+    if (combined) {
+        // The separately gated glyph shader folds a reflected/scaled 2D model into this VP.
+        const float a = original[0] / 1.3579952f, b = original[1] / 1.3579952f;
+        const float c = original[4] / 2.4142134f, d = original[5] / 2.4142134f;
+        const float sx = a * a + b * b, sy = c * c + d * d;
+        if (sx < .01f || sx > 16 || sy < .01f || sy > 16 ||
+            std::abs(sx - sy) > 1e-3f * sx || std::abs(a * c + b * d) > 1e-3f * sx) {
+            return false;
+        }
+    } else if (std::abs(original[0] - 1.3579952f) > 1e-4f ||
+               std::abs(original[5] - 2.4142134f) > 1e-4f ||
+               std::abs(original[1]) > 1e-5f || std::abs(original[3]) > 1e-5f ||
+               std::abs(original[4]) > 1e-5f || std::abs(original[7]) > 1e-5f) {
+        return false;
+    }
+    std::array<float, 4> p;
+    if (!ProjectionTerms(frustum, p)) {
+        return false;
+    }
+    // Head-locked 16:9 panel with horizontal half-tangent 0.8 and 2m binocular depth.
+    // Preserve clip Z/W while mapping the UI's NDC to each lens, including lens asymmetry.
+    Matrix remap = Identity();
+    remap[0] = p[0] * UiPanelHalfWidth / UiPanelDistance;
+    remap[5] = p[2] * UiPanelHalfHeight / UiPanelDistance;
+    remap[3] = -p[1] - p[0] * eye_x / UiPanelDistance;
+    remap[7] = -p[3];
+    const Matrix eye = Multiply(remap, original);
+    std::memcpy(bytes.data(), eye.data(), 64);
+    return true;
+}
+
 // Deferred lighting's bank 3 includes current/previous views and a reprojection transform.
-// `previous_offset` is the offset the previous rendered frame used: with frame-sequential stereo
-// that is the other eye, and temporal AA must reproject from it rather than from this eye.
 inline bool TransformScreenCamera(std::span<std::uint8_t> bytes, const CameraOffset& offset,
                                   const CameraOffset& previous_offset) {
     if (bytes.size() < 0x260) {
@@ -435,16 +894,37 @@ inline bool TransformScreenCamera(std::span<std::uint8_t> bytes, const CameraOff
 struct ProbeEyeContext {
     CameraOffset offset;
     EyeFrustum frustum;
+    bool retarget_lens{true};
+    bool retarget_sky{true};
+    Matrix reference_projection{};
+    bool have_reference_projection{};
+    std::uint64_t screen_lens_matches{};
+    std::uint64_t inverse_camera_matches{};
+    std::uint64_t camera_form_matches{};
+    bool trace_banks{}; // diagnostic: log the eye's bank 3/4 uploads
+    bool ui_camera{};
+    bool ui_combined{};
+    bool panel_camera{};
+    float ui_eye_x{};
+    std::uint64_t ui_camera_matches{};
     std::uint64_t matches{};
     std::uint64_t geometry_matches{};
     std::array<std::uint64_t, 9> bank_matches{};
+    // Camera that rendered the history images this draw samples; an invalid frustum means the
+    // game's own lens. Without it the history is assumed to come from this eye's own camera.
+    bool history_valid{};
+    CameraOffset history{};
+    EyeFrustum history_frustum{};
+    // The guest's own render, drawn as one eye: also keeps canonical detection and references.
+    bool canonical{};
 };
 inline thread_local ProbeEyeContext* probe_eye{};
 
 class ProbeEyeScope {
 public:
-    explicit ProbeEyeScope(const CameraOffset& offset, const EyeFrustum& frustum = {})
-        : context{offset, frustum}, previous{probe_eye} {
+    explicit ProbeEyeScope(const CameraOffset& offset, const EyeFrustum& frustum = {},
+                           bool retarget_lens = true, bool retarget_sky = true)
+        : context{offset, frustum, retarget_lens, retarget_sky}, previous{probe_eye} {
         probe_eye = &context;
     }
     ~ProbeEyeScope() { probe_eye = previous; }
@@ -452,6 +932,26 @@ public:
     ProbeEyeScope& operator=(const ProbeEyeScope&) = delete;
     std::uint64_t Matches() const { return context.matches; }
     std::uint64_t GeometryMatches() const { return context.geometry_matches; }
+    std::uint64_t ScreenLensMatches() const { return context.screen_lens_matches; }
+    std::uint64_t InverseCameraMatches() const { return context.inverse_camera_matches; }
+    std::uint64_t CameraFormMatches() const { return context.camera_form_matches; }
+    void TraceBanks(bool enabled) { context.trace_banks = enabled; }
+    void UiCamera(bool enabled, float eye_x, bool combined = false) {
+        context.ui_camera = enabled;
+        context.ui_eye_x = eye_x;
+        context.ui_combined = combined;
+    }
+    void PanelCamera(bool enabled, float eye_x) {
+        context.panel_camera = enabled;
+        context.ui_eye_x = eye_x;
+    }
+    void History(const CameraOffset& offset, const EyeFrustum& frustum) {
+        context.history_valid = true;
+        context.history = offset;
+        context.history_frustum = frustum;
+    }
+    void Canonical() { context.canonical = true; }
+    std::uint64_t UiCameraMatches() const { return context.ui_camera_matches; }
     std::uint64_t Matches(unsigned bank) const { return context.bank_matches.at(bank); }
 
 private:
@@ -575,16 +1075,89 @@ public:
                bool geometry_stage = false) {
         apply_calls.fetch_add(1, std::memory_order_relaxed);
         if (probe_eye != nullptr) {
+            if (probe_eye->canonical) {
+                std::scoped_lock lock{mutex};
+                Detect(bytes, bank, geometry_stage);
+            }
+            if (compute && bank == 3 && bytes.size() == 0x90) {
+                const bool matched = probe_eye->retarget_lens && probe_eye->retarget_sky &&
+                    compact_depth_camera.load(std::memory_order_relaxed) &&
+                    TransformCompactDepthCamera(bytes, references, probe_eye->offset,
+                                                probe_eye->frustum);
+                probe_eye->screen_lens_matches += matched ? 1 : 0;
+                probe_eye->camera_form_matches += matched ? 1 : 0;
+                compact_depth_camera_matches.fetch_add(matched ? 1 : 0, std::memory_order_relaxed);
+                return matched;
+            }
+            if (bank == 3 && geometry_stage && probe_eye->ui_camera &&
+                TransformUiCamera(bytes, probe_eye->frustum, probe_eye->ui_eye_x,
+                                  probe_eye->ui_combined)) {
+                ++probe_eye->ui_camera_matches;
+                return true;
+            }
+            if (geometry_stage && probe_eye->panel_camera && (bank == 4 || bank == 8) &&
+                TransformCameraBank(bytes, bank, probe_eye->offset, nullptr,
+                                    probe_eye->frustum.valid ? &probe_eye->frustum : nullptr,
+                                    probe_eye->retarget_lens, &probe_eye->ui_eye_x)) {
+                ++probe_eye->ui_camera_matches;
+                ++probe_eye->matches;
+                ++probe_eye->geometry_matches;
+                ++probe_eye->bank_matches[bank];
+                detected.fetch_add(1, std::memory_order_relaxed);
+                return true;
+            }
+            if (bank == 9) {
+                const bool matched = probe_eye->retarget_lens &&
+                    probe_eye->have_reference_projection &&
+                    TransformScreenLensBank(bytes, probe_eye->reference_projection,
+                                            probe_eye->frustum);
+                probe_eye->screen_lens_matches += matched ? 1 : 0;
+                return matched;
+            }
+            Matrix original_projection{};
+            if (bank == 4 && bytes.size() >= 0xb0) {
+                std::memcpy(original_projection.data(), bytes.data() + 0x70, 64);
+            }
+            const bool history = probe_eye->history_valid;
             const bool matched = bank == 3
-                ? TransformScreenCamera(bytes, probe_eye->offset, probe_eye->offset)
-                : TransformCameraBank(bytes, bank, probe_eye->offset, nullptr,
-                                      probe_eye->frustum.valid ? &probe_eye->frustum : nullptr);
+                ? TransformScreenCamera(bytes, probe_eye->offset,
+                                        history ? probe_eye->history : probe_eye->offset)
+                : TransformCameraBank(bytes, bank, probe_eye->offset,
+                                      history ? &probe_eye->history : nullptr,
+                                      probe_eye->frustum.valid ? &probe_eye->frustum : nullptr,
+                                      probe_eye->retarget_lens, nullptr,
+                                      history ? &probe_eye->history_frustum : nullptr);
+            if (matched && bank == 4) {
+                probe_eye->reference_projection = original_projection;
+                probe_eye->have_reference_projection = true;
+            }
+            if (!matched && probe_eye->retarget_sky && (bank == 3 || bank == 4)) {
+                const size_t blocks = TransformInverseCameraBlocks(
+                    bytes, probe_eye->offset,
+                    probe_eye->frustum.valid ? &probe_eye->frustum : nullptr);
+                probe_eye->inverse_camera_matches += blocks;
+                if (blocks != 0) {
+                    return true;
+                }
+            }
+            if (!matched && probe_eye->retarget_sky && (bank == 3 || bank == 4 || bank == 8)) {
+                const bool lens = bank == 3 && probe_eye->retarget_lens &&
+                    shadow_mask_lens.load(std::memory_order_relaxed) &&
+                    TransformShadowMaskLens(bytes, references, probe_eye->frustum);
+                const size_t forms = TransformCameraForms(
+                    bytes, references, probe_eye->offset,
+                    probe_eye->frustum.valid ? &probe_eye->frustum : nullptr);
+                probe_eye->camera_form_matches += forms + (lens ? 1 : 0);
+                if (forms != 0 || lens) {
+                    return true;
+                }
+            }
             probe_eye->matches += matched ? 1 : 0;
             probe_eye->geometry_matches += matched && geometry_stage ? 1 : 0;
             if (matched && bank < probe_eye->bank_matches.size()) {
                 ++probe_eye->bank_matches[bank];
             }
-            if (matched) {
+            if (matched && !probe_eye->canonical) {
                 detected.fetch_add(1, std::memory_order_relaxed);
             }
             return matched;
@@ -592,19 +1165,7 @@ public:
         std::scoped_lock lock{mutex};
         if (!enabled.load(std::memory_order_relaxed)) {
             if (detect.load(std::memory_order_relaxed)) {
-                detect_calls.fetch_add(1, std::memory_order_relaxed);
-                std::array<std::uint8_t, 4096> copy{};
-                const std::size_t size = std::min(bytes.size(), copy.size());
-                std::memcpy(copy.data(), bytes.data(), size);
-                const bool matched = bank == 3 ?
-                    TransformScreenCamera(std::span{ copy.data(), size }, {}, {}) :
-                    TransformCameraBank(std::span{ copy.data(), size }, bank, {});
-                if (matched) {
-                    detected.fetch_add(1, std::memory_order_relaxed);
-                    if (geometry_stage) {
-                        detected_geometry.fetch_add(1, std::memory_order_relaxed);
-                    }
-                }
+                Detect(bytes, bank, geometry_stage);
             }
             return false;
         }
@@ -650,9 +1211,18 @@ public:
             const bool reproject_from_last = taa_from_last_frame.load(std::memory_order_relaxed);
             const CameraOffset& previous =
                 reproject_from_last && have_screen_offset ? screen_offset : offset;
-            if (!TransformCameraBank(bytes, bank, offset, &previous,
-                                     offset.frustum.valid ? &offset.frustum : nullptr)) {
+            CameraReference original;
+            if (bank == 4 && bytes.size() >= 0xb0) {
+                std::memcpy(original.view.data(), bytes.data(), 48);
+                std::memcpy(original.projection.data(), bytes.data() + 0x70, 64);
+            }
+            const EyeFrustum* lens = offset.frustum.valid ? &offset.frustum : nullptr;
+            if (!TransformCameraBank(bytes, bank, offset, &previous, lens, true, nullptr, lens)) {
                 return false;
+            }
+            if (bank == 4 && bytes.size() >= 0xb0) {
+                original.valid = true;
+                NoteReference(original);
             }
             std::memcpy(frame_projection.data(), bytes.data() + (bank == 4 ? 0x70 : 0x40), 64);
             frame_has_projection = true;
@@ -682,6 +1252,34 @@ public:
         (bank == 3 ? screen_hits : bank == 4 ? compact_hits : full_hits).fetch_add(1, std::memory_order_relaxed);
         detected.fetch_add(1, std::memory_order_relaxed);
         return !masked;
+    }
+
+    /// Distinct original main cameras of recent canonical bank-4 uploads, newest first (GPU
+    /// owner thread only). MKW draws a frame with cameras that differ only in depth range.
+    std::array<CameraReference, 4> references{};
+    void NoteReference(const CameraReference& camera) {
+        size_t slot = references.size() - 1;
+        for (size_t i = 0; i < references.size(); ++i) {
+            if (references[i].valid && references[i].view == camera.view &&
+                references[i].projection == camera.projection) {
+                slot = i;
+                break;
+            }
+        }
+        for (size_t i = slot; i > 0; --i) {
+            references[i] = references[i - 1];
+        }
+        references[0] = camera;
+    }
+    void NoteReference(std::span<const std::uint8_t> bytes, unsigned bank) {
+        if (bank != 4 || bytes.size() < 0xb0) {
+            return;
+        }
+        CameraReference camera;
+        std::memcpy(camera.view.data(), bytes.data(), 48);
+        std::memcpy(camera.projection.data(), bytes.data() + 0x70, 64);
+        camera.valid = true;
+        NoteReference(camera);
     }
 
     /// Counts private copies that matched the camera layout, on the path that is actually bound.
@@ -815,6 +1413,24 @@ public:
     }
 
 private:
+    // Caller holds `mutex`. Counts and records the original camera without changing `bytes`.
+    void Detect(std::span<const std::uint8_t> bytes, unsigned bank, bool geometry_stage) {
+        detect_calls.fetch_add(1, std::memory_order_relaxed);
+        std::array<std::uint8_t, 4096> copy{};
+        const std::size_t size = std::min(bytes.size(), copy.size());
+        std::memcpy(copy.data(), bytes.data(), size);
+        const bool matched = bank == 3 ?
+            TransformScreenCamera(std::span{ copy.data(), size }, {}, {}) :
+            TransformCameraBank(std::span{ copy.data(), size }, bank, {});
+        if (matched) {
+            NoteReference(bytes, bank);
+            detected.fetch_add(1, std::memory_order_relaxed);
+            if (geometry_stage) {
+                detected_geometry.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+    }
+
     std::atomic<bool> enabled{};
     std::atomic<bool> detect{};
     std::mutex mutex;
@@ -844,11 +1460,13 @@ struct VrTuning {
     bool position{true};
     bool swap_eyes{};
     bool game_fov{true};
+    std::atomic<bool> mirror{true}; // session-only desktop mirror; guest rendering is unaffected
     // Game projection: tangent-derived half angles in degrees (left, right, up, down).
     std::array<float, 4> fov{-48.56f, 48.56f, 27.58f, -36.93f};
     std::atomic<std::uint32_t> recenter{};
     std::atomic<std::uint32_t> dump_frames{}; // eye images left to write to C:/Work/vr-dump
-    std::atomic<std::uint64_t> pairs{}, mono{}, duplicates{}, stale{};
+    std::atomic<std::uint64_t> pairs{}, mono{}, panels{}, duplicates{}, stale{};
+    std::atomic<std::uint64_t> mirror_frames{}, offscreen_frames{}, direct_frames{};
 
     struct Snapshot {
         CameraOffset mount;

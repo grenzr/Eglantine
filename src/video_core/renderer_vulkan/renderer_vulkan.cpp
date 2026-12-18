@@ -32,6 +32,7 @@
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_state_tracker.h"
+#include "video_core/renderer_vulkan/vk_stereo_present.h"
 #include "video_core/renderer_vulkan/vk_swapchain.h"
 #include "video_core/textures/decoders.h"
 #include "video_core/vulkan_common/vulkan_debug_callback.h"
@@ -41,6 +42,7 @@
 #include "video_core/vulkan_common/vulkan_memory_allocator.h"
 #include "video_core/vulkan_common/vulkan_surface.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
+#include "video_core/vr_presentation.h"
 #ifdef EGLANTINE_STREAMLINE
 #include "video_core/vulkan_common/streamline.h"
 #endif
@@ -227,7 +229,40 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
     }
 
     RenderScreenshot(framebuffers);
-    Frame* frame = present_manager.GetRenderFrame();
+    SCOPE_EXIT {
+        gpu.RendererFrameEndNotify();
+        rasterizer.TickFrame();
+    };
+    auto& tuning = VideoCommon::VR::vr_tuning;
+    const bool requested = VrPresenter::Requested();
+    const bool mirror = tuning.mirror.load(std::memory_order_relaxed);
+    const bool ready_pair = stereo_present.ready && stereo_present.continuous &&
+        stereo_present.image[0] && stereo_present.image[1] &&
+        stereo_present.fov[0].valid && stereo_present.fov[1].valid;
+    bool accelerated_source{};
+    if (requested && vr_presenter.Active() && !mirror && ready_pair && framebuffers.size() == 1) {
+        const auto& source = framebuffers.front();
+        // Display-source selection and frame-dump bookkeeping must still run without a mirror.
+        accelerated_source = rasterizer.AccelerateDisplay(
+            source, source.address + source.offset, source.stride).has_value();
+    }
+    const auto path = VideoCommon::VR::ChoosePresentationPath(
+        requested, vr_presenter.Active(), mirror, ready_pair, framebuffers.size() == 1,
+        accelerated_source);
+    const auto& layout = render_window.GetFramebufferLayout();
+    if (path == VideoCommon::VR::PresentationPath::DirectStereo) {
+        VideoCommon::VR::camera_override.FinishFrame();
+        vr_presenter.SetAllocator(&memory_allocator);
+        if (vr_presenter.EnsureStarted(device, scheduler, swapchain.GetImageViewFormat(),
+                                      VkExtent2D{layout.width, layout.height})) {
+            vr_presenter.SubmitEye(VK_NULL_HANDLE, swapchain.GetImageViewFormat(), {});
+        }
+        scheduler.Flush();
+        tuning.direct_frames.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    const bool offscreen = path == VideoCommon::VR::PresentationPath::OffscreenComposite;
+    Frame* frame = offscreen ? &vr_frame : present_manager.GetRenderFrame();
 
     scheduler.RequestOutsideRenderPassOperationContext();
     blit_swapchain.DrawToFrame(device, rasterizer, frame, framebuffers,
@@ -236,18 +271,20 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
                                swapchain.GetImageViewFormat());
 
 #ifdef HAS_LSFG
-    void(frame_gen.WantedGenerations(present_manager.MaxExtraFrames()));
+    if (!offscreen) {
+        void(frame_gen.WantedGenerations(present_manager.MaxExtraFrames()));
 
-    frame_gen.Process(device, frame, present_manager.SwapchainImageFormat(),
-                      GuestExtent(framebuffers));
+        frame_gen.Process(device, frame, present_manager.SwapchainImageFormat(),
+                          GuestExtent(framebuffers));
 
-    const size_t generated_frames = frame_gen.GeneratedFrameCount();
-    for (size_t generation = 0; generation < generated_frames; ++generation) {
-        Frame* generated = present_manager.GetRenderFrame();
-        blit_swapchain.PrepareFrame(device, generated, render_window.GetFramebufferLayout());
-        frame_gen.GenerateInto(device, generated, generation);
-        scheduler.Flush(*generated->render_ready);
-        present_manager.Present(generated);
+        const size_t generated_frames = frame_gen.GeneratedFrameCount();
+        for (size_t generation = 0; generation < generated_frames; ++generation) {
+            Frame* generated = present_manager.GetRenderFrame();
+            blit_swapchain.PrepareFrame(device, generated, render_window.GetFramebufferLayout());
+            frame_gen.GenerateInto(device, generated, generation);
+            scheduler.Flush(*generated->render_ready);
+            present_manager.Present(generated);
+        }
     }
 #endif
 
@@ -256,20 +293,22 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
     if (VrPresenter::Requested() &&
         vr_presenter.EnsureStarted(device, scheduler, swapchain.GetImageViewFormat(),
                                    VkExtent2D{frame->width, frame->height})) {
-        // The desktop blit above left the frame in the wrapped image this presenter samples.
+        // Composition above left the fallback image in the layout the presenter samples.
         vr_presenter.SubmitEye(*frame->image, swapchain.GetImageViewFormat(),
                                VkExtent2D{frame->width, frame->height});
     }
 
-    scheduler.Flush(*frame->render_ready);
-
-    present_manager.Present(frame);
+    if (offscreen) {
+        scheduler.Flush();
+        tuning.offscreen_frames.fetch_add(1, std::memory_order_relaxed);
+    } else {
+        scheduler.Flush(*frame->render_ready);
+        present_manager.Present(frame);
+        tuning.mirror_frames.fetch_add(1, std::memory_order_relaxed);
+    }
 #ifdef HAS_LSFG
     scheduler.DispatchWork();
 #endif
-
-    gpu.RendererFrameEndNotify();
-    rasterizer.TickFrame();
 }
 
 void RendererVulkan::Report() const {
