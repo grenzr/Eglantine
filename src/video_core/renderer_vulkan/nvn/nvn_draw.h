@@ -558,6 +558,8 @@ private:
     [[nodiscard]] bool IsBoundTarget(const Storage* storage) const;
     [[nodiscard]] bool TargetOverlapsView(const Storage& storage, const ViewKey& key) const;
     void RecordFeedbackCopies(DrawPlan& plan);
+    /// The view of the eye twin a masked clear of `texture` also draws over (null: none current).
+    [[nodiscard]] VkImageView EyeClearView(Texture& texture, const ViewKey& key);
     void PruneFreshFeedback(DrawPlan& plan);
     void FlushInlineUpdates();
 
