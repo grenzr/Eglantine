@@ -2413,7 +2413,7 @@ void Context::Impl::LogStorageCensus() {
         u64 count{};
         u64 bytes{};
     };
-    Kind sparse, targets, depth, astc, other, gpu_written;
+    Kind sparse, targets, depth, astc, other, gpu_written, eye_twins;
     std::array<Kind, ASTC_STANDIN_COUNT> held_by_format{};
     u64 sparse_bound = 0;
     std::vector<const Storage*> largest;
@@ -2439,6 +2439,11 @@ void Context::Impl::LogStorageCensus() {
         if (s.origin == StorageOrigin::Gpu) {
             ++gpu_written.count;
             gpu_written.bytes += s.vram_bytes;
+        }
+        if (s.eye && s.eye->image) {
+            // Stereo rendering: the right eye's twin of this image, which no texture names.
+            ++eye_twins.count;
+            eye_twins.bytes += s.eye->vram_bytes;
         }
         largest.push_back(&s);
     };
@@ -2469,11 +2474,12 @@ void Context::Impl::LogStorageCensus() {
     LOG_INFO(Render_Vulkan,
              "[nvn] storage census: {} images, estimated MiB (count): sparse {} ({}, bound {}), depth {} "
              "({}), colour targets {} ({}), compressed stand-ins {} ({}; {}), other {} "
-             "({}); GPU-written {} ({}); cache {} MiB; sparse pages bound/reserved {}/{} MiB",
+             "({}); GPU-written {} ({}); right-eye twins {} ({}); cache {} MiB; sparse pages "
+             "bound/reserved {}/{} MiB",
              seen.size(), mib(sparse.bytes), sparse.count, mib(sparse_bound), mib(depth.bytes),
              depth.count, mib(targets.bytes), targets.count, mib(astc.bytes), astc.count, as_bc,
              mib(other.bytes), other.count, mib(gpu_written.bytes), gpu_written.count,
-             mib(storage_cache_bytes), sparse_pages ? mib(sparse_pages->UsedBytes()) : 0,
+             mib(eye_twins.bytes), eye_twins.count, mib(storage_cache_bytes), sparse_pages ? mib(sparse_pages->UsedBytes()) : 0,
              sparse_pages ? mib(sparse_pages->ReservedBytes()) : 0);
     if (smart_bc.enabled) {
         const auto total = [](const std::atomic<u64>& value) {
@@ -2638,13 +2644,14 @@ void Context::Impl::LogStorageCensus() {
     }
     for (size_t i = 0; i < top; ++i) {
         const Storage& s = *largest[i];
-        LOG_INFO(Render_Vulkan, "[nvn] storage census: #{} {}x{}x{} lv {} fmt {:#x} flags {:#x} {} MiB{}{}{}{}",
+        LOG_INFO(Render_Vulkan, "[nvn] storage census: #{} {}x{}x{} lv {} fmt {:#x} flags {:#x} {} MiB{}{}{}{}{}",
                  i + 1, s.extent.width, s.extent.height, s.layers, s.levels, s.desc.format,
                  s.desc.flags, mib(s.vram_bytes), s.sparse ? " sparse" : "",
                  s.host.needs_transcode ? " stand-in" : "",
                  s.host.bc_standin ? fmt::format(" {}", AstcStandinName(BcStandinOf(s.host)))
                                    : std::string{},
-                 s.origin == StorageOrigin::Gpu ? " gpu-written" : "");
+                 s.origin == StorageOrigin::Gpu ? " gpu-written" : "",
+                 s.eye && s.eye->image ? " +right-eye twin" : "");
     }
 }
 
