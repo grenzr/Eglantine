@@ -1591,6 +1591,8 @@ struct Context::Impl {
     /// The headset (null: none asked for) and the scheduler its session setup names.
     std::atomic<VrPresenter*> vr_presenter{};
     Scheduler* vr_scheduler{};
+    /// True when presents are also handed to a headset (or its stand-in).
+    [[nodiscard]] bool VrHeadsetWanted() const;
     /// Acquires the headset's images for the present being recorded (`vr.headset`).
     [[nodiscard]] bool VrAcquireHeadset(bool pair, VkExtent2D source_extent);
     /// Releases them once the present's commands are with the queue (`submitted`) or lost.

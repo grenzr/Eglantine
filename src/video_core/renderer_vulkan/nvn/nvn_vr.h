@@ -99,6 +99,11 @@ struct VrState {
     /// are display values whatever the format of its target).
     std::array<std::array<vk::Image, 2>, 2> headset_scratch;
     VkExtent2D headset_scratch_extent{};
+    /// Diagnostic (EDEN_VR_FAKE_HEADSET): images of the replay's own stand in for the headset's,
+    /// so the hand-over can be looked at without one (stereo_dbg 4096: screenshots show them).
+    /// They are UNORM: a screenshot then reads the values the headset would display.
+    std::array<vk::Image, 2> fake_headset;
+    bool fake_headset_pair{};
 };
 
 } // namespace Vulkan::Nvn

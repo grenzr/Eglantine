@@ -5,6 +5,7 @@
 // (passes), nvn_draw_descriptors.cpp (per-eye descriptors) and nvn_exec.cpp (Recorder).
 
 #include <algorithm>
+#include <cstdlib>
 
 #include "common/logging.h"
 #include "video_core/renderer_vulkan/nvn/nvn_command_stream.h"
@@ -168,7 +169,62 @@ VkCommandBuffer Context::Impl::AcquireEyeCommandBuffer() {
     return vr.eye_cmd_allocations.back()[0];
 }
 
+namespace {
+bool FakeHeadset() {
+    static const bool fake = std::getenv("EDEN_VR_FAKE_HEADSET") != nullptr;
+    return fake;
+}
+} // namespace
+
+bool Context::Impl::VrHeadsetWanted() const {
+    return vr_presenter.load(std::memory_order_relaxed) != nullptr || FakeHeadset();
+}
+
 bool Context::Impl::VrAcquireHeadset(bool pair, VkExtent2D source_extent) {
+    if (FakeHeadset()) {
+        // A Quest 2's eye image.
+        constexpr VkExtent2D extent{2080, 2096};
+        for (vk::Image& image : vr.fake_headset) {
+            if (!image) {
+                image = allocator->CreateImage({
+                    .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+                    .pNext = nullptr,
+                    .flags = 0,
+                    .imageType = VK_IMAGE_TYPE_2D,
+                    .format = VK_FORMAT_R8G8B8A8_UNORM,
+                    .extent = {extent.width, extent.height, 1},
+                    .mipLevels = 1,
+                    .arrayLayers = 1,
+                    .samples = VK_SAMPLE_COUNT_1_BIT,
+                    .tiling = VK_IMAGE_TILING_OPTIMAL,
+                    .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                             VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+                    .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+                    .queueFamilyIndexCount = 0,
+                    .pQueueFamilyIndices = nullptr,
+                    .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+                });
+            }
+        }
+        // (The picture keeps its shape inside the image, as in VrPresenter::EnsureStarted.)
+        const float aspect = static_cast<float>(source_extent.width) /
+                             static_cast<float>((std::max)(source_extent.height, 1u));
+        VkExtent2D content = extent;
+        if (static_cast<float>(extent.width) / static_cast<float>(extent.height) > aspect) {
+            content.width = static_cast<u32>(static_cast<float>(extent.height) * aspect);
+        } else {
+            content.height = static_cast<u32>(static_cast<float>(extent.width) / aspect);
+        }
+        vr.headset = {.acquired = true,
+                      .pair = pair,
+                      .image = {*vr.fake_headset[0], *vr.fake_headset[1]},
+                      .extent = extent,
+                      .content = {{static_cast<s32>((extent.width - content.width) / 2),
+                                   static_cast<s32>((extent.height - content.height) / 2)},
+                                  content}};
+        vr.fake_headset_pair = pair;
+        return true;
+    }
     VrPresenter* const presenter = vr_presenter.load(std::memory_order_acquire);
     if (presenter == nullptr || vr_scheduler == nullptr || vr.headset.acquired) {
         return false;

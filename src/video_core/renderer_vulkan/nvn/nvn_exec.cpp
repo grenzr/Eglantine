@@ -8183,7 +8183,7 @@ bool Recorder::RecordPresent(Texture& texture, Frame& frame, std::vector<Frame*>
             .layerCount = 1,
         },
     };
-    if (impl.vr_presenter.load(std::memory_order_relaxed) != nullptr) [[unlikely]] {
+    if (impl.VrHeadsetWanted()) [[unlikely]] {
         const PixelRect eye_crop =
             CropRectOf(window_crop.x, window_crop.y, window_crop.width, window_crop.height,
                        guest.extent.width, guest.extent.height);
@@ -8534,6 +8534,37 @@ bool Recorder::RecordPresent(Texture& texture, Frame& frame, std::vector<Frame*>
             RecordPictureReadback(readback, *frame.image, VK_IMAGE_LAYOUT_GENERAL,
                                   {0, 0, frame.width, frame.height}, VK_FILTER_NEAREST,
                                   {0, 0, readback.picture.width, readback.picture.height});
+        } else if (impl.vr.fake_headset[0] && impl.vr.headset.acquired &&
+                   (VideoCommon::VR::nvn_stereo.debug.load(std::memory_order_relaxed) & 4096) != 0) {
+            // Diagnostic: the screenshot is of the stand-in headset image this present wrote
+            // (the eye stereo_eye selects of a pair; the whole image, squeezed into the shot).
+            const u32 eye =
+                impl.vr.headset.pair &&
+                        VideoCommon::VR::nvn_stereo.present_eye.load(std::memory_order_relaxed) == 1
+                    ? 1
+                    : 0;
+            const VkImageMemoryBarrier to_source{
+                .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                .pNext = nullptr,
+                .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+                .oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .image = impl.vr.headset.image[eye],
+                .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
+            };
+            Cmd().PipelineBarrier(ALL_STAGES, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, to_source);
+            LOG_INFO(Render_Vulkan, "[nvn] vr show: stand-in headset image {} of a {}", eye,
+                     impl.vr.headset.pair ? "pair" : "flat picture");
+            RecordPictureReadback(readback, impl.vr.headset.image[eye],
+                                  VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                  {0, 0, impl.vr.headset.extent.width,
+                                   impl.vr.headset.extent.height},
+                                  VK_FILTER_LINEAR,
+                                  ScreenRect(requested_layout.screen, requested_layout.width,
+                                             requested_layout.height));
         } else if (Storage* const shown =
                        VideoCommon::VR::nvn_stereo.show.load(std::memory_order_relaxed) != 0
                            ? impl.vr.show_target.get()
