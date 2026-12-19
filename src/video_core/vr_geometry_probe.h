@@ -162,6 +162,13 @@ struct NvnStereoControl {
     /// Diagnostic (stereo_stop): the right eye is left as it is after this both-eyes pass of the
     /// frame (0: off); the half-size copy of the scene is still made.
     std::atomic<int> stop{0};
+    /// While stereo is on, the replay hands its recording to the GPU every `submit_us`
+    /// microseconds, and no sooner than `submit_pass_us` into an open pass (stereo_submit; 0:
+    /// the flat policy). A frame is twice the GPU work, so the GPU has to start on it earlier:
+    /// measured in one session at the Mario Bros. Circuit start line, 41.6 eye pairs per second
+    /// with the flat policy and 46-47 with these.
+    std::atomic<int> submit_us{700};
+    std::atomic<int> submit_pass_us{1500};
     std::atomic<std::uint64_t> frames{}, pairs{}, eye_passes{}, mono_passes{}, eye_draws{};
     std::atomic<std::uint64_t> seeds{}, invalidations{}, flagged{}, camera_copies{};
     std::atomic<std::uint64_t> eye_dispatches{}, eye_copies{};

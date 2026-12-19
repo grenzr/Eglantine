@@ -9000,7 +9000,22 @@ void Recorder::MaybeSubmitEarly() {
     const u64 elapsed = static_cast<u64>(
         std::chrono::duration_cast<std::chrono::microseconds>(now - piece_start).count());
     const u64 normal_us = early_pieces == 0 ? config.early_first_us : config.early_interval_us;
-    if (impl.mkw_coalesce_early_submit) {
+    const u64 stereo_us =
+        impl.vr.active && impl.mkw_coalesce_early_submit
+            ? static_cast<u64>(VideoCommon::VR::nvn_stereo.submit_us.load(std::memory_order_relaxed))
+            : 0;
+    if (stereo_us != 0) {
+        // Stereo rendering: see NvnStereoControl::submit_us.
+        const u64 pass_us = static_cast<u64>(
+            VideoCommon::VR::nvn_stereo.submit_pass_us.load(std::memory_order_relaxed));
+        if (elapsed < (early_pieces == 0 ? (std::min<u64>)(config.early_first_us, stereo_us)
+                                         : stereo_us)) {
+            return;
+        }
+        if (draw.PassOpen() && (pass_us == 0 || elapsed < pass_us)) {
+            return;
+        }
+    } else if (impl.mkw_coalesce_early_submit) {
         const u64 done = impl.gpu_completed_seq.load(std::memory_order_relaxed);
         const u64 busy_until = impl.gpu_submitted_seq.load(std::memory_order_relaxed);
         const u64 busy_wait_us = impl.mario_kart_world ? 8000 : 4000;

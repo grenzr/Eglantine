@@ -621,6 +621,16 @@ std::string ControlServer::Handle(const std::string& line) {
         VideoCommon::VR::nvn_stereo.stop.store(value);
         return "OK";
     }
+    if (command == "stereo_submit") {
+        int interval{}, pass{};
+        if (!(stream >> interval) || interval < 0 || (interval != 0 && !(stream >> pass)) ||
+            pass < 0) {
+            return "ERR stereo_submit <interval us, 0 = the flat policy> <open-pass us>";
+        }
+        VideoCommon::VR::nvn_stereo.submit_us.store(interval);
+        VideoCommon::VR::nvn_stereo.submit_pass_us.store(pass);
+        return "OK";
+    }
     if (command == "stereo_trace") {
         VideoCommon::VR::nvn_stereo.trace.store(1);
         return "OK the next stereo frame is logged pass by pass";
