@@ -3,7 +3,64 @@
 Goal: a synthesized driver-eye, head-tracked stereoscopic view of MKW 1.0. No built-in
 first-person mode is assumed. This branch remains an experiment, not a playable VR release.
 
-## Current local status (11 November 2026, builds 120-124)
+## Current local status (19 December 2026, builds 125-166): stereo on the NVN replay
+
+Branch `vr/nvn-port` (local only). Stereo now runs on the VTX-HLE (NVN) replay instead of the
+emulated GPU, merged onto `origin/nx2-experimental` (`2468df81`).
+
+Design:
+
+- The left eye is the game's own render, drawn with the left-eye camera. Every render target an
+  eye-dependent draw reaches owns a host-only right-eye twin (`Storage::eye`).
+- In-pass commands are tee'd into a secondary command buffer that is executed in a second render
+  pass over the twin framebuffer at `EndPass`. Only descriptors differ per eye: private copies of
+  the camera banks, and sampled textures read from their twin.
+- Image-only compute dispatches run once more for the right eye; buffer-writing ones run once.
+- The present hands the pair to the headset (`Recorder::RecordHeadset`): each eye is scaled into
+  an eye-sized picture and copied into the runtime's image. A thread of the presenter submits the
+  session's frames at the headset's rate with the pair last released and the poses and frustums
+  it was rendered with, so the replay never waits for the compositor. A frame without a current
+  right eye (menus, loading) goes out as the flat panel.
+
+Measured at the Mario Bros. Circuit start line, 1x, bench frustums, `-NoHeadset`:
+
+| Path | Rate |
+|---|---|
+| Emulated GPU, stereo (builds 119-124) | 12-16 pairs/s |
+| NVN replay before the experimental merge, stereo | 18-20 pairs/s |
+| NVN replay, flat (build 166) | 48-53 FPS |
+| NVN replay, stereo (build 166) | 43-49 pairs/s, about 50 while driving |
+
+Both eyes are complete (scene, clouds, bloom, HUD); left and right screenshot means are 152/152.
+With the stand-in below, 5531 of 5535 frames delivered a pair.
+
+Faults found after the merge, for the next one:
+
+- Upstream's cached-view shortcut in `BuildDescriptors` bound the left view for both eyes; a
+  target with an eye twin now goes through `FinishImages`.
+- A render condition begun in the open pass was not begun in the right eye's secondary (a
+  secondary inherits none), so the game's gated clear of the scene ran unconditionally and
+  blacked the right eye.
+- Masked clears run a pass of their own and only named the game's image.
+
+Speed work on the replay thread: an eye's camera bank copies are found by the submission's
+uniform snapshot instead of reading and comparing the 40 KiB lens bank per draw, and
+`TransformCameraForms` rejects a block for all forms with one range search.
+
+Diagnostics (all off by default): `stereo_trace`, `stereo_show <n>`, `stereo_stop <n>`,
+`stereo_dbg <bits>`, `stereo_eye 0|1`, and `EDEN_VR_FAKE_HEADSET=1` with `stereo_dbg 4096`, which
+gives the hand-over stand-in images the size of a Quest 2 eye so screenshots show what the
+headset would be sent. Test scripts live in `C:\Work\vr-tests` (`vrcheck.sh`, `drive2.sh`,
+`run_vr.sh`, `run_flat.sh`, `profthread.sh`).
+
+Builds pass the Windows GUI build, CTest 1/1 and the WSL ASan/UBSan camera tests.
+
+**Not yet done:** the headset hand-over has not run against a real runtime (Quest Link answered
+`xrGetSystem -35` throughout); the stand-in covers the Vulkan side only. Head-pose and camera
+offset are published by the presenter's thread in two steps, so a frame can pair a new pose with
+the previous offset. UI retarget by shader hash is still deferred on this path.
+
+## Earlier local status (11 November 2026, builds 120-124)
 
 Four session-only switches, all default **off**, each A/B-tested offline (`-NoHeadset`, bench
 frustums, stationary Mario Bros. Circuit start line, mirror on; `vr-tests/ab120`-`ab124`):
