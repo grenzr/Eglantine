@@ -116,6 +116,10 @@ Storage* Context::Impl::EyeTwinOf(Storage& s) {
     }
     Storage& twin = *s.eye;
     if (!twin.image) {
+        // Changing render sizes can allocate a whole set of new targets at once.
+        // Check the old set before the next regular trim (up to 120 presents away).
+        const u64 check = stats.presents.load(std::memory_order_relaxed) + 4;
+        trim_next_present = (std::min)(trim_next_present, check);
         // Created like the owner's image is now (its usage and view formats may have grown).
         twin.host = s.host;
         twin.desc = s.desc;
