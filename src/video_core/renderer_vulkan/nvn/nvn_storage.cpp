@@ -2058,17 +2058,12 @@ bool Context::Impl::TrimResidentImages(const StorageTrimPlan& plan, bool at_pres
                                                             : StorageTrimPlan::BUDGET_IDLE * 2;
     const auto release_idle_twin = [&](Storage& s) {
         Storage& twin = *s.eye;
-        const u64 last = (std::max)(s.last_used_present, twin.last_used_present);
         if (s.InUseAfter(done_seq) || twin.InUseAfter(done_seq) ||
-            s.bindless_active_count != 0 || twin.bindless_active_count != 0 || presents < last) {
-            return;
-        }
-        // A new resolution writes over the previous targets in the same guest pool.
-        // Once every byte is covered by newer writes, the old eye image can no longer
-        // supply history. Keep the usual age limit for anything still current.
-        const u64 idle = presents - last;
-        if (idle < twin_idle_presents &&
-            (idle < PRESSURE_KEEP_PRESENTS || !StorageSuperseded(s))) {
+            s.bindless_active_count != 0 || twin.bindless_active_count != 0 ||
+            presents < s.last_used_present ||
+            presents - s.last_used_present < twin_idle_presents ||
+            presents < twin.last_used_present ||
+            presents - twin.last_used_present < twin_idle_presents) {
             return;
         }
         auto old_image = std::make_shared<vk::Image>(std::move(twin.image));
@@ -2142,9 +2137,7 @@ bool Context::Impl::TrimResidentImages(const StorageTrimPlan& plan, bool at_pres
                 if (storage_cache_bytes > keep_below) {
                     demotable.push_back({storage->last_used_seq, it, keep_below});
                 }
-            } else if (gpu && (idle >= DEMOTE_KEEP_GPU_PRESENTS ||
-                               (storage->eye && !storage->eye->image &&
-                                idle >= PRESSURE_KEEP_PRESENTS))) {
+            } else if (gpu && idle >= DEMOTE_KEEP_GPU_PRESENTS) {
                 auto& candidates = plan.DeferRebuiltTarget(presents, storage->last_demoted_present,
                                                             idle)
                                        ? rebuilt_targets
