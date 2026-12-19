@@ -264,7 +264,42 @@ void Context::Impl::VrBeginFrame() {
     const VR::GeometryProbeSettings settings = control.Snapshot();
     const auto headset = control.HeadsetFrustums();
     const bool was_active = vr.active;
-    vr.active = settings.enabled && settings.continuous && VR::LiveFrustumsReady(settings, headset);
+    const bool live =
+        settings.enabled && settings.continuous && VR::LiveFrustumsReady(settings, headset);
+    // Two eyes are for the world seen from the kart. A menu's grid is cut out by scissors meant
+    // for the flat screen, its preview models have cameras of their own, and the seat in the
+    // kart is a place only for the camera that follows the kart: whatever the last frame drew
+    // without that camera, the next is the game's own picture, shown flat. Two frames on end
+    // with it turn stereo on, two with other cameras only turn it off, so that one stray frame
+    // does neither. The game presents some pictures it drew nothing of the world for (while
+    // driving, up to three a second): they say nothing, until there is half a second of them,
+    // which is a screen without a world.
+    const bool chase = std::exchange(vr.chase_seen, false);
+    const bool other = std::exchange(vr.other_seen, false);
+    if (!live) {
+        vr.chase_frames = vr.other_frames = vr.blank_frames = 0;
+        vr.race = false;
+    } else if (chase) {
+        vr.chase_frames = (std::min)(vr.chase_frames + 1, 1000u);
+        vr.other_frames = vr.blank_frames = 0;
+        VR::nvn_stereo.chase_presents.fetch_add(1, std::memory_order_relaxed);
+    } else if (other) {
+        vr.other_frames = (std::min)(vr.other_frames + 1, 1000u);
+        vr.chase_frames = vr.blank_frames = 0;
+        VR::nvn_stereo.other_presents.fetch_add(1, std::memory_order_relaxed);
+    } else {
+        vr.blank_frames = (std::min)(vr.blank_frames + 1, 1000u);
+        VR::nvn_stereo.blank_presents.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (vr.chase_frames >= 2) {
+        vr.race = true;
+    } else if (vr.other_frames >= 2 || vr.blank_frames >= 30) {
+        vr.race = false;
+    }
+    const bool race = vr.race || !VR::nvn_stereo.race_only.load(std::memory_order_relaxed);
+    vr.active = live && race;
+    vr.watch = live && !race;
+    VR::nvn_stereo.race.store(vr.active ? 1 : 0, std::memory_order_relaxed);
     if (vr.active != was_active) {
         LOG_INFO(Render_Vulkan, "[nvn] vr: stereo rendering {}", vr.active ? "on" : "off");
     }

@@ -40,6 +40,20 @@ void BuildTeeDispatch(const vk::DeviceDispatch& real, vk::DeviceDispatch& tee);
 struct VrState {
     /// The frame being replayed renders a right eye (settings and frustums, read at each present).
     bool active{};
+    /// Stereo is wanted, but the last frames were not drawn with the camera behind the kart (a
+    /// menu, a scene before or after a race): the frame is the game's own, and its cameras are
+    /// looked at for that camera (DrawContext::WatchChaseCamera).
+    bool watch{};
+    /// The frame so far has drawn with the camera behind the kart, or with a main camera that
+    /// is another; the presents on end that had the one, had only the other, had none.
+    bool chase_seen{};
+    bool other_seen{};
+    u32 chase_frames{};
+    u32 other_frames{};
+    u32 blank_frames{};
+    bool race{};
+    u64 watch_address{};
+    u64 watch_seq{~u64{0}};
     /// This frame's passes and dispatches are logged (stereo_trace).
     bool trace{};
     /// Diagnostic (stereo_show): the both-eyes passes of the frame so far, and the target of the

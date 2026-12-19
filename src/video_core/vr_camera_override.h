@@ -239,6 +239,16 @@ inline bool IsMainCameraProjection(const Matrix& projection) {
            std::abs(near_plane - 1.0f) < .01f;
 }
 
+// MKW's camera behind the kart, and no other of its cameras, is drawn with its lens shifted down
+// (p6 = -0.18), which puts the kart below the middle of the screen. The cameras of the title
+// screen, the menus' backdrops and previews, the fly-over before a race and the scenes after it
+// have none; while the fly-over turns into the driving camera the shift grows from 0. Field of
+// view (it widens with speed) and near plane (0.1 to 1) vary while driving, the shift does not.
+inline bool IsChaseProjection(const Matrix& projection) {
+    return IsMainCameraProjection(projection) && projection[6] <= -.15f &&
+           projection[6] >= -.25f;
+}
+
 inline std::array<float, 4> CameraFieldOfView(const Matrix& projection) {
     // Angles left, right, up, down in radians, matching OpenXR's convention.
     return {std::atan((projection[2] - 1.0f) / projection[0]),

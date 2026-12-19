@@ -63,6 +63,7 @@ constexpr char HelpText[] =
     "  stereo_lens <0|1>    retarget validated scalar focal lengths and screen lens centres\n"
     "  stereo_mask <0|1>    replay the validated two-layer screen mask\n"
     "  stereo_masklens <0|1> retarget the validated shadow-mask ray lens\n"
+    "  stereo_raceonly <0|1> stereo only while driving; menus and scenes flat (default 1)\n"
     "  stereo_cascades <0|1> retarget the lighting pass's view-to-shadow matrices (default 1)\n"
     "  stereo_volume <0|1>  build the fog volume for each eye's camera (default 1)\n"
     "  stereo_blobs <0|1>   retarget the blob shadows' table of matrices (default 1)\n"
@@ -667,6 +668,15 @@ std::string ControlServer::Handle(const std::string& line) {
         VideoCommon::VR::nvn_stereo.trace.store(1);
         return "OK the next stereo frame is logged pass by pass";
     }
+    if (command == "stereo_raceonly") {
+        int mode{};
+        if (!(stream >> mode) || mode < 0 || mode > 1) {
+            return "ERR stereo_raceonly <0|1>";
+        }
+        VideoCommon::VR::nvn_stereo.race_only.store(mode != 0, std::memory_order_relaxed);
+        return mode ? "OK stereo only behind the kart; menus and scenes flat"
+                    : "OK stereo for every frame";
+    }
     if (command == "stereo_nvn") {
         const auto& s = VideoCommon::VR::nvn_stereo;
         std::ostringstream out;
@@ -677,7 +687,10 @@ std::string ControlServer::Handle(const std::string& line) {
             << " camera_copies=" << s.camera_copies.load()
             << " eye_dispatches=" << s.eye_dispatches.load()
             << " eye_copies=" << s.eye_copies.load() << " ui_cameras=" << s.ui_cameras.load()
-            << " twins_released=" << s.twins_released.load()
+            << " twins_released=" << s.twins_released.load() << " race=" << s.race.load()
+            << " chase_presents=" << s.chase_presents.load()
+            << " other_presents=" << s.other_presents.load()
+            << " blank_presents=" << s.blank_presents.load()
             << " present_eye=" << s.present_eye.load();
         return out.str();
     }

@@ -1415,6 +1415,8 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
                         if (camera) {
                             break; // a camera: each eye reads its own private copy
                         }
+                    } else if (impl.vr.watch && graphics) [[unlikely]] {
+                        WatchChaseCamera(stage, slot);
                     }
                     const SinkSite site{stage, slot};
                     CachedBuffer* const slot_cache =
@@ -2601,6 +2603,39 @@ bool DrawContext::EyeCameraBank(u32 stage, u32 slot, bool graphics) {
     return EyeBankCopies(binding, bank, stage, graphics);
 }
 
+void DrawContext::WatchChaseCamera(u32 stage, u32 slot) {
+    namespace VR = VideoCommon::VR;
+    VrState& vr = impl.vr;
+    if (vr.chase_seen || slot + VC::FirstUniformBank != 4 ||
+        stage == static_cast<u32>(VC::ShaderStage::Fragment) ||
+        slot >= stages[stage].uniform.size()) {
+        return;
+    }
+    const BufferBinding& binding = stages[stage].uniform[slot];
+    const u64 seq = host->HostFlight().seq;
+    if (binding.address == 0 || binding.size < 0xb0 || binding.size > 4096 ||
+        (binding.address == vr.watch_address && seq == vr.watch_seq)) {
+        return; // no compact camera bank, or the one looked at last
+    }
+    vr.watch_address = binding.address;
+    vr.watch_seq = seq;
+    // (The bytes as EyeBankCopies takes them, without the inline updates still to reach them:
+    // those hold the camera of this frame or the last, which answers the same.)
+    const u32 size = static_cast<u32>(binding.size);
+    const size_t snapshot =
+        usnap.Active() ? usnap.Find(binding.address, size) : UniformSnapshotView::npos;
+    const u8* const source = snapshot != UniformSnapshotView::npos
+                                 ? usnap.Bytes(snapshot, binding.address)
+                                 : impl.GuestPointer(binding.address, size);
+    if (source == nullptr) {
+        return;
+    }
+    VR::Matrix projection;
+    std::memcpy(projection.data(), source + 0x70, sizeof(projection));
+    vr.chase_seen = VR::IsChaseProjection(projection);
+    vr.other_seen = vr.other_seen || (!vr.chase_seen && VR::IsMainCameraProjection(projection));
+}
+
 bool DrawContext::EyeInstanceTable(const BufferBinding& binding, u32 stage) {
     namespace VR = VideoCommon::VR;
     // The table of MKW's blob shadows is 0x14000 bytes, read by the vertex stage (see
@@ -2739,6 +2774,13 @@ bool DrawContext::EyeBankCopies(const BufferBinding& binding, u32 bank, u32 stag
         copy.source = bytes;
         copy.stable = stable;
         copy.stable_epoch = vr.camera_epoch;
+        if (bank == 4 && geometry_stage && size >= 0xb0 && !vr.chase_seen) {
+            VR::Matrix projection;
+            std::memcpy(projection.data(), bytes.data() + 0x70, sizeof(projection));
+            vr.chase_seen = VR::IsChaseProjection(projection);
+            vr.other_seen =
+                vr.other_seen || (!vr.chase_seen && VR::IsMainCameraProjection(projection));
+        }
         thread_local std::vector<u8> right;
         right = bytes;
         VR::ProbeEyeContext* const outer = VR::probe_eye;

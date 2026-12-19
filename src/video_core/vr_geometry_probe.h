@@ -176,6 +176,13 @@ struct NvnStereoControl {
     std::atomic<std::uint64_t> twins_released{};
     /// Camera copies that were the 2D interface's or a menu preview's, put onto the panel.
     std::atomic<std::uint64_t> ui_cameras{};
+    /// Stereo is rendered only while the game draws with the camera behind the kart; the title
+    /// screen, the menus and the scenes before and after a race go to the headset as the flat
+    /// picture the game draws (stereo_raceonly, default on). `race`: what the last frame was.
+    std::atomic<bool> race_only{true};
+    std::atomic<int> race{0};
+    /// Presents whose frame drew with that camera, with other main cameras only, with none.
+    std::atomic<std::uint64_t> chase_presents{}, other_presents{}, blank_presents{};
 };
 /// Held while the head's eye poses and the camera offset made from them are written (the
 /// presenter, once a headset frame) or read (the replay, at a frame's start), so the cameras a

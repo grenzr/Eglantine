@@ -1604,6 +1604,39 @@ void CheckLightVolumeCamera() {
           "light volume camera changed a short or unrecognized bank");
 }
 
+void CheckChaseProjection() {
+    // What MKW draws with, read from the running game (stereo_refs): {p0, p5, p6, near, far}.
+    const auto projection = [](float p0, float p5, float p6, float near_plane, float far_plane) {
+        const float p10 = -(far_plane + near_plane) / (far_plane - near_plane);
+        const float p11 = -2.0f * far_plane * near_plane / (far_plane - near_plane);
+        return Matrix{p0, 0, 0, 0, 0, p5, p6, 0, 0, 0, p10, p11, 0, 0, -1, 0};
+    };
+    // Behind the kart: at rest, at speed (wider), and with each of its depth ranges.
+    Check(IsChaseProjection(RaceProjection) &&
+              IsChaseProjection(projection(.882948f, 1.56969f, -.18f, 1, 9999.34f)) &&
+              IsChaseProjection(projection(.882948f, 1.56969f, -.18f, 1, 300)) &&
+              IsChaseProjection(projection(.882948f, 1.56969f, -.18f, .1f, 10046.3f)) &&
+              IsChaseProjection(projection(.821667f, 1.46074f, -.18f, 1, 9999.34f)),
+          "the camera behind the kart was not recognized");
+    // The title screen and the backdrop of the mode menu, the main menu, the previews of the
+    // driver and kart menus, the fly-over before a race and its turn into the driving camera.
+    Check(!IsChaseProjection(projection(.882948f, 1.56969f, 0, .2f, 9986.64f)) &&
+              !IsChaseProjection(projection(.882948f, 1.56969f, 0, 1, 9999.34f)) &&
+              !IsChaseProjection(projection(1.20629f, 2.14451f, 0, 1, 9999.34f)) &&
+              !IsChaseProjection(projection(2.09928f, 3.73205f, 0, .1f, 10046.3f)) &&
+              !IsChaseProjection(projection(2.09928f, 3.73205f, 0, .3f, 10000)) &&
+              !IsChaseProjection(projection(.882948f, 1.56969f, -.0691187f, 1, 9999.34f)) &&
+              !IsChaseProjection(projection(.882948f, 1.56969f, -.0938127f, 1, 9999.34f)),
+          "a menu's, a preview's or a fly-over's camera was taken for the one behind the kart");
+    Matrix square = RaceProjection;
+    square[5] = square[0];
+    Matrix shifted_up = RaceProjection;
+    shifted_up[6] = .18f;
+    Check(!IsChaseProjection(square) && !IsChaseProjection(shifted_up) &&
+              !IsChaseProjection(Identity()) && !IsChaseProjection(Matrix{}),
+          "a camera of another shape was taken for the one behind the kart");
+}
+
 int main() try {
     CheckHistoryCamera(Matrix{.882948f, 0, 0, 0, 0, 1.569685f, -.18f, 0,
                               0, 0, -1.00002f, -.200002f, 0, 0, -1, 0});
@@ -1632,6 +1665,7 @@ int main() try {
     CheckInstanceTable();
     CheckViewPlacements();
     CheckLightVolumeCamera();
+    CheckChaseProjection();
     CheckFallbackPanel();
     const Matrix projection{.882948f,0,0,0,0,1.569685f,-.18f,0,
                              0,0,-1.00002f,-.200002f,0,0,-1,0};
