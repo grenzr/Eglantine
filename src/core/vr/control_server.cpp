@@ -46,6 +46,7 @@ constexpr char HelpText[] =
     "  render <0|1> [yaw pitch roll right up forward] (degrees/game units)\n"
     "  vr                   VR presenter tuning and counters\n"
     "  vr_recenter | vr_mount <yaw pitch roll right up forward> | vr_scale <units/m>\n"
+    "  vr_panel <metres>    how far ahead the flat picture of menus and scenes hangs (2.6)\n"
     "  vr_ipd <scale> | vr_track <rotation 0|1> <position 0|1> | vr_swap <0|1>\n"
     "  vr_mirror <0|1>      desktop mirror (default 1); 0 presents only to the headset\n"
     "  vr_fov <left right up down>  degrees\n"
@@ -360,6 +361,14 @@ std::string ControlServer::Handle(const std::string& line) {
             }
             return "OK";
         }
+        if (command == "vr_panel") {
+            float metres{};
+            if (!(stream >> metres) || !(metres >= .5f && metres <= 20.0f)) {
+                return "ERR vr_panel <metres ahead of the head, 0.5..20>";
+            }
+            tuning.panel_distance.store(metres);
+            return "OK panel distance set";
+        }
         if (command == "vr_recenter") {
             tuning.recenter.fetch_add(1);
             return "OK recentred";
@@ -378,6 +387,7 @@ std::string ControlServer::Handle(const std::string& line) {
                 << tuning.fov[3] << " pairs=" << tuning.pairs.load()
                 << " mono=" << tuning.mono.load() << " panels=" << tuning.panels.load()
                 << " mirror=" << tuning.mirror.load()
+                << " panel=" << tuning.panel_distance.load()
                 << " mirror_frames=" << tuning.mirror_frames.load()
                 << " vr_direct_frames=" << tuning.direct_frames.load()
                 << " vr_offscreen_frames=" << tuning.offscreen_frames.load()

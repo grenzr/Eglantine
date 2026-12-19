@@ -847,8 +847,9 @@ void VrPresenter::Impl::FrameLoop(std::stop_token stop) {
                 static_cast<int32_t>(d.eyes[0].content_extent.width),
                 static_cast<int32_t>(d.eyes[0].content_extent.height)};
             panel.pose.orientation = d.last_eye_pose[0].orientation;
-            panel.pose.position = Add(centre, QRot(panel.pose.orientation,
-                                                   {0, 0, -VideoCommon::VR::UiPanelDistance}));
+            panel.pose.position = Add(
+                centre, QRot(panel.pose.orientation,
+                             {0, 0, -VideoCommon::VR::vr_tuning.panel_distance.load()}));
             panel.size = {2 * VideoCommon::VR::UiPanelHalfWidth,
                           2 * VideoCommon::VR::UiPanelHalfHeight};
             layers[0] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&panel);
@@ -1226,8 +1227,9 @@ void VrPresenter::SubmitEye(VkImage image, VkFormat format, VkExtent2D extent) {
         d.BlitInto(0, image, extent);
         const auto centre = Scale(Add(d.last_eye_pose[0].position, d.last_eye_pose[1].position), .5f);
         d.panel_pose.orientation = d.last_eye_pose[0].orientation;
-        d.panel_pose.position = Add(centre, QRot(d.panel_pose.orientation,
-                                                {0, 0, -VideoCommon::VR::UiPanelDistance}));
+        d.panel_pose.position = Add(
+            centre, QRot(d.panel_pose.orientation,
+                         {0, 0, -VideoCommon::VR::vr_tuning.panel_distance.load()}));
         d.submit_panel = true;
         d.fresh[0] = d.fresh[1] = true;
         d.consumed_serial = serial;

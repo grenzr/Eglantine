@@ -1871,6 +1871,10 @@ struct VrTuning {
     bool swap_eyes{};
     bool game_fov{true};
     std::atomic<bool> mirror{true}; // session-only desktop mirror; guest rendering is unaffected
+    // How far ahead of the head the flat picture of the menus and scenes hangs, in metres
+    // (vr_panel). It keeps its size, 3.2 m by 1.8 m: at 2 m it filled 77 degrees of the view and
+    // was felt to be too close.
+    std::atomic<float> panel_distance{2.6f};
     // Game projection: tangent-derived half angles in degrees (left, right, up, down).
     std::array<float, 4> fov{-48.56f, 48.56f, 27.58f, -36.93f};
     std::atomic<std::uint32_t> recenter{};
