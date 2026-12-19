@@ -2750,7 +2750,8 @@ bool Recorder::HostEyePrepareTarget(Storage& s) {
     }
     NoteTouched(s.eye);
     twin->last_used_seq = flight.seq;
-    twin->last_used_present = impl.stats.presents.load(std::memory_order_relaxed);
+    s.last_used_present = twin->last_used_present =
+        impl.stats.presents.load(std::memory_order_relaxed);
     constexpr VkImageUsageFlags both =
         VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     if (s.eye_valid || !s.image || !s.contents_valid ||

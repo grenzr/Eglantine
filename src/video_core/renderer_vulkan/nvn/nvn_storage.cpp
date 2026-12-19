@@ -2040,6 +2040,9 @@ bool Context::Impl::TrimResidentImages(const StorageTrimPlan& plan, bool at_pres
     std::vector<Candidate> from_guest;
     std::vector<Candidate> demotable;
     std::vector<Candidate> live_gpu_demotable;
+    // Stereo render targets the game left behind when its dynamic resolution moved on.
+    // Their twins were released above; under device memory pressure the owner images go too.
+    std::vector<Candidate> stale_eye_targets;
     std::vector<Candidate> rebuilt_targets;
     std::vector<Candidate> cold_scaled;
     const auto idle_target = [&](const Storage& s) {
@@ -2138,10 +2141,16 @@ bool Context::Impl::TrimResidentImages(const StorageTrimPlan& plan, bool at_pres
                     demotable.push_back({storage->last_used_seq, it, keep_below});
                 }
             } else if (gpu && idle >= DEMOTE_KEEP_GPU_PRESENTS) {
-                auto& candidates = plan.DeferRebuiltTarget(presents, storage->last_demoted_present,
-                                                            idle)
-                                       ? rebuilt_targets
-                                       : live_gpu_demotable;
+                const bool stale_eye_target =
+                    plan.pressure && storage->eye != nullptr && !storage->eye->image &&
+                    (storage->usage & TARGET_USAGE) != 0 && !storage->force_upload &&
+                    storage->linear_writeback_seq == 0 &&
+                    (!storage->scaled || !storage->scaled->image);
+                auto& candidates =
+                    stale_eye_target ? stale_eye_targets
+                    : plan.DeferRebuiltTarget(presents, storage->last_demoted_present, idle)
+                        ? rebuilt_targets
+                        : live_gpu_demotable;
                 candidates.push_back({storage->last_used_seq, it});
             }
             continue;
@@ -2343,6 +2352,18 @@ bool Context::Impl::TrimResidentImages(const StorageTrimPlan& plan, bool at_pres
             }
         };
         reclaim_targets(live_gpu_demotable);
+        std::sort(stale_eye_targets.begin(), stale_eye_targets.end(), by_age);
+        for (const Candidate& candidate : stale_eye_targets) {
+            if (storage_cache_bytes <= target || operations >= max_ops ||
+                demote_ops >= demote_limit) {
+                break;
+            }
+            Storage& storage = *candidate.entry->second;
+            if (storage.eye && storage.eye->image) {
+                continue;
+            }
+            demote_storage(storage, Release::Superseded);
+        }
         std::sort(demotable.begin(), demotable.end(), by_age);
         for (size_t i = 0; i < demotable.size(); ++i) {
             const auto& candidate = demotable[i];
