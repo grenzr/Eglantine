@@ -776,6 +776,90 @@ inline bool TransformShadowMaskLens(std::span<std::uint8_t> bytes,
     return false;
 }
 
+inline std::atomic<bool> shadow_cascades{true};
+inline std::atomic<std::uint64_t> shadow_cascade_matches{};
+
+// MKW's lighting pass (fragment shader 1814fe19f38c228c, the same bank 3 as the shadow mask's)
+// looks the sun's shadow up with the view-space position it rebuilt from depth: the head of
+// the bank holds one matrix a cascade (0x40 bytes each, the last cascade's number at 0x21c)
+// that takes the game's view space to the shadow map, and 0x230 the light's direction in view
+// space, which the lookup is biased along. An eye's view space is another: left as they are,
+// every shadow lies where it would for the game's camera, as far from its caster as the eye is
+// from that camera. For a point p of the eye's view space the game's is local x p, so the
+// matrices are multiplied by the eye's local transform and the direction turned back by it.
+// The camera at 0x1e0 must be a reference's (compare it before the forms replace it).
+inline bool TransformShadowCascades(std::span<std::uint8_t> bytes,
+                                    std::span<const CameraReference> references,
+                                    const CameraOffset& offset) {
+    if (bytes.size() < 0x240) {
+        return false;
+    }
+    Matrix camera = Identity();
+    std::array<float, 4> light;
+    float last;
+    std::memcpy(camera.data(), bytes.data() + 0x1e0, 48);
+    std::memcpy(light.data(), bytes.data() + 0x230, sizeof(light));
+    std::memcpy(&last, bytes.data() + 0x21c, sizeof(last));
+    if (!(last >= 0 && last <= 2) || last != std::floor(last)) {
+        return false;
+    }
+    const auto unit = [](float x, float y, float z) {
+        return std::isfinite(x) && std::isfinite(y) && std::isfinite(z) &&
+               std::abs(x * x + y * y + z * z - 1.0f) <= 1e-3f;
+    };
+    if (!unit(light[0], light[1], light[2])) {
+        return false;
+    }
+    bool known = false;
+    for (const CameraReference& reference : references) {
+        if (!reference.valid) {
+            continue;
+        }
+        const Matrix expected = RigidInverse(reference.view);
+        bool matches = true;
+        for (size_t i = 0; i < 12; ++i) {
+            matches = matches && std::isfinite(camera[i]) &&
+                std::abs(camera[i] - expected[i]) <= 1e-4f * (1 + std::abs(expected[i]));
+        }
+        known = known || matches;
+    }
+    if (!known) {
+        return false;
+    }
+    // Every cascade's matrix ends in the same row, a unit direction: the shadow map's own depth
+    // axis as the view sees it.
+    const size_t count = static_cast<size_t>(last) + 1;
+    std::array<Matrix, 3> cascades;
+    for (size_t i = 0; i < count; ++i) {
+        std::memcpy(cascades[i].data(), bytes.data() + i * 0x40, 64);
+        for (const float v : cascades[i]) {
+            if (!std::isfinite(v)) {
+                return false;
+            }
+        }
+        if (!unit(cascades[i][12], cascades[i][13], cascades[i][14])) {
+            return false;
+        }
+        for (size_t k = 12; k < 15; ++k) {
+            if (std::abs(cascades[i][k] - cascades[0][k]) > 1e-4f) {
+                return false;
+            }
+        }
+    }
+    const Matrix local = LocalTransform(offset);
+    for (size_t i = 0; i < count; ++i) {
+        const Matrix eye = Multiply(cascades[i], local);
+        std::memcpy(bytes.data() + i * 0x40, eye.data(), 64);
+    }
+    const std::array eye_light{
+        local[0] * light[0] + local[4] * light[1] + local[8] * light[2],
+        local[1] * light[0] + local[5] * light[1] + local[9] * light[2],
+        local[2] * light[0] + local[6] * light[1] + local[10] * light[2],
+    };
+    std::memcpy(bytes.data() + 0x230, eye_light.data(), sizeof(eye_light));
+    return true;
+}
+
 inline std::atomic<bool> compact_depth_camera{true};
 inline std::atomic<std::uint64_t> compact_depth_camera_matches{};
 
@@ -1178,11 +1262,15 @@ public:
                 const bool lens = bank == 3 && probe_eye->retarget_lens &&
                     shadow_mask_lens.load(std::memory_order_relaxed) &&
                     TransformShadowMaskLens(bytes, references, probe_eye->frustum);
+                const bool cascades = bank == 3 && !compute &&
+                    shadow_cascades.load(std::memory_order_relaxed) &&
+                    TransformShadowCascades(bytes, references, probe_eye->offset);
+                shadow_cascade_matches.fetch_add(cascades ? 1 : 0, std::memory_order_relaxed);
                 const size_t forms = TransformCameraForms(
                     bytes, references, probe_eye->offset,
                     probe_eye->frustum.valid ? &probe_eye->frustum : nullptr);
-                probe_eye->camera_form_matches += forms + (lens ? 1 : 0);
-                if (forms != 0 || lens) {
+                probe_eye->camera_form_matches += forms + (lens ? 1 : 0) + (cascades ? 1 : 0);
+                if (forms != 0 || lens || cascades) {
                     return true;
                 }
             }

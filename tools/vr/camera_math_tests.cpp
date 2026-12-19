@@ -3,6 +3,7 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <vector>
 #include "video_core/vr_stereo.h"
 #include "video_core/vr_geometry_probe.h"
 #include "video_core/vr_replay_plan.h"
@@ -1159,6 +1160,145 @@ void CheckHistoryCamera(const Matrix& projection) {
           "experimental stereo modes must default off");
 }
 
+// A point through a matrix, as the shaders do it: every row with the vector.
+std::array<double, 4> Through(const Matrix& m, const std::array<double, 4>& v) {
+    std::array<double, 4> out{};
+    for (size_t row = 0; row < 4; ++row) {
+        for (size_t column = 0; column < 4; ++column) {
+            out[row] += static_cast<double>(m[row * 4 + column]) * v[column];
+        }
+    }
+    return out;
+}
+
+bool Near(double value, double expected, double tolerance) {
+    return std::abs(value - expected) <= tolerance * (1.0 + std::abs(expected));
+}
+
+const Matrix RaceProjection{.882948f, 0, 0, 0, 0, 1.569685f, -.18f, 0,
+                            0, 0, -1.00002f, -.200002f, 0, 0, -1, 0};
+
+void CheckShadowCascades() {
+    const Matrix camera = LocalTransform({.yaw = .6f, .pitch = -.15f, .right = -440, .up = 35,
+                                          .forward = 158});
+    const std::array references{CameraReference{RigidInverse(camera), RaceProjection, true}};
+    // World to shadow map, a cascade each; all end in the same unit row.
+    std::array<Matrix, 3> shadow;
+    for (size_t i = 0; i < 3; ++i) {
+        const float scale = 1.0f / static_cast<float>(1 << i);
+        shadow[i] = {.01f * scale, .002f * scale, -.003f * scale, 40,
+                     .004f * scale, -.02f * scale, .001f * scale, 30,
+                     .0005f * scale, .0007f * scale, -.001f * scale, 3,
+                     .6f, -.8f, 0, 500};
+    }
+    const std::array<float, 3> sun{0, -.8164966f, -.5773503f};
+    std::array<std::uint8_t, 0x300> original{};
+    std::fill(original.begin(), original.end(), 0x41);
+    for (size_t i = 0; i < 3; ++i) {
+        const Matrix from_view = Multiply(shadow[i], camera);
+        std::memcpy(original.data() + i * 0x40, from_view.data(), 64);
+    }
+    std::memcpy(original.data() + 0x1e0, camera.data(), 48);
+    const float last = 2;
+    std::memcpy(original.data() + 0x21c, &last, sizeof(last));
+    const auto in_view = [&](const Matrix& camera_to_world) {
+        std::array<float, 4> out{0, 0, 0, .005f};
+        for (size_t i = 0; i < 3; ++i) {
+            for (size_t j = 0; j < 3; ++j) {
+                out[i] += camera_to_world[j * 4 + i] * sun[j];
+            }
+        }
+        return out;
+    };
+    const auto light = in_view(camera);
+    std::memcpy(original.data() + 0x230, light.data(), sizeof(light));
+    const EyeFrustum frustum{{-1.28f, 1, 1.11f, -1.19f}, true};
+    for (const CameraOffset offset : {CameraOffset{.pitch = .17f, .right = -.032f, .up = .3f,
+                                                   .forward = 4.3f},
+                                      CameraOffset{.yaw = .7f, .roll = .2f, .right = .032f,
+                                                   .forward = 8}}) {
+        auto bytes = original;
+        Check(TransformShadowCascades(bytes, references, offset), "shadow cascades rejected");
+        const Matrix eye_camera = Multiply(camera, LocalTransform(offset));
+        const Matrix eye_view = RigidInverse(eye_camera);
+        // A point of the world reaches the same place of the shadow map through the eye's view.
+        for (const std::array<double, 4> local : {std::array<double, 4>{3, -2, -40, 1},
+                                                  std::array<double, 4>{-25, 4, -300, 1}}) {
+            const auto world = Through(camera, local);
+            const auto eye = Through(eye_view, world);
+            for (size_t i = 0; i < 3; ++i) {
+                Matrix replaced;
+                std::memcpy(replaced.data(), bytes.data() + i * 0x40, 64);
+                const auto expected = Through(shadow[i], world);
+                const auto got = Through(replaced, eye);
+                for (size_t k = 0; k < 4; ++k) {
+                    Check(Near(got[k], expected[k], 2e-3), "eye view misses the shadow map");
+                }
+            }
+        }
+        std::array<float, 4> eye_light;
+        std::memcpy(eye_light.data(), bytes.data() + 0x230, sizeof(eye_light));
+        const auto expected_light = in_view(eye_camera);
+        for (size_t i = 0; i < 4; ++i) {
+            Check(Near(eye_light[i], expected_light[i], 1e-5), "light is not in the eye's view");
+        }
+        Check(std::equal(bytes.begin() + 0xc0, bytes.begin() + 0x230, original.begin() + 0xc0) &&
+                  std::equal(bytes.begin() + 0x23c, bytes.end(), original.begin() + 0x23c),
+              "shadow cascades changed their surroundings");
+        CameraOverride control;
+        control.NoteReference(references[0]);
+        ProbeEyeScope scope{offset, frustum};
+        auto uploaded = original;
+        Check(control.Apply(uploaded, 3), "graphics upload left the shadow bank alone");
+        Check(std::equal(uploaded.begin(), uploaded.begin() + 0xc0, bytes.begin()) &&
+                  std::equal(uploaded.begin() + 0x230, uploaded.begin() + 0x23c,
+                             bytes.begin() + 0x230),
+              "graphics upload did not retarget the shadow cascades");
+        Matrix uploaded_camera = Identity();
+        std::memcpy(uploaded_camera.data(), uploaded.data() + 0x1e0, 48);
+        for (size_t k = 0; k < 12; ++k) {
+            Check(Near(uploaded_camera[k], eye_camera[k], 1e-5),
+                  "graphics upload left the shadow bank's camera at the game's");
+        }
+        shadow_cascades.store(false);
+        uploaded = original;
+        Check(control.Apply(uploaded, 3) &&
+                  std::equal(uploaded.begin(), uploaded.begin() + 0xc0, original.begin()),
+              "disabled shadow cascades still changed");
+        shadow_cascades.store(true);
+    }
+    const auto rejected = [&](const char* message, auto&& change) {
+        auto bytes = original;
+        change(bytes);
+        const auto before = bytes;
+        Check(!TransformShadowCascades(bytes, references, {.forward = 5}) && bytes == before,
+              message);
+    };
+    rejected("accepted four cascades", [](auto& bytes) {
+        const float three = 3;
+        std::memcpy(bytes.data() + 0x21c, &three, sizeof(three));
+    });
+    rejected("accepted another camera", [](auto& bytes) {
+        const Matrix other = LocalTransform({.yaw = .61f, .right = -440, .up = 35, .forward = 158});
+        std::memcpy(bytes.data() + 0x1e0, other.data(), 48);
+    });
+    rejected("accepted a light that is no direction", [](auto& bytes) {
+        const std::array<float, 3> bad{.5f, .5f, .1f};
+        std::memcpy(bytes.data() + 0x230, bad.data(), sizeof(bad));
+    });
+    rejected("accepted cascades of different depth axes", [](auto& bytes) {
+        const std::array<float, 3> other{0, 0, 1};
+        std::memcpy(bytes.data() + 0x40 + 0x30, other.data(), sizeof(other));
+    });
+    auto short_bank = original;
+    Check(!TransformShadowCascades(std::span{short_bank}.first(0x23f), references, {.forward = 5}) &&
+              short_bank == original,
+          "shadow cascades accepted a short bank");
+    Check(!TransformShadowCascades(short_bank, std::array<CameraReference, 1>{}, {.forward = 5}) &&
+              short_bank == original,
+          "shadow cascades changed without a reference");
+}
+
 int main() try {
     CheckHistoryCamera(Matrix{.882948f, 0, 0, 0, 0, 1.569685f, -.18f, 0,
                               0, 0, -1.00002f, -.200002f, 0, 0, -1, 0});
@@ -1182,6 +1322,7 @@ int main() try {
         }
     }
     CheckCompactDepthCamera();
+    CheckShadowCascades();
     CheckFallbackPanel();
     const Matrix projection{.882948f,0,0,0,0,1.569685f,-.18f,0,
                              0,0,-1.00002f,-.200002f,0,0,-1,0};
