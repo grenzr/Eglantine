@@ -85,6 +85,20 @@ struct VrState {
     /// inline update, first seen or changed.
     std::array<u64, 8> camera_stats{};
     std::array<u64, 16> bank_matches{}; ///< camera copies made by uniform bank
+
+    /// The headset's images this present writes (VrPresenter's external hand-over).
+    struct Headset {
+        bool acquired{};
+        bool pair{}; ///< false: a flat picture in `content` of the left image
+        std::array<VkImage, 2> image{};
+        VkExtent2D extent{};
+        VkRect2D content{};
+    } headset;
+    /// Pictures the size of a headset image, [the source is sRGB][eye]: an eye is scaled into
+    /// one, which is then copied bit for bit into the runtime's sRGB image (the game's pixels
+    /// are display values whatever the format of its target).
+    std::array<std::array<vk::Image, 2>, 2> headset_scratch;
+    VkExtent2D headset_scratch_extent{};
 };
 
 } // namespace Vulkan::Nvn

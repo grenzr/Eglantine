@@ -29,6 +29,7 @@ class Device;
 class MemoryAllocator;
 class PresentManager;
 class Scheduler;
+class VrPresenter;
 struct Frame;
 }
 
@@ -261,6 +262,8 @@ public:
     void SetTitleId(u64 title_id, const std::array<u8, 32>& build_id = {}) override;
 
     void SetScreenshotRequests(VideoCore::RendererSettings& settings);
+    /// The headset the presents are also handed to (stereo pairs, or the flat picture).
+    void SetVrPresenter(VrPresenter* presenter, Scheduler& scheduler);
 
     [[nodiscard]] ContextStats Stats() const;
     void CollectStats(std::vector<VideoCommon::Nvn::SinkStat>& out) const override;

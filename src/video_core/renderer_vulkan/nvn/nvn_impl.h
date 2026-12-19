@@ -1588,6 +1588,13 @@ struct Context::Impl {
     [[nodiscard]] VkCommandBuffer AcquireEyeCommandBuffer();
     /// Reads the stereo settings and the eye cameras of the frame about to be replayed.
     void VrBeginFrame();
+    /// The headset (null: none asked for) and the scheduler its session setup names.
+    std::atomic<VrPresenter*> vr_presenter{};
+    Scheduler* vr_scheduler{};
+    /// Acquires the headset's images for the present being recorded (`vr.headset`).
+    [[nodiscard]] bool VrAcquireHeadset(bool pair, VkExtent2D source_extent);
+    /// Releases them once the present's commands are with the queue (`submitted`) or lost.
+    void VrReleaseHeadset(bool submitted);
     /// The twin texture object of `texture` (a Texture over the twin storage, same description:
     /// guest sizes); null when its storage has no twin.
     [[nodiscard]] std::shared_ptr<Texture> ScaledTextureOf(Texture& texture);

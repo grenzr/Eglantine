@@ -11,12 +11,15 @@
 #include "video_core/renderer_vulkan/vk_vr_presenter.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
+#include <stop_token>
 #include <string>
 #include <thread>
 #include <vector>
@@ -30,6 +33,7 @@
 #include <fmt/format.h>
 
 #include "common/logging.h"
+#include "common/thread.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_stereo_present.h"
 #include "video_core/vulkan_common/vulkan_device.h"
@@ -174,8 +178,14 @@ struct VrPresenter::Impl {
     VkExtent2D source_extent{};
 
     uint64_t xr_frames{};
-    bool running{};
-    bool restart_session{};
+    std::atomic<bool> running{};
+    std::atomic<bool> restart_session{};
+
+    // The external hand-over (EnsureStartedExternal): the presenting thread acquires, writes and
+    // releases the images; FrameLoop submits the frames.
+    bool external{};
+    std::mutex* queue_mutex{};
+    std::jthread frame_thread;
 
 #ifdef EGLANTINE_HAS_OPENXR
     // One camera setting per game frame; the serial tells which one a frame was rendered with.
@@ -214,6 +224,22 @@ struct VrPresenter::Impl {
               const XrPosef& pose, const XrFovf& fov);
     void LatchNext();
     void BlitInto(int eye, VkImage image, VkExtent2D extent, bool fill = false);
+
+    /// What the images last released hold. Guards the swapchains too: an image is acquired or
+    /// released, or a frame ended with them, one at a time.
+    std::mutex link_mutex;
+    struct Shown {
+        bool valid{};
+        bool pair{}; ///< false: a flat picture in the left image's content rectangle
+        XrPosef pose[2]{};
+        XrFovf fov[2]{};
+        uint64_t serial{};
+    } shown;
+    uint64_t shown_submitted{};
+    uint64_t pairs_shown{};
+    bool acquired[2]{};
+    void PollEvents();
+    void FrameLoop(std::stop_token stop);
 #endif
 
     void AdvanceFrame();
@@ -249,9 +275,19 @@ VrPresenter::~VrPresenter() {
 
 void VrPresenter::Shutdown() {
 #ifdef EGLANTINE_HAS_OPENXR
-    if (impl->session != XR_NULL_HANDLE && impl->scheduler != nullptr) {
+    if (impl->frame_thread.joinable()) {
+        impl->frame_thread.request_stop();
+        impl->frame_thread.join();
+    }
+    if (impl->session != XR_NULL_HANDLE && impl->external && impl->queue_mutex != nullptr) {
+        // The presenting thread's commands over the runtime's images have been submitted.
+        std::scoped_lock lock{*impl->queue_mutex};
+        void(impl->device->GetLogical().WaitIdle());
+    } else if (impl->session != XR_NULL_HANDLE && impl->scheduler != nullptr) {
         impl->scheduler->Finish();
     }
+    impl->shown = {};
+    impl->acquired[0] = impl->acquired[1] = false;
     for (auto& eye : impl->eyes) {
         if (eye.swapchain != XR_NULL_HANDLE) {
             impl->DestroySwapchain(eye.swapchain);
@@ -695,6 +731,14 @@ void VrPresenter::Impl::LatchNext() {
 }
 
 void VrPresenter::Impl::AdvanceFrame() {
+    PollEvents();
+    if (session == XR_NULL_HANDLE || !running) {
+        return;
+    }
+    LatchNext();
+}
+
+void VrPresenter::Impl::PollEvents() {
     if (session == XR_NULL_HANDLE) {
         return;
     }
@@ -732,10 +776,111 @@ void VrPresenter::Impl::AdvanceFrame() {
         }
         event = {XR_TYPE_EVENT_DATA_BUFFER};
     }
-    if (!d.running) {
-        return;
+}
+
+void VrPresenter::Impl::FrameLoop(std::stop_token stop) {
+    Common::SetCurrentThreadName("VrFrames");
+    auto& d = *this;
+    while (!stop.stop_requested()) {
+        d.PollEvents();
+        if (!d.running) {
+            std::this_thread::sleep_for(std::chrono::milliseconds{20});
+            continue;
+        }
+        XrFrameState frame{XR_TYPE_FRAME_STATE};
+        if (XR_FAILED(d.WaitFrame(d.session, nullptr, &frame))) {
+            std::this_thread::sleep_for(std::chrono::milliseconds{5});
+            continue;
+        }
+        {
+            std::scoped_lock queue{*d.queue_mutex};
+            if (XR_FAILED(d.BeginFrame(d.session, nullptr))) {
+                continue;
+            }
+        }
+        d.last_display_time = frame.predictedDisplayTime;
+        d.display_period = frame.predictedDisplayPeriod;
+        // The head as of this frame, for the game frame that starts next. Without live pairs
+        // the camera is left alone (the picture is a panel), but the lenses' frustums are still
+        // published: live pairs wait for them.
+        if (VideoCommon::VR::geometry_probe.Snapshot().continuous) {
+            d.LatchNext();
+        } else {
+            d.LocateEye(0);
+            d.LocateEye(1);
+        }
+
+        XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};
+        end.displayTime = frame.predictedDisplayTime;
+        end.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+        std::array<XrCompositionLayerProjectionView, 2> layer_views{};
+        XrCompositionLayerProjection projection{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+        XrCompositionLayerQuad panel{XR_TYPE_COMPOSITION_LAYER_QUAD};
+        const XrCompositionLayerBaseHeader* layers[1]{};
+        std::scoped_lock link{d.link_mutex};
+        const bool show = frame.shouldRender != XR_FALSE && d.shown.valid;
+        if (show && d.shown.pair) {
+            for (size_t e = 0; e < 2; ++e) {
+                layer_views[e].type = XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;
+                // The pose and frustum the pair was rendered with: the compositor reprojects it
+                // to where the eye is at each of the frames it is shown for.
+                layer_views[e].pose = d.shown.pose[e];
+                layer_views[e].fov = d.shown.fov[e];
+                layer_views[e].subImage.swapchain = d.eyes[e].swapchain;
+                layer_views[e].subImage.imageRect.extent = {d.eyes[e].width, d.eyes[e].height};
+            }
+            projection.space = d.space;
+            projection.viewCount = 2;
+            projection.views = layer_views.data();
+            layers[0] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection);
+        } else if (show) {
+            // A flat picture (menus, loading): a panel that stays in front of the head.
+            const XrVector3f centre =
+                Scale(Add(d.last_eye_pose[0].position, d.last_eye_pose[1].position), .5f);
+            panel.space = d.space;
+            panel.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+            panel.subImage.swapchain = d.eyes[0].swapchain;
+            panel.subImage.imageRect.offset = {d.eyes[0].content_offset.x,
+                                               d.eyes[0].content_offset.y};
+            panel.subImage.imageRect.extent = {
+                static_cast<int32_t>(d.eyes[0].content_extent.width),
+                static_cast<int32_t>(d.eyes[0].content_extent.height)};
+            panel.pose.orientation = d.last_eye_pose[0].orientation;
+            panel.pose.position = Add(centre, QRot(panel.pose.orientation,
+                                                   {0, 0, -VideoCommon::VR::UiPanelDistance}));
+            panel.size = {2 * VideoCommon::VR::UiPanelHalfWidth,
+                          2 * VideoCommon::VR::UiPanelHalfHeight};
+            layers[0] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&panel);
+        }
+        if (show) {
+            end.layerCount = 1;
+            end.layers = layers;
+        }
+        XrResult end_result{};
+        {
+            std::scoped_lock queue{*d.queue_mutex};
+            end_result = d.EndFrame(d.session, &end);
+        }
+        if (XR_SUCCEEDED(end_result) && show) {
+            if (!d.shown.pair) {
+                VideoCommon::VR::vr_tuning.panels.fetch_add(1);
+            } else if (d.shown.serial != d.shown_submitted) {
+                // A pair the headset had not been given before.
+                ++d.pairs_shown;
+                VideoCommon::VR::geometry_probe.live_submitted.fetch_add(1);
+            }
+            d.shown_submitted = d.shown.serial;
+        }
+        ++d.xr_frames;
+        VideoCommon::VR::vr_tuning.pairs.fetch_add(1);
+        if (d.xr_frames == 1 || d.xr_frames % 600 == 0 || XR_FAILED(end_result)) {
+            LOG_INFO(Render_Vulkan,
+                     "VR: {} headset frames submitted, {} of them new eye pairs (last xrEndFrame "
+                     "{}, showing {})",
+                     d.xr_frames, d.pairs_shown, static_cast<int>(end_result),
+                     !show ? "nothing" : d.shown.pair ? "a pair" : "a panel");
+        }
     }
-    d.LatchNext();
 }
 
 void VrPresenter::Impl::BlitInto(int eye, VkImage image, VkExtent2D extent, bool fill) {
@@ -890,6 +1035,104 @@ void VrPresenter::Impl::Dump(VkImage image, VkExtent2D extent, const char* kind,
                         d.reference.orientation.w);
 }
 #endif
+
+bool VrPresenter::EnsureStartedExternal(const Device& device, Scheduler& scheduler,
+                                        std::mutex& queue_mutex, VkExtent2D source_extent) {
+#ifdef EGLANTINE_HAS_OPENXR
+    impl->external = true;
+    impl->queue_mutex = &queue_mutex;
+    if (!EnsureStarted(device, scheduler, VK_FORMAT_R8G8B8A8_SRGB, source_extent)) {
+        return false;
+    }
+    if (!impl->frame_thread.joinable()) {
+        impl->frame_thread =
+            std::jthread{[state = impl.get()](std::stop_token stop) { state->FrameLoop(stop); }};
+        LOG_INFO(Render_Vulkan, "VR: frames are submitted by a thread of the presenter");
+    }
+    return true;
+#else
+    (void)device;
+    (void)scheduler;
+    (void)queue_mutex;
+    (void)source_extent;
+    return false;
+#endif
+}
+
+bool VrPresenter::AcquireExternal(bool pair, ExternalImages& out) {
+#ifdef EGLANTINE_HAS_OPENXR
+    auto& d = *impl;
+    if (!active || !d.running || d.session == XR_NULL_HANDLE || d.restart_session) {
+        return false;
+    }
+    const size_t count = pair ? 2 : 1;
+    bool ok = true;
+    for (size_t e = 0; e < count && ok; ++e) {
+        uint32_t index = 0;
+        {
+            std::scoped_lock link{d.link_mutex};
+            std::scoped_lock queue{*d.queue_mutex};
+            XrSwapchainImageAcquireInfo acquire{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+            ok = XR_SUCCEEDED(d.AcquireSwapchainImage(d.eyes[e].swapchain, &acquire, &index));
+            d.acquired[e] = ok;
+        }
+        if (ok) {
+            XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+            wait.timeout = XR_INFINITE_DURATION;
+            ok = d.WaitSwapchainImage(d.eyes[e].swapchain, &wait) == XR_SUCCESS;
+            out.image[e] = d.eyes[e].images[index].image;
+        }
+    }
+    if (!ok) {
+        // Nothing was written: what the headset was shown last is withdrawn with them.
+        ReleaseExternal(pair, false, {}, {});
+        return false;
+    }
+    out.extent = {static_cast<uint32_t>(d.eyes[0].width), static_cast<uint32_t>(d.eyes[0].height)};
+    out.content = {d.eyes[0].content_offset, d.eyes[0].content_extent};
+    return true;
+#else
+    (void)pair;
+    (void)out;
+    return false;
+#endif
+}
+
+void VrPresenter::ReleaseExternal(bool pair, bool submitted,
+                                  const std::array<VideoCommon::VR::GeometryEyePose, 2>& poses,
+                                  const std::array<VideoCommon::VR::EyeFrustum, 2>& frustums) {
+#ifdef EGLANTINE_HAS_OPENXR
+    auto& d = *impl;
+    std::scoped_lock link{d.link_mutex};
+    bool released = true;
+    for (size_t e = 0; e < 2; ++e) {
+        if (!std::exchange(d.acquired[e], false) || d.session == XR_NULL_HANDLE) {
+            continue;
+        }
+        std::scoped_lock queue{*d.queue_mutex};
+        XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        released &= XR_SUCCEEDED(d.ReleaseSwapchainImage(d.eyes[e].swapchain, &release));
+    }
+    d.shown.valid = submitted && released;
+    d.shown.pair = pair;
+    if (!d.shown.valid) {
+        return;
+    }
+    ++d.shown.serial;
+    for (size_t e = 0; e < 2; ++e) {
+        const auto& p = poses[e];
+        const auto& t = frustums[e].tangent;
+        d.shown.pose[e] = {{p.orientation[0], p.orientation[1], p.orientation[2], p.orientation[3]},
+                           {p.position[0], p.position[1], p.position[2]}};
+        d.shown.fov[e] = {std::atan(t[0]), std::atan(t[1]), std::atan(t[2]), std::atan(t[3])};
+    }
+#else
+    (void)pair;
+    (void)submitted;
+    (void)poses;
+    (void)frustums;
+#endif
+}
 
 void VrPresenter::SubmitEye(VkImage image, VkFormat format, VkExtent2D extent) {
 #ifdef EGLANTINE_HAS_OPENXR

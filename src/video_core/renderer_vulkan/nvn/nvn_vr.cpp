@@ -10,6 +10,7 @@
 #include "video_core/renderer_vulkan/nvn/nvn_command_stream.h"
 #include "video_core/renderer_vulkan/nvn/nvn_impl.h"
 #include "video_core/renderer_vulkan/nvn/nvn_vr.h"
+#include "video_core/renderer_vulkan/vk_vr_presenter.h"
 
 namespace Vulkan::Nvn {
 
@@ -165,6 +166,39 @@ VkCommandBuffer Context::Impl::AcquireEyeCommandBuffer() {
     CommandStream::Drain();
     vr.eye_cmd_allocations.push_back(command_pool.Allocate(1, VK_COMMAND_BUFFER_LEVEL_SECONDARY));
     return vr.eye_cmd_allocations.back()[0];
+}
+
+bool Context::Impl::VrAcquireHeadset(bool pair, VkExtent2D source_extent) {
+    VrPresenter* const presenter = vr_presenter.load(std::memory_order_acquire);
+    if (presenter == nullptr || vr_scheduler == nullptr || vr.headset.acquired) {
+        return false;
+    }
+    if (!presenter->EnsureStartedExternal(device, *vr_scheduler, submit_mutex, source_extent)) {
+        return false;
+    }
+    VrPresenter::ExternalImages images;
+    if (!presenter->AcquireExternal(pair, images)) {
+        return false;
+    }
+    vr.headset = {.acquired = true,
+                  .pair = pair,
+                  .image = images.image,
+                  .extent = images.extent,
+                  .content = images.content};
+    return true;
+}
+
+void Context::Impl::VrReleaseHeadset(bool submitted) {
+    if (!std::exchange(vr.headset.acquired, false)) {
+        return;
+    }
+    if (VrPresenter* const presenter = vr_presenter.load(std::memory_order_acquire)) {
+        // (The cameras of the frame presented: VrBeginFrame reads the next frame's after this.)
+        presenter->ReleaseExternal(vr.headset.pair, submitted, vr.poses, vr.frustum);
+    }
+    if (submitted && vr.headset.pair) {
+        VideoCommon::VR::nvn_stereo.pairs.fetch_add(1, std::memory_order_relaxed);
+    }
 }
 
 void Context::Impl::VrBeginFrame() {

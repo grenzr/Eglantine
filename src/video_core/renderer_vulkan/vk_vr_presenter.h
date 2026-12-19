@@ -14,9 +14,11 @@
 #include <cstdint>
 #include <span>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 #include "common/common_types.h"
+#include "video_core/vr_geometry_probe.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 
 namespace Vulkan {
@@ -73,6 +75,29 @@ public:
     /// and its camera offset for the frame the guest is about to draw.
     /// A null image submits only an available private pair, never a mono fallback.
     void SubmitEye(VkImage image, VkFormat format, VkExtent2D extent);
+
+    /// The headset images a present writes (AcquireExternal).
+    struct ExternalImages {
+        std::array<VkImage, 2> image{}; ///< R8G8B8A8_SRGB, left and right
+        VkExtent2D extent{};            ///< of each
+        VkRect2D content{};             ///< where a flat picture goes in image[0]
+    };
+
+    /// The hand-over of a renderer that presents on a thread of its own (the NVN replay): it
+    /// writes the headset's images with commands of its own, and a thread of the presenter
+    /// submits the session's frames at the headset's rate with the pictures last released, so
+    /// the renderer never waits for the compositor. `queue_mutex` guards the graphics queue.
+    /// All three are called on the presenting thread.
+    bool EnsureStartedExternal(const Device& device, Scheduler& scheduler, std::mutex& queue_mutex,
+                               VkExtent2D source_extent);
+    /// Acquires the images of this present: both eyes' for a pair, the left one for a flat
+    /// picture (shown as a panel in front of the head). False: there is nothing to write.
+    bool AcquireExternal(bool pair, ExternalImages& out);
+    /// Releases them. `submitted`: the commands that wrote them have been submitted to the
+    /// queue; the pair is shown with the poses and frustums it was rendered with.
+    void ReleaseExternal(bool pair, bool submitted,
+                         const std::array<VideoCommon::VR::GeometryEyePose, 2>& poses,
+                         const std::array<VideoCommon::VR::EyeFrustum, 2>& frustums);
 
     void Shutdown();
 

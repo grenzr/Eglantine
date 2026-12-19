@@ -275,6 +275,10 @@ public:
                                      const VideoCommon::Nvn::PresentCrop& window_crop,
                                      u32 window_origin);
     VkImage RawPresentCopy(Storage& s, VkFormat raw_format, bool sampled = false);
+    /// Stereo rendering: the picture presented also goes to the headset, as the pair of eyes
+    /// when the right one is current and as a flat picture otherwise.
+    void RecordHeadset(Storage& guest, Storage& left, const PixelRect& left_crop,
+                       const PixelRect& guest_crop, bool flip_y);
     struct PictureReadback {
         vk::Image image;
         vk::Buffer buffer;
@@ -7816,6 +7820,135 @@ VkImage Recorder::RawPresentCopy(Storage& s, VkFormat raw_format, bool sampled) 
     return *scratch.image;
 }
 
+void Recorder::RecordHeadset(Storage& guest, Storage& left, const PixelRect& left_crop,
+                             const PixelRect& guest_crop, bool flip_y) {
+    Storage* const twin = guest.eye.get();
+    const bool pair = impl.vr.active && &left == &guest && twin != nullptr && guest.eye_valid &&
+                      twin->image;
+    if (left_crop.width == 0 || left_crop.height == 0 ||
+        !impl.VrAcquireHeadset(pair, {guest_crop.width, guest_crop.height})) {
+        return;
+    }
+    const VrState::Headset& target = impl.vr.headset;
+    if (impl.vr.headset_scratch_extent.width != target.extent.width ||
+        impl.vr.headset_scratch_extent.height != target.extent.height) {
+        for (auto& encoding : impl.vr.headset_scratch) {
+            for (vk::Image& image : encoding) {
+                if (image) {
+                    auto old = std::make_shared<vk::Image>(std::move(image));
+                    impl.retired.push_back({flight.seq, [old]() mutable { *old = vk::Image{}; }});
+                }
+            }
+        }
+        impl.vr.headset_scratch_extent = target.extent;
+    }
+    const bool srgb = UnormOfSrgb(left.host.format) != left.host.format;
+    auto& scratch = impl.vr.headset_scratch[srgb ? 1 : 0];
+    const u32 count = pair ? 2 : 1;
+    for (u32 e = 0; e < count; ++e) {
+        if (!scratch[e]) {
+            scratch[e] = impl.allocator->CreateImage({
+                .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+                .pNext = nullptr,
+                .flags = 0,
+                .imageType = VK_IMAGE_TYPE_2D,
+                .format = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM,
+                .extent = {target.extent.width, target.extent.height, 1},
+                .mipLevels = 1,
+                .arrayLayers = 1,
+                .samples = VK_SAMPLE_COUNT_1_BIT,
+                .tiling = VK_IMAGE_TILING_OPTIMAL,
+                .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+                .queueFamilyIndexCount = 0,
+                .pQueueFamilyIndices = nullptr,
+                .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+            });
+        }
+    }
+    if (pair) {
+        NoteTouched(guest.eye);
+        PrepareImages({{&left, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL},
+                       {twin, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL}});
+    } else {
+        PrepareImages({{&left, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL}});
+    }
+    // A pair fills each eye's image (it was rendered with that lens's frustum); a flat picture
+    // keeps its shape inside the left one.
+    const VkRect2D rect = pair ? VkRect2D{{0, 0}, target.extent} : target.content;
+    const VkImageSubresourceRange range{
+        .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+        .baseMipLevel = 0,
+        .levelCount = 1,
+        .baseArrayLayer = 0,
+        .layerCount = 1,
+    };
+    const VkImageSubresourceLayers layers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    for (u32 e = 0; e < count; ++e) {
+        const Storage& source = e == 0 ? left : *twin;
+        const PixelRect& crop = e == 0 ? left_crop : guest_crop;
+        VkImageMemoryBarrier barriers[2];
+        for (u32 i = 0; i < 2; ++i) {
+            barriers[i] = {
+                .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                .pNext = nullptr,
+                .srcAccessMask = 0,
+                .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+                .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+                .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .image = i == 0 ? *scratch[e] : target.image[e],
+                .subresourceRange = range,
+            };
+        }
+        Cmd().PipelineBarrier(ALL_STAGES, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, barriers[0]);
+        Cmd().PipelineBarrier(ALL_STAGES, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, barriers[1]);
+        const VkImageBlit blit{
+            .srcSubresource = layers,
+            .srcOffsets = {{static_cast<s32>(crop.x),
+                            static_cast<s32>(flip_y ? crop.y + crop.height : crop.y), 0},
+                           {static_cast<s32>(crop.x + crop.width),
+                            static_cast<s32>(flip_y ? crop.y : crop.y + crop.height), 1}},
+            .dstSubresource = layers,
+            .dstOffsets = {{rect.offset.x, rect.offset.y, 0},
+                           {rect.offset.x + static_cast<s32>(rect.extent.width),
+                            rect.offset.y + static_cast<s32>(rect.extent.height), 1}},
+        };
+        Cmd().BlitImage(*source.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, *scratch[e],
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, blit, VK_FILTER_LINEAR);
+        barriers[0].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        barriers[0].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        barriers[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        barriers[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        Cmd().PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                              barriers[0]);
+        const VkImageCopy copy{
+            .srcSubresource = layers,
+            .srcOffset = {rect.offset.x, rect.offset.y, 0},
+            .dstSubresource = layers,
+            .dstOffset = {rect.offset.x, rect.offset.y, 0},
+            .extent = {rect.extent.width, rect.extent.height, 1},
+        };
+        Cmd().CopyImage(*scratch[e], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target.image[e],
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, copy);
+        // The runtime takes its images back in the layout it handed them out in.
+        barriers[1].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        barriers[1].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        barriers[1].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        barriers[1].newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        Cmd().PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
+                              VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, barriers[1]);
+    }
+    if (impl.vr.trace) [[unlikely]] {
+        LOG_INFO(Render_Vulkan,
+                 "[nvn] vr trace: headset {} from {}x{} f{:#x} host format {} into {}x{}",
+                 pair ? "pair" : "flat picture", guest.extent.width, guest.extent.height,
+                 guest.desc.format, static_cast<int>(left.host.format), target.extent.width,
+                 target.extent.height);
+    }
+}
+
 bool Recorder::RecordWindowFilter(Texture& texture, VkFormat source_format, const Frame& frame,
                                   const PixelRect& crop, const PixelRect& picture,
                                   Settings::ScalingFilter filter, bool aligned_area,
@@ -8050,6 +8183,18 @@ bool Recorder::RecordPresent(Texture& texture, Frame& frame, std::vector<Frame*>
             .layerCount = 1,
         },
     };
+    if (impl.vr_presenter.load(std::memory_order_relaxed) != nullptr) [[unlikely]] {
+        const PixelRect eye_crop =
+            CropRectOf(window_crop.x, window_crop.y, window_crop.width, window_crop.height,
+                       guest.extent.width, guest.extent.height);
+        // (The left eye is the game's own picture, whichever the window shows.)
+        Storage& left = eye_source ? guest : s;
+        RecordHeadset(guest, left,
+                      scaled_source ? ScalePresentCrop(eye_crop, present_scale, s.extent.width,
+                                                       s.extent.height)
+                                    : eye_crop,
+                      eye_crop, PresentFlipsY(window_origin));
+    }
     VkImage picture_source = VK_NULL_HANDLE;
     VkImageLayout picture_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
     const auto requested_filter = Settings::values.scaling_filter.GetValue();
@@ -9289,6 +9434,7 @@ void Context::Impl::ExecutePresent(const VC::PresentRequest& request, InFlight& 
         }
         FlushSubmitBatch();
         work_submitted = true;
+        VrReleaseHeadset(true);
         replay_stage.store("present: hand over", std::memory_order_relaxed);
         if (frame) {
             const Common::FrameStats::Scope hand_over{Common::FrameStats::Cause::PresentHandOver};
@@ -9321,6 +9467,7 @@ void Context::Impl::ExecutePresent(const VC::PresentRequest& request, InFlight& 
                 present_target->ReleaseFrame(extra);
             }
         }
+        VrReleaseHeadset(work_submitted);
         stats.ops_failed.fetch_add(1, std::memory_order_relaxed);
         LOG_ERROR(Render_Vulkan, "[nvn] present {} failed: {}", request.seq, exception.what());
         NoteIfDeviceLost("a present");

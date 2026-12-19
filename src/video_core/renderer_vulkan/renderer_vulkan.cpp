@@ -226,6 +226,10 @@ try
                     turbo_mode ? std::function<void()>{[this] { turbo_mode->QueueSubmitted(); }}
                                : std::function<void()>{});
                 nvn_context->SetScreenshotRequests(renderer_settings);
+                if (VrPresenter::Requested()) {
+                    // The replay presents to the headset itself; Composite leaves it alone.
+                    nvn_context->SetVrPresenter(&vr_presenter, scheduler);
+                }
                 LOG_INFO(Render_Vulkan, "[nvn] Vulkan replay context created");
                 VideoCommon::ShaderLog::Start();
                 Settings::SetAstcRecompressionOverride(Settings::AstcRecompression::Uncompressed);
@@ -283,7 +287,7 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
         rasterizer.TickFrame();
     };
     auto& tuning = VideoCommon::VR::vr_tuning;
-    const bool requested = VrPresenter::Requested();
+    const bool requested = VrPresenter::Requested() && !nvn_context;
     const bool mirror = tuning.mirror.load(std::memory_order_relaxed);
     const bool ready_pair = stereo_present.ready && stereo_present.continuous &&
         stereo_present.image[0] && stereo_present.image[1] &&
@@ -349,7 +353,7 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
 
     VideoCommon::VR::camera_override.FinishFrame();
     vr_presenter.SetAllocator(&memory_allocator);
-    if (VrPresenter::Requested() &&
+    if (requested &&
         vr_presenter.EnsureStarted(device, scheduler, swapchain.GetImageViewFormat(),
                                    VkExtent2D{frame->width, frame->height})) {
         // Composition above left the fallback image in the layout the presenter samples.

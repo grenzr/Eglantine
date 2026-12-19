@@ -2162,6 +2162,11 @@ void Context::SetScreenshotRequests(VideoCore::RendererSettings& settings) {
     impl->screenshot_requests.store(&settings, std::memory_order_release);
 }
 
+void Context::SetVrPresenter(VrPresenter* presenter, Scheduler& scheduler) {
+    impl->vr_scheduler = &scheduler;
+    impl->vr_presenter.store(presenter, std::memory_order_release);
+}
+
 void Context::NoteTextureHolders(VC::TextureHolderReport&& report) {
     impl->Enqueue(CmdTextureHolders{std::move(report)}, nullptr);
 }
