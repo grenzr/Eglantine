@@ -5,6 +5,7 @@
 // (passes), nvn_draw_descriptors.cpp (per-eye descriptors) and nvn_exec.cpp (Recorder).
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 
 #include "common/logging.h"
@@ -294,6 +295,14 @@ void Context::Impl::VrBeginFrame() {
         vr.poses = control.HeadsetPoses();
         VR::camera_override.ActiveOffset(base);
     }
+    // The real distance between the eyes, for the panel; 64 mm without a headset.
+    float eye_distance = 0;
+    for (size_t i = 0; i < 3; ++i) {
+        const float d = vr.poses[1].position[i] - vr.poses[0].position[i];
+        eye_distance += d * d;
+    }
+    eye_distance = eye_distance >= .03f * .03f && eye_distance <= .1f * .1f
+                       ? std::sqrt(eye_distance) : .064f;
     for (size_t eye = 0; eye < 2; ++eye) {
         VR::ProbeEyeContext& context = vr.eye[eye];
         context.offset = VR::OffsetEye(base, (eye == 0 ? -0.5f : 0.5f) * settings.separation);
@@ -301,6 +310,14 @@ void Context::Impl::VrBeginFrame() {
         context.retarget_lens = settings.retarget_lens;
         context.retarget_sky = settings.retarget_sky;
         context.canonical = eye == 0;
+        // The 2D interface and the menus' preview models go onto the head-locked panel, as on the
+        // emulated GPU. There the interface's shaders were named by hash; here its camera is
+        // known by its contents alone (TransformUiCamera accepts nothing else), in the form that
+        // also takes the glyph shader's folded 2D model.
+        context.ui_camera = settings.retarget_ui;
+        context.ui_combined = true;
+        context.panel_camera = settings.retarget_ui;
+        context.ui_eye_x = (eye == 0 ? -0.5f : 0.5f) * eye_distance;
     }
     control.live_frames.fetch_add(1, std::memory_order_relaxed);
 }

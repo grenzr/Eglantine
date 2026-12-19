@@ -657,7 +657,8 @@ std::string ControlServer::Handle(const std::string& line) {
             << " seeds=" << s.seeds.load() << " invalidations=" << s.invalidations.load()
             << " camera_copies=" << s.camera_copies.load()
             << " eye_dispatches=" << s.eye_dispatches.load()
-            << " eye_copies=" << s.eye_copies.load() << " present_eye=" << s.present_eye.load();
+            << " eye_copies=" << s.eye_copies.load() << " ui_cameras=" << s.ui_cameras.load()
+            << " present_eye=" << s.present_eye.load();
         return out.str();
     }
     if (command == "stereo_bench") {

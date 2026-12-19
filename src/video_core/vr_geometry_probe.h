@@ -172,6 +172,8 @@ struct NvnStereoControl {
     std::atomic<std::uint64_t> frames{}, pairs{}, eye_passes{}, mono_passes{}, eye_draws{};
     std::atomic<std::uint64_t> seeds{}, invalidations{}, flagged{}, camera_copies{};
     std::atomic<std::uint64_t> eye_dispatches{}, eye_copies{};
+    /// Camera copies that were the 2D interface's or a menu preview's, put onto the panel.
+    std::atomic<std::uint64_t> ui_cameras{};
 };
 /// Held while the head's eye poses and the camera offset made from them are written (the
 /// presenter, once a headset frame) or read (the replay, at a frame's start), so the cameras a

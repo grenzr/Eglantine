@@ -2708,11 +2708,14 @@ bool DrawContext::EyeCameraBank(u32 stage, u32 slot, bool graphics) {
         thread_local std::vector<u8> right;
         right = bytes;
         VR::ProbeEyeContext* const outer = VR::probe_eye;
+        const u64 ui_before = vr.eye[1].ui_camera_matches;
         VR::probe_eye = &vr.eye[0];
         const bool matched_left = VR::camera_override.Apply(bytes, bank, !graphics, geometry_stage);
         VR::probe_eye = &vr.eye[1];
         const bool matched_right = VR::camera_override.Apply(right, bank, !graphics, geometry_stage);
         VR::probe_eye = outer;
+        VR::nvn_stereo.ui_cameras.fetch_add(vr.eye[1].ui_camera_matches - ui_before,
+                                            std::memory_order_relaxed);
         if (impl.vr.trace && (matched_left || matched_right) && vr.trace_cameras < 12)
             [[unlikely]] {
             ++vr.trace_cameras;
