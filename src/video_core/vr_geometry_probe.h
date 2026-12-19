@@ -172,6 +172,8 @@ struct NvnStereoControl {
     std::atomic<std::uint64_t> frames{}, pairs{}, eye_passes{}, mono_passes{}, eye_draws{};
     std::atomic<std::uint64_t> seeds{}, invalidations{}, flagged{}, camera_copies{};
     std::atomic<std::uint64_t> eye_dispatches{}, eye_copies{};
+    /// Right-eye twins of images nothing used any more, given back by the storage trim.
+    std::atomic<std::uint64_t> twins_released{};
     /// Camera copies that were the 2D interface's or a menu preview's, put onto the panel.
     std::atomic<std::uint64_t> ui_cameras{};
 };

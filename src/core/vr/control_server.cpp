@@ -677,6 +677,7 @@ std::string ControlServer::Handle(const std::string& line) {
             << " camera_copies=" << s.camera_copies.load()
             << " eye_dispatches=" << s.eye_dispatches.load()
             << " eye_copies=" << s.eye_copies.load() << " ui_cameras=" << s.ui_cameras.load()
+            << " twins_released=" << s.twins_released.load()
             << " present_eye=" << s.present_eye.load();
         return out.str();
     }
