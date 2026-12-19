@@ -3,7 +3,57 @@
 Goal: a synthesized driver-eye, head-tracked stereoscopic view of MKW 1.0. No built-in
 first-person mode is assumed. This branch remains an experiment, not a playable VR release.
 
-## Current local status (19 December 2026, builds 125-166): stereo on the NVN replay
+## Current local status (19 December 2026, builds 167-186): first headset runs
+
+Branch `vr/nvn-port` (local only, tip `ee591481`).
+
+Build 168 was the first run on a real Quest 2 through Link: the hand-over works, the image is
+3D and coherent, head tracking works, 71.8 Hz with about 50 new pairs a second at first. The
+faults seen there, and what was done about each:
+
+| Seen on the headset | Cause | Change |
+|---|---|---|
+| The kart's shadow lies ahead of it; things float off the ground | Passes that keep their own copy of the game's camera: the lighting pass's view-to-shadow matrices, the fog volume, the blob shadows' instance table, the light volumes | `TransformShadowCascades`, `TransformVolumeCamera`, `TransformInstanceTable`, `TransformLightVolumeCamera`, the placement form in `TransformCameraForms`; banks of up to 32 KiB are looked at |
+| The rate falls from 50 to 11-16 pairs/s after some minutes and textures degrade | Right-eye twins were never released: 2 GiB in ten minutes, device memory over its budget (about 9.4 GB with Link running) | The storage trim gives back the twin of an image nothing has used for 300 presents (60 under pressure) |
+| Menus do not line up between the eyes | Grids cut out by scissors meant for the flat screen; preview models drawn with the driver-seat offset | Stereo only while the game draws with the camera behind the kart (`IsChaseProjection`: lens shift p6 = -0.18); every other frame is the game's picture on the flat panel. `stereo_raceonly 0` turns that off |
+| The camera is not in the driver's head | Default mount ahead of the helmet at wheel height | `vr_tuning.mount` = 0, 8 degrees up, 0, 0, 0, 5.1 forward |
+| (found offline) the right eye's sky is washed yellow | `PushEyePlan` pushed nothing for a compute layout with an update template, so the right eye's dispatch redid the left's and its twins stayed as made | It pushes through the template |
+
+Also: the head's poses and the camera offset are read as one sample (`headset_sample_mutex`), the
+2D interface goes onto the panel on this path (`ui_cameras` in `stereo_nvn`), and the storage
+census counts the twins.
+
+Measured offline (stand-in headset, 1x, bench frustums) with build 186: 38-42 pairs/s at the
+Mario Bros. Circuit start line, 33-46 while driving Knockout Tour (Golden Rally), 24-28 in dense
+traffic; menus are flat at 60 presents/s. Fifteen minutes through two races and the menus
+between: 56-228 MiB of twins, device usage 8.4-8.8 GB of 9.6-9.7 GB.
+
+Layouts read from the shaders (dump with `EDEN_NX2_NVN_DUMP_SPIRV=<dir>` and an empty
+`EDEN_NX2_NVN_CACHE_DIR`, decompile with `spirv-cross --version 450 --vulkan-semantics`):
+
+- Fog volume, compute `b5ced5bfc9196e6b`, bank 3 of `0x2800`: camera-to-world rows at 0,
+  position at `0x30`, lens `{2/fx, 2/fy, p2/p0, p6/p5}` at `0x40`.
+- Lighting pass, fragment `1814fe19f38c228c`, bank 3 of `0x300`: cascade matrices (game view
+  space to shadow map) at 0, `0x40`, `0x80`; camera at `0x1e0`; last cascade index at `0x21c`;
+  light direction in view space at `0x230`; shadow-mask lens at `0x280`.
+- Blob shadows, `vs=3f95967a4b2f56b1 fs=1c4ead4430da6d5d`, storage table of `0x14000`: `0xa0`
+  bytes a record, model-view-projection at 0, its inverse at `0x40`.
+- Light volumes, `vs=58792ff71efc595c fs=0ea55c2ccf26d1ca`: bank 3 of `0x100` with the camera's
+  position at `0x80` and forward at `0xa0`; bank 4 of `0x4800`, `0x60` bytes a volume, world
+  centre at 0, view-space placement rows at `0x30`.
+
+Diagnostics added: `stereo_cascades`, `stereo_volume`, `stereo_blobs` (0|1), `stereo_refs`,
+`stereo_dbg` bits 8192 (large graphics banks left alone), 16384 (large compute banks), 32768
+(instance tables). Scripts: `play_hmd.sh` (headset session waiting at the title screen),
+`ktrun.sh` and `memwatch.sh` (memory while driving), `refstep.sh`, `mountsweep.sh`, `ab3.py`.
+
+**Not yet done:** none of the changes after build 168 has been seen on the headset. The rate is
+below the 60 aimed at. `TransformCompactDepthCamera` wants a bank of exactly `0x90` bytes and
+never matches on this path; four camera-reading dispatches that write buffers run once and are
+shared by both eyes (`cs=099496f91647d109`, `253b05a63c1ef1da`, `7ec3af5f560f42b3`,
+`d142308ec9273655`).
+
+## Earlier local status (19 December 2026, builds 125-166): stereo on the NVN replay
 
 Branch `vr/nvn-port` (local only). Stereo now runs on the VTX-HLE (NVN) replay instead of the
 emulated GPU, merged onto `origin/nx2-experimental` (`2468df81`).
