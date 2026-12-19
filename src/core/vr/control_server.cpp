@@ -63,6 +63,9 @@ constexpr char HelpText[] =
     "  stereo_lens <0|1>    retarget validated scalar focal lengths and screen lens centres\n"
     "  stereo_mask <0|1>    replay the validated two-layer screen mask\n"
     "  stereo_masklens <0|1> retarget the validated shadow-mask ray lens\n"
+    "  stereo_cascades <0|1> retarget the lighting pass's view-to-shadow matrices (default 1)\n"
+    "  stereo_volume <0|1>  build the fog volume for each eye's camera (default 1)\n"
+    "  stereo_blobs <0|1>   retarget the blob shadows' table of matrices (default 1)\n"
     "  stereo_reuse <0|1>   reuse completed private eye image allocations\n"
     "  stereo_ui <0|1>      map validated UI camera to a binocular headset panel\n"
     "  stereo_depthray <0|1> retarget validated compact compute depth camera (default 1)\n"
@@ -591,6 +594,22 @@ std::string ControlServer::Handle(const std::string& line) {
         }
         VideoCommon::VR::shadow_mask_lens.store(mode != 0, std::memory_order_relaxed);
         return mode ? "OK shadow-mask lens retargeted per eye" : "OK shadow-mask lens canonical";
+    }
+    if (command == "stereo_cascades" || command == "stereo_volume" || command == "stereo_blobs") {
+        int mode{};
+        if (!(stream >> mode) || mode < 0 || mode > 1) {
+            return "ERR " + command + " <0|1>";
+        }
+        (command == "stereo_cascades" ? VideoCommon::VR::shadow_cascades
+         : command == "stereo_volume" ? VideoCommon::VR::volume_camera
+                                      : VideoCommon::VR::instance_tables)
+            .store(mode != 0, std::memory_order_relaxed);
+        std::ostringstream out;
+        out << "OK " << command << (mode ? " per eye" : " as the game's camera")
+            << "; matches cascades=" << VideoCommon::VR::shadow_cascade_matches.load()
+            << " volume=" << VideoCommon::VR::volume_camera_matches.load()
+            << " blobs=" << VideoCommon::VR::instance_table_matches.load();
+        return out.str();
     }
     if (command == "stereo_eye") {
         // VTX-HLE: which eye the window (and screenshots) shows.
