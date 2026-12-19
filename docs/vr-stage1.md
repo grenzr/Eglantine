@@ -27,13 +27,25 @@ device usage exceeded the reported budget by 455 MiB. In a slow 600-frame window
 waits totalled 68.8 seconds and the mean frame interval reached 167 ms. These timing scopes can
 overlap. The earlier short-run memory results below do not cover that workload.
 
-Build 189 adds two changes for it: a headset-only present (mirror off) no longer acquires or
-composes a desktop frame, and a superseded render target's right-eye twin is released after four
-presents and the storage trim is scheduled within four presents. Build 190 was measured offline
-over ten Knockout Tour rounds held with A: 26-33 pairs per second throughout, with every
-headset frame issued without a desktop frame, and the census stable at 33 twins (214 MiB) with
-1.0-7.7 GB of device headroom. The game kept one render size for that run, so the resolution-change
-case that produced the peak in build 188 still needs a headset recheck.
+Build 189 adds a headset-only present (mirror off), which no longer acquires or composes a
+desktop frame. Build 190 was measured offline over ten Knockout Tour rounds held with A: 26-33
+pairs per second throughout, with every headset frame issued without a desktop frame, and the
+census stable at 33 twins (214 MiB) with 1.0-7.7 GB of device headroom. The game kept one render
+size for that run.
+
+Build 190 also tried to release a superseded render target's right-eye twin after four presents
+and to schedule the storage trim within four presents. On the headset the game changes its
+render size repeatedly during a race; that rule released targets still in use every few frames.
+`twins_released` climbed to 3,907 in two and a half minutes, frame times reached 2.4 s, and the
+rate fell from 27 to 2-5 pairs per second with device usage still under budget. The change was
+reverted. Build 188 reached 973 MiB of twins and exceeded the device budget by 455 MiB in the
+same race: the game's dynamic resolution leaves new render-target shapes behind as it moves.
+
+Build 191 keeps the build 188 twin rule (60 presents idle under pressure, 300 otherwise) and
+updates the owner's last-used present with the twin's (HostEyePrepareTarget). Under device
+pressure, once a stereo render target has been idle for 60 presents and its twin is gone, the
+owner image is demoted like a superseded target if the shared storage cache is still over its
+target. Active targets stay because every use refreshes both timestamps.
 
 ## Earlier local status (19 December 2026, builds 167-186): first headset runs
 
