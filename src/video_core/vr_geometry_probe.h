@@ -146,4 +146,20 @@ private:
 
 inline GeometryProbeControl geometry_probe;
 
+/// Stereo rendering on the NVN replay (renderer_vulkan/nvn/nvn_vr.h): diagnostics and counters.
+struct NvnStereoControl {
+    /// Which eye the window and its screenshots show: 0 the left (the game's own render), 1 the
+    /// right (the eye twin of the presented texture, when it is current).
+    std::atomic<int> present_eye{0};
+    /// Frames still to be logged pass by pass (stereo_trace).
+    std::atomic<int> trace{0};
+    /// Experiment switches (stereo_dbg): bit 0 zeroes the left eye's camera copies, bit 1 the
+    /// right eye's.
+    std::atomic<int> debug{0};
+    std::atomic<std::uint64_t> frames{}, pairs{}, eye_passes{}, mono_passes{}, eye_draws{};
+    std::atomic<std::uint64_t> seeds{}, invalidations{}, flagged{}, camera_copies{};
+    std::atomic<std::uint64_t> eye_dispatches{}, eye_copies{};
+};
+inline NvnStereoControl nvn_stereo;
+
 } // namespace VideoCommon::VR

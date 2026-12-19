@@ -101,6 +101,24 @@ public:
     virtual Context::Impl& HostImpl() = 0;
     virtual InFlight& HostFlight() = 0;
     virtual vk::CommandBuffer HostCmd() = 0;
+    // ---- stereo rendering (nvn_vr.h) ----
+    /// The open command buffer without the tee of an open right-eye pass.
+    virtual vk::CommandBuffer HostCmdMain() {
+        return HostCmd();
+    }
+    /// The secondary command buffer of the open right-eye pass (null: none).
+    virtual VkCommandBuffer HostEyeCmd() {
+        return VK_NULL_HANDLE;
+    }
+    /// Makes the eye twin of render target `s` ready for a right-eye pass: its image exists and,
+    /// when the twin is not current, holds a copy of what `s` holds. False: no twin.
+    virtual bool HostEyePrepareTarget(Storage& s) {
+        return false;
+    }
+    /// From here on HostCmd() also records the in-pass commands into `secondary`.
+    virtual void HostEyeBegin(VkCommandBuffer secondary) {}
+    /// Ends that; after the secondary ran, the open command buffer's bound state is undefined.
+    virtual void HostEyeEnd() {}
     /// Emits the pending memory barrier (outside a render pass only).
     virtual void HostFlushBarrier() = 0;
     /// Before a `vkCmdBeginRenderPass` the draw path records without going through `BeginPass`
@@ -1078,7 +1096,7 @@ private:
         u64 last_used_seq{};
         u64 last_retained_seq{~u64{0}};
     };
-    static constexpr size_t FRAMEBUFFER_CACHE_MAX = 128;
+    static constexpr size_t FRAMEBUFFER_CACHE_MAX = 512; // (right-eye passes have their own)
     u64 framebuffer_cache_epoch{0};
     std::unordered_map<FramebufferKey, CachedFramebuffer, FramebufferKeyHash> framebuffer_cache;
     mutable bool pass_key_valid{false};
@@ -1087,6 +1105,58 @@ private:
     bool pass_read_only_depth{};
     bool pass_has_color{false};
     bool pass_has_depth{false};
+    // ---- stereo rendering (nvn_vr.h) ----
+    /// The open pass is recorded for the right eye too: its in-pass commands also go to
+    /// `eye_secondary`, which EndPass runs in a pass over the eye twins (`eye_begin`).
+    bool eye_pass_open{false};
+    VkCommandBuffer eye_secondary{};
+    VkRenderPassBeginInfo eye_begin{};
+    std::array<VkClearValue, MAX_COLOR_TARGETS + 1> eye_clear_values{};
+    /// The attachments of the open pass (stereo rendering on only).
+    std::array<Storage*, MAX_COLOR_TARGETS + 1> pass_storages{};
+    u32 pass_storage_count{0};
+    /// The open pass has the screen's shape (the cameras' aspect), so its draws may depend on the
+    /// eye; `pass_eye_dependent`: one did (an eye camera bank, or a texture with a current twin).
+    /// Such a pass flags its targets: from the next frame on it is recorded for both eyes.
+    bool pass_eye_shaped{false};
+    bool pass_eye_dependent{false};
+    /// The same of the plan being built (BuildDescriptors runs before the pass may be open).
+    bool plan_eye_dependent{false};
+    /// Trace counts of the open pass: draws, draws with an eye camera, draws reading an eye twin.
+    u32 pass_trace_draws{0};
+    u32 pass_trace_camera{0};
+    u32 pass_trace_texture{0};
+    /// Trace: the camera-capable bindings of the plan being built ({stage, slot, overridden}) and
+    /// the open pass's draws by what they bind.
+    std::vector<std::array<u32, 3>> trace_banks;
+    std::map<std::string, u32> pass_trace_census;
+    /// The dispatch being bound runs once more for the right eye, writing the eye twins of
+    /// `eye_dispatch_targets` (the storage images it writes).
+    bool eye_dispatch{false};
+    std::vector<Storage*> eye_dispatch_targets;
+    /// Decides that for the plan of a dispatch (before its images are prepared).
+    void PlanEyeDispatch(DrawPlan& plan);
+    /// Binds the right eye's descriptors of the dispatch just recorded.
+    bool PushEyePlan(PipelineBase& pipe, VkPipelineBindPoint bind_point);
+    /// After the right eye's dispatch: its targets hold both eyes.
+    void FinishEyeDispatch();
+    /// What the right eye's descriptors differ in: entries of scratch_buffers / scratch_images.
+    std::vector<std::pair<u32, VkDescriptorBufferInfo>> eye_buffer_overrides;
+    std::vector<std::pair<u32, VkImageView>> eye_image_overrides;
+    std::vector<VkWriteDescriptorSet> eye_writes;
+    std::vector<VkDescriptorBufferInfo> eye_buffers;
+    std::vector<VkDescriptorImageInfo> eye_images;
+    std::vector<DescriptorTemplateEntry> eye_template_entries;
+    /// The bound targets have the screen's aspect ratio.
+    [[nodiscard]] bool EyeTargetsShaped();
+    /// A uniform slot that carries a camera: pushes the left eye's private copy to scratch_buffers,
+    /// notes the right eye's as an override and returns true. False: not a camera (nothing pushed).
+    bool EyeCameraBank(u32 stage, u32 slot, bool graphics);
+    /// Ends the right-eye recording of the pass that just ended and runs it over the eye twins.
+    void FinishEyePass();
+    /// scratch_writes with the overrides applied, in eye_writes / eye_buffers / eye_images.
+    void BuildEyeWrites();
+    [[nodiscard]] u64 EyeOverrideSig() const;
     void NoteFlipTarget(const std::shared_ptr<Storage>& storage, VkImageLayout sampled_layout);
     /// Storages that flip between attachment and sampled use, with the layout they are sampled in:
     /// a pass that begins moves them to it before its first draw, so a draw that samples one
@@ -1347,6 +1417,9 @@ private:
         u64 hash{};
         VkDescriptorSetLayout set_layout{VK_NULL_HANDLE};
         VkDescriptorSet set{VK_NULL_HANDLE};
+        /// Stereo rendering: the right eye's set when its descriptors differ (`eye_sig` != 0).
+        VkDescriptorSet eye_set{VK_NULL_HANDLE};
+        u64 eye_sig{0};
         std::vector<PassBoundState::WriteSig> writes;
         std::vector<VkDescriptorBufferInfo> buffers;
         std::vector<PassBoundState::ImageSig> images;

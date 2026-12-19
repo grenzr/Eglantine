@@ -1469,7 +1469,18 @@ void Context::Impl::DestroyNow(u64 serial) {
              alias = target_aliases.erase(alias)) {
             std::shared_ptr<TextureViews> alias_views =
                 draw_resources ? draw_resources->TakeViews(alias->second->serial) : nullptr;
+            if (alias->second->eye) {
+                std::shared_ptr<TextureViews> eye_views =
+                    draw_resources ? draw_resources->TakeViews(alias->second->eye->serial) : nullptr;
+                aliases.emplace_back(std::move(alias->second->eye), std::move(eye_views));
+            }
             aliases.emplace_back(std::move(alias->second), std::move(alias_views));
+        }
+        // And the views of its eye twin (stereo rendering, nvn_vr.h).
+        if (texture->eye) {
+            std::shared_ptr<TextureViews> eye_views =
+                draw_resources ? draw_resources->TakeViews(texture->eye->serial) : nullptr;
+            aliases.emplace_back(std::move(texture->eye), std::move(eye_views));
         }
         // So are the views of its scaled twin (Resolution setting), made under a serial of their own.
         if (texture->scaled) {

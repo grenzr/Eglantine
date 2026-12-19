@@ -2061,6 +2061,7 @@ void Context::Impl::TrimStorageCache(bool at_present, u64 retire_seq) {
         std::vector<Candidate> live_gpu_demotable;
         for (const auto& [key, storage] : storage_cache) {
             if (storage.use_count() <= 1 || !storage->image || storage->sparse || storage->scaled ||
+                storage->eye ||
                 storage->last_used_seq > done_seq || storage->touched_seq > done_seq ||
                 storage->bindless_active_count != 0) {
                 continue;

@@ -56,6 +56,7 @@
 #include "video_core/renderer_vulkan/nvn/nvn_rescale.h"
 #include "video_core/renderer_vulkan/nvn/nvn_texture_layout.h"
 #include "video_core/renderer_vulkan/nvn/nvn_uniform_snapshot.h"
+#include "video_core/renderer_vulkan/nvn/nvn_vr.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_memory_allocator.h"
 #include "video_core/buffer_cache/raw_coverage.h"
@@ -504,6 +505,15 @@ struct Storage : std::enable_shared_from_this<Storage> {
     std::shared_ptr<Storage> scaled;
     Storage* scale_owner{};
     Rescale::State scale_state{Rescale::State::Native};
+    /// Stereo rendering (nvn_vr.h). A render target that eye-dependent draws reach
+    /// (`eye_flagged`) owns a host-only twin for the right eye (`eye`, same size and format;
+    /// `eye_owner` on the twin). `eye_valid`: the twin holds the right eye's version of what this
+    /// image holds; cleared by every write that only this image received. The twin's layout follows
+    /// this image's (Recorder::PrepareImagesSpan).
+    std::shared_ptr<Storage> eye;
+    Storage* eye_owner{};
+    bool eye_valid{false};
+    bool eye_flagged{false};
 };
 
 struct Texture {
@@ -518,6 +528,8 @@ struct Texture {
     /// The scaled twin of this texture object (Impl::ScaledTextureOf), for views of the twin
     /// storage; null until a scaled pass or sampled read needs it. It goes with the texture.
     std::shared_ptr<Texture> scaled;
+    /// The eye twin of this texture object (Impl::EyeTextureOf), for views of `storage->eye`.
+    std::shared_ptr<Texture> eye;
     /// Last submission seq that retained this texture (avoids hashing into `Impl::last_use`).
     u64 last_use_seq{0};
     bool live{true};
@@ -570,6 +582,7 @@ struct InFlight {
     std::vector<Readback> readbacks;
     std::vector<std::shared_ptr<Pool>> dirty_pools;
     std::vector<VkCommandBuffer> command_buffers;
+    std::vector<VkCommandBuffer> eye_command_buffers; ///< secondary: right-eye passes (nvn_vr.h)
     std::vector<std::shared_ptr<void>> keepalive;
     /// The raw global table the draws of this submission use (kept alive once through keepalive).
     const RawTableBuffer* raw_table_kept{nullptr};
@@ -1989,6 +2002,17 @@ struct Context::Impl {
     [[nodiscard]] Rescale::Shape RescaleShapeOf(const Storage& s, bool alias) const;
     /// The twin of `s` (created on first call, without its image); null when `s` cannot have one.
     [[nodiscard]] Storage* ScaledTwinOf(Storage& s);
+    // ---- stereo rendering (nvn_vr.cpp) ----
+    VrState vr;
+    /// The right eye's twin of `s` (no image yet when new), or null for storages that have none
+    /// (twins themselves, sparse textures).
+    [[nodiscard]] Storage* EyeTwinOf(Storage& s);
+    /// A texture object over the eye twin of `texture`'s storage, for its views.
+    [[nodiscard]] std::shared_ptr<Texture> EyeTextureOf(Texture& texture);
+    /// A secondary command buffer for a right-eye pass; goes back with the flight.
+    [[nodiscard]] VkCommandBuffer AcquireEyeCommandBuffer();
+    /// Reads the stereo settings and the eye cameras of the frame about to be replayed.
+    void VrBeginFrame();
     /// The twin texture object of `texture` (a Texture over the twin storage, same description:
     /// guest sizes); null when its storage has no twin.
     [[nodiscard]] std::shared_ptr<Texture> ScaledTextureOf(Texture& texture);

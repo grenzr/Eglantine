@@ -952,6 +952,12 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
     scratch_writes.clear();
     scratch_buffers.clear();
     scratch_images.clear();
+    eye_buffer_overrides.clear();
+    eye_image_overrides.clear();
+    eye_dispatch_targets.clear();
+    eye_dispatch = false;
+    plan_eye_dependent = false;
+    trace_banks.clear();
     scratch_views.clear();
     scratch_template_ok = pipe.update_template != VK_NULL_HANDLE;
     size_t total = 0;
@@ -1462,6 +1468,15 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
                         scratch_buffers.push_back(
                             {cache.ref.buffer, cache.ref.offset, VC::PushConstantBankSize});
                         break;
+                    }
+                    if (impl.vr.active) [[unlikely]] {
+                        const bool camera = EyeCameraBank(stage, slot, graphics);
+                        if (impl.vr.trace) {
+                            trace_banks.push_back({stage, slot, camera ? 1u : 0u});
+                        }
+                        if (camera) {
+                            break; // a camera: each eye reads its own private copy
+                        }
                     }
                     const SinkSite site{stage, slot};
                     CachedBuffer* const slot_cache =
@@ -2009,6 +2024,11 @@ void DrawContext::RecordFeedbackCopies(DrawPlan& plan) {
         if (!source.image || !scratch.image) {
             continue; // FinishImages binds a dummy for a view that cannot be made
         }
+        // Stereo rendering: the right eye samples a copy of its own version of the target (the
+        // twins follow the layouts of their owners below).
+        const bool eye_copy = impl.vr.active && copy.retype_layers == 0 && !copy.retype_row &&
+                              source.eye_valid && source.eye && source.eye->image &&
+                              host->HostEyePrepareTarget(scratch);
         {
             const std::array<std::pair<Storage*, VkImageLayout>, 2> layouts{{
                 {&source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL},
@@ -2078,6 +2098,16 @@ void DrawContext::RecordFeedbackCopies(DrawPlan& plan) {
             };
             host->HostCmd().CopyImage(*source.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                       *scratch.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region);
+            if (eye_copy) {
+                host->HostCmd().CopyImage(*source.eye->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                          *scratch.eye->image,
+                                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region);
+            }
+        }
+        // (After the layout change above, which notes a write of the scratch alone.)
+        scratch.eye_valid = eye_copy;
+        if (eye_copy) {
+            VideoCommon::VR::nvn_stereo.eye_copies.fetch_add(1, std::memory_order_relaxed);
         }
         host->HostMarkTransferWritten();
         if (DrawResources::Scratch* record = resources.FindScratch(scratch)) {
@@ -2458,6 +2488,19 @@ void DrawContext::FinishImages(DrawPlan& plan) {
             if (!binding.scratch && storage.scale_owner == nullptr) {
                 impl.NoteUse(*binding.texture, seq);
             }
+            if (impl.vr.active && storage.eye && storage.eye->image &&
+                (storage.eye_valid ||
+                 std::ranges::find(eye_dispatch_targets, &storage) != eye_dispatch_targets.end()))
+                [[unlikely]] {
+                // The right eye reads its own version of the picture (same layout: the twin's
+                // follows the image's).
+                plan_eye_dependent = true;
+                if (const std::shared_ptr<Texture> twin = impl.EyeTextureOf(*binding.texture)) {
+                    if (const VkImageView eye_view = resources.GetView(*twin, key)) {
+                        eye_image_overrides.emplace_back(binding.index, eye_view);
+                    }
+                }
+            }
             continue;
         }
         ++counters.descriptors_unsupported;
@@ -2467,9 +2510,371 @@ void DrawContext::FinishImages(DrawPlan& plan) {
     }
 }
 
+bool DrawContext::EyeCameraBank(u32 stage, u32 slot, bool graphics) {
+    namespace VR = VideoCommon::VR;
+    if (slot >= stages[stage].uniform.size()) {
+        return false;
+    }
+    const BufferBinding& binding = stages[stage].uniform[slot];
+    const u32 bank = slot + VC::FirstUniformBank;
+    // The banks the game keeps cameras in (and the sizes they come in), as on the emulated GPU.
+    const bool small = binding.size >= 0x30 && binding.size <= 4096;
+    if (graphics) {
+        const bool lens = bank == 9 && binding.size >= 0x3e10 && binding.size <= 0x10000;
+        if (!lens && !(small && (bank == 3 || bank == 4 || bank == 8))) {
+            return false;
+        }
+        if (!EyeTargetsShaped()) {
+            return false;
+        }
+    } else if (!small || bank != 3) {
+        return false;
+    }
+    if (binding.address == 0) {
+        return false;
+    }
+    const u32 size = static_cast<u32>(binding.size);
+    const u64 seq = host->HostFlight().seq;
+    // The bytes the draw reads: guest memory with the inline updates still to reach it.
+    thread_local std::vector<u8> bytes;
+    bytes.resize(size);
+    if (const u8* const source = impl.GuestPointer(binding.address, size)) {
+        std::memcpy(bytes.data(), source, size);
+    } else if (VC::GuestMemory* memory = impl.guest.load(std::memory_order_acquire);
+               !memory || !memory->Read(binding.address, bytes.data(), size)) {
+        return false;
+    }
+    impl.ApplyPendingInlineWrites(binding.address, bytes.data(), size, seq);
+    for (const InlineUpdate& update : inline_updates) {
+        const u64 begin = (std::max)(update.address, binding.address);
+        const u64 end = (std::min)(update.address + update.size, binding.address + size);
+        if (begin < end) {
+            std::memcpy(bytes.data() + (begin - binding.address),
+                        update.data + (begin - update.address), end - begin);
+        }
+    }
+    const bool geometry_stage = graphics && stage != static_cast<u32>(VC::ShaderStage::Fragment);
+    const u8 flags = static_cast<u8>((graphics ? 0 : 1) | (geometry_stage ? 2 : 0));
+    VrState& vr = impl.vr;
+    if (vr.camera_cache_seq != seq) {
+        // The copies live in the submission's arena.
+        vr.camera_cache.clear();
+        vr.camera_index.clear();
+        vr.camera_cache_seq = seq;
+    }
+    const u64 key = (binding.address * 0x9e3779b97f4a7c15ULL) ^ (u64{size} << 20) ^
+                    (u64{bank} << 8) ^ flags;
+    const VrState::CameraCopy* found = nullptr;
+    const auto [first, last] = vr.camera_index.equal_range(key);
+    for (auto it = first; it != last; ++it) {
+        const VrState::CameraCopy& copy = vr.camera_cache[it->second];
+        if (copy.address == binding.address && copy.size == size && copy.bank == bank &&
+            copy.flags == flags && std::memcmp(copy.source.data(), bytes.data(), size) == 0) {
+            found = &copy;
+            break;
+        }
+    }
+    if (found == nullptr) {
+        VrState::CameraCopy copy;
+        copy.address = binding.address;
+        copy.size = size;
+        copy.bank = static_cast<u8>(bank);
+        copy.flags = flags;
+        copy.source = bytes;
+        thread_local std::vector<u8> right;
+        right = bytes;
+        VR::ProbeEyeContext* const outer = VR::probe_eye;
+        VR::probe_eye = &vr.eye[0];
+        const bool matched_left = VR::camera_override.Apply(bytes, bank, !graphics, geometry_stage);
+        VR::probe_eye = &vr.eye[1];
+        const bool matched_right = VR::camera_override.Apply(right, bank, !graphics, geometry_stage);
+        VR::probe_eye = outer;
+        if (impl.vr.trace && (matched_left || matched_right) && vr.trace_cameras < 12)
+            [[unlikely]] {
+            ++vr.trace_cameras;
+            const size_t at = bank == 4 ? 0x70 : bank == 8 ? 0x40 : 0xa0;
+            std::array<float, 16> original{}, l{}, r{};
+            if (at + 64 <= size) {
+                std::memcpy(original.data(), copy.source.data() + at, 64);
+                std::memcpy(l.data(), bytes.data() + at, 64);
+                std::memcpy(r.data(), right.data() + at, 64);
+            }
+            LOG_INFO(Render_Vulkan,
+                     "[nvn] vr trace:   camera bank {} size {:#x} stage {} matched L{} R{} "
+                     "proj[0,2,5,6] game {:.3f} {:.3f} {:.3f} {:.3f} left {:.3f} {:.3f} {:.3f} "
+                     "{:.3f} right {:.3f} {:.3f} {:.3f} {:.3f} view.x L {:.4f} R {:.4f}",
+                     bank, size, stage, matched_left, matched_right, original[0], original[2],
+                     original[5], original[6], l[0], l[2], l[5], l[6], r[0], r[2], r[5], r[6],
+                     [&] { float v; std::memcpy(&v, bytes.data() + 12, 4); return v; }(),
+                     [&] { float v; std::memcpy(&v, right.data() + 12, 4); return v; }());
+        }
+        if (matched_left || matched_right) {
+            u8* left_pointer = nullptr;
+            u8* right_pointer = nullptr;
+            const BufferRef left_copy = AllocArena(size, 256, &left_pointer);
+            const BufferRef right_copy = AllocArena(size, 256, &right_pointer);
+            if (left_copy.buffer && right_copy.buffer && left_pointer && right_pointer) {
+                std::memcpy(left_pointer, bytes.data(), size);
+                std::memcpy(right_pointer, right.data(), size);
+                if (const int debug = VR::nvn_stereo.debug.load(std::memory_order_relaxed))
+                    [[unlikely]] {
+                    if (debug & 1) {
+                        std::memset(left_pointer, 0, size);
+                    }
+                    if (debug & 2) {
+                        std::memset(right_pointer, 0, size);
+                    }
+                }
+                copy.info[0] = {left_copy.buffer, left_copy.offset, size};
+                copy.info[1] = {right_copy.buffer, right_copy.offset, size};
+                copy.matched = true;
+                VR::nvn_stereo.camera_copies.fetch_add(1, std::memory_order_relaxed);
+                if (bank < vr.bank_matches.size()) {
+                    ++vr.bank_matches[bank];
+                }
+            }
+        }
+        vr.camera_index.emplace(key, vr.camera_cache.size());
+        vr.camera_cache.push_back(std::move(copy));
+        found = &vr.camera_cache.back();
+    }
+    if (!found->matched) {
+        return false; // not a camera: the ordinary binding
+    }
+    eye_buffer_overrides.emplace_back(static_cast<u32>(scratch_buffers.size()), found->info[1]);
+    scratch_buffers.push_back(found->info[0]);
+    plan_eye_dependent = true;
+    return true;
+}
+
+void DrawContext::BuildEyeWrites() {
+    eye_buffers.assign(scratch_buffers.begin(), scratch_buffers.end());
+    for (const auto& [index, info] : eye_buffer_overrides) {
+        eye_buffers[index] = info;
+    }
+    eye_images.assign(scratch_images.begin(), scratch_images.end());
+    for (const auto& [index, view] : eye_image_overrides) {
+        eye_images[index].imageView = view;
+    }
+    eye_writes.assign(scratch_writes.begin(), scratch_writes.end());
+    for (VkWriteDescriptorSet& write : eye_writes) {
+        if (write.pBufferInfo != nullptr) {
+            write.pBufferInfo = eye_buffers.data() + (write.pBufferInfo - scratch_buffers.data());
+        }
+        if (write.pImageInfo != nullptr) {
+            write.pImageInfo = eye_images.data() + (write.pImageInfo - scratch_images.data());
+        }
+    }
+}
+
+u64 DrawContext::EyeOverrideSig() const {
+    u64 sig = 0;
+    const auto mix = [&](u64 value) {
+        sig ^= value + 0x9e3779b97f4a7c15ULL + (sig << 6) + (sig >> 2);
+    };
+    for (const auto& [index, info] : eye_buffer_overrides) {
+        mix(index);
+        mix(std::bit_cast<u64>(info.buffer));
+        mix(info.offset);
+    }
+    for (const auto& [index, view] : eye_image_overrides) {
+        mix(index | (u64{1} << 32));
+        mix(std::bit_cast<u64>(view));
+    }
+    return sig | 1; // never 0: that is "the same descriptors as the left eye"
+}
+
+void DrawContext::PlanEyeDispatch(DrawPlan& plan) {
+    // Eye-dependent: it reads an eye's camera or an eye's picture. It runs once more for the right
+    // eye when all it writes are images (their eye twins then); a dispatch that writes buffers
+    // runs once, and both eyes read what it wrote for the left.
+    bool dependent = !eye_buffer_overrides.empty();
+    bool buffer_writes = plan.raw_global_writes;
+    for (const DrawPlan::RangeUse& use : plan.ranges) {
+        buffer_writes = buffer_writes || use.write;
+    }
+    u32 written = 0;
+    u32 reads = 0;
+    for (const DrawPlan::ImageUse& use : plan.images) {
+        if (!use.owner) {
+            continue;
+        }
+        if (use.owner->eye_valid && use.owner->eye && use.owner->eye->image) {
+            dependent = true;
+            ++reads;
+        }
+        written += use.write ? 1 : 0;
+    }
+    if (dependent && !buffer_writes && written != 0) {
+        bool ok = true;
+        for (const DrawPlan::ImageUse& use : plan.images) {
+            if (!use.owner || !use.write) {
+                continue;
+            }
+            ok = use.owner->eye_owner == nullptr && use.owner->scale_owner == nullptr &&
+                 host->HostEyePrepareTarget(*use.owner);
+            if (!ok) {
+                break;
+            }
+            eye_dispatch_targets.push_back(use.owner.get());
+        }
+        if (!ok) {
+            eye_dispatch_targets.clear();
+        }
+        eye_dispatch = ok;
+    }
+    if (impl.vr.trace) [[unlikely]] {
+        std::string targets;
+        for (const DrawPlan::ImageUse& use : plan.images) {
+            if (use.owner && use.write) {
+                targets += fmt::format(" {}x{}x{}/f{:#x}", use.owner->extent.width,
+                                       use.owner->extent.height, use.owner->extent.depth,
+                                       use.owner->desc.format);
+            }
+        }
+        u32 range_writes = 0;
+        for (const DrawPlan::RangeUse& use : plan.ranges) {
+            range_writes += use.write ? 1 : 0;
+            if (use.write && dependent) {
+                targets += fmt::format(" range({:#x} of pool {:#x})", use.size, use.pool->size);
+            }
+        }
+        if (dependent) {
+            for (const DrawPlan::ImageUse& use : plan.images) {
+                if (use.owner && !use.write) {
+                    targets += fmt::format(" reads {}x{}x{}/f{:#x}{}", use.owner->extent.width,
+                                           use.owner->extent.height, use.owner->extent.depth,
+                                           use.owner->desc.format,
+                                           use.owner->eye_valid ? "/eye" : "");
+                }
+            }
+        }
+        LOG_INFO(Render_Vulkan,
+                 "[nvn] vr trace: dispatch cs={:016x} camera={} eye_reads={} buffer_writes={} "
+                 "(raw {} ranges {}) writes{} -> {}",
+                 ProfStageHash(static_cast<u32>(VC::ShaderStage::Compute)),
+                 eye_buffer_overrides.size(), reads, buffer_writes, plan.raw_global_writes,
+                 range_writes, targets,
+                 eye_dispatch ? "both eyes" : dependent ? "left only (shared)" : "mono");
+    }
+}
+
+bool DrawContext::PushEyePlan(PipelineBase& pipe, VkPipelineBindPoint bind_point) {
+    if (scratch_writes.empty() || !pipe.set_layout) {
+        return true;
+    }
+    vk::CommandBuffer cmd = host->HostCmdMain();
+    BuildEyeWrites();
+    if (pipe.push_descriptors) {
+        cmd.PushDescriptorSetKHR(bind_point, pipe.layout, 0, eye_writes);
+        return true;
+    }
+    const VkDescriptorSet set = AllocateSet(pipe.set_layout);
+    if (!set) {
+        return false;
+    }
+    for (VkWriteDescriptorSet& write : eye_writes) {
+        write.dstSet = set;
+    }
+    impl.dld.vkUpdateDescriptorSets(impl.logical, static_cast<u32>(eye_writes.size()),
+                                    eye_writes.data(), 0, nullptr);
+    cmd.BindDescriptorSets(bind_point, pipe.layout, 0, std::span{&set, 1}, {});
+    return true;
+}
+
+void DrawContext::FinishEyeDispatch() {
+    for (Storage* const target : eye_dispatch_targets) {
+        target->eye_valid = true;
+    }
+    eye_dispatch = false;
+    VideoCommon::VR::nvn_stereo.eye_dispatches.fetch_add(1, std::memory_order_relaxed);
+}
+
 bool DrawContext::PushPlan(PipelineBase& pipe, DrawPlan& plan, VkPipelineBindPoint bind_point) {
     FinishImages(plan);
     vk::CommandBuffer cmd = host->HostCmd();
+    // Stereo rendering: the open pass is also recorded for the right eye. `cmd` reaches both; a
+    // draw's own descriptors are recorded per eye (`dcmd` the left, `ecmd` the right).
+    const VkCommandBuffer eye_raw =
+        bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS ? host->HostEyeCmd() : VK_NULL_HANDLE;
+    const bool eye_open = eye_raw != VK_NULL_HANDLE;
+    const bool eye_differs =
+        eye_open && (!eye_buffer_overrides.empty() || !eye_image_overrides.empty());
+    vk::CommandBuffer dcmd = eye_open ? host->HostCmdMain() : cmd;
+    const vk::CommandBuffer ecmd{eye_raw, impl.dld};
+    if (impl.vr.trace && bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS && pass_open &&
+        pass_trace_draws < 3) [[unlikely]] {
+        std::string line;
+        for (const DrawPlan::ImageBinding& binding : plan.bindings) {
+            const Storage& st = *binding.texture->storage;
+            const bool overridden =
+                std::ranges::find_if(eye_image_overrides, [&](const auto& entry) {
+                    return entry.first == binding.index;
+                }) != eye_image_overrides.end();
+            line += fmt::format(" {}x{}/f{:#x}{}{}{}", st.extent.width, st.extent.height,
+                                st.desc.format, st.eye_valid ? "/eye" : "",
+                                overridden ? "/twin" : "", binding.scratch ? "/scratch" : "");
+        }
+        LOG_INFO(Render_Vulkan,
+                 "[nvn] vr trace:   draw {} vs={:016x} fs={:016x} eye_open={} banks={} tex:{}",
+                 pass_trace_draws, ProfStageHash(0), ProfStageHash(1),
+                 host->HostEyeCmd() != VK_NULL_HANDLE, eye_buffer_overrides.size(), line);
+        std::string buffers;
+        for (const VC::DescriptorBinding& binding : pipe.descriptors.bindings) {
+            const u32 stage = static_cast<u32>(binding.stage);
+            if (binding.kind == VC::DescriptorKind::UniformBuffer) {
+                if (binding.role != VC::DescriptorRole::UniformBuffer) {
+                    buffers += fmt::format(" s{}:role{}", stage, static_cast<u32>(binding.role));
+                    continue;
+                }
+                const BufferBinding bound = binding.slot < stages[stage].uniform.size()
+                                                ? stages[stage].uniform[binding.slot]
+                                                : BufferBinding{};
+                buffers += fmt::format(" s{}:c{}@{:#x}/{:#x}", stage,
+                                       binding.slot + VC::FirstUniformBank, bound.address,
+                                       bound.size);
+            } else if (binding.kind == VC::DescriptorKind::StorageBuffer) {
+                const BufferBinding bound = ResolveStorageBinding(binding, 0);
+                buffers += fmt::format(" s{}:ssbo{}(src{} c{}+{:#x})@{:#x}/{:#x}", stage,
+                                       binding.slot, static_cast<u32>(binding.storage_source),
+                                       binding.storage_bank, binding.storage_offset,
+                                       bound.address, bound.size);
+            }
+        }
+        LOG_INFO(Render_Vulkan, "[nvn] vr trace:     buffers:{}", buffers);
+    }
+    if (impl.vr.trace && bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS && pass_open) [[unlikely]] {
+        std::string key;
+        for (const VC::DescriptorBinding& binding : pipe.descriptors.bindings) {
+            const u32 stage = static_cast<u32>(binding.stage);
+            if (binding.kind == VC::DescriptorKind::UniformBuffer &&
+                binding.role == VC::DescriptorRole::UniformBuffer) {
+                const u32 bank = binding.slot + VC::FirstUniformBank;
+                if (bank != 3 && bank != 4 && bank != 8 && bank != 9) {
+                    continue;
+                }
+                const BufferBinding bound = binding.slot < stages[stage].uniform.size()
+                                                ? stages[stage].uniform[binding.slot]
+                                                : BufferBinding{};
+                bool overridden = false;
+                for (const auto& entry : trace_banks) {
+                    overridden = overridden ||
+                                 (entry[0] == stage && entry[1] == binding.slot && entry[2] != 0);
+                }
+                key += fmt::format(" s{}:c{}/{:#x}{}", stage, bank, bound.size,
+                                   overridden ? "*" : "");
+            } else if (binding.kind == VC::DescriptorKind::StorageBuffer) {
+                key += fmt::format(" s{}:ssbo{}", stage, binding.slot);
+            }
+        }
+        ++pass_trace_census[key];
+    }
+    if (bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS && pass_open) {
+        pass_eye_dependent = pass_eye_dependent || plan_eye_dependent;
+        ++pass_trace_draws;
+        pass_trace_camera += eye_buffer_overrides.empty() ? 0 : 1;
+        pass_trace_texture += eye_image_overrides.empty() ? 0 : 1;
+    }
     if (pipe.descriptors.uses_bindless_table) {
         BindlessBind(pipe, bind_point);
     }
@@ -2582,15 +2987,46 @@ bool DrawContext::PushPlan(PipelineBase& pipe, DrawPlan& plan, VkPipelineBindPoi
         }
         template_ready = scratch_template_entries.size() == pipe.template_entry_count;
         if (template_ready && pipe.push_descriptors) {
-            cmd.PushDescriptorSetWithTemplateKHR(pipe.update_template, pipe.layout, 0,
-                                                 scratch_template_entries.data());
+            dcmd.PushDescriptorSetWithTemplateKHR(pipe.update_template, pipe.layout, 0,
+                                                  scratch_template_entries.data());
+            if (eye_differs) {
+                BuildEyeWrites();
+                eye_template_entries.clear();
+                for (const VkWriteDescriptorSet& write : eye_writes) {
+                    for (u32 i = 0; i < write.descriptorCount; ++i) {
+                        DescriptorTemplateEntry entry{};
+                        if (write.pBufferInfo != nullptr) {
+                            entry.buffer = write.pBufferInfo[i];
+                        } else if (write.pImageInfo != nullptr) {
+                            entry.image = write.pImageInfo[i];
+                        } else if (write.pTexelBufferView != nullptr) {
+                            entry.texel_view = write.pTexelBufferView[i];
+                        } else {
+                            continue;
+                        }
+                        eye_template_entries.push_back(entry);
+                    }
+                }
+                ecmd.PushDescriptorSetWithTemplateKHR(pipe.update_template, pipe.layout, 0,
+                                                      eye_template_entries.data());
+            } else if (eye_open) {
+                ecmd.PushDescriptorSetWithTemplateKHR(pipe.update_template, pipe.layout, 0,
+                                                      scratch_template_entries.data());
+            }
             return true;
         }
     }
     if (pipe.push_descriptors) {
-        cmd.PushDescriptorSetKHR(bind_point, pipe.layout, 0, scratch_writes);
+        dcmd.PushDescriptorSetKHR(bind_point, pipe.layout, 0, scratch_writes);
+        if (eye_differs) {
+            BuildEyeWrites();
+            ecmd.PushDescriptorSetKHR(bind_point, pipe.layout, 0, eye_writes);
+        } else if (eye_open) {
+            ecmd.PushDescriptorSetKHR(bind_point, pipe.layout, 0, scratch_writes);
+        }
         return true;
     }
+    const u64 eye_sig = eye_differs ? EyeOverrideSig() : 0;
     // An allocated set, kept alive by the submission. Reuse an identical set allocated earlier in
     // this submission when all descriptors are comparable (no texel buffer views).
     DescSetSlot* cache_slot = nullptr;
@@ -2627,8 +3063,14 @@ bool DrawContext::PushPlan(PipelineBase& pipe, DrawPlan& plan, VkPipelineBindPoi
             (scratch_buffers.empty() ||
              std::memcmp(cache_slot->buffers.data(), scratch_buffers.data(),
                          scratch_buffers.size() * sizeof(VkDescriptorBufferInfo)) == 0) &&
-            cache_slot->images == scratch_image_sigs) {
-            cmd.BindDescriptorSets(bind_point, pipe.layout, 0, std::span{&cache_slot->set, 1}, {});
+            cache_slot->images == scratch_image_sigs &&
+            (!eye_open || cache_slot->eye_sig == eye_sig)) {
+            dcmd.BindDescriptorSets(bind_point, pipe.layout, 0, std::span{&cache_slot->set, 1}, {});
+            if (eye_open) {
+                const VkDescriptorSet& eye_set =
+                    eye_sig != 0 ? cache_slot->eye_set : cache_slot->set;
+                ecmd.BindDescriptorSets(bind_point, pipe.layout, 0, std::span{&eye_set, 1}, {});
+            }
             return true;
         }
     }
@@ -2648,16 +3090,37 @@ bool DrawContext::PushPlan(PipelineBase& pipe, DrawPlan& plan, VkPipelineBindPoi
         impl.dld.vkUpdateDescriptorSets(impl.logical, static_cast<u32>(scratch_writes.size()),
                                         scratch_writes.data(), 0, nullptr);
     }
+    VkDescriptorSet eye_set = set;
+    if (eye_differs) {
+        // The right eye's descriptors differ: a set of its own.
+        eye_set = AllocateSet(pipe.set_layout);
+        if (!eye_set) {
+            bound_state.ForgetDescriptors();
+            host->HostFailed("Draw", "descriptor set allocation failed");
+            return false;
+        }
+        BuildEyeWrites();
+        for (VkWriteDescriptorSet& write : eye_writes) {
+            write.dstSet = eye_set;
+        }
+        impl.dld.vkUpdateDescriptorSets(impl.logical, static_cast<u32>(eye_writes.size()),
+                                        eye_writes.data(), 0, nullptr);
+    }
     if (cache_slot != nullptr) {
         cache_slot->seq = flight_seq;
         cache_slot->hash = cache_hash;
         cache_slot->set_layout = pipe.set_layout;
         cache_slot->set = set;
+        cache_slot->eye_set = eye_differs ? eye_set : VkDescriptorSet{VK_NULL_HANDLE};
+        cache_slot->eye_sig = eye_open ? eye_sig : ~u64{0};
         cache_slot->writes = scratch_write_sigs;
         cache_slot->buffers = scratch_buffers;
         cache_slot->images = scratch_image_sigs;
     }
-    cmd.BindDescriptorSets(bind_point, pipe.layout, 0, std::span{&set, 1}, {});
+    dcmd.BindDescriptorSets(bind_point, pipe.layout, 0, std::span{&set, 1}, {});
+    if (eye_open) {
+        ecmd.BindDescriptorSets(bind_point, pipe.layout, 0, std::span{&eye_set, 1}, {});
+    }
     return true;
 }
 
@@ -2705,6 +3168,9 @@ bool DrawContext::BindDescriptors(PipelineBase& pipe, VkPipelineBindPoint bind_p
     extra_uses.clear();
     if (!BuildDescriptors(pipe, plan, bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS)) {
         return false;
+    }
+    if (impl.vr.active && bind_point == VK_PIPELINE_BIND_POINT_COMPUTE) [[unlikely]] {
+        PlanEyeDispatch(plan);
     }
     if (!PrepareOutsidePass(plan)) {
         return false;

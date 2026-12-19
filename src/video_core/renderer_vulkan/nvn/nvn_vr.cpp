@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Stereo (VR) rendering on the NVN replay: the tee'd dispatch table, the eye twins and the
+// per-frame eye cameras. The rules are in nvn_vr.h; the recording around them is in nvn_draw.cpp
+// (passes), nvn_draw_descriptors.cpp (per-eye descriptors) and nvn_exec.cpp (Recorder).
+
+#include <algorithm>
+
+#include "common/logging.h"
+#include "video_core/renderer_vulkan/nvn/nvn_impl.h"
+#include "video_core/renderer_vulkan/nvn/nvn_vr.h"
+
+namespace Vulkan::Nvn {
+
+thread_local TeeTarget tee_target;
+
+namespace {
+
+template <auto Member>
+struct Thunk;
+
+template <typename... Args, void (VKAPI_PTR* vk::DeviceDispatch::*Member)(VkCommandBuffer, Args...)>
+struct Thunk<Member> {
+    static VKAPI_ATTR void VKAPI_CALL Call(VkCommandBuffer cmd, Args... args) {
+        const TeeTarget& target = tee_target;
+        (target.real->*Member)(cmd, args...);
+        if (target.eye != VK_NULL_HANDLE) {
+            (target.real->*Member)(target.eye, args...);
+        }
+    }
+};
+
+} // Anonymous namespace
+
+void BuildTeeDispatch(const vk::DeviceDispatch& real, vk::DeviceDispatch& tee) {
+    tee = real;
+#define TEE(name)                                                                                  \
+    if (real.name != nullptr) {                                                                    \
+        tee.name = &Thunk<&vk::DeviceDispatch::name>::Call;                                        \
+    }
+    TEE(vkCmdBindPipeline)
+    TEE(vkCmdBindVertexBuffers)
+    TEE(vkCmdBindVertexBuffers2EXT)
+    TEE(vkCmdBindIndexBuffer)
+    // The bindless table's set; a draw's own set is bound per eye (DrawContext::PushPlan).
+    TEE(vkCmdBindDescriptorSets)
+    TEE(vkCmdPushConstants)
+    TEE(vkCmdClearAttachments)
+    TEE(vkCmdDraw)
+    TEE(vkCmdDrawIndexed)
+    TEE(vkCmdDrawIndirect)
+    TEE(vkCmdDrawIndexedIndirect)
+    TEE(vkCmdDrawIndirectCount)
+    TEE(vkCmdDrawIndexedIndirectCount)
+    TEE(vkCmdDrawMeshTasksEXT)
+    TEE(vkCmdDrawMeshTasksIndirectEXT)
+    TEE(vkCmdDrawMeshTasksIndirectCountEXT)
+    TEE(vkCmdSetViewport)
+    TEE(vkCmdSetScissor)
+    TEE(vkCmdSetBlendConstants)
+    TEE(vkCmdSetDepthBias)
+    TEE(vkCmdSetDepthBounds)
+    TEE(vkCmdSetLineWidth)
+    TEE(vkCmdSetStencilCompareMask)
+    TEE(vkCmdSetStencilReference)
+    TEE(vkCmdSetStencilWriteMask)
+    TEE(vkCmdSetCullModeEXT)
+    TEE(vkCmdSetDepthBoundsTestEnableEXT)
+    TEE(vkCmdSetDepthCompareOpEXT)
+    TEE(vkCmdSetDepthTestEnableEXT)
+    TEE(vkCmdSetDepthWriteEnableEXT)
+    TEE(vkCmdSetPrimitiveRestartEnableEXT)
+    TEE(vkCmdSetRasterizerDiscardEnableEXT)
+    TEE(vkCmdSetDepthBiasEnableEXT)
+    TEE(vkCmdSetLogicOpEnableEXT)
+    TEE(vkCmdSetDepthClampEnableEXT)
+    TEE(vkCmdSetFrontFaceEXT)
+    TEE(vkCmdSetPatchControlPointsEXT)
+    TEE(vkCmdSetPolygonModeEXT)
+    TEE(vkCmdSetLogicOpEXT)
+    TEE(vkCmdSetPrimitiveTopologyEXT)
+    TEE(vkCmdSetStencilOpEXT)
+    TEE(vkCmdSetStencilTestEnableEXT)
+    TEE(vkCmdSetVertexInputEXT)
+    TEE(vkCmdSetColorWriteMaskEXT)
+    TEE(vkCmdSetColorBlendEnableEXT)
+    TEE(vkCmdSetColorBlendEquationEXT)
+#undef TEE
+}
+
+Storage* Context::Impl::EyeTwinOf(Storage& s) {
+    if (s.eye_owner != nullptr || s.scale_owner != nullptr || s.sparse) {
+        return nullptr;
+    }
+    if (!s.eye) {
+        s.eye = std::make_shared<Storage>();
+        s.eye->eye_owner = &s;
+        s.eye_valid = false;
+    }
+    Storage& twin = *s.eye;
+    if (!twin.image) {
+        // Created like the owner's image is now (its usage and view formats may have grown).
+        twin.host = s.host;
+        twin.desc = s.desc;
+        twin.layout = s.layout;
+        twin.type = s.type;
+        twin.extent = s.extent;
+        twin.samples = s.samples;
+        twin.aspect = s.aspect;
+        twin.levels = s.levels;
+        twin.layers = s.layers;
+        twin.create_flags = s.create_flags;
+        twin.usage = s.usage;
+        twin.view_formats = s.view_formats;
+        twin.view_format_count = s.view_format_count;
+        twin.vram_bytes = s.vram_bytes;
+        // Nothing to upload, nothing to check against memory, never part of an overlap.
+        twin.contents_valid = true;
+        twin.origin = StorageOrigin::Gpu;
+        twin.current_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    }
+    return &twin;
+}
+
+std::shared_ptr<Texture> Context::Impl::EyeTextureOf(Texture& texture) {
+    if (!texture.storage || !texture.storage->eye) {
+        return nullptr;
+    }
+    if (texture.eye && texture.eye->storage == texture.storage->eye) {
+        return texture.eye;
+    }
+    auto twin = std::make_shared<Texture>();
+    twin->serial = next_alias_serial--;
+    twin->desc = texture.desc;
+    twin->host = texture.host;
+    twin->storage = texture.storage->eye;
+    texture.eye = twin;
+    return twin;
+}
+
+VkCommandBuffer Context::Impl::AcquireEyeCommandBuffer() {
+    {
+        std::scoped_lock lock{free_commands_mutex};
+        if (!vr.free_eye_cmds.empty()) {
+            const VkCommandBuffer buffer = vr.free_eye_cmds.back();
+            vr.free_eye_cmds.pop_back();
+            return buffer;
+        }
+    }
+    vr.eye_cmd_allocations.push_back(command_pool.Allocate(1, VK_COMMAND_BUFFER_LEVEL_SECONDARY));
+    return vr.eye_cmd_allocations.back()[0];
+}
+
+void Context::Impl::VrBeginFrame() {
+    namespace VR = VideoCommon::VR;
+    auto& control = VR::geometry_probe;
+    const VR::GeometryProbeSettings settings = control.Snapshot();
+    const auto headset = control.HeadsetFrustums();
+    const bool was_active = vr.active;
+    vr.active = settings.enabled && settings.continuous && VR::LiveFrustumsReady(settings, headset);
+    if (vr.active && !vr.tee_ready) {
+        BuildTeeDispatch(dld, vr.tee_dld);
+        vr.tee_ready = true;
+    }
+    if (vr.active != was_active) {
+        LOG_INFO(Render_Vulkan, "[nvn] vr: stereo rendering {}", vr.active ? "on" : "off");
+    }
+    vr.trace = false;
+    if (!vr.active) {
+        return;
+    }
+    if (VR::nvn_stereo.trace.load(std::memory_order_relaxed) > 0) {
+        VR::nvn_stereo.trace.fetch_sub(1, std::memory_order_relaxed);
+        vr.trace = true;
+        vr.trace_cameras = 0;
+        LOG_INFO(Render_Vulkan, "[nvn] vr trace: frame begins (camera copies by bank: 3={} 4={} "
+                                "8={} 9={})",
+                 vr.bank_matches[3], vr.bank_matches[4], vr.bank_matches[8], vr.bank_matches[9]);
+    }
+    const bool own = headset[0].valid && headset[1].valid;
+    vr.frustum[0] = own ? headset[0] : settings.fov;
+    // Headset lenses are mirror images; the bench gives the right eye the mirrored frustum.
+    vr.frustum[1] = own ? headset[1] : VR::MirrorFrustum(settings.fov);
+    vr.poses = control.HeadsetPoses();
+    VR::CameraOffset base = settings.mount;
+    VR::camera_override.ActiveOffset(base);
+    for (size_t eye = 0; eye < 2; ++eye) {
+        VR::ProbeEyeContext& context = vr.eye[eye];
+        context.offset = VR::OffsetEye(base, (eye == 0 ? -0.5f : 0.5f) * settings.separation);
+        context.frustum = vr.frustum[eye];
+        context.retarget_lens = settings.retarget_lens;
+        context.retarget_sky = settings.retarget_sky;
+        context.canonical = eye == 0;
+    }
+    control.live_frames.fetch_add(1, std::memory_order_relaxed);
+}
+
+} // namespace Vulkan::Nvn

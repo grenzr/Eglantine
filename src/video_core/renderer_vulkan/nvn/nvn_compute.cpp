@@ -805,6 +805,19 @@ void DrawContext::Dispatch(const VC::DispatchPayload& p) {
         cmd.Dispatch(p.x, p.y, p.z);
         counters.dispatch_groups += u64{p.x} * p.y * p.z;
     }
+    if (eye_dispatch) [[unlikely]] {
+        // Stereo rendering: once more for the right eye, on its cameras, pictures and targets.
+        if (PushEyePlan(*compute, VK_PIPELINE_BIND_POINT_COMPUTE)) {
+            cmd = host->HostCmd();
+            if (indirect) {
+                cmd.DispatchIndirect(arguments.buffer, arguments.offset);
+            } else {
+                cmd.Dispatch(p.x, p.y, p.z);
+            }
+            FinishEyeDispatch();
+        }
+        eye_dispatch = false;
+    }
     cost_split.recorded = true;
     // The shader may have written buffers and images: later commands order after them (a later
     // dispatch only behind a game barrier with dispatch ordering by barriers, as on NVN).

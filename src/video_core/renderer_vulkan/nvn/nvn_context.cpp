@@ -745,6 +745,7 @@ Context::Impl::~Impl() {
     quad_indirect.reset();
     allocator.reset();
     command_buffer_allocations.clear();
+    vr.eye_cmd_allocations.clear();
     command_pool.reset();
     if (vma) {
         vmaDestroyAllocator(vma);
@@ -1551,6 +1552,11 @@ void Context::Impl::CompleteMain() {
             std::scoped_lock lock{free_commands_mutex};
             free_command_buffers.insert(free_command_buffers.end(), flight->command_buffers.begin(),
                                         flight->command_buffers.end());
+        }
+        if (!flight->eye_command_buffers.empty()) {
+            std::scoped_lock lock{free_commands_mutex};
+            vr.free_eye_cmds.insert(vr.free_eye_cmds.end(), flight->eye_command_buffers.begin(),
+                                    flight->eye_command_buffers.end());
         }
         if (gpu_complete && !flight->staging.empty() &&
             !device_lost.load(std::memory_order_acquire)) {

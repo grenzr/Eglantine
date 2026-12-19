@@ -327,7 +327,33 @@ public:
         return flight;
     }
     vk::CommandBuffer HostCmd() override {
+        const vk::CommandBuffer cmd = Cmd();
+        if (eye_cmd != VK_NULL_HANDLE) {
+            return vk::CommandBuffer{*cmd, impl.vr.tee_dld, segments.back().compute_binding.get()};
+        }
+        return cmd;
+    }
+    vk::CommandBuffer HostCmdMain() override {
         return Cmd();
+    }
+    VkCommandBuffer HostEyeCmd() override {
+        return eye_cmd;
+    }
+    bool HostEyePrepareTarget(Storage& s) override;
+    /// The owner's image is being replaced: the eye twin is made again like the new one.
+    void DropEyeImage(Storage& s);
+    void HostEyeBegin(VkCommandBuffer secondary) override {
+        tee_target.real = &impl.dld;
+        tee_target.eye = secondary;
+        eye_cmd = secondary;
+    }
+    void HostEyeEnd() override {
+        tee_target.eye = VK_NULL_HANDLE;
+        eye_cmd = VK_NULL_HANDLE;
+        // vkCmdExecuteCommands leaves the primary's bound pipelines and sets undefined.
+        if (!segments.empty() && segments.back().compute_binding) {
+            segments.back().compute_binding->pipeline = VK_NULL_HANDLE;
+        }
     }
     void HostFlushBarrier() override {
         FlushPending(true);
@@ -1168,6 +1194,11 @@ private:
     bool untile_scratch_used{false};
     bool in_segment_end{false};
     const char* current_overlap_caller{nullptr};
+    /// Stereo rendering: the secondary command buffer of the open right-eye pass.
+    VkCommandBuffer eye_cmd{};
+    /// A transition of a storage also moves its eye twin to the same layout (off around the
+    /// copies between the two).
+    bool eye_mirror_layouts{true};
 };
 
 void Recorder::BeginSegment(bool keep_shadows) {
@@ -1456,6 +1487,32 @@ void Recorder::PrepareImagesSpan(std::span<const std::pair<Storage*, VkImageLayo
                              layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL ||
                              layout == VK_IMAGE_LAYOUT_GENERAL)) {
             NoteGpuWrite(*storage);
+        }
+        if (Storage* const twin = eye_mirror_layouts ? storage->eye.get() : nullptr;
+            twin != nullptr && twin->image && twin->current_layout != layout) {
+            // The eye twin is used wherever this image is, in the same layout.
+            img_src_stages |= ImageLayoutStages(twin->current_layout);
+            img_dst_stages |= ImageLayoutStages(layout);
+            barriers.push_back(VkImageMemoryBarrier{
+                .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                .pNext = nullptr,
+                .srcAccessMask = ImageLayoutSrcAccess(twin->current_layout),
+                .dstAccessMask = ImageLayoutDstAccess(layout),
+                .oldLayout = twin->current_layout,
+                .newLayout = layout,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .image = *twin->image,
+                .subresourceRange{
+                    .aspectMask = twin->aspect,
+                    .baseMipLevel = 0,
+                    .levelCount = VK_REMAINING_MIP_LEVELS,
+                    .baseArrayLayer = 0,
+                    .layerCount = VK_REMAINING_ARRAY_LAYERS,
+                },
+            });
+            twin->current_layout = layout;
+            NoteTouched(storage->eye);
         }
         if (storage->current_layout == layout) {
             continue;
@@ -2478,6 +2535,7 @@ bool Recorder::UpgradeImageCaps(Storage& s, bool need_storage, bool need_unrestr
             s.pending_unrestricted_formats = false;
         }
     };
+    DropEyeImage(s);
     if (!s.image) {
         apply_flags();
         impl.NoteBindlessStorageChanged(s);
@@ -2591,6 +2649,15 @@ void Recorder::NoteGpuWrite(Storage& s) {
         NoteGpuWrite(*owner);
         owner->scale_state = Rescale::AfterScaledWrite();
         return;
+    }
+    if (s.eye_owner != nullptr) {
+        return; // an eye twin: host-only, the pass or copy that wrote it says what it holds
+    }
+    if (s.eye_valid) {
+        // Only this image received the write: the right eye's version is behind until a stereo
+        // pass or copy writes both again (DrawContext::EndPass sets it after this).
+        s.eye_valid = false;
+        VideoCommon::VR::nvn_stereo.invalidations.fetch_add(1, std::memory_order_relaxed);
     }
     const bool linear_wb = ShouldWriteBackLinear(impl, s);
     if (linear_wb) {
@@ -2787,7 +2854,89 @@ bool Recorder::PrepareScaledTarget(Storage& native) {
     return true;
 }
 
+void Recorder::DropEyeImage(Storage& s) {
+    s.eye_valid = false;
+    if (!s.eye || !s.eye->image) {
+        return;
+    }
+    // Earlier submissions and this one may still use the twin's image through its views.
+    Storage& twin = *s.eye;
+    auto old_image = std::make_shared<vk::Image>(std::move(twin.image));
+    auto old_views = std::make_shared<std::vector<vk::ImageView>>(
+        impl.draw_resources ? impl.draw_resources->TakeStorageViews(twin)
+                            : std::vector<vk::ImageView>{});
+    impl.retired.push_back({flight.seq, [old_image, old_views]() mutable {
+                                old_views->clear();
+                                *old_image = vk::Image{};
+                            }});
+    twin.image = vk::Image{};
+    twin.current_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+}
+
+bool Recorder::HostEyePrepareTarget(Storage& s) {
+    Storage* const twin = impl.EyeTwinOf(s);
+    if (twin == nullptr || !impl.EnsureImage(*twin)) {
+        return false;
+    }
+    NoteTouched(s.eye);
+    twin->last_used_seq = flight.seq;
+    twin->last_used_present = impl.stats.presents.load(std::memory_order_relaxed);
+    constexpr VkImageUsageFlags both =
+        VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (s.eye_valid || !s.image || !s.contents_valid ||
+        s.current_layout == VK_IMAGE_LAYOUT_UNDEFINED || (s.usage & both) != both) {
+        // Nothing to bring over (the twin is current, or the pass draws over what it has). The
+        // twin is used in the layout its owner is in.
+        if (s.image && s.current_layout != VK_IMAGE_LAYOUT_UNDEFINED &&
+            twin->current_layout != s.current_layout) {
+            const bool saved_track = std::exchange(track_writes, false);
+            PrepareImages({{twin, s.current_layout}});
+            track_writes = saved_track;
+        }
+        return true;
+    }
+    // The right eye starts from what the left one holds (a first use, or a write only this image
+    // received: an upload, a copy, a clear outside a pass).
+    const bool saved_track = std::exchange(track_writes, false);
+    const bool saved_mirror = std::exchange(eye_mirror_layouts, false);
+    PrepareImages({{&s, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL},
+                   {twin, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL}});
+    track_writes = saved_track;
+    eye_mirror_layouts = saved_mirror;
+    std::vector<VkImageCopy> copies;
+    copies.reserve(s.levels);
+    for (u32 level = 0; level < s.levels; ++level) {
+        const VkImageSubresourceLayers layers{CopyAspect(s), level, 0, s.layers};
+        copies.push_back(VkImageCopy{
+            .srcSubresource = layers,
+            .srcOffset = {0, 0, 0},
+            .dstSubresource = layers,
+            .dstOffset = {0, 0, 0},
+            .extent = {(std::max)(s.extent.width >> level, 1u),
+                       (std::max)(s.extent.height >> level, 1u),
+                       (std::max)(s.extent.depth >> level, 1u)},
+        });
+    }
+    Cmd().CopyImage(*s.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, *twin->image,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, copies);
+    MarkWritten(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+    VideoCommon::VR::nvn_stereo.seeds.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
 Storage& Recorder::PresentSource(Storage& guest) {
+    if (impl.vr.trace) [[unlikely]] {
+        LOG_INFO(Render_Vulkan,
+                 "[nvn] vr trace: present {}x{} f{:#x} flagged={} twin={} eye_valid={} origin={}",
+                 guest.extent.width, guest.extent.height, guest.desc.format, guest.eye_flagged,
+                 guest.eye && guest.eye->image, guest.eye_valid, static_cast<int>(guest.origin));
+    }
+    if (VideoCommon::VR::nvn_stereo.present_eye.load(std::memory_order_relaxed) == 1 &&
+        guest.eye && guest.eye_valid && guest.eye->image) {
+        // Diagnostic: the window (and its screenshots) shows the right eye.
+        NoteTouched(guest.eye);
+        return *guest.eye;
+    }
     if (guest.scaled && Rescale::TwinIsCurrent(guest.scale_state) &&
         impl.EnsureImage(*guest.scaled)) {
         NoteTouched(guest.scaled);
@@ -3635,6 +3784,7 @@ bool Recorder::Restandin(Storage& s, AstcStandin standin, bool deferred) {
         }
     }
     impl.SetStandin(s, standin);
+    DropEyeImage(s);
     s.current_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     s.contents_valid = false;
     impl.NoteBindlessLayoutDirty(s);
@@ -4860,6 +5010,10 @@ bool Recorder::TransferOverlap(Storage& source, Storage& destination) {
                                 .width = destination.extent.width,
                                 .height = destination.extent.height}
                  : GpuProf::Tag{}};
+        const bool eye_copy = impl.vr.active && source.eye_valid && source.eye &&
+                              source.eye->image && source.scale_owner == nullptr &&
+                              destination.scale_owner == nullptr &&
+                              HostEyePrepareTarget(destination);
         const bool saved = track_writes;
         track_writes = false;
         PrepareImages({{&source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL},
@@ -4867,6 +5021,22 @@ bool Recorder::TransferOverlap(Storage& source, Storage& destination) {
         track_writes = saved;
         Cmd().CopyImage(*source.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, *destination.image,
                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, plan.image_copies);
+        if (eye_copy) {
+            // The right eye's pixels of the same bytes.
+            Cmd().CopyImage(*source.eye->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                            *destination.eye->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                            plan.image_copies);
+            VideoCommon::VR::nvn_stereo.eye_copies.fetch_add(1, std::memory_order_relaxed);
+        }
+        destination.eye_valid = eye_copy;
+        if (impl.vr.trace) [[unlikely]] {
+            LOG_INFO(Render_Vulkan,
+                     "[nvn] vr trace: alias copy {}x{} f{:#x} -> {}x{} f{:#x} source eye_valid={} "
+                     "-> {}",
+                     source.extent.width, source.extent.height, source.desc.format,
+                     destination.extent.width, destination.extent.height, destination.desc.format,
+                     source.eye_valid, eye_copy ? "both eyes" : "mono");
+        }
         MarkWritten(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
         impl.stats.alias_transfers.fetch_add(1, std::memory_order_relaxed);
         return true;
@@ -4877,6 +5047,9 @@ bool Recorder::TransferOverlap(Storage& source, Storage& destination) {
         return false;
     }
     NoteTouched(source.shared_from_this());
+    const bool eye_copy = impl.vr.active && source.eye_valid && source.eye && source.eye->image &&
+                          source.scale_owner == nullptr && destination.scale_owner == nullptr &&
+                          HostEyePrepareTarget(destination);
     GpuProf::Flight* const prof = flight.gpu_prof.get();
     const GpuProf::Scope prof_scope{
         prof, prof ? Cmd() : vk::CommandBuffer{},
@@ -4923,6 +5096,33 @@ bool Recorder::TransferOverlap(Storage& source, Storage& destination) {
                         xfer_barrier);
     cmd.CopyBufferToImage(scratch, *destination.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                           dst_regions);
+    if (eye_copy) {
+        // The right eye's pixels of the same bytes, through the same scratch.
+        const VkMemoryBarrier again{
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .pNext = nullptr,
+            .srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+            .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+        };
+        cmd.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                            again);
+        cmd.CopyImageToBuffer(*source.eye->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, scratch,
+                              src_regions);
+        cmd.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                            xfer_barrier);
+        cmd.CopyBufferToImage(scratch, *destination.eye->image,
+                              VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, dst_regions);
+        VideoCommon::VR::nvn_stereo.eye_copies.fetch_add(1, std::memory_order_relaxed);
+    }
+    destination.eye_valid = eye_copy;
+    if (impl.vr.trace) [[unlikely]] {
+        LOG_INFO(Render_Vulkan,
+                 "[nvn] vr trace: alias copy (bytes) {}x{} f{:#x} -> {}x{} f{:#x} source "
+                 "eye_valid={} -> {}",
+                 source.extent.width, source.extent.height, source.desc.format,
+                 destination.extent.width, destination.extent.height, destination.desc.format,
+                 source.eye_valid, eye_copy ? "both eyes" : "mono");
+    }
     MarkWritten(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
     impl.stats.alias_transfers.fetch_add(1, std::memory_order_relaxed);
     return true;
@@ -6172,6 +6372,10 @@ void Recorder::CopyTextureToTexture(const VC::CopyTextureToTexturePayload& p) {
     }
     EnsureContentsAs("CopyTextureToTexture", *src, false);
     EnsureContentsAs("CopyTextureToTexture", *dst, dst_covered);
+    // Stereo rendering: a copy of a picture that has a right eye copies that eye too.
+    const bool eye_copy = impl.vr.active && src->eye_valid && src->eye && src->eye->image &&
+                          src->scale_owner == nullptr && dst->scale_owner == nullptr &&
+                          HostEyePrepareTarget(*dst);
     if (same) {
         PrepareImages({{src, VK_IMAGE_LAYOUT_GENERAL}});
     } else {
@@ -6194,44 +6398,52 @@ void Recorder::CopyTextureToTexture(const VC::CopyTextureToTexturePayload& p) {
         .baseArrayLayer = dst_3d ? 0u : dst_first,
         .layerCount = layers,
     };
-    if (mirror) {
-        const VkImageBlit region{
-            .srcSubresource = src_sub,
-            .srcOffsets = {{static_cast<s32>(sx), static_cast<s32>(sy),
-                            static_cast<s32>(src_3d ? sz : 0)},
-                           {static_cast<s32>(sx + width), static_cast<s32>(sy + height),
-                            static_cast<s32>((src_3d ? sz : 0) + depth)}},
-            .dstSubresource = dst_sub,
-            .dstOffsets = {{static_cast<s32>(dx + (mirror_x ? width : 0)),
-                            static_cast<s32>(dy + (mirror_y ? height : 0)),
-                            static_cast<s32>(dst_3d ? dz : 0)},
-                           {static_cast<s32>(dx + (mirror_x ? 0 : width)),
-                            static_cast<s32>(dy + (mirror_y ? 0 : height)),
-                            static_cast<s32>((dst_3d ? dz : 0) + depth)}},
-        };
-        Cmd().BlitImage(*src->image, src_layout, *dst->image, dst_layout, region, VK_FILTER_NEAREST);
-    } else if (resolve) {
-        const VkImageResolve region{
-            .srcSubresource = src_sub,
-            .srcOffset = {static_cast<s32>(sx), static_cast<s32>(sy),
-                          static_cast<s32>(src_3d ? sz : 0)},
-            .dstSubresource = dst_sub,
-            .dstOffset = {static_cast<s32>(dx), static_cast<s32>(dy),
-                          static_cast<s32>(dst_3d ? dz : 0)},
-            .extent = {width, height, depth},
-        };
-        Cmd().ResolveImage(*src->image, src_layout, *dst->image, dst_layout, region);
-    } else {
-        const VkImageCopy region{
-            .srcSubresource = src_sub,
-            .srcOffset = {static_cast<s32>(sx), static_cast<s32>(sy),
-                          static_cast<s32>(src_3d ? sz : 0)},
-            .dstSubresource = dst_sub,
-            .dstOffset = {static_cast<s32>(dx), static_cast<s32>(dy),
-                          static_cast<s32>(dst_3d ? dz : 0)},
-            .extent = {width, height, depth},
-        };
-        Cmd().CopyImage(*src->image, src_layout, *dst->image, dst_layout, region);
+    const auto record = [&](VkImage source_image, VkImage destination_image) {
+        if (mirror) {
+            const VkImageBlit region{
+                .srcSubresource = src_sub,
+                .srcOffsets = {{static_cast<s32>(sx), static_cast<s32>(sy),
+                                static_cast<s32>(src_3d ? sz : 0)},
+                               {static_cast<s32>(sx + width), static_cast<s32>(sy + height),
+                                static_cast<s32>((src_3d ? sz : 0) + depth)}},
+                .dstSubresource = dst_sub,
+                .dstOffsets = {{static_cast<s32>(dx + (mirror_x ? width : 0)),
+                                static_cast<s32>(dy + (mirror_y ? height : 0)),
+                                static_cast<s32>(dst_3d ? dz : 0)},
+                               {static_cast<s32>(dx + (mirror_x ? 0 : width)),
+                                static_cast<s32>(dy + (mirror_y ? 0 : height)),
+                                static_cast<s32>((dst_3d ? dz : 0) + depth)}},
+            };
+            Cmd().BlitImage(source_image, src_layout, destination_image, dst_layout, region, VK_FILTER_NEAREST);
+        } else if (resolve) {
+            const VkImageResolve region{
+                .srcSubresource = src_sub,
+                .srcOffset = {static_cast<s32>(sx), static_cast<s32>(sy),
+                              static_cast<s32>(src_3d ? sz : 0)},
+                .dstSubresource = dst_sub,
+                .dstOffset = {static_cast<s32>(dx), static_cast<s32>(dy),
+                              static_cast<s32>(dst_3d ? dz : 0)},
+                .extent = {width, height, depth},
+            };
+            Cmd().ResolveImage(source_image, src_layout, destination_image, dst_layout, region);
+        } else {
+            const VkImageCopy region{
+                .srcSubresource = src_sub,
+                .srcOffset = {static_cast<s32>(sx), static_cast<s32>(sy),
+                              static_cast<s32>(src_3d ? sz : 0)},
+                .dstSubresource = dst_sub,
+                .dstOffset = {static_cast<s32>(dx), static_cast<s32>(dy),
+                              static_cast<s32>(dst_3d ? dz : 0)},
+                .extent = {width, height, depth},
+            };
+            Cmd().CopyImage(source_image, src_layout, destination_image, dst_layout, region);
+        }
+    };
+    record(*src->image, *dst->image);
+    if (eye_copy) {
+        record(*src->eye->image, *dst->eye->image);
+        dst->eye_valid = true;
+        VideoCommon::VR::nvn_stereo.eye_copies.fetch_add(1, std::memory_order_relaxed);
     }
     MarkWritten(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
 }
@@ -7686,7 +7898,10 @@ bool Recorder::RecordPresent(Texture& texture, Frame& frame, std::vector<Frame*>
                            Rescale::NativeIsStale(guest.scale_state) && guest.scaled->image;
     const bool image_ready = twin_only || EnsureContentsAs("Present", guest, false, true);
     Storage& s = image_ready ? PresentSource(guest) : guest;
-    const Rescale::Factor present_scale = &s != &guest ? impl.RescaleFactor() : Rescale::Factor{};
+    // (Stereo diagnostic: the eye twin, which is the guest's size.)
+    const bool eye_source = s.eye_owner != nullptr;
+    const bool scaled_source = &s != &guest && !eye_source;
+    const Rescale::Factor present_scale = scaled_source ? impl.RescaleFactor() : Rescale::Factor{};
     if (!image_ready || !s.image) {
         Unsupported("Present", "the source image could not be created");
         return false;
@@ -7750,7 +7965,7 @@ bool Recorder::RecordPresent(Texture& texture, Frame& frame, std::vector<Frame*>
                    guest.extent.width, guest.extent.height);
     // The same part in the pixels of the image that is read (the twin of a scaled texture).
     PixelRect crop_rect = guest_crop;
-    if (&s != &guest) {
+    if (scaled_source) {
         const Rescale::Rect scaled = Rescale::ScaleRect(
             present_scale, {static_cast<s32>(guest_crop.x), static_cast<s32>(guest_crop.y),
                             guest_crop.width, guest_crop.height});
@@ -7771,7 +7986,9 @@ bool Recorder::RecordPresent(Texture& texture, Frame& frame, std::vector<Frame*>
     // Sample encoded values into UNORM frames; sRGB attachments require a decoding source
     // view so their automatic encode preserves the colours, just as the plain blit does.
     const VkFormat filter_format = raw_copy ? raw_format : texture_format;
-    const auto filter_twin = &s != &guest ? impl.ScaledTextureOf(texture) : nullptr;
+    const auto filter_twin = eye_source      ? impl.EyeTextureOf(texture)
+                             : scaled_source ? impl.ScaledTextureOf(texture)
+                                             : nullptr;
     Texture& filter_texture = filter_twin ? *filter_twin : texture;
     if (RecordWindowFilter(filter_texture, filter_format, frame, crop_rect, picture_rect)) {
         through_passes = true;
@@ -8987,6 +9204,8 @@ void Context::Impl::ExecutePresent(const VC::PresentRequest& request, InFlight& 
                 draw_resources->TracePresent(presents_recorded);
             }
         }
+        // Stereo rendering: the frame boundary, where the next frame's eye cameras are read.
+        VrBeginFrame();
         replay_stage.store("present: done", std::memory_order_relaxed);
         if (Debug::Timeline()) {
             Debug::TimelineEvent("pres_end", request.seq);

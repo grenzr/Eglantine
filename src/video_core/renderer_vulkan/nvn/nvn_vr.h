@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Stereo (VR) rendering on the NVN replay.
+//
+// The game's own render is the left eye, drawn with the left eye's camera. A render target that an
+// eye-dependent draw reached owns a host-only "eye twin" (Storage::eye): the same image again, for
+// the right eye. A pass over such targets is recorded twice: the draw path's in-pass commands go
+// to the open command buffer and, through a tee'd dispatch table, to a secondary command buffer
+// that runs in a second render pass over the twins right after the first. The two differ only in
+// their descriptors: camera uniform banks are private per-eye copies, and a sampled texture that
+// has a current twin is read from the twin.
+
+#pragma once
+
+#include <array>
+#include <unordered_map>
+#include <vector>
+
+#include "common/common_types.h"
+#include "video_core/vr_camera_override.h"
+#include "video_core/vr_geometry_probe.h"
+#include "video_core/vulkan_common/vulkan_wrapper.h"
+
+namespace Vulkan::Nvn {
+
+/// Where the tee'd dispatch table sends a second copy of an in-pass command (replay thread).
+struct TeeTarget {
+    const vk::DeviceDispatch* real{};
+    VkCommandBuffer eye{};
+};
+extern thread_local TeeTarget tee_target;
+
+/// `tee`: `real` with the commands a draw records inside a render pass (binds, dynamic state,
+/// push constants, draws, attachment clears) replaced by thunks that also record them into
+/// `tee_target.eye`. Descriptor pushes are not tee'd: the draw path records each eye's own.
+void BuildTeeDispatch(const vk::DeviceDispatch& real, vk::DeviceDispatch& tee);
+
+struct VrState {
+    /// The frame being replayed renders a right eye (settings and frustums, read at each present).
+    bool active{};
+    /// This frame's passes and dispatches are logged (stereo_trace).
+    bool trace{};
+    u32 trace_cameras{};
+    /// Each eye's camera (vr_camera_override.h): [0] also records the game's own cameras.
+    std::array<VideoCommon::VR::ProbeEyeContext, 2> eye{};
+    std::array<VideoCommon::VR::EyeFrustum, 2> frustum{};
+    std::array<VideoCommon::VR::GeometryEyePose, 2> poses{};
+
+    vk::DeviceDispatch tee_dld{};
+    bool tee_ready{};
+    std::vector<vk::CommandBuffers> eye_cmd_allocations;
+    std::vector<VkCommandBuffer> free_eye_cmds; ///< under Impl::free_commands_mutex
+
+    /// A camera bank's two private copies, for as long as the submission's arena lives and the
+    /// guest bytes stay what they were.
+    struct CameraCopy {
+        u64 address{};
+        u32 size{};
+        u8 bank{};
+        u8 flags{};
+        bool matched{}; ///< false: looked at and not a camera
+        std::vector<u8> source;
+        std::array<VkDescriptorBufferInfo, 2> info{};
+    };
+    std::vector<CameraCopy> camera_cache;
+    std::unordered_multimap<u64, size_t> camera_index;
+    u64 camera_cache_seq{~u64{0}};
+    std::array<u64, 16> bank_matches{}; ///< camera copies made by uniform bank
+};
+
+} // namespace Vulkan::Nvn

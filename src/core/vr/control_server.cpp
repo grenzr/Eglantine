@@ -588,6 +588,39 @@ std::string ControlServer::Handle(const std::string& line) {
         VideoCommon::VR::shadow_mask_lens.store(mode != 0, std::memory_order_relaxed);
         return mode ? "OK shadow-mask lens retargeted per eye" : "OK shadow-mask lens canonical";
     }
+    if (command == "stereo_eye") {
+        // VTX-HLE: which eye the window (and screenshots) shows.
+        int eye{};
+        if (!(stream >> eye) || (eye != 0 && eye != 1)) {
+            return "ERR stereo_eye <0|1>";
+        }
+        VideoCommon::VR::nvn_stereo.present_eye.store(eye);
+        return eye ? "OK window shows the right eye" : "OK window shows the left eye";
+    }
+    if (command == "stereo_dbg") {
+        int value{};
+        if (!(stream >> value)) {
+            return "ERR stereo_dbg <bits>";
+        }
+        VideoCommon::VR::nvn_stereo.debug.store(value);
+        return "OK";
+    }
+    if (command == "stereo_trace") {
+        VideoCommon::VR::nvn_stereo.trace.store(1);
+        return "OK the next stereo frame is logged pass by pass";
+    }
+    if (command == "stereo_nvn") {
+        const auto& s = VideoCommon::VR::nvn_stereo;
+        std::ostringstream out;
+        out << "frames=" << VideoCommon::VR::geometry_probe.live_frames.load()
+            << " pairs=" << s.pairs.load() << " eye_passes=" << s.eye_passes.load()
+            << " mono_passes=" << s.mono_passes.load() << " flagged=" << s.flagged.load()
+            << " seeds=" << s.seeds.load() << " invalidations=" << s.invalidations.load()
+            << " camera_copies=" << s.camera_copies.load()
+            << " eye_dispatches=" << s.eye_dispatches.load()
+            << " eye_copies=" << s.eye_copies.load() << " present_eye=" << s.present_eye.load();
+        return out.str();
+    }
     if (command == "stereo_bench") {
         int enabled{};
         if (!(stream >> enabled) || (enabled != 0 && enabled != 1)) {

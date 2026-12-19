@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later AND MIT
 
 #include <algorithm>
+#include <cmath>
 #include <bit>
 #include <cmath>
 #include <cstring>
@@ -163,6 +164,12 @@ void DrawContext::BeginSubmission(DrawHost& host_, const VC::Submission& submiss
 }
 
 void DrawContext::EndSubmission() {
+    if (eye_pass_open && host != nullptr) {
+        host->HostEyeEnd();
+    }
+    eye_pass_open = false;
+    eye_secondary = VK_NULL_HANDLE;
+    pass_storage_count = 0;
     host = nullptr;
     submission = nullptr;
     impl.uniform_snapshots.Deactivate(usnap);
@@ -187,6 +194,9 @@ void DrawContext::EndSubmission() {
 
 void DrawContext::OnSegmentBegin(bool keep_shadows) {
     pass_open = false;
+    eye_pass_open = false;
+    eye_secondary = VK_NULL_HANDLE;
+    pass_storage_count = 0;
     pass_shader_writes = false;
     pass_buffer_writes = false;
     pass_has_color = false;
@@ -1297,6 +1307,17 @@ bool DrawContext::BeginPass(bool read_only_depth) {
             ++counters.flip_transitions;
         }
     }
+    // Stereo rendering: a pass over eye-flagged targets is recorded for the right eye too, over
+    // their twins (made, and brought up to date, here: before this pass's own writes are noted).
+    bool eye_pass = false;
+    if (impl.vr.active && attachment_count != 0 && !targets_scaled) [[unlikely]] {
+        for (u32 i = 0; i < attachment_count; ++i) {
+            eye_pass = eye_pass || attachments[i].storage->eye_flagged;
+        }
+        for (u32 i = 0; eye_pass && i < attachment_count; ++i) {
+            eye_pass = host->HostEyePrepareTarget(*attachments[i].storage);
+        }
+    }
     // Pool mirrors made for uniform bindings: their stale pages are copied in before the pass (the
     // barrier flush below orders the copies before the draws).
     PrefetchMirrors();
@@ -1319,6 +1340,14 @@ bool DrawContext::BeginPass(bool read_only_depth) {
             // (A twin has no entry of its own: the game's texture was noted at SetRenderTargets.)
             impl.NoteUse(*attachment.texture, host->HostFlight().seq);
         }
+    }
+
+    std::array<VkImageView, MAX_COLOR_TARGETS + 1> eye_views{};
+    for (u32 i = 0; eye_pass && i < attachment_count; ++i) {
+        const std::shared_ptr<Texture> twin = impl.EyeTextureOf(*attachments[i].texture);
+        eye_views[i] = twin ? resources.GetView(*twin, attachments[i].shape.key, true)
+                            : VkImageView{VK_NULL_HANDLE};
+        eye_pass = eye_views[i] != VK_NULL_HANDLE;
     }
 
     const VkRenderPass base_render_pass = resources.Cache().GetRenderPass(key, read_only_depth, 0);
@@ -1402,10 +1431,85 @@ bool DrawContext::BeginPass(bool read_only_depth) {
         if (impl.gpu_profiler) {
             ProfBeginPass(key, extent, layers, samples);
         }
+        VkFramebuffer eye_framebuffer = VK_NULL_HANDLE;
+        if (eye_pass) {
+            const FramebufferKey eye_key{base_render_pass, extent, layers, attachment_count,
+                                         eye_views};
+            if (const auto it = framebuffer_cache.find(eye_key); it != framebuffer_cache.end()) {
+                CachedFramebuffer& cached = it->second;
+                cached.last_used_seq = seq;
+                if (cached.last_retained_seq != seq) {
+                    host->HostFlight().keepalive.push_back(cached.fb);
+                    cached.last_retained_seq = seq;
+                }
+                eye_framebuffer = **cached.fb;
+            } else {
+                auto created =
+                    std::make_shared<vk::Framebuffer>(device.GetLogical().CreateFramebuffer({
+                        .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+                        .pNext = nullptr,
+                        .flags = 0,
+                        .renderPass = base_render_pass,
+                        .attachmentCount = attachment_count,
+                        .pAttachments = eye_views.data(),
+                        .width = extent.width,
+                        .height = extent.height,
+                        .layers = layers,
+                    }));
+                eye_framebuffer = **created;
+                host->HostFlight().keepalive.push_back(created);
+                if (framebuffer_cache.size() < FRAMEBUFFER_CACHE_MAX) {
+                    framebuffer_cache.emplace(eye_key, CachedFramebuffer{std::move(created), seq, seq});
+                }
+            }
+        }
         host->HostCmd().BeginRenderPass(begin, VK_SUBPASS_CONTENTS_INLINE);
+        if (eye_pass) {
+            eye_clear_values = clear_values;
+            eye_begin = begin;
+            eye_begin.framebuffer = eye_framebuffer;
+            eye_begin.pClearValues = clear_mask != 0 ? eye_clear_values.data() : nullptr;
+            const VkCommandBuffer secondary = impl.AcquireEyeCommandBuffer();
+            host->HostFlight().eye_command_buffers.push_back(secondary);
+            const VkCommandBufferInheritanceInfo inheritance{
+                .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO,
+                .pNext = nullptr,
+                .renderPass = render_pass,
+                .subpass = 0,
+                .framebuffer = eye_framebuffer,
+                .occlusionQueryEnable = VK_FALSE,
+                .queryFlags = 0,
+                .pipelineStatistics = 0,
+            };
+            const VkCommandBufferBeginInfo secondary_begin{
+                .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+                .pNext = nullptr,
+                .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT |
+                         VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT,
+                .pInheritanceInfo = &inheritance,
+            };
+            if (impl.dld.vkBeginCommandBuffer(secondary, &secondary_begin) == VK_SUCCESS) {
+                eye_secondary = secondary;
+                eye_pass_open = true;
+                host->HostEyeBegin(secondary);
+            }
+        }
     } catch (const vk::Exception& exception) {
         host->HostFailed("SetRenderTargets", fmt::format("framebuffer: {}", exception.what()));
         return false;
+    }
+    pass_storage_count = 0;
+    pass_eye_dependent = false;
+    pass_eye_shaped = false;
+    pass_trace_draws = pass_trace_camera = pass_trace_texture = 0;
+    if (impl.vr.active && !targets_scaled) [[unlikely]] {
+        for (u32 i = 0; i < attachment_count; ++i) {
+            pass_storages[pass_storage_count++] = attachments[i].storage;
+        }
+        pass_eye_shaped = native_extent.width >= 32 && native_extent.height != 0 &&
+                          std::abs(static_cast<float>(native_extent.width) /
+                                       static_cast<float>(native_extent.height) -
+                                   16.0f / 9.0f) <= 0.02f;
     }
     pass_open = true;
     pass_read_only_depth = read_only_depth;
@@ -1479,6 +1583,33 @@ void DrawContext::EndPass(BreakCause cause) {
         }
         host->HostPassEnding();
         host->HostCmd().EndRenderPass();
+        if (impl.vr.trace && pass_storage_count != 0) [[unlikely]] {
+            const Storage& first = *pass_storages[0];
+            LOG_INFO(Render_Vulkan,
+                     "[nvn] vr trace: pass {}x{} f{:#x} n={} draws={} camera={} eye_tex={} "
+                     "shaped={} flagged={} -> {}",
+                     first.extent.width, first.extent.height, first.desc.format, pass_storage_count,
+                     pass_trace_draws, pass_trace_camera, pass_trace_texture, pass_eye_shaped,
+                     first.eye_flagged, eye_pass_open ? "both eyes" : "mono");
+            for (const auto& [key, count] : pass_trace_census) {
+                LOG_INFO(Render_Vulkan, "[nvn] vr trace:     census {:5} x{}", count, key);
+            }
+        }
+        pass_trace_census.clear();
+        if (eye_pass_open) [[unlikely]] {
+            FinishEyePass();
+        } else if (pass_storage_count != 0) [[unlikely]] {
+            VideoCommon::VR::nvn_stereo.mono_passes.fetch_add(1, std::memory_order_relaxed);
+            if (pass_eye_dependent && pass_eye_shaped) {
+                // Drawn with an eye's camera, or from an eye's picture: both eyes from now on.
+                for (u32 i = 0; i < pass_storage_count; ++i) {
+                    if (!std::exchange(pass_storages[i]->eye_flagged, true)) {
+                        VideoCommon::VR::nvn_stereo.flagged.fetch_add(1, std::memory_order_relaxed);
+                    }
+                }
+            }
+        }
+        pass_storage_count = 0;
         if (prof) {
             ProfAfterEndPass(*prof);
         }
@@ -1507,6 +1638,32 @@ void DrawContext::EndPass(BreakCause cause) {
         DiagFlushTextures();
     }
     FlushInlineUpdates();
+}
+
+void DrawContext::FinishEyePass() {
+    const VkCommandBuffer secondary = eye_secondary;
+    host->HostEyeEnd();
+    eye_pass_open = false;
+    eye_secondary = VK_NULL_HANDLE;
+    if (impl.dld.vkEndCommandBuffer(secondary) != VK_SUCCESS) {
+        return; // the twins stay behind: the next pass over them copies the left eye in
+    }
+    vk::CommandBuffer cmd = host->HostCmd();
+    cmd.BeginRenderPass(eye_begin, VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS);
+    cmd.ExecuteCommands(secondary);
+    cmd.EndRenderPass();
+    for (u32 i = 0; i < pass_storage_count; ++i) {
+        pass_storages[i]->eye_valid = true;
+        pass_storages[i]->eye_flagged = true;
+    }
+    VideoCommon::VR::nvn_stereo.eye_passes.fetch_add(1, std::memory_order_relaxed);
+}
+
+bool DrawContext::EyeTargetsShaped() {
+    VkExtent2D extent{};
+    return TargetNativeExtent(extent) && extent.width >= 32 && extent.height != 0 &&
+           std::abs(static_cast<float>(extent.width) / static_cast<float>(extent.height) -
+                    16.0f / 9.0f) <= 0.02f;
 }
 
 void DrawContext::FlushInlineUpdates() {
