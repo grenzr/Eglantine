@@ -1749,6 +1749,7 @@ void DrawContext::FlushInlineUpdates() {
             const u64 seq = host->HostFlight().seq;
             impl.NoteFlushedInlinePoolWrite(update.address, update.data, update.size, seq);
             impl.uniform_snapshots.NoteInlineWrite(update.address, update.data, update.size, seq);
+            ++impl.vr.camera_epoch; // the snapshot's bytes changed under the eye camera copies
             impl.noting_inline_pool_write = true;
             if (target.direct_imported) {
                 host->HostNoteDirectPoolWrite(*target.pool, target.pool_offset, update.size);

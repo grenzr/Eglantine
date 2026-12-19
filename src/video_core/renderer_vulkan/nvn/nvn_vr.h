@@ -69,11 +69,21 @@ struct VrState {
         u8 flags{};
         bool matched{}; ///< false: looked at and not a camera
         std::vector<u8> source;
+        /// Where the submission's uniform snapshot holds `source`, as of `stable_epoch` (null:
+        /// the bytes came from elsewhere, or with an inline update over them).
+        const u8* stable{};
+        u64 stable_epoch{};
         std::array<VkDescriptorBufferInfo, 2> info{};
     };
     std::vector<CameraCopy> camera_cache;
     std::unordered_multimap<u64, size_t> camera_index;
     u64 camera_cache_seq{~u64{0}};
+    /// Counts the inline updates layered into a uniform snapshot: its bytes changed in place.
+    u64 camera_epoch{};
+    /// (trace) Camera bank lookups: all, found by snapshot, found by content, new.
+    /// Then, of a traced frame's slow lookups: not in the snapshot, no snapshot, under an
+    /// inline update, first seen or changed.
+    std::array<u64, 8> camera_stats{};
     std::array<u64, 16> bank_matches{}; ///< camera copies made by uniform bank
 };
 

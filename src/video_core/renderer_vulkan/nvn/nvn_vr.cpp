@@ -187,8 +187,12 @@ void Context::Impl::VrBeginFrame() {
         vr.trace = true;
         vr.trace_cameras = 0;
         LOG_INFO(Render_Vulkan, "[nvn] vr trace: frame begins (camera copies by bank: 3={} 4={} "
-                                "8={} 9={})",
-                 vr.bank_matches[3], vr.bank_matches[4], vr.bank_matches[8], vr.bank_matches[9]);
+                                "8={} 9={}; lookups {} by snapshot {} by content {} new {}; "
+                                "slow in traced frames: unsnapshotted {} no snapshot {} inline {} "
+                                "first {})",
+                 vr.bank_matches[3], vr.bank_matches[4], vr.bank_matches[8], vr.bank_matches[9],
+                 vr.camera_stats[0], vr.camera_stats[1], vr.camera_stats[2], vr.camera_stats[3],
+                 vr.camera_stats[4], vr.camera_stats[5], vr.camera_stats[6], vr.camera_stats[7]);
     }
     const bool own = headset[0].valid && headset[1].valid;
     vr.frustum[0] = own ? headset[0] : settings.fov;

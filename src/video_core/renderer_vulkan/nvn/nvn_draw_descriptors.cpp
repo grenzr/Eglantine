@@ -2589,24 +2589,6 @@ bool DrawContext::EyeCameraBank(u32 stage, u32 slot, bool graphics) {
     }
     const u32 size = static_cast<u32>(binding.size);
     const u64 seq = host->HostFlight().seq;
-    // The bytes the draw reads: guest memory with the inline updates still to reach it.
-    thread_local std::vector<u8> bytes;
-    bytes.resize(size);
-    if (const u8* const source = impl.GuestPointer(binding.address, size)) {
-        std::memcpy(bytes.data(), source, size);
-    } else if (VC::GuestMemory* memory = impl.guest.load(std::memory_order_acquire);
-               !memory || !memory->Read(binding.address, bytes.data(), size)) {
-        return false;
-    }
-    impl.ApplyPendingInlineWrites(binding.address, bytes.data(), size, seq);
-    for (const InlineUpdate& update : inline_updates) {
-        const u64 begin = (std::max)(update.address, binding.address);
-        const u64 end = (std::min)(update.address + update.size, binding.address + size);
-        if (begin < end) {
-            std::memcpy(bytes.data() + (begin - binding.address),
-                        update.data + (begin - update.address), end - begin);
-        }
-    }
     const bool geometry_stage = graphics && stage != static_cast<u32>(VC::ShaderStage::Fragment);
     const u8 flags = static_cast<u8>((graphics ? 0 : 1) | (geometry_stage ? 2 : 0));
     VrState& vr = impl.vr;
@@ -2616,25 +2598,113 @@ bool DrawContext::EyeCameraBank(u32 stage, u32 slot, bool graphics) {
         vr.camera_index.clear();
         vr.camera_cache_seq = seq;
     }
-    const u64 key = (binding.address * 0x9e3779b97f4a7c15ULL) ^ (u64{size} << 20) ^
-                    (u64{bank} << 8) ^ flags;
-    const VrState::CameraCopy* found = nullptr;
-    const auto [first, last] = vr.camera_index.equal_range(key);
-    for (auto it = first; it != last; ++it) {
-        const VrState::CameraCopy& copy = vr.camera_cache[it->second];
-        if (copy.address == binding.address && copy.size == size && copy.bank == bank &&
-            copy.flags == flags && std::memcmp(copy.source.data(), bytes.data(), size) == 0) {
-            found = &copy;
+    ++vr.camera_stats[0];
+    // The bytes the draw reads are the submission's snapshot of the range where it has one (as
+    // BuildDescriptors takes them), else guest memory with the inline updates still to reach it;
+    // the inline updates of the open recording lie over either.
+    const size_t snapshot =
+        usnap.Active() ? usnap.Find(binding.address, size) : UniformSnapshotView::npos;
+    bool overlaps = false;
+    for (const InlineUpdate& update : inline_updates) {
+        if (update.address < binding.address + size &&
+            binding.address < update.address + update.size) {
+            overlaps = true;
             break;
         }
     }
+    // A snapshot's bytes only change when an inline update is layered into it (camera_epoch), so
+    // the copies made from them are found again without reading the bank: a lens bank is 40 KiB
+    // and every draw of the scene binds it.
+    const u8* const stable = snapshot != UniformSnapshotView::npos && !overlaps
+                                 ? usnap.Bytes(snapshot, binding.address)
+                                 : nullptr;
+    const u64 key = (binding.address * 0x9e3779b97f4a7c15ULL) ^ (u64{size} << 20) ^
+                    (u64{bank} << 8) ^ flags;
+    VrState::CameraCopy* found = nullptr;
+    const auto [first, last] = vr.camera_index.equal_range(key);
+    if (stable != nullptr) {
+        for (auto it = first; it != last; ++it) {
+            VrState::CameraCopy& copy = vr.camera_cache[it->second];
+            if (copy.stable == stable && copy.stable_epoch == vr.camera_epoch &&
+                copy.address == binding.address && copy.size == size && copy.bank == bank &&
+                copy.flags == flags) {
+                found = &copy;
+                ++vr.camera_stats[1];
+                break;
+            }
+        }
+    }
+    thread_local std::vector<u8> bytes;
     if (found == nullptr) {
+        if (vr.trace) [[unlikely]] {
+            ++vr.camera_stats[snapshot == UniformSnapshotView::npos ? (usnap.Active() ? 4 : 5)
+                              : overlaps ? 6 : 7];
+            if (vr.trace_cameras < 40) {
+                ++vr.trace_cameras;
+                LOG_INFO(Render_Vulkan,
+                         "[nvn] vr trace:   camera lookup slow: bank {} size {:#x} addr {:#x} "
+                         "graphics={} stage {} snapshot={} active={} overlaps={} inline={} "
+                         "epoch={}",
+                         bank, size, binding.address, graphics, stage,
+                         snapshot != UniformSnapshotView::npos, usnap.Active(), overlaps,
+                         inline_updates.size(), vr.camera_epoch);
+            }
+        }
+        // Where nothing lies over the bytes they are compared where they are.
+        const u8* direct = stable;
+        if (snapshot == UniformSnapshotView::npos && !overlaps && impl.pending_inline == 0) {
+            direct = impl.GuestPointer(binding.address, size);
+        }
+        if (direct == nullptr) {
+            bytes.resize(size);
+            if (snapshot != UniformSnapshotView::npos) {
+                std::memcpy(bytes.data(), usnap.Bytes(snapshot, binding.address), size);
+            } else {
+                if (const u8* const source = impl.GuestPointer(binding.address, size)) {
+                    std::memcpy(bytes.data(), source, size);
+                } else if (VC::GuestMemory* memory = impl.guest.load(std::memory_order_acquire);
+                           !memory || !memory->Read(binding.address, bytes.data(), size)) {
+                    return false;
+                }
+                impl.ApplyPendingInlineWrites(binding.address, bytes.data(), size, seq);
+            }
+            for (const InlineUpdate& update : inline_updates) {
+                const u64 begin = (std::max)(update.address, binding.address);
+                const u64 end = (std::min)(update.address + update.size, binding.address + size);
+                if (begin < end) {
+                    std::memcpy(bytes.data() + (begin - binding.address),
+                                update.data + (begin - update.address), end - begin);
+                }
+            }
+        }
+        const u8* const current = direct != nullptr ? direct : bytes.data();
+        for (auto it = first; it != last; ++it) {
+            VrState::CameraCopy& copy = vr.camera_cache[it->second];
+            if (copy.address == binding.address && copy.size == size && copy.bank == bank &&
+                copy.flags == flags && std::memcmp(copy.source.data(), current, size) == 0) {
+                found = &copy;
+                ++vr.camera_stats[2];
+                break;
+            }
+        }
+        if (found != nullptr && stable != nullptr) {
+            found->stable = stable;
+            found->stable_epoch = vr.camera_epoch;
+        }
+        if (found == nullptr && direct != nullptr) {
+            bytes.assign(direct, direct + size);
+        }
+    }
+    if (found == nullptr) {
+        ++vr.camera_stats[3];
         VrState::CameraCopy copy;
         copy.address = binding.address;
         copy.size = size;
         copy.bank = static_cast<u8>(bank);
         copy.flags = flags;
         copy.source = bytes;
+        copy.stable = stable;
+        copy.stable_epoch = vr.camera_epoch;
         thread_local std::vector<u8> right;
         right = bytes;
         VR::ProbeEyeContext* const outer = VR::probe_eye;
