@@ -631,6 +631,9 @@ inline size_t TransformCameraForms(std::span<std::uint8_t> bytes,
         CameraOffset offset;
         EyeFrustum frustum;
         std::vector<CameraForm> forms;
+        /// The values a block's first float can have for any form to match it, as sorted
+        /// disjoint ranges (each a little wider than the comparison's tolerance).
+        std::vector<float> first_low, first_high;
         bool valid{};
     };
     // Draws alternate left/right, while the frame camera/eye poses stay fixed. Cache only the
@@ -649,6 +652,27 @@ inline size_t TransformCameraForms(std::span<std::uint8_t> bytes,
         found->offset = offset;
         found->frustum = lens;
         found->forms = BuildCameraForms(references, offset, frustum);
+        std::vector<std::pair<float, float>> ranges;
+        ranges.reserve(found->forms.size());
+        for (const CameraForm& form : found->forms) {
+            const float expected = form.from[0];
+            if (!std::isfinite(expected)) {
+                continue; // no finite value is close to it
+            }
+            const float slack = 1.01e-4f * (1.0f + std::abs(expected)) + 1e-30f;
+            ranges.emplace_back(expected - slack, expected + slack);
+        }
+        std::ranges::sort(ranges);
+        found->first_low.clear();
+        found->first_high.clear();
+        for (const auto& [low, high] : ranges) {
+            if (!found->first_high.empty() && low <= found->first_high.back()) {
+                found->first_high.back() = (std::max)(found->first_high.back(), high);
+            } else {
+                found->first_low.push_back(low);
+                found->first_high.push_back(high);
+            }
+        }
         found->valid = true;
     }
     const auto& forms = found->forms;
@@ -659,13 +683,23 @@ inline size_t TransformCameraForms(std::span<std::uint8_t> bytes,
         return std::isfinite(value) &&
                std::abs(value - expected) <= 1e-4f * (1.0f + std::abs(expected));
     };
+    const std::vector<float>& first_low = found->first_low;
+    const std::vector<float>& first_high = found->first_high;
     size_t count = 0;
     for (size_t at = 0; at + 48 <= bytes.size();) {
         size_t matched_rows = 0;
         // Almost no aligned block matches. Rejecting on the first float, which the full
-        // comparison checks first anyway, avoids copying every block once per form.
+        // comparison checks first anyway, avoids copying every block once per form; one search
+        // of the ranges that float can lie in rejects it for all the forms at once (a draw's own
+        // uniforms are scanned for every eye of every frame).
         float first;
         std::memcpy(&first, bytes.data() + at, sizeof(first));
+        const auto range = std::upper_bound(first_low.begin(), first_low.end(), first);
+        if (range == first_low.begin() ||
+            !(first <= first_high[static_cast<size_t>(range - first_low.begin()) - 1])) {
+            at += 16; // (a NaN compares false with every bound and ends here too)
+            continue;
+        }
         for (const CameraForm& form : forms) {
             const size_t length = form.rows * 16;
             if (at + length > bytes.size() || !close(first, form.from[0])) {
