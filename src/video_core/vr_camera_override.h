@@ -1845,7 +1845,9 @@ inline CameraOverride camera_override;
 /// Live VR presenter tuning, adjustable from the control server while the headset is worn.
 struct VrTuning {
     std::mutex mutex;
-    CameraOffset mount{0.0f, 0.17453293f, 0.0f, 0.0f, -0.5f, 5.5f}; // driver eye
+    // The driver's eyes in MKW: at the front of the helmet (whose middle is 4.4 to 5.0 ahead of
+    // the chase camera), over the kart's hood; 8 degrees up levels the chase camera's tilt.
+    CameraOffset mount{0.0f, 0.13962634f, 0.0f, 0.0f, 0.0f, 5.1f};
     float units_per_meter{1.0f};
     float ipd_scale{1.0f};
     bool rotation{true};
