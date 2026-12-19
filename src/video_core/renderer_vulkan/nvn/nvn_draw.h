@@ -912,6 +912,9 @@ private:
     /// While stereo waits for a race (VrState::watch): notes a uniform bank that holds the
     /// camera behind the kart.
     void WatchChaseCamera(u32 stage, u32 slot);
+    /// Diagnostic: a perspective projection in a compact camera bank no eye camera was made for
+    /// (NvnStereoControl::rejects).
+    void NoteRejectedCamera(std::span<const u8> bytes, u32 size);
     /// The same for a storage buffer that holds a table of per-camera matrices.
     bool EyeInstanceTable(const BufferBinding& binding, u32 stage);
     /// What both do once the buffer is one that may hold cameras: `bank` is what the camera

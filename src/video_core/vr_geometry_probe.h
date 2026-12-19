@@ -187,6 +187,19 @@ struct NvnStereoControl {
     /// newest first, as {p0, p5, p2, p6, p10, p11}; p0 = 0 where there is none.
     std::mutex refs_mutex;
     std::array<std::array<float, 6>, 4> refs{};
+    /// Diagnostic (stereo_refs): perspective projections found in a compact camera bank during
+    /// stereo_trace that no eye camera was made for, so that what was drawn with them is the
+    /// same in both eyes. `reason` 1: not one of the main camera's projections; 2: the bank is
+    /// not the camera's (its view is not rigid, or its view-projection is not their product).
+    struct Reject {
+        std::array<float, 6> p{};
+        std::uint32_t size{};
+        int reason{};
+        std::uint64_t count{}, frame{};
+    };
+    std::array<Reject, 12> rejects{};
+    /// Frames drawn in stereo for which no main camera was found.
+    std::atomic<std::uint64_t> race_blank_presents{};
 };
 /// Held while the head's eye poses and the camera offset made from them are written (the
 /// presenter, once a headset frame) or read (the replay, at a frame's start), so the cameras a

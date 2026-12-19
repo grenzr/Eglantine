@@ -2603,6 +2603,65 @@ bool DrawContext::EyeCameraBank(u32 stage, u32 slot, bool graphics) {
     return EyeBankCopies(binding, bank, stage, graphics);
 }
 
+void DrawContext::NoteRejectedCamera(std::span<const u8> bytes, u32 size) {
+    namespace VR = VideoCommon::VR;
+    VR::Matrix p;
+    std::memcpy(p.data(), bytes.data() + 0x70, sizeof(p));
+    // A perspective projection: nothing but the two focal lengths, the lens centre and the depth
+    // row, and -1 for w. (Most banks 4 are no camera at all.)
+    for (const float value : p) {
+        if (!std::isfinite(value)) {
+            return;
+        }
+    }
+    for (const size_t i : {1U, 3U, 4U, 7U, 8U, 9U, 12U, 13U, 15U}) {
+        if (p[i] != 0) {
+            return;
+        }
+    }
+    if (p[14] != -1 || p[0] <= 0 || p[5] <= 0) {
+        return;
+    }
+    const int reason = VR::IsMainCameraProjection(p) ? 2 : 1;
+    const std::array<float, 6> terms{p[0], p[5], p[2], p[6], p[10], p[11]};
+    const u64 frame = VR::geometry_probe.live_frames.load(std::memory_order_relaxed);
+    bool is_new = false;
+    {
+        std::scoped_lock lock{VR::nvn_stereo.refs_mutex};
+        auto& rejects = VR::nvn_stereo.rejects;
+        auto* slot = &rejects[0];
+        bool known = false;
+        for (auto& reject : rejects) {
+            bool same = reject.count != 0 && reject.reason == reason && reject.size == size;
+            for (size_t i = 0; same && i < terms.size(); ++i) {
+                same = std::abs(reject.p[i] - terms[i]) <= .002f + std::abs(terms[i]) * .002f;
+            }
+            if (same) {
+                slot = &reject;
+                known = true;
+                break;
+            }
+            if (reject.frame < slot->frame) {
+                slot = &reject; // the one not seen for longest
+            }
+        }
+        if (!known) {
+            *slot = {.p = terms, .size = size, .reason = reason, .count = 0, .frame = 0};
+            is_new = true;
+        }
+        ++slot->count;
+        slot->frame = frame;
+    }
+    if (is_new && impl.vr.reject_lines < 200) {
+        ++impl.vr.reject_lines;
+        LOG_INFO(Render_Vulkan,
+                 "[nvn] vr: no eye camera for a projection in a bank 4 of {:#x} (reason {}): "
+                 "p0={:.4f} p5={:.4f} p2={:.4f} p6={:.4f} near={:.4f} far={:.1f}, frame {}",
+                 size, reason, p[0], p[5], p[2], p[6], p[11] / (p[10] - 1.0f),
+                 p[11] / (p[10] + 1.0f), frame);
+    }
+}
+
 void DrawContext::WatchChaseCamera(u32 stage, u32 slot) {
     namespace VR = VideoCommon::VR;
     VrState& vr = impl.vr;
@@ -2792,6 +2851,10 @@ bool DrawContext::EyeBankCopies(const BufferBinding& binding, u32 bank, u32 stag
         VR::probe_eye = outer;
         VR::nvn_stereo.ui_cameras.fetch_add(vr.eye[1].ui_camera_matches - ui_before,
                                             std::memory_order_relaxed);
+        if (vr.trace && bank == 4 && geometry_stage && size >= 0xb0 &&
+            !matched_left && !matched_right) {
+            NoteRejectedCamera(copy.source, size);
+        }
         if (impl.vr.trace && (matched_left || matched_right) && vr.trace_cameras < 12)
             [[unlikely]] {
             ++vr.trace_cameras;

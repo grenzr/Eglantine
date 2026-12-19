@@ -47,6 +47,7 @@ struct VrState {
     /// The frame so far has drawn with the camera behind the kart, or with a main camera that
     /// is another; the presents on end that had the one, had only the other, had none.
     bool chase_seen{};
+    u32 reject_lines{};
     bool other_seen{};
     u32 chase_frames{};
     u32 other_frames{};

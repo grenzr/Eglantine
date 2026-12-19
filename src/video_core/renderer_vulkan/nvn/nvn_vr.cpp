@@ -290,6 +290,9 @@ void Context::Impl::VrBeginFrame() {
     } else {
         vr.blank_frames = (std::min)(vr.blank_frames + 1, 1000u);
         VR::nvn_stereo.blank_presents.fetch_add(1, std::memory_order_relaxed);
+        if (was_active) {
+            VR::nvn_stereo.race_blank_presents.fetch_add(1, std::memory_order_relaxed);
+        }
     }
     if (vr.chase_frames >= 2) {
         vr.race = true;

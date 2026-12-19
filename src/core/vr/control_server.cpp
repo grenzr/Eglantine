@@ -698,6 +698,15 @@ std::string ControlServer::Handle(const std::string& line) {
                     << " near=" << r[5] / (r[4] - 1.0f) << " far=" << r[5] / (r[4] + 1.0f) << "] ";
             }
         }
+        for (const auto& reject : s.rejects) {
+            if (reject.count != 0) {
+                const auto& r = reject.p;
+                out << "\nrejected x" << reject.count << " (reason " << reject.reason << ", bank "
+                    << "size " << reject.size << ", last frame " << reject.frame << "): p0="
+                    << r[0] << " p5=" << r[1] << " p2=" << r[2] << " p6=" << r[3]
+                    << " near=" << r[5] / (r[4] - 1.0f) << " far=" << r[5] / (r[4] + 1.0f);
+            }
+        }
         return out.str().empty() ? "none" : out.str();
     }
     if (command == "stereo_nvn") {
@@ -714,6 +723,7 @@ std::string ControlServer::Handle(const std::string& line) {
             << " chase_presents=" << s.chase_presents.load()
             << " other_presents=" << s.other_presents.load()
             << " blank_presents=" << s.blank_presents.load()
+            << " race_blank_presents=" << s.race_blank_presents.load()
             << " present_eye=" << s.present_eye.load();
         return out.str();
     }
