@@ -2577,11 +2577,17 @@ bool DrawContext::EyeCameraBank(u32 stage, u32 slot, bool graphics) {
     const u32 bank = slot + VC::FirstUniformBank;
     // The banks the game keeps cameras in (and the sizes they come in), as on the emulated GPU.
     const bool small = binding.size >= 0x30 && binding.size <= 4096;
-    // (Diagnostic, stereo_dbg 16384: the larger compute banks are left alone.)
+    // (Diagnostic, stereo_dbg: 8192 leaves the larger graphics banks alone, 16384 the larger
+    // compute ones.)
     const u32 bank_dbg = static_cast<u32>(VR::nvn_stereo.debug.load(std::memory_order_relaxed));
     if (graphics) {
         const bool lens = bank == 9 && binding.size >= 0x3e10 && binding.size <= 0x10000;
-        if (!lens && !(small && (bank == 3 || bank == 4 || bank == 8))) {
+        // Two passes keep cameras in larger banks: the mesh-shader draw into the half-size
+        // effects image (bank 3, 0x2900 bytes: the game's view and view-projection), and the
+        // light volumes' pass (bank 4, 0x4800 bytes: a view-space placement per volume).
+        const bool wide = (bank_dbg & 8192) == 0 && (bank == 3 || bank == 4) &&
+                          binding.size > 4096 && binding.size <= 0x8000;
+        if (!lens && !wide && !(small && (bank == 3 || bank == 4 || bank == 8))) {
             return false;
         }
         if (!EyeTargetsShaped()) {

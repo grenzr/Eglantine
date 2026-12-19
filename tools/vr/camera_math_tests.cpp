@@ -668,6 +668,31 @@ void CheckCameraFormScanEquivalence() {
                     break;
                 }
             }
+            if (matched_rows == 0) {
+                // A placement: a reference view's rotation with another translation.
+                std::array<float, 12> block;
+                std::memcpy(block.data(), bytes.data() + at, sizeof(block));
+                for (const CameraReference& reference : refs) {
+                    bool rotation = true;
+                    for (const size_t i : {0u, 1u, 2u, 4u, 5u, 6u, 8u, 9u, 10u}) {
+                        rotation = rotation && std::isfinite(block[i]) &&
+                                   std::abs(block[i] - reference.view[i]) <=
+                                       1e-4f * (1.0f + std::abs(reference.view[i]));
+                    }
+                    if (!rotation || !std::isfinite(block[3]) || !std::isfinite(block[7]) ||
+                        !std::isfinite(block[11]) ||
+                        (block[3] == 0 && block[7] == 0 && block[11] == 0)) {
+                        continue;
+                    }
+                    Matrix placed = Identity();
+                    std::memcpy(placed.data(), block.data(), sizeof(block));
+                    const Matrix eye_placed =
+                        Multiply(RigidInverse(LocalTransform(offset)), placed);
+                    std::memcpy(bytes.data() + at, eye_placed.data(), sizeof(block));
+                    matched_rows = 3;
+                    break;
+                }
+            }
             if (matched_rows != 0) {
                 ++count;
                 at += matched_rows * 16;
@@ -1471,6 +1496,114 @@ void CheckInstanceTable() {
           "instance table changed without a reference");
 }
 
+void CheckViewPlacements() {
+    // The light volumes' bank 4: 0x60 bytes a volume, the last 0x30 its place in the game's view.
+    const Matrix camera = LocalTransform({.yaw = .6f, .pitch = -.15f, .right = -440, .up = 35,
+                                          .forward = 158});
+    const Matrix view = RigidInverse(camera);
+    const std::array references{CameraReference{view, RaceProjection, true}};
+    const std::array<std::array<float, 3>, 2> centres{{{-452, 36, 170}, {-300, 20, 90}}};
+    std::vector<std::uint8_t> original(0x4800, 0);
+    for (size_t i = 0; i < centres.size(); ++i) {
+        Matrix model = Identity();
+        model[3] = centres[i][0];
+        model[7] = centres[i][1];
+        model[11] = centres[i][2];
+        const Matrix placed = Multiply(view, model);
+        const std::array head{centres[i][0], centres[i][1], centres[i][2], 5.0f,
+                              15.584f, 5.973f, 14.752f, 1.5f, .2f, 0.0f, 0.0f, 0.0f};
+        std::memcpy(original.data() + i * 0x60, head.data(), sizeof(head));
+        std::memcpy(original.data() + i * 0x60 + 0x30, placed.data(), 48);
+    }
+    // The view's rotation alone turns directions, and another rotation is no placement.
+    Matrix directions = view;
+    directions[3] = directions[7] = directions[11] = 0;
+    std::memcpy(original.data() + 0x120, directions.data(), 48);
+    const Matrix other = RigidInverse(LocalTransform({.yaw = .61f, .right = 3}));
+    std::memcpy(original.data() + 0x180, other.data(), 48);
+    const CameraOffset offset{.yaw = .3f, .pitch = .17f, .right = -.032f, .up = .3f,
+                              .forward = 4.3f};
+    auto bytes = original;
+    Check(TransformCameraForms(bytes, references, offset, nullptr) == 2,
+          "view placements not recognized");
+    const Matrix eye_view = RigidInverse(Multiply(camera, LocalTransform(offset)));
+    for (size_t i = 0; i < centres.size(); ++i) {
+        Matrix placed = Identity();
+        std::memcpy(placed.data(), bytes.data() + i * 0x60 + 0x30, 48);
+        // A point beside the volume's centre, given relative to it, lands in the eye's view.
+        const std::array<double, 4> relative{2, -1, 3, 1};
+        const auto got = Through(placed, relative);
+        const auto want = Through(eye_view, {relative[0] + centres[i][0],
+                                             relative[1] + centres[i][1],
+                                             relative[2] + centres[i][2], 1});
+        for (size_t k = 0; k < 3; ++k) {
+            Check(Near(got[k], want[k], 2e-3), "placement is not in the eye's view");
+        }
+        Check(std::equal(bytes.begin() + i * 0x60, bytes.begin() + i * 0x60 + 0x30,
+                         original.begin() + i * 0x60),
+              "placement changed the volume's own values");
+    }
+    Check(std::equal(bytes.begin() + 0xc0, bytes.end(), original.begin() + 0xc0),
+          "a direction matrix or another rotation was taken for a placement");
+}
+
+void CheckLightVolumeCamera() {
+    const Matrix camera = LocalTransform({.yaw = .6f, .pitch = -.15f, .right = -440, .up = 35,
+                                          .forward = 158});
+    const Matrix view = RigidInverse(camera);
+    const std::array references{CameraReference{view, RaceProjection, true}};
+    std::array<std::uint8_t, 0x100> original{};
+    std::fill(original.begin(), original.end(), 0x41);
+    const Matrix view_projection = Multiply(RaceProjection, view);
+    std::memcpy(original.data(), view_projection.data(), 64);
+    const std::array position{camera[3], camera[7], camera[11], 1.0f};
+    const std::array forward{-camera[2], -camera[6], -camera[10], 1.0f};
+    std::memcpy(original.data() + 0x80, position.data(), sizeof(position));
+    std::memcpy(original.data() + 0xa0, forward.data(), sizeof(forward));
+    const CameraOffset offset{.yaw = .3f, .pitch = .17f, .right = -.032f, .up = .3f,
+                              .forward = 4.3f};
+    auto bytes = original;
+    Check(TransformLightVolumeCamera(bytes, references, offset), "light volume camera rejected");
+    const Matrix eye = Multiply(camera, LocalTransform(offset));
+    const std::array eye_position{eye[3], eye[7], eye[11]};
+    const std::array eye_forward{-eye[2], -eye[6], -eye[10]};
+    // (The function has the camera as the inverse of the reference's view: equal to rounding.)
+    std::array<float, 3> got_position, got_forward;
+    std::memcpy(got_position.data(), bytes.data() + 0x80, sizeof(got_position));
+    std::memcpy(got_forward.data(), bytes.data() + 0xa0, sizeof(got_forward));
+    for (size_t k = 0; k < 3; ++k) {
+        Check(Near(got_position[k], eye_position[k], 1e-5) &&
+                  Near(got_forward[k], eye_forward[k], 1e-5),
+              "light volumes are not seen from the eye");
+    }
+    auto expected = bytes;
+    std::memcpy(expected.data() + 0x80, original.data() + 0x80, 12);
+    std::memcpy(expected.data() + 0xa0, original.data() + 0xa0, 12);
+    Check(expected == original, "light volume camera changed its surroundings");
+    expected = bytes;
+    CameraOverride control;
+    control.NoteReference(references[0]);
+    {
+        ProbeEyeScope scope{offset, EyeFrustum{{-1.28f, 1, 1.11f, -1.19f}, true}};
+        auto uploaded = original;
+        Check(control.Apply(uploaded, 3) &&
+                  std::equal(uploaded.begin() + 0x80, uploaded.begin() + 0xb0,
+                             expected.begin() + 0x80),
+              "graphics upload did not retarget the light volumes' camera");
+    }
+    auto other = original;
+    const float turned = forward[0] + .01f;
+    std::memcpy(other.data() + 0xa0, &turned, sizeof(turned));
+    const auto before = other;
+    Check(!TransformLightVolumeCamera(other, references, offset) && other == before,
+          "light volume camera accepted another direction");
+    other = original;
+    Check(!TransformLightVolumeCamera(std::span{other}.first(0xaf), references, offset) &&
+              !TransformLightVolumeCamera(other, std::array<CameraReference, 1>{}, offset) &&
+              other == original,
+          "light volume camera changed a short or unrecognized bank");
+}
+
 int main() try {
     CheckHistoryCamera(Matrix{.882948f, 0, 0, 0, 0, 1.569685f, -.18f, 0,
                               0, 0, -1.00002f, -.200002f, 0, 0, -1, 0});
@@ -1497,6 +1630,8 @@ int main() try {
     CheckShadowCascades();
     CheckVolumeCamera();
     CheckInstanceTable();
+    CheckViewPlacements();
+    CheckLightVolumeCamera();
     CheckFallbackPanel();
     const Matrix projection{.882948f,0,0,0,0,1.569685f,-.18f,0,
                              0,0,-1.00002f,-.200002f,0,0,-1,0};

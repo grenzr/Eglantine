@@ -634,6 +634,9 @@ inline size_t TransformCameraForms(std::span<std::uint8_t> bytes,
         /// The values a block's first float can have for any form to match it, as sorted
         /// disjoint ranges (each a little wider than the comparison's tolerance).
         std::vector<float> first_low, first_high;
+        /// The eye's view of a point of the game's view space: the inverse of the eye's local
+        /// transform (see the placements below).
+        Matrix placement = Identity();
         bool valid{};
     };
     // Draws alternate left/right, while the frame camera/eye poses stay fixed. Cache only the
@@ -652,6 +655,7 @@ inline size_t TransformCameraForms(std::span<std::uint8_t> bytes,
         found->offset = offset;
         found->frustum = lens;
         found->forms = BuildCameraForms(references, offset, frustum);
+        found->placement = RigidInverse(LocalTransform(offset));
         std::vector<std::pair<float, float>> ranges;
         ranges.reserve(found->forms.size());
         for (const CameraForm& form : found->forms) {
@@ -714,6 +718,39 @@ inline size_t TransformCameraForms(std::span<std::uint8_t> bytes,
             if (equal) {
                 std::memcpy(bytes.data() + at, form.to.data(), length);
                 matched_rows = form.rows;
+                break;
+            }
+        }
+        if (matched_rows == 0) {
+            // A placement: three rows with a reference view's rotation and another translation,
+            // the game's view of something it has placed itself (view x model, the model a
+            // translation). MKW gives its light volumes to their pass like this (bank 4, 0x60
+            // bytes a volume; see TransformLightVolumeCamera), and the pass compares the depths
+            // it gets through them with the eye's own depth: left as they are, a volume is cut
+            // off by the scene where it would be for the game's camera. In the eye's view the
+            // same thing is at (eye view x camera) x block.
+            std::array<float, 12> block;
+            std::memcpy(block.data(), bytes.data() + at, sizeof(block));
+            for (const CameraReference& reference : found->references) {
+                if (!reference.valid) {
+                    continue;
+                }
+                bool rotation = true;
+                for (const size_t i : {0u, 1u, 2u, 4u, 5u, 6u, 8u, 9u, 10u}) {
+                    rotation = rotation && close(block[i], reference.view[i]);
+                }
+                // (A block with no translation turns directions; one with the view's own is the
+                // view, a form above when the whole of it matches.)
+                if (!rotation || !std::isfinite(block[3]) || !std::isfinite(block[7]) ||
+                    !std::isfinite(block[11]) ||
+                    (block[3] == 0 && block[7] == 0 && block[11] == 0)) {
+                    continue;
+                }
+                Matrix placed = Identity();
+                std::memcpy(placed.data(), block.data(), sizeof(block));
+                const Matrix eye_placed = Multiply(found->placement, placed);
+                std::memcpy(bytes.data() + at, eye_placed.data(), sizeof(block));
+                matched_rows = 3;
                 break;
             }
         }
@@ -858,6 +895,49 @@ inline bool TransformShadowCascades(std::span<std::uint8_t> bytes,
     };
     std::memcpy(bytes.data() + 0x230, eye_light.data(), sizeof(eye_light));
     return true;
+}
+
+// MKW's light volumes (the coloured glow of item boxes and the like; vertex shader
+// 58792ff71efc595c, fragment 0ea55c2ccf26d1ca) are spheres met by the ray from the camera
+// through each pixel: their bank 3 (0x100 bytes) holds the view-projection matrix and the
+// inverse projection, which are forms, and at 0x80 the camera's position, at 0xa0 its forward
+// direction, which are told apart from any other three numbers only by where they are. With
+// the game's position the rays start at another place than the eye, and the glow is seen
+// beside its object.
+inline bool TransformLightVolumeCamera(std::span<std::uint8_t> bytes,
+                                       std::span<const CameraReference> references,
+                                       const CameraOffset& offset) {
+    if (bytes.size() < 0xb0) {
+        return false;
+    }
+    std::array<float, 3> position, forward;
+    std::memcpy(position.data(), bytes.data() + 0x80, sizeof(position));
+    std::memcpy(forward.data(), bytes.data() + 0xa0, sizeof(forward));
+    const auto close = [](float value, float expected) {
+        return std::isfinite(value) &&
+               std::abs(value - expected) <= 1e-4f * (1 + std::abs(expected));
+    };
+    for (const CameraReference& reference : references) {
+        if (!reference.valid) {
+            continue;
+        }
+        const Matrix camera = RigidInverse(reference.view);
+        bool matches = true;
+        for (size_t i = 0; i < 3; ++i) {
+            matches = matches && close(position[i], camera[i * 4 + 3]) &&
+                      close(forward[i], -camera[i * 4 + 2]);
+        }
+        if (!matches) {
+            continue;
+        }
+        const Matrix eye = Multiply(camera, LocalTransform(offset));
+        const std::array eye_position{eye[3], eye[7], eye[11]};
+        const std::array eye_forward{-eye[2], -eye[6], -eye[10]};
+        std::memcpy(bytes.data() + 0x80, eye_position.data(), sizeof(eye_position));
+        std::memcpy(bytes.data() + 0xa0, eye_forward.data(), sizeof(eye_forward));
+        return true;
+    }
+    return false;
 }
 
 inline std::atomic<bool> instance_tables{true};
@@ -1453,11 +1533,14 @@ public:
                     shadow_cascades.load(std::memory_order_relaxed) &&
                     TransformShadowCascades(bytes, references, probe_eye->offset);
                 shadow_cascade_matches.fetch_add(cascades ? 1 : 0, std::memory_order_relaxed);
+                const bool volumes = bank == 3 && !compute &&
+                    TransformLightVolumeCamera(bytes, references, probe_eye->offset);
                 const size_t forms = TransformCameraForms(
                     bytes, references, probe_eye->offset,
                     probe_eye->frustum.valid ? &probe_eye->frustum : nullptr);
-                probe_eye->camera_form_matches += forms + (lens ? 1 : 0) + (cascades ? 1 : 0);
-                if (forms != 0 || lens || cascades) {
+                probe_eye->camera_form_matches +=
+                    forms + (lens ? 1 : 0) + (cascades ? 1 : 0) + (volumes ? 1 : 0);
+                if (forms != 0 || lens || cascades || volumes) {
                     return true;
                 }
             }
