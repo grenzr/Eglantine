@@ -198,7 +198,8 @@ struct Symbolizer {
             char path[MAX_PATH] = "?";
             GetModuleFileNameA(module, path, sizeof(path));
             const char* base = std::strrchr(path, '\\');
-            it->second = std::string{base != nullptr ? base + 1 : path} + "!?";
+            it->second = fmt::format("{}+{:#x}", base != nullptr ? base + 1 : path,
+                                     address - reinterpret_cast<DWORD64>(module));
         } else {
             it->second = "(jit)";
         }
