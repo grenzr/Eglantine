@@ -860,6 +860,114 @@ inline bool TransformShadowCascades(std::span<std::uint8_t> bytes,
     return true;
 }
 
+inline std::atomic<bool> instance_tables{true};
+inline std::atomic<std::uint64_t> instance_table_matches{};
+/// What Apply is asked with for a storage buffer that may be such a table (no uniform bank).
+inline constexpr unsigned InstanceTableBank = 0x40;
+
+// MKW draws its blob shadows (the soft ones under karts, item boxes and the like; vertex shader
+// 3f95967a4b2f56b1, fragment 1c4ead4430da6d5d) as boxes, an instance each, from a table of
+// 0xa0 bytes an instance that the game fills for its own camera: the box's
+// model-view-projection matrix, then that matrix's inverse, which takes a pixel's screen
+// position and depth into the box. Drawn as they are in an eye's view, every such shadow lies
+// where it would for the game's camera, as far from its object as the eye is from that camera.
+// With A = P x V x M: an eye's is (P' x local^-1 x P^-1) x A, and its inverse the game's
+// inverse x (P x local x P'^-1), P' the eye's lens with the same depth rows. A record is known
+// by its two matrices being each other's inverse and by its depth row being a projection's
+// (row 2 = p10 x view row 2 + p11, the view's row 2 being minus row 3); the depth terms are
+// read from the record, since the game draws with several near planes. Returns the records
+// replaced; the others are left as they are.
+inline size_t TransformInstanceTable(std::span<std::uint8_t> bytes,
+                                     std::span<const CameraReference> references,
+                                     const CameraOffset& offset, const EyeFrustum& frustum) {
+    constexpr size_t Stride = 0xa0;
+    const CameraReference* lens = nullptr;
+    for (const CameraReference& reference : references) {
+        if (reference.valid && IsMainCameraProjection(reference.projection)) {
+            lens = &reference;
+            break;
+        }
+    }
+    if (lens == nullptr) {
+        return 0;
+    }
+    const Matrix local = LocalTransform(offset);
+    const Matrix local_inverse = RigidInverse(local);
+    float cached_p10 = 0, cached_p11 = 0;
+    Matrix to_eye{}, from_eye{};
+    bool have = false;
+    size_t count = 0;
+    for (size_t at = 0; at + Stride <= bytes.size(); at += Stride) {
+        Matrix a, b;
+        std::memcpy(a.data(), bytes.data() + at, 64);
+        std::memcpy(b.data(), bytes.data() + at + 64, 64);
+        bool finite = true;
+        for (size_t i = 0; i < 16; ++i) {
+            finite = finite && std::isfinite(a[i]) && std::isfinite(b[i]);
+        }
+        if (!finite) {
+            continue;
+        }
+        // The view's row 2 is minus the w row; the depth row is p10 times it, plus p11.
+        size_t major = 12;
+        for (size_t i = 13; i < 15; ++i) {
+            major = std::abs(a[i]) > std::abs(a[major]) ? i : major;
+        }
+        if (std::abs(a[major]) < 1e-6f) {
+            continue;
+        }
+        const float p10 = a[major - 4] / -a[major];
+        const float p11 = a[11] - p10 * -a[15];
+        if (!(p10 >= -1.1f && p10 <= -0.9f) || !(p11 < 0 && p11 >= -5.0f)) {
+            continue;
+        }
+        bool depth_row = true;
+        for (size_t i = 12; i < 15; ++i) {
+            depth_row = depth_row &&
+                std::abs(a[i - 4] - p10 * -a[i]) <= 1e-3f * (1.0f + std::abs(a[i - 4]));
+        }
+        if (!depth_row) {
+            continue;
+        }
+        bool inverse = true;
+        for (size_t row = 0; inverse && row < 4; ++row) {
+            for (size_t column = 0; column < 4; ++column) {
+                double sum = 0;
+                for (size_t k = 0; k < 4; ++k) {
+                    sum += static_cast<double>(a[row * 4 + k]) * b[k * 4 + column];
+                }
+                inverse = inverse && std::abs(sum - (row == column ? 1.0 : 0.0)) <= 2e-2;
+            }
+        }
+        if (!inverse) {
+            continue;
+        }
+        if (!have || p10 != cached_p10 || p11 != cached_p11) {
+            Matrix projection = lens->projection;
+            projection[10] = p10;
+            projection[11] = p11;
+            Matrix eye_projection = projection;
+            Matrix projection_inverse, eye_projection_inverse;
+            if ((frustum.valid && !ComposeEyeProjection(projection, frustum, eye_projection)) ||
+                !InvertMatrix4(projection, projection_inverse) ||
+                !InvertMatrix4(eye_projection, eye_projection_inverse)) {
+                continue;
+            }
+            to_eye = Multiply(eye_projection, Multiply(local_inverse, projection_inverse));
+            from_eye = Multiply(projection, Multiply(local, eye_projection_inverse));
+            cached_p10 = p10;
+            cached_p11 = p11;
+            have = true;
+        }
+        const Matrix eye_a = Multiply(to_eye, a);
+        const Matrix eye_b = Multiply(b, from_eye);
+        std::memcpy(bytes.data() + at, eye_a.data(), 64);
+        std::memcpy(bytes.data() + at + 64, eye_b.data(), 64);
+        ++count;
+    }
+    return count;
+}
+
 inline std::atomic<bool> compact_depth_camera{true};
 inline std::atomic<std::uint64_t> compact_depth_camera_matches{};
 
@@ -1254,6 +1362,15 @@ public:
                bool geometry_stage = false) {
         apply_calls.fetch_add(1, std::memory_order_relaxed);
         if (probe_eye != nullptr) {
+            if (bank == InstanceTableBank) {
+                const size_t records = instance_tables.load(std::memory_order_relaxed)
+                    ? TransformInstanceTable(bytes, references, probe_eye->offset,
+                                             probe_eye->frustum)
+                    : 0;
+                probe_eye->camera_form_matches += records;
+                instance_table_matches.fetch_add(records, std::memory_order_relaxed);
+                return records != 0;
+            }
             if (probe_eye->canonical) {
                 std::scoped_lock lock{mutex};
                 Detect(bytes, bank, geometry_stage);

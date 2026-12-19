@@ -1374,6 +1374,103 @@ void CheckVolumeCamera() {
           "volume camera changed a short or unrecognized bank");
 }
 
+void CheckInstanceTable() {
+    const Matrix camera = LocalTransform({.yaw = .6f, .pitch = -.15f, .right = -440, .up = 35,
+                                          .forward = 158});
+    const Matrix view = RigidInverse(camera);
+    const std::array references{CameraReference{view, RaceProjection, true}};
+    const auto near_plane = [](float p10, float p11) {
+        Matrix projection = RaceProjection;
+        projection[10] = p10;
+        projection[11] = p11;
+        return projection;
+    };
+    // A box in front of the camera, scaled and sheared: world = camera x (placed model).
+    const auto model = [&](float x, float z) {
+        const Matrix placed{2.5f, .1f, 0, x, 0, 1.3f, .2f, -1.5f, .3f, 0, 2.5f, z, 0, 0, 0, 1};
+        return Multiply(camera, placed);
+    };
+    struct Record {
+        Matrix projection, model;
+    };
+    const std::array records{Record{near_plane(-1.00002f, -.200002f), model(1, -12)},
+                             Record{near_plane(-1.0002f, -2.0002f), model(-30, -180)}};
+    std::vector<std::uint8_t> original(5 * 0xa0, 0);
+    const auto put = [&](size_t index, const Record& record, bool inverse) {
+        const Matrix a = Multiply(record.projection, Multiply(view, record.model));
+        Matrix b;
+        Check(InvertMatrix4(a, b), "test record has no inverse");
+        if (!inverse) {
+            b[5] += .5f;
+        }
+        std::memcpy(original.data() + index * 0xa0, a.data(), 64);
+        std::memcpy(original.data() + index * 0xa0 + 64, b.data(), 64);
+        std::fill_n(original.begin() + index * 0xa0 + 128, 32, std::uint8_t{0x41});
+    };
+    put(0, records[0], true);
+    // (Record 1 is empty.)
+    put(2, records[1], true);
+    put(3, records[0], false);
+    std::fill_n(original.begin() + 4 * 0xa0, 0xa0, std::uint8_t{0x41});
+    const EyeFrustum left{{-1.28f, 1, 1.11f, -1.19f}, true};
+    for (const EyeFrustum frustum : {left, MirrorFrustum(left), EyeFrustum{}}) {
+        const CameraOffset offset{.yaw = .3f, .pitch = .17f, .right = -.032f, .up = .3f,
+                                  .forward = 4.3f};
+        auto bytes = original;
+        Check(TransformInstanceTable(bytes, references, offset, frustum) == 2,
+              "instance table records not recognized");
+        const Matrix eye_view = RigidInverse(Multiply(camera, LocalTransform(offset)));
+        for (const size_t index : {0u, 2u}) {
+            const Record& record = records[index / 2];
+            Matrix eye_projection = record.projection, a, b;
+            Check(!frustum.valid ||
+                      ComposeEyeProjection(record.projection, frustum, eye_projection),
+                  "instance eye lens failed");
+            std::memcpy(a.data(), bytes.data() + index * 0xa0, 64);
+            std::memcpy(b.data(), bytes.data() + index * 0xa0 + 64, 64);
+            const Matrix expected = Multiply(eye_projection, Multiply(eye_view, record.model));
+            for (const std::array<double, 4> corner : {std::array<double, 4>{.5, -.5, .5, 1},
+                                                       std::array<double, 4>{-.5, .5, -.5, 1}}) {
+                const auto got = Through(a, corner);
+                const auto want = Through(expected, corner);
+                for (size_t k = 0; k < 4; ++k) {
+                    Check(Near(got[k], want[k], 2e-3), "box is not where the eye sees it");
+                }
+                // And back: a pixel of the eye, with its depth, into the box.
+                const auto back = Through(b, got);
+                for (size_t k = 0; k < 4; ++k) {
+                    Check(Near(back[k] / back[3], corner[k], 5e-3),
+                          "the eye's pixels do not reach into the box");
+                }
+            }
+        }
+        for (const size_t index : {1u, 3u, 4u}) {
+            Check(std::equal(bytes.begin() + index * 0xa0, bytes.begin() + (index + 1) * 0xa0,
+                             original.begin() + index * 0xa0),
+                  "instance table changed an empty or unrecognized record");
+        }
+        Check(std::equal(bytes.begin() + 128, bytes.begin() + 0xa0, original.begin() + 128),
+              "instance table changed a record's own values");
+        CameraOverride control;
+        control.NoteReference(references[0]);
+        ProbeEyeScope scope{offset, frustum};
+        auto uploaded = original;
+        Check(control.Apply(uploaded, InstanceTableBank) && uploaded == bytes &&
+                  scope.CameraFormMatches() == 2,
+              "storage upload did not use the instance table path");
+        instance_tables.store(false);
+        uploaded = original;
+        Check(!control.Apply(uploaded, InstanceTableBank) && uploaded == original,
+              "disabled instance tables still changed");
+        instance_tables.store(true);
+    }
+    auto untouched = original;
+    Check(TransformInstanceTable(untouched, std::array<CameraReference, 1>{}, {.forward = 5},
+                                 left) == 0 &&
+              untouched == original,
+          "instance table changed without a reference");
+}
+
 int main() try {
     CheckHistoryCamera(Matrix{.882948f, 0, 0, 0, 0, 1.569685f, -.18f, 0,
                               0, 0, -1.00002f, -.200002f, 0, 0, -1, 0});
@@ -1399,6 +1496,7 @@ int main() try {
     CheckCompactDepthCamera();
     CheckShadowCascades();
     CheckVolumeCamera();
+    CheckInstanceTable();
     CheckFallbackPanel();
     const Matrix projection{.882948f,0,0,0,0,1.569685f,-.18f,0,
                              0,0,-1.00002f,-.200002f,0,0,-1,0};

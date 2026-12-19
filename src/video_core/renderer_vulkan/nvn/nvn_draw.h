@@ -909,6 +909,11 @@ private:
     /// A uniform slot that carries a camera: pushes the left eye's private copy to scratch_buffers,
     /// notes the right eye's as an override and returns true. False: not a camera (nothing pushed).
     bool EyeCameraBank(u32 stage, u32 slot, bool graphics);
+    /// The same for a storage buffer that holds a table of per-camera matrices.
+    bool EyeInstanceTable(const BufferBinding& binding, u32 stage);
+    /// What both do once the buffer is one that may hold cameras: `bank` is what the camera
+    /// override is asked with.
+    bool EyeBankCopies(const BufferBinding& binding, u32 bank, u32 stage, bool graphics);
     /// Ends the right-eye recording of the pass that just ended and runs it over the eye twins.
     void FinishEyePass();
     /// scratch_writes with the overrides applied, in eye_writes / eye_buffers / eye_images.

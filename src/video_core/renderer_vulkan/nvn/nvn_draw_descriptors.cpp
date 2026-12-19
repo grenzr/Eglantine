@@ -1447,6 +1447,10 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
                            slot < storage_cache[STAGE_COMPUTE].size()) {
                     slot_cache = &storage_cache[STAGE_COMPUTE][slot];
                 }
+                if (impl.vr.active && graphics && !binding.is_written &&
+                    EyeInstanceTable(resolved, stage)) [[unlikely]] {
+                    continue; // a table of per-camera matrices: each eye reads its own copy
+                }
                 const SinkSite site{stage, slot};
                 scratch_buffers.push_back(
                     buffer_info(resolved, binding.is_written, false, &site, slot_cache));
@@ -2588,6 +2592,26 @@ bool DrawContext::EyeCameraBank(u32 stage, u32 slot, bool graphics) {
         // (The larger ones: the fog volume's, 0x2800 bytes; see TransformVolumeCamera.)
         return false;
     }
+    return EyeBankCopies(binding, bank, stage, graphics);
+}
+
+bool DrawContext::EyeInstanceTable(const BufferBinding& binding, u32 stage) {
+    namespace VR = VideoCommon::VR;
+    // The table of MKW's blob shadows is 0x14000 bytes, read by the vertex stage (see
+    // TransformInstanceTable, which knows its records by what they hold). The shader adds the
+    // address's low bits to its offsets, so only a table that has none is replaced by a copy.
+    // (Diagnostic, stereo_dbg 32768: left alone.)
+    if (stage != static_cast<u32>(VC::ShaderStage::Vertex) || binding.size < 0xa0 ||
+        binding.size > 0x20000 || (binding.address & 15) != 0 ||
+        (static_cast<u32>(VR::nvn_stereo.debug.load(std::memory_order_relaxed)) & 32768) != 0 ||
+        !EyeTargetsShaped()) {
+        return false;
+    }
+    return EyeBankCopies(binding, VR::InstanceTableBank, stage, true);
+}
+
+bool DrawContext::EyeBankCopies(const BufferBinding& binding, u32 bank, u32 stage, bool graphics) {
+    namespace VR = VideoCommon::VR;
     if (binding.address == 0) {
         return false;
     }
