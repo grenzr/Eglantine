@@ -2573,6 +2573,8 @@ bool DrawContext::EyeCameraBank(u32 stage, u32 slot, bool graphics) {
     const u32 bank = slot + VC::FirstUniformBank;
     // The banks the game keeps cameras in (and the sizes they come in), as on the emulated GPU.
     const bool small = binding.size >= 0x30 && binding.size <= 4096;
+    // (Diagnostic, stereo_dbg 16384: the larger compute banks are left alone.)
+    const u32 bank_dbg = static_cast<u32>(VR::nvn_stereo.debug.load(std::memory_order_relaxed));
     if (graphics) {
         const bool lens = bank == 9 && binding.size >= 0x3e10 && binding.size <= 0x10000;
         if (!lens && !(small && (bank == 3 || bank == 4 || bank == 8))) {
@@ -2581,7 +2583,9 @@ bool DrawContext::EyeCameraBank(u32 stage, u32 slot, bool graphics) {
         if (!EyeTargetsShaped()) {
             return false;
         }
-    } else if (!small || bank != 3) {
+    } else if (bank != 3 || !(small || ((bank_dbg & 16384) == 0 && binding.size > 4096 &&
+                                        binding.size <= 0x4000))) {
+        // (The larger ones: the fog volume's, 0x2800 bytes; see TransformVolumeCamera.)
         return false;
     }
     if (binding.address == 0) {

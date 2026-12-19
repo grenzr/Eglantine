@@ -918,6 +918,67 @@ inline bool TransformCompactDepthCamera(std::span<std::uint8_t> bytes,
     return false;
 }
 
+inline std::atomic<bool> volume_camera{true};
+inline std::atomic<std::uint64_t> volume_camera_matches{};
+
+// MKW's fog volume (compute b5ced5bfc9196e6b, 88x48x256 cells along the view frustum: the
+// light the air scatters towards the camera, shadowed, and what it lets through; read by the
+// half-size fog pass and the effects with a pixel's own screen position and depth) is built
+// from the head of a bank 3 of 0x2800 bytes: the camera-to-world matrix, the camera's
+// position, and the lens as {2/fx, 2/fy, centre x, centre y}, the centre in tangent units (the
+// game's is {0, p6/p5}). Built for the game's camera, every eye reads the haze of another
+// place: it lies as far from where it belongs as the eye is from that camera.
+inline bool TransformVolumeCamera(std::span<std::uint8_t> bytes,
+                                  std::span<const CameraReference> references,
+                                  const CameraOffset& offset, const EyeFrustum& frustum) {
+    if (bytes.size() < 0x50 || !frustum.valid) {
+        return false;
+    }
+    Matrix camera = Identity();
+    std::array<float, 3> position;
+    std::array<float, 4> lens;
+    std::memcpy(camera.data(), bytes.data(), 48);
+    std::memcpy(position.data(), bytes.data() + 0x30, sizeof(position));
+    std::memcpy(lens.data(), bytes.data() + 0x40, sizeof(lens));
+    const auto close = [](float value, float expected) {
+        return std::isfinite(value) &&
+               std::abs(value - expected) <= 1e-4f * (1 + std::abs(expected));
+    };
+    for (size_t i = 0; i < 3; ++i) {
+        if (!close(position[i], camera[i * 4 + 3])) {
+            return false;
+        }
+    }
+    for (const auto& reference : references) {
+        const auto& p = reference.projection;
+        Matrix eye_projection;
+        if (!reference.valid || !IsMainCameraProjection(p) ||
+            !close(lens[0], 2 / p[0]) || !close(lens[1], 2 / p[5]) ||
+            !close(lens[2], p[2] / p[0]) || !close(lens[3], p[6] / p[5]) ||
+            !ComposeEyeProjection(p, frustum, eye_projection)) {
+            continue;
+        }
+        const Matrix expected = RigidInverse(reference.view);
+        bool matches = true;
+        for (size_t i = 0; i < 12; ++i) {
+            matches = matches && close(camera[i], expected[i]);
+        }
+        if (!matches) {
+            continue;
+        }
+        const Matrix eye_camera = Multiply(camera, LocalTransform(offset));
+        const std::array eye_position{eye_camera[3], eye_camera[7], eye_camera[11]};
+        const std::array eye_lens{2 / eye_projection[0], 2 / eye_projection[5],
+                                  eye_projection[2] / eye_projection[0],
+                                  eye_projection[6] / eye_projection[5]};
+        std::memcpy(bytes.data(), eye_camera.data(), 48);
+        std::memcpy(bytes.data() + 0x30, eye_position.data(), sizeof(eye_position));
+        std::memcpy(bytes.data() + 0x40, eye_lens.data(), sizeof(eye_lens));
+        return true;
+    }
+    return false;
+}
+
 // Validated pixel-space UI camera used by the explicitly gated MKW UI vertex shaders.
 inline bool TransformUiCamera(std::span<std::uint8_t> bytes, const EyeFrustum& frustum,
                                float eye_x, bool combined = false) {
@@ -1205,6 +1266,15 @@ public:
                 probe_eye->screen_lens_matches += matched ? 1 : 0;
                 probe_eye->camera_form_matches += matched ? 1 : 0;
                 compact_depth_camera_matches.fetch_add(matched ? 1 : 0, std::memory_order_relaxed);
+                return matched;
+            }
+            if (compute && bank == 3 && bytes.size() > 4096) {
+                const bool matched = probe_eye->retarget_lens && probe_eye->retarget_sky &&
+                    volume_camera.load(std::memory_order_relaxed) &&
+                    TransformVolumeCamera(bytes, references, probe_eye->offset,
+                                          probe_eye->frustum);
+                probe_eye->camera_form_matches += matched ? 1 : 0;
+                volume_camera_matches.fetch_add(matched ? 1 : 0, std::memory_order_relaxed);
                 return matched;
             }
             if (bank == 3 && geometry_stage && probe_eye->ui_camera &&

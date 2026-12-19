@@ -1299,6 +1299,81 @@ void CheckShadowCascades() {
           "shadow cascades changed without a reference");
 }
 
+void CheckVolumeCamera() {
+    const Matrix& projection = RaceProjection;
+    const Matrix camera = LocalTransform({.yaw = .6f, .pitch = -.15f, .right = -440, .up = 35,
+                                          .forward = 158});
+    const std::array references{CameraReference{RigidInverse(camera), projection, true}};
+    std::vector<std::uint8_t> original(0x2800, 0x41);
+    std::memcpy(original.data(), camera.data(), 48);
+    const std::array position{camera[3], camera[7], camera[11]};
+    const std::array lens{2 / projection[0], 2 / projection[5], projection[2] / projection[0],
+                          projection[6] / projection[5]};
+    std::memcpy(original.data() + 0x30, position.data(), sizeof(position));
+    std::memcpy(original.data() + 0x40, lens.data(), sizeof(lens));
+    const EyeFrustum left{{-1.28f, 1, 1.11f, -1.19f}, true};
+    for (const auto frustum : {left, MirrorFrustum(left)}) {
+        const CameraOffset offset{.pitch = .17f, .right = -.032f, .up = .3f, .forward = 4.3f};
+        auto bytes = original;
+        Check(TransformVolumeCamera(bytes, references, offset, frustum), "volume camera rejected");
+        const Matrix eye_camera = Multiply(camera, LocalTransform(offset));
+        Matrix eye_projection, replaced = Identity();
+        Check(ComposeEyeProjection(projection, frustum, eye_projection), "volume eye lens failed");
+        std::memcpy(replaced.data(), bytes.data(), 48);
+        Check(std::memcmp(bytes.data(), eye_camera.data(), 48) == 0 &&
+                  std::memcmp(bytes.data() + 0x30,
+                              std::array{eye_camera[3], eye_camera[7], eye_camera[11]}.data(),
+                              12) == 0,
+              "volume is not built around the eye");
+        std::array<float, 4> eye_lens;
+        std::memcpy(eye_lens.data(), bytes.data() + 0x40, sizeof(eye_lens));
+        // The cell a point of the world is drawn into by the eye's projection is the cell the
+        // volume's own rays (compute b5ced5bfc9196e6b: (u - .5) * lens.x + lens.z,
+        // (.5 - v) * lens.y + lens.w) reach it through.
+        for (const std::array<double, 4> local : {std::array<double, 4>{3, -2, -40, 1},
+                                                  std::array<double, 4>{-60, 30, -90, 1}}) {
+            const auto world = Through(eye_camera, local);
+            const auto clip = Through(eye_projection, local);
+            const double u = clip[0] / clip[3] * .5 + .5, v = .5 - clip[1] / clip[3] * .5;
+            const double depth = -local[2];
+            const std::array<double, 4> ray{((u - .5) * eye_lens[0] + eye_lens[2]) * depth,
+                                            ((.5 - v) * eye_lens[1] + eye_lens[3]) * depth,
+                                            -depth, 1};
+            const auto got = Through(replaced, ray);
+            for (size_t k = 0; k < 3; ++k) {
+                Check(Near(got[k], world[k], 1e-4), "volume rays miss the eye's pixels");
+            }
+        }
+        Check(std::equal(bytes.begin() + 0x50, bytes.end(), original.begin() + 0x50) &&
+                  bytes[0x3c] == 0x41,
+              "volume camera changed its surroundings");
+        CameraOverride control;
+        control.NoteReference(references[0]);
+        ProbeEyeScope scope{offset, frustum};
+        auto uploaded = original;
+        Check(control.Apply(uploaded, 3, true) && uploaded == bytes,
+              "compute upload did not use the volume camera path");
+        volume_camera.store(false);
+        uploaded = original;
+        Check(!control.Apply(uploaded, 3, true) && uploaded == original,
+              "disabled volume camera still changed the bank");
+        volume_camera.store(true);
+    }
+    for (size_t at : {0u, 0x30u, 0x40u, 0x4cu}) {
+        auto invalid = original;
+        const float bad = std::numeric_limits<float>::quiet_NaN();
+        std::memcpy(invalid.data() + at, &bad, sizeof(bad));
+        const auto before = invalid;
+        Check(!TransformVolumeCamera(invalid, references, {}, left) && invalid == before,
+              "volume camera accepted a malformed camera, position or lens");
+    }
+    auto other = original;
+    Check(!TransformVolumeCamera(std::span{other}.first(0x4f), references, {}, left) &&
+              !TransformVolumeCamera(other, std::array<CameraReference, 1>{}, {}, left) &&
+              other == original,
+          "volume camera changed a short or unrecognized bank");
+}
+
 int main() try {
     CheckHistoryCamera(Matrix{.882948f, 0, 0, 0, 0, 1.569685f, -.18f, 0,
                               0, 0, -1.00002f, -.200002f, 0, 0, -1, 0});
@@ -1323,6 +1398,7 @@ int main() try {
     }
     CheckCompactDepthCamera();
     CheckShadowCascades();
+    CheckVolumeCamera();
     CheckFallbackPanel();
     const Matrix projection{.882948f,0,0,0,0,1.569685f,-.18f,0,
                              0,0,-1.00002f,-.200002f,0,0,-1,0};
