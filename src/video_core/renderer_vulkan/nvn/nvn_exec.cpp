@@ -271,7 +271,7 @@ public:
     u32 op_log_count{0};
     std::filesystem::path gpu_capture_png;
     void WatchSnapshot(std::string tag, u64 peek_address = 0, u32 size_override = 0);
-    [[nodiscard]] bool RecordPresent(Texture& texture, Frame& frame, std::vector<Frame*>& generated,
+    [[nodiscard]] bool RecordPresent(Texture& texture, Frame*& window, std::vector<Frame*>& generated,
                                      const VideoCommon::Nvn::PresentCrop& window_crop,
                                      u32 window_origin);
     VkImage RawPresentCopy(Storage& s, VkFormat raw_format, bool sampled = false);
@@ -8114,7 +8114,7 @@ GpuProf::Tag Recorder::ProfTexture(GpuProf::Kind kind, u64 serial, u32 count) co
     return tag;
 }
 
-bool Recorder::RecordPresent(Texture& texture, Frame& frame, std::vector<Frame*>& generated,
+bool Recorder::RecordPresent(Texture& texture, Frame*& window, std::vector<Frame*>& generated,
                              const VideoCommon::Nvn::PresentCrop& window_crop,
                              u32 window_origin) {
     VideoCommon::NvnDrawProbe::OnPresent();
@@ -8165,6 +8165,48 @@ bool Recorder::RecordPresent(Texture& texture, Frame& frame, std::vector<Frame*>
         .scale_percent = static_cast<u32>(setting.UpFactor() * 100.0f + 0.5f),
         .stage = own_upscaled ? own_stage : VideoCore::GameFrameSize::Stage::Game,
     });
+    const u64 present_index = ++impl.presents_recorded;
+    std::erase_if(impl.game_fsr3, [present_index](const auto& entry) {
+        return Fsr3Gpu::IsIdle(entry.second.last_present, present_index);
+    });
+    if (impl.costsplit) {
+        impl.costsplit->OnPresent(present_index);
+    }
+    if (Debug::OnPresent(present_index)) {
+        for (auto& [index, context] : impl.draw_contexts) {
+            context->DebugEndFrame();
+        }
+    }
+    if (impl.VrHeadsetWanted()) [[unlikely]] {
+        const PixelRect eye_crop =
+            CropRectOf(window_crop.x, window_crop.y, window_crop.width, window_crop.height,
+                       guest.extent.width, guest.extent.height);
+        // (The left eye is the game's own picture, whichever the window shows.)
+        Storage& left = eye_source ? guest : s;
+        RecordHeadset(guest, left,
+                      scaled_source ? ScalePresentCrop(eye_crop, present_scale, s.extent.width,
+                                                       s.extent.height)
+                                    : eye_crop,
+                       eye_crop, PresentFlipsY(window_origin));
+        // RecordHeadset has its own images. Acquire a desktop frame only for mirroring,
+        // captures or fallback. Returning an unused frame would still submit a fence.
+        if (!window && impl.vr.headset.acquired &&
+            impl.capture_directory.empty() && gpu_capture_png.empty() &&
+            !Common::DiagRequest::FrameBudget().Active()) {
+            const auto* const pending = impl.screenshot_requests.load(std::memory_order_acquire);
+            if (!pending || !pending->screenshot_requested.load()) {
+                return true;
+            }
+        }
+    }
+    if (!window) {
+        const Common::FrameStats::Scope acquire{Common::FrameStats::Cause::PresentAcquire};
+        window = impl.present_target->AcquireFrame();
+        if (!window) {
+            return false;
+        }
+    }
+    Frame& frame = *window;
     const VkImageMemoryBarrier frame_in{
         .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
         .pNext = nullptr,
@@ -8183,18 +8225,6 @@ bool Recorder::RecordPresent(Texture& texture, Frame& frame, std::vector<Frame*>
             .layerCount = 1,
         },
     };
-    if (impl.VrHeadsetWanted()) [[unlikely]] {
-        const PixelRect eye_crop =
-            CropRectOf(window_crop.x, window_crop.y, window_crop.width, window_crop.height,
-                       guest.extent.width, guest.extent.height);
-        // (The left eye is the game's own picture, whichever the window shows.)
-        Storage& left = eye_source ? guest : s;
-        RecordHeadset(guest, left,
-                      scaled_source ? ScalePresentCrop(eye_crop, present_scale, s.extent.width,
-                                                       s.extent.height)
-                                    : eye_crop,
-                      eye_crop, PresentFlipsY(window_origin));
-    }
     VkImage picture_source = VK_NULL_HANDLE;
     VkImageLayout picture_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
     const auto requested_filter = Settings::values.scaling_filter.GetValue();
@@ -8469,18 +8499,6 @@ bool Recorder::RecordPresent(Texture& texture, Frame& frame, std::vector<Frame*>
         }
         return result;
     }();
-    const u64 present_index = ++impl.presents_recorded;
-    std::erase_if(impl.game_fsr3, [present_index](const auto& entry) {
-        return Fsr3Gpu::IsIdle(entry.second.last_present, present_index);
-    });
-    if (impl.costsplit) {
-        impl.costsplit->OnPresent(present_index);
-    }
-    if (Debug::OnPresent(present_index)) {
-        for (auto& [index, context] : impl.draw_contexts) {
-            context->DebugEndFrame();
-        }
-    }
     bool capture_due = present_index >= schedule.first && present_index <= schedule.last;
     if (schedule.skip_frames != 0) {
         const DrawCounters* counters =
@@ -9443,7 +9461,9 @@ void Context::Impl::ExecutePresent(const VC::PresentRequest& request, InFlight& 
         if (Debug::Timeline()) {
             Debug::TimelineEvent("pres_begin", request.seq);
         }
-        if (displayable) {
+        const bool defer_window = displayable && VrHeadsetWanted() &&
+                                  !VideoCommon::VR::vr_tuning.mirror.load();
+        if (displayable && !defer_window) {
             const Common::FrameStats::Scope acquire{Common::FrameStats::Cause::PresentAcquire};
             frame = present_target->AcquireFrame();
         }
@@ -9453,8 +9473,9 @@ void Context::Impl::ExecutePresent(const VC::PresentRequest& request, InFlight& 
         Recorder recorder(*this, request.queue, flight, true);
         recorder.gpu_capture_png = std::move(gpu_capture_png);
         replay_stage.store("present: record", std::memory_order_relaxed);
-        if (frame && !recorder.RecordPresent(*texture, *frame, generated, request.crop,
-                                                   request.window_origin)) {
+        if ((frame || defer_window) &&
+            !recorder.RecordPresent(*texture, frame, generated, request.crop, request.window_origin) &&
+            frame) {
             present_target->ReleaseFrame(std::exchange(frame, nullptr));
         }
         replay_stage.store("present: finish", std::memory_order_relaxed);
@@ -9480,6 +9501,7 @@ void Context::Impl::ExecutePresent(const VC::PresentRequest& request, InFlight& 
         }
         FlushSubmitBatch();
         work_submitted = true;
+        const bool headset_only = !frame && vr.headset.acquired;
         VrReleaseHeadset(true);
         replay_stage.store("present: hand over", std::memory_order_relaxed);
         if (frame) {
@@ -9488,6 +9510,9 @@ void Context::Impl::ExecutePresent(const VC::PresentRequest& request, InFlight& 
                 present_target->PresentFrame(extra);
             }
             present_target->PresentFrame(frame);
+        } else if (headset_only) {
+            VideoCommon::VR::vr_tuning.direct_frames.fetch_add(1, std::memory_order_relaxed);
+            present_target->HeadsetFrameDisplayed();
         }
         if (draw_resources) {
             draw_resources->NoteAsyncSkips(presents_recorded);

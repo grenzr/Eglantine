@@ -43,6 +43,9 @@ public:
 
     virtual void PresentFrame(Frame* frame) = 0;
 
+    /// Notify the frontend of a displayed frame without handing it a desktop image.
+    virtual void HeadsetFrameDisplayed() {}
+
     virtual void ReleaseFrame(Frame* frame) {
         static_cast<void>(frame);
     }

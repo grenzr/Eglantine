@@ -139,6 +139,10 @@ public:
         window.OnFrameDisplayed();
     }
 
+    void HeadsetFrameDisplayed() override {
+        window.OnFrameDisplayed();
+    }
+
 private:
     const Device& device;
     PresentManager& present_manager;
