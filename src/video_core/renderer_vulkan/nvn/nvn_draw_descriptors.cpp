@@ -2978,11 +2978,31 @@ void DrawContext::PlanEyeDispatch(DrawPlan& plan) {
 }
 
 bool DrawContext::PushEyePlan(PipelineBase& pipe, VkPipelineBindPoint bind_point) {
-    if (scratch_writes.empty() || !pipe.set_layout) {
+    const bool use_template = scratch_template_ok;
+    if ((!use_template && scratch_writes.empty()) || !pipe.set_layout) {
         return true;
     }
     vk::CommandBuffer cmd = host->HostCmdMain();
     BuildEyeWrites();
+    if (use_template && pipe.push_descriptors) {
+        // As PushPlan: a layout with an update template has its descriptors pushed through it,
+        // and BuildDescriptors then made no writes. (Taken for "nothing to push", the dispatch
+        // ran a second time on the left eye's cameras and targets, and the right eye went on
+        // reading what its twins held when they were made.)
+        const void* const eye_data = pipe.shared_layout->descriptor_scratch.Pack(
+            eye_buffers, eye_images, scratch_views, eye_template_data);
+        if (eye_data != nullptr) {
+            const size_t bytes = scratch_buffers.size() * sizeof(VkDescriptorBufferInfo) +
+                                 scratch_images.size() * sizeof(VkDescriptorImageInfo) +
+                                 scratch_views.size() * sizeof(VkBufferView);
+            CommandStream::PushTemplate(cmd, pipe.update_template, pipe.layout, 0,
+                                        {static_cast<const std::byte*>(eye_data), bytes});
+            return true;
+        }
+    }
+    if (eye_writes.empty()) {
+        return false; // nothing the right eye could be given: the dispatch stays the left's
+    }
     if (pipe.push_descriptors) {
         cmd.PushDescriptorSetKHR(bind_point, pipe.layout, 0, eye_writes);
         return true;
