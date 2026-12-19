@@ -3,7 +3,39 @@
 Goal: a synthesized driver-eye, head-tracked stereoscopic view of MKW 1.0. No built-in
 first-person mode is assumed. This branch remains an experiment, not a playable VR release.
 
-## Current local status (19 December 2026, builds 167-186): first headset runs
+## Quest 2 follow-up (19 December 2026, builds 187–189)
+
+The driver reported a better head position and usable flat menus in build 186. Brief losses of
+depth during character actions remained. In an offline Knockout Tour run, build 187 rejected
+driving cameras with near planes of 0.4 through 0.9. The game changed depth by 0.1 per frame
+while keeping the same lens shift. A rejected camera could give both eyes the same view while
+the presenter still counted a stereo pair.
+
+Build 188 accepted intermediate depths. The headset run recorded 7,158 pairs in 7,162 active
+frames and three presents without a recognized main camera. These counters cannot establish
+whether every action looked correct. Build 189 limits the extra depths to the driving lens
+shift. Camera tests cover both depth ranges, the inverse sky transform and unchanged depth rows.
+Use `stereo_trace` followed by `stereo_refs` for rejected perspective banks; `stereo_nvn`
+includes `race_blank_presents`.
+
+`vr_panel 2.6` places the flat menu 2.6 metres away by default (formerly 2.0). Its physical
+size stays 3.2 by 1.8 metres. The in-race HUD keeps its original placement.
+
+The long-drive slowdown recurred in build 188. Initially 33 right-eye images occupied 214 MiB.
+During changes in render size the census peaked at 498 images and 973 MiB. At one sample,
+device usage exceeded the reported budget by 455 MiB. In a slow 600-frame window, guest sync
+waits totalled 68.8 seconds and the mean frame interval reached 167 ms. These timing scopes can
+overlap. The earlier short-run memory results below do not cover that workload.
+
+Build 189 adds two changes for it: a headset-only present (mirror off) no longer acquires or
+composes a desktop frame, and a superseded render target's right-eye twin is released after four
+presents and the storage trim is scheduled within four presents. Build 190 was measured offline
+over ten Knockout Tour rounds held with A: 26-33 pairs per second throughout, with every
+headset frame issued without a desktop frame, and the census stable at 33 twins (214 MiB) with
+1.0-7.7 GB of device headroom. The game kept one render size for that run, so the resolution-change
+case that produced the peak in build 188 still needs a headset recheck.
+
+## Earlier local status (19 December 2026, builds 167-186): first headset runs
 
 Branch `vr/nvn-port` (local only, tip `ee591481`).
 
@@ -47,7 +79,7 @@ Diagnostics added: `stereo_cascades`, `stereo_volume`, `stereo_blobs` (0|1), `st
 (instance tables). Scripts: `play_hmd.sh` (headset session waiting at the title screen),
 `ktrun.sh` and `memwatch.sh` (memory while driving), `refstep.sh`, `mountsweep.sh`, `ab3.py`.
 
-**Not yet done:** none of the changes after build 168 has been seen on the headset. The rate is
+**At the time of the build 186 handoff:** the changes since 168 awaited headset review. The rate is
 below the 60 aimed at. `TransformCompactDepthCamera` wants a bank of exactly `0x90` bytes and
 never matches on this path; four camera-reading dispatches that write buffers run once and are
 shared by both eyes (`cs=099496f91647d109`, `253b05a63c1ef1da`, `7ec3af5f560f42b3`,
