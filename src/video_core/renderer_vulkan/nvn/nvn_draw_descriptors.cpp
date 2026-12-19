@@ -2006,6 +2006,17 @@ void DrawContext::RecordFeedbackCopies(DrawPlan& plan) {
         const bool eye_copy = impl.vr.active && copy.retype_layers == 0 && !copy.retype_row &&
                               source.eye_valid && source.eye && source.eye->image &&
                               host->HostEyePrepareTarget(scratch);
+        if (impl.vr.trace) [[unlikely]] {
+            LOG_INFO(Render_Vulkan,
+                     "[nvn] vr trace:   feedback copy {}x{} f{:#x} src={:#x} scratch={:#x} "
+                     "src_eye_valid={} twin={} eye_copy={} pass_open={} eye_pass_open={} levels "
+                     "{}+{} layers {}+{} retype {}/{}",
+                     source.extent.width, source.extent.height, source.desc.format,
+                     std::bit_cast<u64>(*source.image), std::bit_cast<u64>(*scratch.image),
+                     source.eye_valid, source.eye && source.eye->image, eye_copy, pass_open,
+                     eye_pass_open, copy.level, copy.levels, copy.layer, copy.layers,
+                     copy.retype_layers, copy.retype_row);
+        }
         {
             const std::array<std::pair<Storage*, VkImageLayout>, 2> layouts{{
                 {&source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL},
@@ -2073,7 +2084,10 @@ void DrawContext::RecordFeedbackCopies(DrawPlan& plan) {
             host->HostCmd().CopyImage(*source.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                       *scratch.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region);
             if (eye_copy) {
-                host->HostCmd().CopyImage(*source.eye->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                const bool from_left = (VideoCommon::VR::nvn_stereo.debug.load(
+                                            std::memory_order_relaxed) & 256) != 0;
+                host->HostCmd().CopyImage(from_left ? *source.image : *source.eye->image,
+                                          VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                           *scratch.eye->image,
                                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region);
             }
@@ -2111,6 +2125,14 @@ void DrawContext::PruneFreshFeedback(DrawPlan& plan) {
         }
         if (host->HostNeedsCommands(*copy.source, false)) {
             return false;
+        }
+        if (impl.vr.trace) [[unlikely]] {
+            LOG_INFO(Render_Vulkan,
+                     "[nvn] vr trace:   feedback copy pruned {}x{} f{:#x} src={:#x} "
+                     "src_eye_valid={} scratch_eye_valid={} pass_open={} eye_pass_open={}",
+                     copy.source->extent.width, copy.source->extent.height,
+                     copy.source->desc.format, std::bit_cast<u64>(*copy.source->image),
+                     copy.source->eye_valid, copy.scratch->eye_valid, pass_open, eye_pass_open);
         }
         ++counters.feedback_skipped;
         return true;
@@ -2312,7 +2334,8 @@ bool DrawContext::PrepareOutsidePass(DrawPlan& plan) {
         }
     }
     if (!plan.feedback.empty()) {
-        if (!need && pass_open) {
+        if (!need && pass_open &&
+            (VideoCommon::VR::nvn_stereo.debug.load(std::memory_order_relaxed) & 512) == 0) {
             PruneFreshFeedback(plan);
         }
         if (!plan.feedback.empty()) {
@@ -2506,6 +2529,26 @@ void DrawContext::FinishImages(DrawPlan& plan) {
                 // The right eye reads its own version of the picture (same layout: the twin's
                 // follows the image's).
                 plan_eye_dependent = true;
+                // (Diagnostic, stereo_dbg bit 7: pictures of the formats in bits 8-15 and 16-23, each
+                // format + 1 with 0 = none and both 0 = any, and of width bits 24-31 * 64, 0 = any,
+                // are read from the left eye.)
+                const u32 eye_filter = EyeDebugBits();
+                const u32 filter_a = (eye_filter >> 8) & 0xff;
+                const u32 filter_b = (eye_filter >> 16) & 0xff;
+                const u32 filter_format = static_cast<u32>(storage.desc.format) + 1;
+                const bool filtered =
+                    (eye_filter & 128) != 0 &&
+                    ((filter_a == 0 && filter_b == 0) || filter_a == filter_format ||
+                     filter_b == filter_format) &&
+                    ((eye_filter >> 24) == 0 || (eye_filter >> 24) * 64 == storage.extent.width);
+                if (impl.vr.trace && pass_open) [[unlikely]] {
+                    ++pass_trace_twins[fmt::format("{}x{}/f{:#x}{}", storage.extent.width,
+                                                   storage.extent.height, storage.desc.format,
+                                                   binding.scratch ? "/scratch" : "")];
+                }
+                if (filtered) [[unlikely]] {
+                    continue;
+                }
                 if (const std::shared_ptr<Texture> twin = impl.EyeTextureOf(*binding.texture)) {
                     if (const VkImageView eye_view = resources.GetView(*twin, key)) {
                         eye_image_overrides.emplace_back(binding.index, eye_view);
@@ -2658,14 +2701,29 @@ bool DrawContext::EyeCameraBank(u32 stage, u32 slot, bool graphics) {
     return true;
 }
 
+u32 DrawContext::EyeDebugBits() const {
+    // (The half-size copy of the scene is left alone: stereo_show of it shows the right eye's
+    // scene as it is.)
+    if (pass_open && pass_storage_count != 0 && pass_storages[0]->extent.width == 1280 &&
+        pass_storages[0]->desc.format == 0x3f) {
+        return 0;
+    }
+    return static_cast<u32>(VideoCommon::VR::nvn_stereo.debug.load(std::memory_order_relaxed));
+}
+
 void DrawContext::BuildEyeWrites() {
+    const u32 eye_dbg = EyeDebugBits();
     eye_buffers.assign(scratch_buffers.begin(), scratch_buffers.end());
     for (const auto& [index, info] : eye_buffer_overrides) {
-        eye_buffers[index] = info;
+        if ((eye_dbg & 32) == 0) {
+            eye_buffers[index] = info;
+        }
     }
     eye_images.assign(scratch_images.begin(), scratch_images.end());
     for (const auto& [index, view] : eye_image_overrides) {
-        eye_images[index].imageView = view;
+        if ((eye_dbg & 16) == 0) {
+            eye_images[index].imageView = view;
+        }
     }
     eye_writes.assign(scratch_writes.begin(), scratch_writes.end());
     for (VkWriteDescriptorSet& write : eye_writes) {
@@ -2811,8 +2869,10 @@ bool DrawContext::PushPlan(PipelineBase& pipe, DrawPlan& plan, VkPipelineBindPoi
     const vk::CommandBuffer ecmd =
         bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS ? host->HostEyeCmd() : vk::CommandBuffer{};
     const bool eye_open = *ecmd != VK_NULL_HANDLE;
+    const u32 eye_dbg = eye_open ? EyeDebugBits() : 0u;
     const bool eye_differs =
-        eye_open && (!eye_buffer_overrides.empty() || !eye_image_overrides.empty());
+        eye_open && (eye_dbg & 8) == 0 &&
+        (!eye_buffer_overrides.empty() || !eye_image_overrides.empty());
     vk::CommandBuffer dcmd = eye_open ? host->HostCmdMain() : cmd;
     if (impl.vr.trace && bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS && pass_open &&
         pass_trace_draws < 3) [[unlikely]] {
@@ -2854,6 +2914,17 @@ bool DrawContext::PushPlan(PipelineBase& pipe, DrawPlan& plan, VkPipelineBindPoi
             }
         }
         LOG_INFO(Render_Vulkan, "[nvn] vr trace:     buffers:{}", buffers);
+        std::string overrides;
+        for (const auto& [index, info] : eye_buffer_overrides) {
+            overrides += fmt::format(" [{}] L {:#x}+{:#x} R {:#x}+{:#x}", index,
+                                     std::bit_cast<u64>(scratch_buffers[index].buffer),
+                                     scratch_buffers[index].offset,
+                                     std::bit_cast<u64>(info.buffer), info.offset);
+        }
+        LOG_INFO(Render_Vulkan,
+                 "[nvn] vr trace:     overrides:{} template_ok={} push={} writes={} counts b{} i{}",
+                 overrides, scratch_template_ok, pipe.push_descriptors, scratch_writes.size(),
+                 scratch_buffers.size(), scratch_images.size());
     }
     if (impl.vr.trace && bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS && pass_open) [[unlikely]] {
         std::string key;
@@ -2898,7 +2969,7 @@ bool DrawContext::PushPlan(PipelineBase& pipe, DrawPlan& plan, VkPipelineBindPoi
         cs_pushed_layout = pipe.layout;
     }
     const bool track = bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS && pass_open &&
-                       !Debug::Get().no_state_elide;
+                       !Debug::Get().no_state_elide && (eye_dbg & 64) == 0;
     static_assert(Rescale::PUSH_WORDS == 6);
     PassBoundState::PushWords pushed;
     pushed.words = plan.rescale_words.Get();

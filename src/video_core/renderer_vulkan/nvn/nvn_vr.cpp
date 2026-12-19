@@ -178,6 +178,7 @@ void Context::Impl::VrBeginFrame() {
         LOG_INFO(Render_Vulkan, "[nvn] vr: stereo rendering {}", vr.active ? "on" : "off");
     }
     vr.trace = false;
+    vr.eye_pass_index = 0;
     if (!vr.active) {
         return;
     }

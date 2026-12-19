@@ -560,6 +560,8 @@ private:
     void RecordFeedbackCopies(DrawPlan& plan);
     /// The view of the eye twin a masked clear of `texture` also draws over (null: none current).
     [[nodiscard]] VkImageView EyeClearView(Texture& texture, const ViewKey& key);
+    /// The experiment switches (stereo_dbg) that apply to the open pass.
+    [[nodiscard]] u32 EyeDebugBits() const;
     void PruneFreshFeedback(DrawPlan& plan);
     void FlushInlineUpdates();
 
@@ -862,6 +864,7 @@ private:
     bool eye_pass_open{false};
     VkCommandBuffer eye_secondary{};
     VkRenderPassBeginInfo eye_begin{};
+    VkFramebuffer pass_main_framebuffer{}; ///< (trace)
     std::array<VkClearValue, MAX_COLOR_TARGETS + 1> eye_clear_values{};
     /// The attachments of the open pass (stereo rendering on only).
     std::array<Storage*, MAX_COLOR_TARGETS + 1> pass_storages{};
@@ -881,6 +884,9 @@ private:
     /// the open pass's draws by what they bind.
     std::vector<std::array<u32, 3>> trace_banks;
     std::map<std::string, u32> pass_trace_census;
+    std::map<std::string, u32> pass_trace_twins;
+    u32 pass_trace_conditional{};
+    u32 pass_trace_clears{};
     /// The dispatch being bound runs once more for the right eye, writing the eye twins of
     /// `eye_dispatch_targets` (the storage images it writes).
     bool eye_dispatch{false};

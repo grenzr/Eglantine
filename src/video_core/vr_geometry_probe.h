@@ -156,6 +156,12 @@ struct NvnStereoControl {
     /// Experiment switches (stereo_dbg): bit 0 zeroes the left eye's camera copies, bit 1 the
     /// right eye's.
     std::atomic<int> debug{0};
+    /// Diagnostic (stereo_show): screenshots show the target of this both-eyes pass of the frame
+    /// (1-based, in stereo_trace order; 0: the presented picture), in the eye of `present_eye`.
+    std::atomic<int> show{0};
+    /// Diagnostic (stereo_stop): the right eye is left as it is after this both-eyes pass of the
+    /// frame (0: off); the half-size copy of the scene is still made.
+    std::atomic<int> stop{0};
     std::atomic<std::uint64_t> frames{}, pairs{}, eye_passes{}, mono_passes{}, eye_draws{};
     std::atomic<std::uint64_t> seeds{}, invalidations{}, flagged{}, camera_copies{};
     std::atomic<std::uint64_t> eye_dispatches{}, eye_copies{};

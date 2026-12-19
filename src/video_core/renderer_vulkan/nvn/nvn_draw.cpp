@@ -1413,6 +1413,7 @@ bool DrawContext::BeginPass(bool read_only_depth) {
         if (eye_pass) {
             eye_clear_values = clear_values;
             eye_begin = begin;
+            pass_main_framebuffer = begin.framebuffer;
             eye_begin.framebuffer = eye_framebuffer;
             eye_begin.pClearValues = clear_mask != 0 ? eye_clear_values.data() : nullptr;
             const VkCommandBuffer secondary = impl.AcquireEyeCommandBuffer();
@@ -1429,6 +1430,7 @@ bool DrawContext::BeginPass(bool read_only_depth) {
     pass_eye_dependent = false;
     pass_eye_shaped = false;
     pass_trace_draws = pass_trace_camera = pass_trace_texture = 0;
+    pass_trace_conditional = pass_trace_clears = 0;
     if (impl.vr.active && !targets_scaled) [[unlikely]] {
         for (u32 i = 0; i < attachment_count; ++i) {
             pass_storages[pass_storage_count++] = attachments[i].storage;
@@ -1521,6 +1523,14 @@ void DrawContext::EndPass(BreakCause cause) {
                 LOG_INFO(Render_Vulkan, "[nvn] vr trace:     census {:5} x{}", count, key);
             }
         }
+        if (impl.vr.trace && !pass_trace_twins.empty()) [[unlikely]] {
+            std::string twins;
+            for (const auto& [key, count] : pass_trace_twins) {
+                twins += fmt::format(" {}*{}", count, key);
+            }
+            LOG_INFO(Render_Vulkan, "[nvn] vr trace:     twins read:{}", twins);
+        }
+        pass_trace_twins.clear();
         pass_trace_census.clear();
         if (eye_pass_open) [[unlikely]] {
             FinishEyePass();
@@ -1581,12 +1591,54 @@ void DrawContext::FinishEyePass() {
     eye_secondary = VK_NULL_HANDLE;
     host->HostEyeFinish(secondary);
     vk::CommandBuffer cmd = host->HostCmd();
-    cmd.BeginRenderPass(eye_begin, VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS);
-    cmd.ExecuteCommands(secondary);
-    cmd.EndRenderPass();
+    const int stop = VideoCommon::VR::nvn_stereo.stop.load(std::memory_order_relaxed);
+    const bool scene_copy = pass_storage_count == 1 && pass_storages[0]->extent.width == 1280 &&
+                            pass_storages[0]->desc.format == 0x3f;
+    const bool stopped = stop != 0 && impl.vr.eye_pass_index >= static_cast<u32>(stop) &&
+                         !scene_copy;
+    const u32 finish_dbg =
+        static_cast<u32>(VideoCommon::VR::nvn_stereo.debug.load(std::memory_order_relaxed));
+    const bool skip_execute = (finish_dbg & 4) != 0 ||
+                              ((finish_dbg & 1024) != 0 && pass_trace_draws == 0 && !scene_copy);
+    if (impl.vr.trace) [[unlikely]] {
+        LOG_INFO(Render_Vulkan,
+                 "[nvn] vr trace:   eye pass fb={:#x} (main pass fb differs={}) secondary={:#x} "
+                 "stopped={} clear_values={} render_pass={:#x} conditional_draws={} clears={}",
+                 std::bit_cast<u64>(eye_begin.framebuffer),
+                 eye_begin.framebuffer != pass_main_framebuffer,
+                 std::bit_cast<u64>(secondary), stopped, eye_begin.clearValueCount,
+                 std::bit_cast<u64>(eye_begin.renderPass), pass_trace_conditional,
+                 pass_trace_clears);
+    }
+    if (!stopped) {
+        cmd.BeginRenderPass(eye_begin, VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS);
+        if (!skip_execute) {
+            cmd.ExecuteCommands(secondary);
+        }
+        cmd.EndRenderPass();
+    }
     for (u32 i = 0; i < pass_storage_count; ++i) {
         pass_storages[i]->eye_valid = true;
         pass_storages[i]->eye_flagged = true;
+    }
+    ++impl.vr.eye_pass_index;
+    if (const int show = VideoCommon::VR::nvn_stereo.show.load(std::memory_order_relaxed);
+        show != impl.vr.show_bound && pass_storage_count != 0 &&
+        (show > 0 ? static_cast<u32>(show) == impl.vr.eye_pass_index
+                  : pass_storages[0]->extent.width == static_cast<u32>(-show) >> 12 &&
+                        static_cast<u32>(pass_storages[0]->desc.format) ==
+                            (static_cast<u32>(-show) & 0xff) &&
+                        ((static_cast<u32>(-show) >> 8 & 0xf) == 0 ||
+                         (static_cast<u32>(-show) >> 8 & 0xf) == pass_storage_count)))
+        [[unlikely]] {
+        // (Positive: that pass of the frame; negative: -(width << 12 | targets << 8 | format),
+        // the first pass over such targets, targets 0 = any number.)
+        // (Kept until another pass is asked for: the passes of two frames may differ.)
+        impl.vr.show_target = pass_storages[0]->shared_from_this();
+        impl.vr.show_bound = show;
+    }
+    if (impl.vr.trace) [[unlikely]] {
+        LOG_INFO(Render_Vulkan, "[nvn] vr trace:   show index {}", impl.vr.eye_pass_index);
     }
     VideoCommon::VR::nvn_stereo.eye_passes.fetch_add(1, std::memory_order_relaxed);
 }
@@ -2213,6 +2265,7 @@ void DrawContext::ClearColor(const VC::ClearColorPayload& p) {
         .baseArrayLayer = 0,
         .layerCount = framebuffer_layers,
     };
+    ++pass_trace_clears;
     host->HostCmd().ClearAttachments(std::span{&clear, 1}, std::span{&clear_rect, 1});
     if (rect.offset.x == 0 && rect.offset.y == 0 && rect.extent.width == host_extent.width &&
         rect.extent.height == host_extent.height) {
@@ -2289,6 +2342,7 @@ void DrawContext::ClearDepthStencil(const VC::ClearDepthStencilPayload& p) {
             .baseArrayLayer = 0,
             .layerCount = framebuffer_layers,
         };
+        ++pass_trace_clears;
         host->HostCmd().ClearAttachments(std::span{&clear, 1}, std::span{&clear_rect, 1});
         if (rect.offset.x == 0 && rect.offset.y == 0 && rect.extent.width == host_extent.width &&
             rect.extent.height == host_extent.height) {
@@ -3315,6 +3369,14 @@ bool DrawContext::PrepareDraw(u32 mode, u32 element_count, const IndexRange* ind
     }
     vk::CommandBuffer cmd = host->HostCmd();
     const VkPipeline handle = active->Handle();
+    if (eye_pass_open) [[unlikely]] {
+        pass_trace_conditional += host->HostConditional() ? 1 : 0;
+        if ((VideoCommon::VR::nvn_stereo.debug.load(std::memory_order_relaxed) & 2048) != 0) {
+            // (Diagnostic: every draw of a both-eyes pass sets all of its state.)
+            bound_pipeline = VK_NULL_HANDLE;
+            bound_state.Reset();
+        }
+    }
     if (bound_pipeline != handle) {
         cmd.BindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, handle);
         const bool reset_raster = bound_pipeline == VK_NULL_HANDLE || fixed.rasterizer_discard;

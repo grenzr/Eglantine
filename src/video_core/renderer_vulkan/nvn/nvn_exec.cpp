@@ -2793,9 +2793,13 @@ bool Recorder::HostEyePrepareTarget(Storage& s) {
 Storage& Recorder::PresentSource(Storage& guest) {
     if (impl.vr.trace) [[unlikely]] {
         LOG_INFO(Render_Vulkan,
-                 "[nvn] vr trace: present {}x{} f{:#x} flagged={} twin={} eye_valid={} origin={}",
+                 "[nvn] vr trace: present {}x{} f{:#x} flagged={} twin={} eye_valid={} origin={} "
+                 "present_eye={} image={:#x} twin_image={:#x}",
                  guest.extent.width, guest.extent.height, guest.desc.format, guest.eye_flagged,
-                 guest.eye && guest.eye->image, guest.eye_valid, static_cast<int>(guest.origin));
+                 guest.eye && guest.eye->image, guest.eye_valid, static_cast<int>(guest.origin),
+                 VideoCommon::VR::nvn_stereo.present_eye.load(std::memory_order_relaxed),
+                 std::bit_cast<u64>(*guest.image),
+                 guest.eye && guest.eye->image ? std::bit_cast<u64>(*guest.eye->image) : u64{0});
     }
     if (VideoCommon::VR::nvn_stereo.present_eye.load(std::memory_order_relaxed) == 1 &&
         guest.eye && guest.eye_valid && guest.eye->image) {
@@ -8385,6 +8389,31 @@ bool Recorder::RecordPresent(Texture& texture, Frame& frame, std::vector<Frame*>
             RecordPictureReadback(readback, *frame.image, VK_IMAGE_LAYOUT_GENERAL,
                                   {0, 0, frame.width, frame.height}, VK_FILTER_NEAREST,
                                   {0, 0, readback.picture.width, readback.picture.height});
+        } else if (Storage* const shown =
+                       VideoCommon::VR::nvn_stereo.show.load(std::memory_order_relaxed) != 0
+                           ? impl.vr.show_target.get()
+                           : nullptr;
+                   shown != nullptr && shown->image && shown->aspect == VK_IMAGE_ASPECT_COLOR_BIT &&
+                   shown->samples == VK_SAMPLE_COUNT_1_BIT &&
+                   (shown->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0) {
+            // Diagnostic (stereo_show): the screenshot is of an intermediate target.
+            const bool right =
+                VideoCommon::VR::nvn_stereo.present_eye.load(std::memory_order_relaxed) == 1 &&
+                shown->eye && shown->eye->image;
+            NoteTouched(impl.vr.show_target);
+            PrepareImages({{shown, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL}});
+            LOG_INFO(Render_Vulkan,
+                     "[nvn] vr show: #{} {:#x} {}x{} f{:#x} levels {} eye_valid={} twin={} -> {} eye",
+                     impl.vr.show_bound, std::bit_cast<u64>(*shown->image), shown->extent.width,
+                     shown->extent.height, shown->desc.format, shown->levels,
+                     shown->eye_valid, shown->eye && shown->eye->image, right ? "right" : "left");
+            RecordPictureReadback(readback, right ? *shown->eye->image : *shown->image,
+                                  VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                  {0, 0, shown->extent.width, shown->extent.height},
+                                  VK_FILTER_LINEAR,
+                                  ScreenRect(requested_layout.screen, requested_layout.width,
+                                             requested_layout.height),
+                                  flip_y);
         } else {
             prepare_readback_source();
             RecordPictureReadback(readback, picture_source, picture_layout, crop_rect,

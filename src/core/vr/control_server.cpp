@@ -598,11 +598,27 @@ std::string ControlServer::Handle(const std::string& line) {
         return eye ? "OK window shows the right eye" : "OK window shows the left eye";
     }
     if (command == "stereo_dbg") {
-        int value{};
+        unsigned long long value{};
         if (!(stream >> value)) {
             return "ERR stereo_dbg <bits>";
         }
-        VideoCommon::VR::nvn_stereo.debug.store(value);
+        VideoCommon::VR::nvn_stereo.debug.store(static_cast<u32>(value));
+        return "OK";
+    }
+    if (command == "stereo_show") {
+        int value{};
+        if (!(stream >> value)) {
+            return "ERR stereo_show <both-eyes pass of the frame, 0 = off>";
+        }
+        VideoCommon::VR::nvn_stereo.show.store(value);
+        return "OK";
+    }
+    if (command == "stereo_stop") {
+        int value{};
+        if (!(stream >> value)) {
+            return "ERR stereo_stop <last both-eyes pass of the frame the right eye draws, 0 = off>";
+        }
+        VideoCommon::VR::nvn_stereo.stop.store(value);
         return "OK";
     }
     if (command == "stereo_trace") {

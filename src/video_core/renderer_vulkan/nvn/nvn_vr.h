@@ -23,6 +23,8 @@
 
 namespace Vulkan::Nvn {
 
+struct Storage;
+
 /// Where the tee'd dispatch table sends a second copy of an in-pass command (replay thread).
 struct TeeTarget {
     const vk::DeviceDispatch* real{};
@@ -40,6 +42,11 @@ struct VrState {
     bool active{};
     /// This frame's passes and dispatches are logged (stereo_trace).
     bool trace{};
+    /// Diagnostic (stereo_show): the both-eyes passes of the frame so far, and the target of the
+    /// chosen one.
+    u32 eye_pass_index{};
+    int show_bound{};
+    std::shared_ptr<Storage> show_target;
     u32 trace_cameras{};
     /// Each eye's camera (vr_camera_override.h): [0] also records the game's own cameras.
     std::array<VideoCommon::VR::ProbeEyeContext, 2> eye{};
