@@ -9,7 +9,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cstdlib>
 #include <mutex>
 #include <thread>
 #if defined(_M_X64) || defined(__x86_64__)
@@ -20,14 +19,27 @@
 #include "core/arm/dynarmic/arm_dynarmic.h"
 #include "core/arm/dynarmic/arm_dynarmic_64.h"
 #include "core/arm/dynarmic/dynarmic_exclusive_monitor.h"
+#include "core/arm/dynarmic/nvn_scalar_svc.h"
 #include "core/core_timing.h"
 #include "core/hle/kernel/k_process.h"
+#include "core/hle/kernel/k_thread.h"
+#include "core/hle/nvn/bridge.h"
 #include "dynarmic/interface/A64/config.h"
 #include "dynarmic/interface/jit_creation.h"
 #include "dynarmic/interface/jit_stats.h"
 #include "video_core/nx2_spikes.h"
 
 namespace Core {
+
+namespace {
+bool JitCompileDiagnostics() {
+    if (Settings::values.jit_compile_diagnostics.GetValue()) {
+        return true;
+    }
+    const char* const value = std::getenv("EDEN_JIT_COMPILE_ORIGIN");
+    return value != nullptr && value[0] != '\0' && value[0] != '0';
+}
+}
 
 using namespace Common::Literals;
 
@@ -47,7 +59,6 @@ u64 DynarmicCallbacks64::MemoryRead(u64 vaddr, size_t size) {
     case sizeof(u8): value = m_memory.Read8(vaddr); break;
     default: UNREACHABLE();
     }
-    // With memory aborts ignored the guest keeps running on zeros: say where it read from.
     if (auto& unmapped = Core::Memory::UnmappedReadFlag(); unmapped != 0) {
         unmapped = 0;
         static std::atomic<u32> logged{};
@@ -114,7 +125,7 @@ bool DynarmicCallbacks64::MemoryWriteExclusive128(u64 vaddr, Dynarmic::A64::Vect
 }
 
 void DynarmicCallbacks64::InstructionCacheOperationRaised(Dynarmic::A64::InstructionCacheOperation op, u64 value) {
-    last_code_addr = u64(-1); //invalidate cached page
+    last_code_addr = u64(-1);
     switch (op) {
     case Dynarmic::A64::InstructionCacheOperation::InvalidateByVAToPoU: {
         static constexpr u64 ICACHE_LINE_SIZE = 64;
@@ -157,19 +168,40 @@ void DynarmicCallbacks64::ExceptionRaised(u64 pc, Dynarmic::A64::Exception excep
 }
 
 void DynarmicCallbacks64::CallSVC(u32 svc) {
+#if defined(ARCHITECTURE_x86_64)
+    if (m_parent.m_scalar_thread && svc >= NvnHle::Thunk::SvcBase &&
+        m_parent.TryScalarSvc(svc)) {
+        return;
+    }
+#endif
     m_parent.m_svc = svc;
     m_parent.m_jit->HaltExecution(SupervisorCall);
 }
 
+#if defined(ARCHITECTURE_x86_64)
+bool ArmDynarmic64::TryScalarSvc(u32 svc) {
+    auto* const bridge = NvnHle::Bridge::ScalarCandidate(svc);
+    if (!bridge) {
+        return false;
+    }
+    auto* const process = m_cb->m_process;
+    if (!NvnHle::Bridge::CanRunScalar(m_system, *this, m_scalar_thread, process, m_core_index)) {
+        return false;
+    }
+    return TryNvnScalarSvc(
+        *m_jit, svc,
+        [&](u64 pc, auto& words) {
+            return m_cb->m_memory.TryReadNormalPage(pc, words.data(), sizeof(words));
+        },
+        [&](u64 pc, u64& cmd_va, const auto& values) {
+            return bridge->TryHandleScalar(m_system, process, svc, pc, cmd_va, values);
+        });
+}
+#endif
+
 void DynarmicCallbacks64::AddTicks(u64 ticks) {
     ASSERT(!m_parent.m_uses_wall_clock && "Dynarmic ticking disabled");
-    // Divide the number of ticks by the amount of CPU cores. TODO(Subv): This yields only a
-    // rough approximation of the amount of executed ticks in the system, it may be thrown off
-    // if not all cores are doing a similar amount of work. Instead of doing this, we should
-    // device a way so that timing is consistent across all cores without increasing the ticks 4
-    // times.
     u64 amortized_ticks = ticks / Core::Hardware::NUM_CPU_CORES;
-    // Always execute at least one tick.
     amortized_ticks = std::max<u64>(amortized_ticks, 1);
     m_parent.m_system.CoreTiming().AddTicks(amortized_ticks);
 }
@@ -181,11 +213,6 @@ u64 DynarmicCallbacks64::GetTicksRemaining() {
 
 u64 DynarmicCallbacks64::GetCNTPCT() {
     const u64 ticks = m_parent.m_system.CoreTiming().GetClockTicks();
-    // Guest code that waits by polling the counter (title 1's main thread reads it ~17 million
-    // times a second while waiting for the GPU) keeps a host core busy at full speed, and the
-    // GPU thread is often on the other half of that SMT core. Two reads within ~1.7 us of each
-    // other are such a loop: pause, which hands the core's resources to the sibling thread for a
-    // moment. The guest sees the same counter. EDEN_NX2_CNTPCT_PAUSE=0 turns it off.
     static const bool pause_spins = [] {
         if (const char* value = std::getenv("EDEN_NX2_CNTPCT_PAUSE")) {
             return value[0] != '0';
@@ -244,12 +271,9 @@ void DynarmicCallbacks64::ReturnException(u64 pc, Dynarmic::HaltReason hr) {
 bool ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_space_bits) {
     Dynarmic::A64::UserConfig config;
 
-    // Callbacks
     config.callbacks = std::addressof(*m_cb);
 
-    // Memory
     if (page_table) {
-        // Dynarmic will not write to the page table, const_cast is safe here
         config.page_table = reinterpret_cast<void**>(
             const_cast<Common::PageTable::PageEntryData*>(page_table->entries.data()));
         config.page_table_address_space_bits = std::uint32_t(address_space_bits);
@@ -271,29 +295,22 @@ bool ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_s
 
         if (reinterpret_cast<u64>(m_system.DeviceMemory().buffer.BackingBasePointer() +
             Kernel::Board::Nintendo::Nx::KSystemControl::Init::GetIntendedMemorySize()) < (1ULL << 39)) {
-            // Systems like FreeBSD allocate memory really low by default, and since we pack our page table entries,
-            // we have to manually sign extend when our actual pointer is negative.
             config.page_table_sign_extension = std::uint8_t(Common::PageTable::SIGN_BIT);
         }
     }
 
-    // Multi-process state
     config.processor_id = std::uint8_t(m_core_index);
     config.global_monitor = &m_exclusive_monitor.monitor;
 
-    // System registers
     config.tpidrro_el0 = &m_cb->m_tpidrro_el0;
     config.tpidr_el0 = &m_cb->m_tpidr_el0;
     config.dczid_el0 = 4;
     config.ctr_el0 = 0x8444c004;
-    // 31.25 MHz for Switch 2 titles (Common::WallClock::SetGuestCNTFRQ, set at boot).
     config.cntfrq_el0 = static_cast<u32>(Common::g_wall_clock.GetGuestCNTFRQ());
     m_cb->m_spin_ticks = config.cntfrq_el0 / 600'000;
 
-    // Unpredictable instructions
     config.define_unpredictable_behaviour = true;
 
-    // Timing
     config.wall_clock_cntpct = m_uses_wall_clock;
     config.enable_cycle_counting = !m_uses_wall_clock;
 #if defined(ARCHITECTURE_x86_64)
@@ -312,37 +329,21 @@ bool ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_s
     }
 #endif
 
-    // Code cache size
-#if defined(ARCHITECTURE_arm64) || defined(__sun__) || defined(__NetBSD__) || defined(__DragonFly__) || defined(__OpenBSD__)
-    config.code_cache_size = std::uint32_t(128_MiB);
-#else
-    config.code_cache_size = [] {
-        constexpr u64 default_mb = 128;
-        if (const char* env = std::getenv("EDEN_JIT_CODE_CACHE_MB"); env && *env != '\0') {
-            char* end = nullptr;
-            const unsigned long parsed = std::strtoul(env, &end, 10);
-            if (end != env && *end == '\0') {
-                return static_cast<std::uint32_t>(
-                    std::clamp<u64>(parsed, 32, 512) * 1024ULL * 1024ULL);
-            }
-        }
-        return static_cast<std::uint32_t>(default_mb * 1024ULL * 1024ULL);
-    }();
-#endif
+    config.code_cache_size = static_cast<u32>(
+        Settings::EffectiveJitCodeCacheSizeMiB(Settings::values.jit_code_cache_size.GetValue()) *
+        1_MiB);
 
-    // Allow memory fault handling to work
+    config.compile_origin_diagnostics = JitCompileDiagnostics();
+
     if (m_system.DebuggerEnabled()) {
         config.check_halt_on_memory_access = true;
     }
 
-    // null_jit
     if (!page_table) {
-        // Don't waste too much memory on null_jit
         config.code_cache_size = std::uint32_t(8_MiB);
     }
 
     switch (Settings::values.cpu_accuracy.GetValue()) {
-    // Debug mode
     case Settings::CpuAccuracy::Debugging:
         if (!Settings::values.cpuopt_page_tables) {
             config.page_table = nullptr;
@@ -382,7 +383,6 @@ bool ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_s
             config.check_halt_on_memory_access = true;
         }
         break;
-    // Unsafe optimizations
     case Settings::CpuAccuracy::Unsafe:
         config.unsafe_optimizations = true;
         if (!Settings::values.cpuopt_unsafe_host_mmu) {
@@ -414,7 +414,6 @@ bool ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_s
         config.optimizations |= Dynarmic::OptimizationFlag::CodeSpeed |
                                 Dynarmic::OptimizationFlag::DisableVerification;
         break;
-    // Safe optimisations
     case Settings::CpuAccuracy::Auto:
         config.unsafe_optimizations = true;
 #ifdef ARCHITECTURE_x86_64
@@ -427,7 +426,6 @@ bool ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_s
         config.fastmem_address_space_bits = 64;
         config.optimizations |= Dynarmic::OptimizationFlag::Unsafe_IgnoreGlobalMonitor;
         break;
-    // Paranoia mode for debugging optimizations
     case Settings::CpuAccuracy::Paranoid:
         config.unsafe_optimizations = false;
         config.optimizations = Dynarmic::no_optimizations;
@@ -445,7 +443,16 @@ bool ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_s
 
 HaltReason ArmDynarmic64::RunThread(Kernel::KThread* thread) {
     m_jit->ClearExclusiveState();
+#if defined(ARCHITECTURE_x86_64)
+    const bool use_scalar_svc =
+        m_uses_wall_clock && !m_cb->m_debugger_enabled && m_cb->m_process->IsSwitch2();
+    m_scalar_thread = use_scalar_svc ? thread : nullptr;
+    const auto reason = m_jit->Run();
+    m_scalar_thread = nullptr;
+    return TranslateHaltReason(reason);
+#else
     return TranslateHaltReason(m_jit->Run());
+#endif
 }
 
 HaltReason ArmDynarmic64::StepThread(Kernel::KThread* thread) {
@@ -499,6 +506,22 @@ ArmDynarmic64::ArmDynarmic64(System& system, bool uses_wall_clock, Kernel::KProc
             Event::JitFastmemRecompile,
             [] { return u64{Dynarmic::g_jit_stats.fastmem_recompiles.load(std::memory_order_relaxed)}; },
             nullptr);
+        VideoCommon::Nx2Spikes::SetPolled(
+            Event::JitCacheFull,
+            [] { return u64{Dynarmic::g_jit_stats.code_cache_full.load(std::memory_order_relaxed)}; },
+            nullptr);
+        VideoCommon::Nx2Spikes::SetPolled(
+            Event::JitCompileOtherCore,
+            [] { return u64{Dynarmic::g_jit_stats.compiled_on_other_core.load(std::memory_order_relaxed)}; },
+            nullptr);
+        VideoCommon::Nx2Spikes::SetPolled(
+            Event::JitCompileSameCore,
+            [] { return u64{Dynarmic::g_jit_stats.compiled_again_same_core.load(std::memory_order_relaxed)}; },
+            nullptr);
+        VideoCommon::Nx2Spikes::SetPolled(
+            Event::JitCompileSameDescriptor,
+            [] { return u64{Dynarmic::g_jit_stats.compiled_again_same_descriptor.load(std::memory_order_relaxed)}; },
+            nullptr);
     });
 }
 
@@ -512,7 +535,6 @@ void ArmDynarmic64::GetContext(Kernel::Svc::ThreadContext& ctx) const {
     Dynarmic::A64::Jit const& j = *m_jit;
     auto gpr = j.GetRegisters();
     auto fpr = j.GetVectors();
-    // TODO: this is inconvenient
     for (size_t i = 0; i < 29; i++)
         ctx.r[i] = gpr[i];
     ctx.fp = gpr[29];
@@ -528,7 +550,6 @@ void ArmDynarmic64::GetContext(Kernel::Svc::ThreadContext& ctx) const {
 
 void ArmDynarmic64::SetContext(const Kernel::Svc::ThreadContext& ctx) {
     Dynarmic::A64::Jit& j = *m_jit;
-    // TODO: this is inconvenient
     std::array<u64, 31> gpr;
     for (size_t i = 0; i < 29; i++)
         gpr[i] = ctx.r[i];
@@ -548,19 +569,27 @@ void ArmDynarmic64::SignalInterrupt(Kernel::KThread* thread) {
     m_jit->HaltExecution(BreakLoop);
 }
 
+namespace {
+std::atomic<u32> logged_code_cache_drops{};
+}
+
 void ArmDynarmic64::ClearInstructionCache() {
+    if (JitCompileDiagnostics() && logged_code_cache_drops.fetch_add(1) < 400) {
+        LOG_INFO(Core_ARM, "JIT core {}: whole code cache cleared", m_core_index);
+    }
     m_cb->last_code_addr = u64(-1);
     m_jit->ClearCache();
     VideoCommon::Nx2Spikes::Note(VideoCommon::Nx2Spikes::Event::JitClear);
 }
 
 void ArmDynarmic64::InvalidateCacheRange(u64 addr, std::size_t size) {
-    // Drop the cached code page too: blocks recompiled after the invalidation would
-    // otherwise still decode the old instructions (e.g. a gdbstub breakpoint written
-    // into or removed from that page).
+    if (JitCompileDiagnostics() && logged_code_cache_drops.fetch_add(1) < 400) {
+        LOG_INFO(Core_ARM, "JIT core {}: code cache range invalidated [{:#x}, {:#x})", m_core_index,
+                 addr, addr + size);
+    }
     m_cb->last_code_addr = u64(-1);
     m_jit->InvalidateCacheRange(addr, size);
     VideoCommon::Nx2Spikes::Note(VideoCommon::Nx2Spikes::Event::JitInvalidate, {}, size);
 }
 
-} // namespace Core
+}

@@ -22,13 +22,7 @@ RendererBase::RendererBase(Core::Frontend::EmuWindow& window_,
 RendererBase::~RendererBase() = default;
 
 void RendererBase::RefreshBaseSettings() {
-    UpdateCurrentFramebufferLayout();
-}
-
-void RendererBase::UpdateCurrentFramebufferLayout() {
-    const Layout::FramebufferLayout& layout = render_window.GetFramebufferLayout();
-
-    render_window.UpdateCurrentFramebufferLayout(layout.width, layout.height);
+    render_window.RefreshFramebufferLayout();
 }
 
 bool RendererBase::IsScreenshotPending() const {
@@ -53,4 +47,4 @@ void RendererBase::RequestScreenshot(void* data, std::function<void(bool)> callb
     renderer_settings.screenshot_requested = true;
 }
 
-} // namespace VideoCore
+}

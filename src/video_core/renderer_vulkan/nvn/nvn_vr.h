@@ -46,8 +46,10 @@ struct VrState {
     std::array<VideoCommon::VR::EyeFrustum, 2> frustum{};
     std::array<VideoCommon::VR::GeometryEyePose, 2> poses{};
 
+    /// The tee of `tee_real`: the table the open recording sends its commands through (the
+    /// command stream's, or the direct one of a present). Replay thread.
     vk::DeviceDispatch tee_dld{};
-    bool tee_ready{};
+    const vk::DeviceDispatch* tee_real{};
     std::vector<vk::CommandBuffers> eye_cmd_allocations;
     std::vector<VkCommandBuffer> free_eye_cmds; ///< under Impl::free_commands_mutex
 

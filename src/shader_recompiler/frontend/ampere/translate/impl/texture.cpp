@@ -155,7 +155,7 @@ void WriteTextureResultsU32(TranslatorVisitor& v, u32 dest, u32 second_dest, u32
     }
 }
 
-} // Anonymous namespace
+}
 
 void TranslatorVisitor::TEX(const Instruction& insn) {
     const u32 opcode = insn.Bits(0, 12);
@@ -177,10 +177,8 @@ void TranslatorVisitor::TEX(const Instruction& insn) {
     const bool has_lod = lod == 2U || lod == 3U || lod == 6U || lod == 7U;
     const u32 count = coordinates + handle_slot + (has_lod ? 1U : 0U) + (offsets ? 1U : 0U) +
                       (depth_compare ? 1U : 0U);
-    const u32 in_a = opcode == 0x361U && !insn.Bits(60, 1) ? coordinates
-                     : count <= 4U                         ? (count + 1U) / 2U
-                     : opcode == 0x361U                    ? coordinates
-                                                           : 4U;
+    const bool packed = insn.Bits(60, 1) != 0U && count <= 4U;
+    const u32 in_a = packed ? (count + 1U) / 2U : coordinates;
     const auto reg_at = [&](u32 i) -> u32 {
         if (i < in_a) {
             return source_a == 255U ? 255U : source_a + i;
@@ -544,4 +542,4 @@ void TranslatorVisitor::TXQ(const Instruction& insn) {
     WriteTextureResultsU32(*this, dest, second_dest, mask, query);
 }
 
-} // namespace Shader::Ampere
+}

@@ -7,6 +7,7 @@
 #include <algorithm>
 
 #include "common/logging.h"
+#include "video_core/renderer_vulkan/nvn/nvn_command_stream.h"
 #include "video_core/renderer_vulkan/nvn/nvn_impl.h"
 #include "video_core/renderer_vulkan/nvn/nvn_vr.h"
 
@@ -85,6 +86,19 @@ void BuildTeeDispatch(const vk::DeviceDispatch& real, vk::DeviceDispatch& tee) {
     TEE(vkCmdSetColorWriteMaskEXT)
     TEE(vkCmdSetColorBlendEnableEXT)
     TEE(vkCmdSetColorBlendEquationEXT)
+    TEE(vkCmdSetColorWriteEnableEXT)
+    TEE(vkCmdSetDepthBias2EXT)
+#ifdef VK_EXT_primitive_restart_index
+    TEE(vkCmdSetPrimitiveRestartIndexEXT)
+#endif
+    TEE(vkCmdSetAlphaToCoverageEnableEXT)
+    TEE(vkCmdSetAlphaToOneEnableEXT)
+    TEE(vkCmdSetConservativeRasterizationModeEXT)
+    TEE(vkCmdSetLineRasterizationModeEXT)
+    TEE(vkCmdSetLineStippleEnableEXT)
+    TEE(vkCmdSetDepthClampRangeEXT)
+    TEE(vkCmdSetProvokingVertexModeEXT)
+    TEE(vkCmdDrawIndirectByteCountEXT)
 #undef TEE
 }
 
@@ -147,6 +161,8 @@ VkCommandBuffer Context::Impl::AcquireEyeCommandBuffer() {
             return buffer;
         }
     }
+    // (The encoder thread may be recording into buffers of this pool.)
+    CommandStream::Drain();
     vr.eye_cmd_allocations.push_back(command_pool.Allocate(1, VK_COMMAND_BUFFER_LEVEL_SECONDARY));
     return vr.eye_cmd_allocations.back()[0];
 }
@@ -158,10 +174,6 @@ void Context::Impl::VrBeginFrame() {
     const auto headset = control.HeadsetFrustums();
     const bool was_active = vr.active;
     vr.active = settings.enabled && settings.continuous && VR::LiveFrustumsReady(settings, headset);
-    if (vr.active && !vr.tee_ready) {
-        BuildTeeDispatch(dld, vr.tee_dld);
-        vr.tee_ready = true;
-    }
     if (vr.active != was_active) {
         LOG_INFO(Render_Vulkan, "[nvn] vr: stereo rendering {}", vr.active ? "on" : "off");
     }

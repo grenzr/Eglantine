@@ -1,0 +1,39 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#pragma once
+
+#include <cstddef>
+#include <memory>
+#include <span>
+
+#include "video_core/vulkan_common/vulkan_wrapper.h"
+
+namespace Vulkan::Nvn {
+
+class CommandStream {
+public:
+    explicit CommandStream(const vk::DeviceDispatch& direct);
+    ~CommandStream();
+    CommandStream(const CommandStream&) = delete;
+    CommandStream& operator=(const CommandStream&) = delete;
+
+    [[nodiscard]] static const vk::DeviceDispatch& Dispatch(const vk::DeviceDispatch& direct);
+    static void Drain();
+
+    static void PushTemplate(vk::CommandBuffer cmd, VkDescriptorUpdateTemplate update_template,
+                             VkPipelineLayout layout, u32 set, std::span<const std::byte> data);
+
+    /// Stereo rendering (nvn_vr.h): begins and ends a secondary command buffer that continues a
+    /// render pass, in order with the commands recorded through `dispatch` (the table Dispatch()
+    /// returned, or the direct one).
+    static void BeginSecondary(const vk::DeviceDispatch& dispatch, VkCommandBuffer secondary,
+                               VkRenderPass render_pass, VkFramebuffer framebuffer);
+    static void EndSecondary(const vk::DeviceDispatch& dispatch, VkCommandBuffer secondary);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl;
+};
+
+}

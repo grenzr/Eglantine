@@ -80,12 +80,11 @@ public:
         return DeviceMemory{device.GetDeviceMemoryUsage(), device.GetMainHeapSize()};
     }
 
-    // Enhanced platform-specific initialization
     void InitializePlatformSpecific();
 
 private:
     void InterpolateFrames(Frame* prev_frame, Frame* curr_frame);
-    Frame* previous_frame = nullptr;  // Store the previous frame for interpolation
+    Frame* previous_frame = nullptr;
     VkCommandBuffer BeginSingleTimeCommands();
     void EndSingleTimeCommands(VkCommandBuffer command_buffer);
     void Report() const;
@@ -105,10 +104,9 @@ private:
     std::shared_ptr<Common::DynamicLibrary> library;
     vk::InstanceDispatch dld;
 #ifdef EGLANTINE_STREAMLINE
-    bool streamline_started; ///< NVIDIA Streamline starts before the instance.
+    bool streamline_started;
 #endif
 
-    // Keep original handles for compatibility with existing code
     vk::Instance instance;
 
     vk::DebugUtilsMessenger debug_messenger;
@@ -134,9 +132,7 @@ private:
     Frame vr_frame{}; // offscreen fallback composition; never uses desktop present semaphores
     VrPresenter vr_presenter;
 
-    /// VTX-HLE's replay; only constructed while the game runs on it. Declared last: it waits for
-    /// the device to go idle when it is destroyed.
     std::optional<Nvn::Context> nvn_context;
 };
 
-} // namespace Vulkan
+}

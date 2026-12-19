@@ -39,4 +39,4 @@ namespace Vulkan {
     return instance;
 }
 
-} // namespace Vulkan
+}

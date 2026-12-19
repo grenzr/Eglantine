@@ -26,9 +26,6 @@ namespace {
 
 DeviceCreateOverride device_create_override{};
 
-/// Runs a Vulkan "count, then fetch" enumeration. The count can change between the two calls
-/// (a surface or swapchain being resized, for one): the driver then returns VK_INCOMPLETE, which
-/// is a success code, and the query has to be repeated.
 template <typename T, typename Query>
 VkResult Enumerate(std::vector<T>& values, Query&& query) {
     static constexpr int MAX_ATTEMPTS = 8;
@@ -60,8 +57,6 @@ VkResult Enumerate(std::vector<T>& values, Query&& query) {
 template <typename Func>
 void SortPhysicalDevices(std::vector<VkPhysicalDevice>& devices, const InstanceDispatch& dld,
                          Func&& func) {
-    // Calling GetProperties calls Vulkan more than needed. But they are supposed to be cheap
-    // functions.
     std::stable_sort(devices.begin(), devices.end(),
                      [&dld, &func](VkPhysicalDevice lhs, VkPhysicalDevice rhs) {
                          return func(vk::PhysicalDevice(lhs, dld).GetProperties(),
@@ -85,19 +80,14 @@ bool IsMicrosoftDozen(const char* device_name) {
 }
 
 void SortPhysicalDevices(std::vector<VkPhysicalDevice>& devices, const InstanceDispatch& dld) {
-    // Sort by name, this will set a base and make GPUs with higher numbers appear first
-    // (e.g. GTX 1650 will intentionally be listed before a GTX 1080).
     SortPhysicalDevices(devices, dld, [](const auto& lhs, const auto& rhs) {
         return std::string_view{lhs.deviceName} > std::string_view{rhs.deviceName};
     });
-    // Prefer discrete over non-discrete
     SortPhysicalDevices(devices, dld, [](const auto& lhs, const auto& rhs) {
         return lhs.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU &&
                rhs.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
     });
-    // Prefer Nvidia over AMD, AMD over Intel, Intel over the rest.
     SortPhysicalDevicesPerVendor(devices, dld, {0x10DE, 0x1002, 0x8086});
-    // Demote Microsoft's Dozen devices to the bottom.
     SortPhysicalDevices(
         devices, dld,
         [](const VkPhysicalDeviceProperties& lhs, const VkPhysicalDeviceProperties& rhs) {
@@ -126,97 +116,9 @@ void Load(VkDevice device, DeviceDispatch& dld) noexcept {
     X(vkBeginCommandBuffer);
     X(vkBindBufferMemory);
     X(vkBindImageMemory);
-    X(vkCmdBeginConditionalRenderingEXT);
-    X(vkCmdBeginQuery);
-    X(vkCmdBeginRenderPass);
-    X(vkCmdBeginTransformFeedbackEXT);
-    X(vkCmdBeginDebugUtilsLabelEXT);
-    X(vkCmdBindDescriptorSets);
-    X(vkCmdBindIndexBuffer);
-    X(vkCmdBindPipeline);
-    X(vkCmdBindTransformFeedbackBuffersEXT);
-    X(vkCmdBindVertexBuffers);
-    X(vkCmdBlitImage);
-    X(vkCmdClearAttachments);
-    X(vkCmdClearDepthStencilImage);
-    X(vkCmdClearColorImage);
-    X(vkCmdCopyBuffer);
-    X(vkCmdCopyBufferToImage);
-    X(vkCmdCopyImage);
-    X(vkCmdCopyImageToBuffer);
-    X(vkCmdCopyQueryPoolResults);
-    X(vkCmdDispatch);
-    X(vkCmdDispatchIndirect);
-    X(vkCmdDraw);
-    X(vkCmdDrawIndexed);
-    X(vkCmdDrawIndirect);
-    X(vkCmdDrawIndexedIndirect);
-    X(vkCmdDrawIndirectCount);
-    X(vkCmdDrawIndexedIndirectCount);
-    X(vkCmdDrawIndirectByteCountEXT);
-    X(vkCmdDrawMeshTasksEXT);
-    X(vkCmdDrawMeshTasksIndirectEXT);
-    X(vkCmdDrawMeshTasksIndirectCountEXT);
-    X(vkCmdEndConditionalRenderingEXT);
-    X(vkCmdEndQuery);
-    X(vkCmdEndRenderPass);
-    X(vkCmdExecuteCommands);
-    X(vkCmdEndTransformFeedbackEXT);
-    X(vkCmdEndDebugUtilsLabelEXT);
-    X(vkCmdFillBuffer);
-    X(vkCmdPipelineBarrier);
-    X(vkCmdPipelineBarrier2);
-    X(vkCmdPushConstants);
-    X(vkCmdPushDescriptorSetKHR);
-    X(vkCmdPushDescriptorSetWithTemplateKHR);
-    X(vkCmdSetBlendConstants);
-    X(vkCmdSetDepthBias);
-    X(vkCmdSetDepthBias2EXT);
-    X(vkCmdSetDepthBounds);
-    X(vkCmdSetEvent);
-    X(vkCmdSetScissor);
-    X(vkCmdSetStencilCompareMask);
-    X(vkCmdSetStencilReference);
-    X(vkCmdSetStencilWriteMask);
-    X(vkCmdSetViewport);
-    X(vkCmdWaitEvents);
-    X(vkCmdWriteTimestamp);
-    X(vkCmdBindVertexBuffers2EXT);
-    X(vkCmdSetCullModeEXT);
-    X(vkCmdSetDepthBoundsTestEnableEXT);
-    X(vkCmdSetDepthCompareOpEXT);
-    X(vkCmdSetDepthTestEnableEXT);
-    X(vkCmdSetDepthWriteEnableEXT);
-    X(vkCmdSetPrimitiveRestartEnableEXT);
-#ifdef VK_EXT_primitive_restart_index
-    X(vkCmdSetPrimitiveRestartIndexEXT);
-#endif
-    X(vkCmdSetRasterizerDiscardEnableEXT);
-    X(vkCmdSetAlphaToCoverageEnableEXT);
-    X(vkCmdSetAlphaToOneEnableEXT);
-    X(vkCmdSetConservativeRasterizationModeEXT);
-    X(vkCmdSetLineRasterizationModeEXT);
-    X(vkCmdSetLineStippleEnableEXT);
-    X(vkCmdSetDepthBiasEnableEXT);
-    X(vkCmdSetLogicOpEnableEXT);
-    X(vkCmdSetDepthClampEnableEXT);
-    X(vkCmdSetDepthClampRangeEXT);
-    X(vkCmdSetFrontFaceEXT);
-    X(vkCmdSetLogicOpEXT);
-    X(vkCmdSetPatchControlPointsEXT);
-    X(vkCmdSetPolygonModeEXT);
-    X(vkCmdSetProvokingVertexModeEXT);
-    X(vkCmdSetLineWidth);
-    X(vkCmdSetPrimitiveTopologyEXT);
-    X(vkCmdSetStencilOpEXT);
-    X(vkCmdSetStencilTestEnableEXT);
-    X(vkCmdSetVertexInputEXT);
-    X(vkCmdSetColorWriteMaskEXT);
-    X(vkCmdSetColorWriteEnableEXT);
-    X(vkCmdSetColorBlendEnableEXT);
-    X(vkCmdSetColorBlendEquationEXT);
-    X(vkCmdResetQueryPool);
-    X(vkCmdResolveImage);
+#define VK_COMMAND(name) X(name);
+#include "video_core/vulkan_common/vulkan_commands.inc"
+#undef VK_COMMAND
     X(vkCreateBuffer);
     X(vkCreateBufferView);
     X(vkCreateCommandPool);
@@ -296,29 +198,23 @@ void Load(VkDevice device, DeviceDispatch& dld) noexcept {
     X(vkGetDescriptorSetLayoutSizeEXT);
     X(vkGetDescriptorSetLayoutBindingOffsetEXT);
     X(vkGetDescriptorEXT);
-    X(vkCmdBindDescriptorBuffersEXT);
-    X(vkCmdSetDescriptorBufferOffsetsEXT);
     X(vkWaitForFences);
     X(vkWaitSemaphores);
 
-    // Support for timeline semaphores is mandatory in Vulkan 1.2
     if (!dld.vkGetSemaphoreCounterValue) {
         Proc(dld.vkGetSemaphoreCounterValue, dld, "vkGetSemaphoreCounterValueKHR", device);
         Proc(dld.vkWaitSemaphores, dld, "vkWaitSemaphoresKHR", device);
     }
 
-    // Support for host query reset is mandatory in Vulkan 1.2
     if (!dld.vkResetQueryPool) {
         Proc(dld.vkResetQueryPool, dld, "vkResetQueryPoolEXT", device);
     }
 
-    // Support for draw indirect with count is optional in Vulkan 1.2
     if (!dld.vkCmdDrawIndirectCount) {
         Proc(dld.vkCmdDrawIndirectCount, dld, "vkCmdDrawIndirectCountKHR", device);
         Proc(dld.vkCmdDrawIndexedIndirectCount, dld, "vkCmdDrawIndexedIndirectCountKHR", device);
     }
 
-    // Synchronization2 is core in Vulkan 1.3, otherwise requires VK_KHR_synchronization2
     if (!dld.vkCmdPipelineBarrier2) {
         Proc(dld.vkCmdPipelineBarrier2, dld, "vkCmdPipelineBarrier2KHR", device);
     }
@@ -347,7 +243,7 @@ void SetObjectName(const DeviceDispatch* dld, VkDevice device, T handle, VkObjec
     }
 }
 
-} // Anonymous namespace
+}
 
 bool Load(InstanceDispatch& dld) noexcept {
 #define X(name) Proc(dld.name, dld, #name)
@@ -358,8 +254,6 @@ bool Load(InstanceDispatch& dld) noexcept {
 
 bool Load(VkInstance instance, InstanceDispatch& dld) noexcept {
 #define X(name) Proc(dld.name, dld, #name, instance)
-    // These functions may fail to load depending on the enabled extensions.
-    // Don't return a failure on these.
     X(vkCreateDebugUtilsMessengerEXT);
     X(vkCreateDebugReportCallbackEXT);
     X(vkDestroyDebugUtilsMessengerEXT);
@@ -518,8 +412,6 @@ VkResult Instance::Create(Span<const char*> layers, Span<const char*> extensions
 #else
     constexpr VkFlags ci_flags{};
 #endif
-    // DO NOT TOUCH, breaks RNDA3!!
-	// Don't know why, but gloom + yellow line glitch appears
     const VkApplicationInfo application_info{
         .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
         .pNext = nullptr,
@@ -595,6 +487,15 @@ void Image::Release() const noexcept {
     if (handle) {
         vmaDestroyImage(allocator, handle, allocation);
     }
+}
+
+bool Image::IsDeviceLocal() const noexcept {
+    if (!handle || !allocation) {
+        return false;
+    }
+    VkMemoryPropertyFlags flags{};
+    vmaGetAllocationMemoryProperties(allocator, allocation, &flags);
+    return (flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
 }
 
 Image::MemoryBlock Image::GetMemoryBlock() const noexcept {
@@ -885,9 +786,6 @@ PipelineLayout Device::CreatePipelineLayout(const VkPipelineLayoutCreateInfo& ci
 Pipeline Device::CreateGraphicsPipeline(const VkGraphicsPipelineCreateInfo& ci, VkPipelineCache cache) const {
     VkPipeline object = VK_NULL_HANDLE;
     auto const result = dld->vkCreateGraphicsPipelines(handle, cache, 1, &ci, nullptr, &object);
-    // Adreno 5xx drivers do not properly return when a graphics pipeline fails to be created
-    // Some (unkown) Mali drivers also do not properly return
-    // This result code is out of spec, but should be handled as "kinda working"
     if (result == VK_INCOMPLETE)
         return Pipeline(object, handle, *dld);
     Check(result);
@@ -1209,7 +1107,6 @@ VkPhysicalDeviceMemoryProperties2 PhysicalDevice::GetMemoryProperties(
 u32 AvailableVersion(const InstanceDispatch& dld) noexcept {
     PFN_vkEnumerateInstanceVersion vkEnumerateInstanceVersion;
     if (!Proc(vkEnumerateInstanceVersion, dld, "vkEnumerateInstanceVersion")) {
-        // If the procedure is not found, Vulkan 1.0 is assumed
         return VK_API_VERSION_1_0;
     }
     u32 version;
@@ -1308,4 +1205,4 @@ std::string GetDriverName(VkPhysicalDeviceDriverProperties driver) {
     }
 }
 
-} // namespace Vulkan::vk
+}

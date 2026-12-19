@@ -2,18 +2,21 @@
 // SPDX-FileCopyrightText: Copyright 2026 Vortex727 (FUKKO)
 // SPDX-License-Identifier: GPL-3.0-or-later AND MIT
 
+#include <string_view>
+#include <cstdlib>
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <cmath>
 #include <iterator>
 #include <cstring>
 
+#include "common/scope_exit.h"
 #include "video_core/nvn/recorder_impl.h"
 #include "video_core/textures/texture.h"
 
 namespace VideoCommon::Nvn {
 
-// ---- DescriptorTable ---------------------------------------------------------------------------
 
 u32 DescriptorTable::Allocate(u32 count) {
     const u32 span = std::max<u32>(256, (count + 255) & ~255U);
@@ -41,9 +44,9 @@ std::vector<u64> DescriptorTable::Release(u32 base) {
                 if (entries[i] != 0) {
                     removed.push_back(entries[i]);
                     entries[i] = 0;
+                    MarkDirty(i);
                 }
             }
-            dirty = true;
             return removed;
         }
     }
@@ -54,6 +57,7 @@ bool DescriptorTable::Set(u32 base, u32 id, u64 serial, u64& previous) {
     std::lock_guard lock{mutex};
     const size_t index = static_cast<size_t>(base) + id;
     if (index >= entries.size()) {
+        block_revisions.resize(index / EntriesPerBlock + 1);
         entries.resize(index + 1, 0);
     }
     previous = entries[index];
@@ -61,7 +65,7 @@ bool DescriptorTable::Set(u32 base, u32 id, u64 serial, u64& previous) {
         return false;
     }
     entries[index] = serial;
-    dirty = true;
+    MarkDirty(index);
     return true;
 }
 
@@ -71,10 +75,10 @@ u32 DescriptorTable::ReplaceSerial(u64 old_serial, u64 new_serial) {
     }
     std::lock_guard lock{mutex};
     u32 replaced = 0;
-    for (u64& serial : entries) {
-        if (serial == old_serial) {
-            serial = new_serial;
-            dirty = true;
+    for (size_t i = 0; i < entries.size(); ++i) {
+        if (entries[i] == old_serial) {
+            entries[i] = new_serial;
+            MarkDirty(i);
             ++replaced;
         }
     }
@@ -88,18 +92,46 @@ IdSnapshot DescriptorTable::Snapshot() {
         while (size > 0 && entries[size - 1] == 0) {
             --size;
         }
-        snapshot = std::make_shared<const std::vector<u64>>(entries.begin(), entries.begin() + size);
+        snapshot.reset();
+        std::unique_ptr<std::vector<u64>> next;
+        u64 previous{};
+        {
+            std::lock_guard guard{spare->mutex};
+            next = std::move(spare->table);
+            previous = spare->revision;
+        }
+        if (!next) {
+            next = std::make_unique<std::vector<u64>>(entries.begin(), entries.begin() + size);
+        } else {
+            next->resize(size);
+            for (size_t i = 0; i < size; i += EntriesPerBlock) {
+                if (block_revisions[i / EntriesPerBlock] > previous) {
+                    std::copy_n(entries.data() + i, std::min(EntriesPerBlock, size - i),
+                                next->data() + i);
+                }
+            }
+        }
+        snapshot = {next.release(), [slot = spare, current = ++revision](std::vector<u64>* old) {
+                        std::unique_ptr<std::vector<u64>> retired{old};
+                        std::lock_guard guard{slot->mutex};
+                        slot->table.swap(retired);
+                        slot->revision = current;
+                    }};
         dirty = false;
     }
     return IdSnapshot{snapshot};
 }
 
-// ---- Impl -----------------------------------------------------------------------------------------
 
-Recorder::Impl::Impl(GuestMemory& memory_, Sink& sink_) : memory{memory_}, sink{sink_} {}
+Recorder::Impl::Impl(GuestMemory& memory_, Sink& sink_)
+    : memory{memory_}, sink{sink_}, recorded_word_pool{[] {
+          const char* value = std::getenv("EDEN_NX2_NVN_RECYCLE_RECORDED_WORDS");
+          return value == nullptr || std::string_view{value} != "0"
+                     ? std::make_shared<RecordedWordPool>()
+                     : nullptr;
+      }()} {}
 
 bool Recorder::Impl::GuestRead(u64 va, void* dst, size_t size) {
-    // Fast path: a read inside one 4 KiB page goes straight through the host pointer.
     if (size <= 0x1000 && (va & 0xFFF) + size <= 0x1000) {
         if (const u8* host = memory.Pointer(va)) {
             std::memcpy(dst, host, size);
@@ -246,7 +278,6 @@ bool Recorder::Impl::ReleasePoolRef(u64 serial, u32 count) {
         if (prev <= count) {
             std::lock_guard lock{retire_mutex};
             if (owner->finalized) {
-                // Any submission whose snapshot still carries this serial must complete first.
                 owner->destroy_after = (std::max)(owner->destroy_after, next_seq.load());
                 if (!owner->in_retire_list &&
                     owner->pool_refs.load(std::memory_order_acquire) == 0) {
@@ -300,8 +331,13 @@ void Recorder::Impl::AbandonRecording(CommandBufferObject& cb) {
     if (cb.recording == 0 && cb.refs.empty()) {
         return;
     }
+    if (cb.bindings_va) {
+        DrainBindings(cb);
+        FinishBindings(cb);
+    }
     ReleaseRefs(cb.refs);
     cb.words.clear();
+    cb.index = {};
     cb.refs.clear();
     cb.actions.clear();
     cb.pieces.clear();
@@ -396,7 +432,6 @@ void Recorder::Impl::FlushDestroysLocked() {
     }
 }
 
-// ---- Programs ----------------------------------------------------------------------------------------
 
 bool Recorder::Impl::EnsureProgramLocked(ProgramObject& program, bool force) {
     if (program.created.load()) {
@@ -431,7 +466,6 @@ bool Recorder::Impl::EnsureProgramLocked(ProgramObject& program, bool force) {
     return true;
 }
 
-// ---- Textures ----------------------------------------------------------------------------------------
 
 u64 Recorder::Impl::ViewSerialFor(TextureObject& texture, const TextureViewDesc& view) {
     std::lock_guard lock{sink_mutex};
@@ -456,7 +490,6 @@ u64 Recorder::Impl::ViewSerialFor(TextureObject& texture, const TextureViewDesc&
 }
 
 u64 Recorder::Impl::AnonymousSamplerSerial(const SamplerDesc& desc) {
-    // FNV-1a over the parameters (everything but the serial).
     u64 hash = 0xCBF29CE484222325ULL;
     const auto mix = [&hash](const void* data, size_t size) {
         const auto* bytes = static_cast<const u8*>(data);
@@ -505,22 +538,24 @@ u64 Recorder::Impl::AnonymousSamplerSerial(const SamplerDesc& desc) {
     return object->serial;
 }
 
-// ---- Handle -> list map -----------------------------------------------------------------------------
 
-const List* Recorder::Impl::FindListLocked(u64 handle, u64 presents) {
-    const auto it = lists_by_handle.find(handle);
-    if (it == lists_by_handle.end()) {
-        return nullptr;
+ListLookup Recorder::Impl::FindListLocked(u64 handle, u64 presents) {
+    if (handle < SYNTHETIC_BASE) {
+        const auto it = lists_by_handle.find(handle);
+        return it == lists_by_handle.end() ? ListLookup{} : it->second;
     }
-    ListEntry& entry = *it->second;
+    const auto it = lists.find(handle);
+    if (it == lists.end()) {
+        return {};
+    }
+    ListEntry& entry = it->second;
     entry.last_used_present = presents;
-    if (handle >= SYNTHETIC_BASE &&
-        (synthetic_cap_bytes != 0 || synthetic_lru.size() >= MAX_SYNTHETIC_LISTS / 2)) {
+    if (synthetic_cap_bytes != 0 || synthetic_lru.size() >= MAX_SYNTHETIC_LISTS / 2) {
         synthetic_lru.erase(entry.stamp);
         entry.stamp = ++lru_clock;
         synthetic_lru.emplace(entry.stamp, handle);
     }
-    return entry.list.get();
+    return {entry.list.get(), {}};
 }
 
 void Recorder::Impl::NoteCalleesLocked(const List& list, bool add) {
@@ -545,12 +580,13 @@ std::map<u64, ListEntry>::iterator Recorder::Impl::EraseListLocked(
         synthetic_bytes -= (std::min)(synthetic_bytes, it->second.bytes);
         stats.synthetic_lists.store(synthetic_count, std::memory_order_relaxed);
         stats.synthetic_list_bytes.store(synthetic_bytes, std::memory_order_relaxed);
+    } else {
+        lists_by_handle.erase(it->first);
     }
     if (it->second.list) {
         NoteCalleesLocked(*it->second.list, false);
     }
     removed.push_back(std::move(it->second.list));
-    lists_by_handle.erase(it->first);
     return lists.erase(it);
 }
 
@@ -558,8 +594,6 @@ void Recorder::Impl::EvictSyntheticOverCapLocked(std::vector<std::shared_ptr<con
     if (synthetic_cap_bytes == 0) {
         return;
     }
-    // Lists other lists call stay (the caller may be submitted again); after this many of them
-    // the pass gives up until the next insert.
     constexpr size_t MAX_SKIPPED = 1024;
     const u64 presents = stats.presents.load(std::memory_order_relaxed);
     size_t skipped = 0;
@@ -572,7 +606,7 @@ void Recorder::Impl::EvictSyntheticOverCapLocked(std::vector<std::shared_ptr<con
         }
         const ListEntry& entry = victim->second;
         if (presents - (std::min)(presents, entry.last_used_present) < synthetic_idle_presents) {
-            break; // the rest of the order was used later
+            break;
         }
         if (entry.callers != 0) {
             if (++skipped > MAX_SKIPPED) {
@@ -593,8 +627,6 @@ void Recorder::Impl::InsertList(u64 handle, const std::vector<std::pair<u64, u64
     std::vector<std::shared_ptr<const List>> removed;
     {
         std::lock_guard lock{lists_mutex};
-        // A recording overwrites the guest bytes of the command memory it was written into, so
-        // every older list that overlaps any of those bytes is dead.
         for (const auto& [low, high] : ranges) {
             auto it = lists.lower_bound(low);
             if (it != lists.begin()) {
@@ -613,7 +645,14 @@ void Recorder::Impl::InsertList(u64 handle, const std::vector<std::pair<u64, u64
         const List& inserted = *list;
         auto [inserted_it, inserted_ok] = lists.try_emplace(handle);
         ListEntry& entry = inserted_it->second;
-        lists_by_handle[handle] = &entry;
+        if (handle < SYNTHETIC_BASE) {
+            ListLookup lookup{&inserted, {}};
+            if (inserted.index.expand.empty() && inserted.refs.empty() &&
+                inserted.actions.empty()) {
+                lookup.plain = {inserted.words.data(), inserted.index.end};
+            }
+            lists_by_handle[handle] = lookup;
+        }
         entry.end = ranges.front().second;
         entry.bytes = ListBytes(inserted);
         entry.last_used_present = stats.presents.load(std::memory_order_relaxed);
@@ -627,7 +666,6 @@ void Recorder::Impl::InsertList(u64 handle, const std::vector<std::pair<u64, u64
             stats.synthetic_lists.store(synthetic_count, std::memory_order_relaxed);
             stats.synthetic_list_bytes.store(synthetic_bytes, std::memory_order_relaxed);
             while (synthetic_lru.size() > MAX_SYNTHETIC_LISTS) {
-                // Evict the list that was submitted (or recorded) least recently, not the oldest.
                 const auto oldest = synthetic_lru.begin();
                 const auto victim = lists.find(oldest->second);
                 if (victim != lists.end()) {
@@ -638,7 +676,6 @@ void Recorder::Impl::InsertList(u64 handle, const std::vector<std::pair<u64, u64
                 }
             }
         }
-        // After any insert: a list recorded over may have been the last caller of one.
         EvictSyntheticOverCapLocked(removed);
     }
     if (removed.empty()) {
@@ -652,12 +689,17 @@ void Recorder::Impl::InsertList(u64 handle, const std::vector<std::pair<u64, u64
     RunRetire();
 }
 
-// ---- Submission -----------------------------------------------------------------------------------------
+
+Submission::~Submission() {
+    if (auto pool = word_pool.lock()) {
+        for (auto& words : lists) {
+            pool->TryPut(words);
+        }
+    }
+}
 
 namespace {
 
-/// A read inside one 4 KiB page goes straight through the host pointer (the deferred handle and
-/// range arrays of every bind record are read this way, thousands per frame).
 bool ReadGuestFast(GuestMemory& memory, u64 va, void* dst, size_t size) {
     if (size <= 0x1000 && (va & 0xFFF) + size <= 0x1000) {
         if (const u8* host = memory.Pointer(va)) {
@@ -668,7 +710,7 @@ bool ReadGuestFast(GuestMemory& memory, u64 va, void* dst, size_t size) {
     return memory.Read(va, dst, size);
 }
 
-} // namespace
+}
 
 void Recorder::Impl::ResolveDeferred(u64* record) {
     auto* header = reinterpret_cast<RecordHeader*>(record);
@@ -681,7 +723,6 @@ void Recorder::Impl::ResolveDeferred(u64* record) {
         if (!ReadGuestFast(memory, payload->src, ranges, sizeof(BufferRange) * payload->count)) {
             ++stats.deferred_read_failed;
         } else if (op == Op::BindUniformBuffers) {
-            // The sizes the GPU sees: 256-byte units, rounded up (BindUniformBuffers at record).
             for (u32 i = 0; i < payload->count; ++i) {
                 ranges[i].size = (ranges[i].size + 0xFF) & ~u64{0xFF};
             }
@@ -712,15 +753,40 @@ void Recorder::Impl::ResolveDeferred(u64* record) {
 }
 
 bool Recorder::Impl::ExpandLocked(u64 handle, std::vector<u64>& out, std::vector<Action>& actions,
-                                  std::vector<u64>& refs, u32 depth, u64 presents) {
-    const List* const list = FindListLocked(handle, presents);
+                                  std::vector<u64>& refs, u32 depth, u64 presents,
+                                  UniformBindingCollector* uniforms) {
+    const ListLookup lookup = FindListLocked(handle, presents);
+    const List* const list = lookup.list;
+    if (uniforms && list) {
+        for (size_t offset : list->index.uniforms) {
+            uniforms->Add(reinterpret_cast<const RecordHeader*>(&list->words[offset]));
+        }
+    }
+    if (depth && !lookup.plain.empty() && batch_command_copies.load(std::memory_order_relaxed)) {
+        out.insert(out.end(), lookup.plain.begin(), lookup.plain.end());
+        return true;
+    }
     if (list == nullptr) {
         return false;
     }
-    refs.insert(refs.end(), list->refs.begin(), list->refs.end());
+    if (!list->refs.empty()) {
+        refs.insert(refs.end(), list->refs.begin(), list->refs.end());
+    }
     const std::vector<u64>& words = list->words;
     if (depth == 0) {
-        out.reserve(out.size() + words.size()); // about as long as the list itself
+        const size_t required = list->index.expand.empty()
+                                    ? words.size()
+                                    : (std::max)(words.size(), last_expanded_words);
+        size_t reserve = required;
+        if (recorded_word_pool && RecordedWordPool::Fits(required)) {
+            const bool nested = !list->index.expand.empty();
+            const size_t limit = nested ? required * 2 : required + required / 2;
+            out = recorded_word_pool->TryTake(required, limit);
+            if (nested && out.capacity() == 0 && RecordedWordPool::Fits(required + required / 8)) {
+                reserve += required / 8;
+            }
+        }
+        out.reserve(reserve);
     }
     size_t action_index = 0;
     const auto copy = [&](size_t begin, size_t end) {
@@ -739,7 +805,7 @@ bool Recorder::Impl::ExpandLocked(u64 handle, std::vector<u64>& out, std::vector
             const u64 callee = RecordPayload<CallListPayload>(header)->handle;
             if (depth + 1 > MAX_CALL_DEPTH) {
                 ++stats.call_depth_exceeded;
-            } else if (!ExpandLocked(callee, out, actions, refs, depth + 1, presents)) {
+            } else if (!ExpandLocked(callee, out, actions, refs, depth + 1, presents, uniforms)) {
                 NVN_WARN_LIMITED(stats.unknown_call_handle,
                                  "[nvn] CallList of unknown command handle {:#x}", callee);
             }
@@ -748,23 +814,28 @@ bool Recorder::Impl::ExpandLocked(u64 handle, std::vector<u64>& out, std::vector
             copy(offset, next);
             if ((header->flags & RECORD_FLAG_DEFERRED) && IsDeferrableOp(op)) {
                 ResolveDeferred(&out[start]);
+                if (uniforms && op == Op::BindUniformBuffers) {
+                    uniforms->Add(reinterpret_cast<const RecordHeader*>(&out[start]));
+                }
             }
         }
         return next;
     };
     if (batch_command_copies.load(std::memory_order_relaxed)) {
         size_t begin = 0;
-        for (size_t offset : list->expansion_offsets) {
+        for (size_t offset : list->index.expand) {
             copy(begin, offset);
             begin = expand_record(offset);
         }
-        copy(begin, list->record_end);
+        copy(begin, list->index.end);
     } else {
-        for (size_t offset = 0; offset < list->record_end;) {
+        for (size_t offset = 0; offset < list->index.end;) {
             offset = expand_record(offset);
         }
     }
-    actions.insert(actions.end(), list->actions.begin() + action_index, list->actions.end());
+    if (action_index != list->actions.size()) {
+        actions.insert(actions.end(), list->actions.begin() + action_index, list->actions.end());
+    }
     return true;
 }
 
@@ -782,12 +853,16 @@ u64 Recorder::Impl::FinishSubmitLocked(QueueObject& queue, Submission&& submissi
     submission.retained_serials = std::move(refs);
     submission.texture_pool_snapshot = texture_table.Snapshot();
     submission.sampler_pool_snapshot = sampler_table.Snapshot();
-    CaptureUniformsLocked(submission);
     const u64 seq = ++next_seq;
     submission.seq = seq;
     submission.queue = queue.index;
 
     Pending completion{seq, {}};
+    if (actions.empty() && submission.lists.size() == 1 &&
+        IsEndOnlyList(submission.lists.front())) {
+        completion.finish_marker = true;
+        completion.finish_predecessor = queue.last_seq.load();
+    }
     for (const Action& action : actions) {
         if (action.kind == Action::Kind::FenceSync) {
             if (SyncObject* sync = syncs.Get(action.a)) {
@@ -809,14 +884,10 @@ u64 Recorder::Impl::FinishSubmitLocked(QueueObject& queue, Submission&& submissi
 }
 
 void Recorder::Impl::CaptureUniformsLocked(Submission& submission) {
-    if (uniform_snapshot.load(std::memory_order_relaxed) == UniformSnapshotMode::Off) {
-        return;
-    }
     const auto start = std::chrono::steady_clock::now();
-    // Read before the bytes: a submission completing meanwhile only makes the replay drop more.
     const u64 completed = completed_seq.load(std::memory_order_acquire);
     submission.uniform_snapshot = CaptureUniformSnapshot(
-        submission.lists, snapshot_pools, snapshot_cpu, SharedUniformSnapshot(), memory,
+        snapshot_pools, snapshot_cpu, SharedUniformSnapshot(), memory,
         completed, snapshot_scratch, snapshot_totals);
     const auto now = std::chrono::steady_clock::now();
     snapshot_ns += static_cast<u64>(
@@ -850,15 +921,13 @@ u64 Recorder::Impl::SubmitInternal(QueueObject& queue, std::vector<u64>&& list_w
     return FinishSubmitLocked(queue, std::move(submission), std::move(actions), std::move(refs));
 }
 
-/// The guest-visible event word is written here, at completion in submission order; the replay
-/// models the word itself from the waits and signals in the record stream.
 void Recorder::Impl::ApplyAction(const Action& action) {
     ++stats.completion_actions;
     switch (action.kind) {
     case Action::Kind::SignalEvent: {
         u32 value = action.d;
         std::lock_guard event_lock{event_mutex};
-        if (action.c == 1) { // NVN_EVENT_SIGNAL_MODE_ADD
+        if (action.c == 1) {
             u32 current = 0;
             if (GuestRead(action.a, &current, sizeof(current))) {
                 value += current;
@@ -867,13 +936,13 @@ void Recorder::Impl::ApplyAction(const Action& action) {
         GuestWrite(action.a, &value, sizeof(value));
         break;
     }
-    // ReportValue and ReportCounter are written by the sink, on the GPU timeline.
     case Action::Kind::FenceSync:
         break;
     }
 }
 
 void Recorder::Impl::OnComplete(u64 seq) {
+    bool notify_queue_finish = false;
     {
         std::lock_guard lock{completion_mutex};
         while (!pending.empty() && pending.front().seq <= seq) {
@@ -885,8 +954,12 @@ void Recorder::Impl::OnComplete(u64 seq) {
         if (seq > completed_seq.load()) {
             completed_seq.store(seq);
         }
+        notify_queue_finish = native_queue_finish_waiters != 0;
     }
     completion_cv.notify_all();
+    if (notify_queue_finish) {
+        queue_finish_cv.notify_all();
+    }
     RunRetire();
     std::function<void(u64)> observer;
     {
@@ -898,13 +971,46 @@ void Recorder::Impl::OnComplete(u64 seq) {
     }
 }
 
-// ---- Recorder -----------------------------------------------------------------------------------------
+void Recorder::Impl::OnQueueFinish(u64 seq) {
+    bool notify_queue_finish;
+    {
+        std::lock_guard lock{completion_mutex};
+        const auto it = std::ranges::lower_bound(pending, seq, {}, &Pending::seq);
+        if (it == pending.end() || it->seq != seq || !it->finish_marker || it->finish_ready ||
+            completed_seq.load() < it->finish_predecessor) {
+            return;
+        }
+        it->finish_ready = true;
+        notify_queue_finish = native_queue_finish_waiters != 0;
+    }
+    if (notify_queue_finish) {
+        queue_finish_cv.notify_all();
+    }
+    std::function<void(u64)> observer;
+    {
+        std::lock_guard lock{observer_mutex};
+        observer = queue_finish_observer;
+    }
+    if (observer) {
+        observer(seq);
+    }
+}
+
+bool Recorder::Impl::QueueFinishReadyLocked(u64 seq) const {
+    if (completed_seq.load() >= seq) {
+        return true;
+    }
+    const auto it = std::ranges::lower_bound(pending, seq, {}, &Pending::seq);
+    return it != pending.end() && it->seq == seq && it->finish_ready;
+}
+
 
 Recorder::Recorder(GuestMemory& memory, Sink& sink) : impl{std::make_unique<Impl>(memory, sink)} {
     SharedUniformSnapshot().Reset(UniformSnapshotMode::Off);
     sink.SetGuestMemory(&memory);
     Impl* state = impl.get();
     sink.SetCompletionCallback([state](u64 seq) { state->OnComplete(seq); });
+    sink.SetQueueFinishCallback([state](u64 seq) { state->OnQueueFinish(seq); });
 }
 
 void Recorder::SetCompletionObserver(std::function<void(u64)> observer) {
@@ -912,12 +1018,19 @@ void Recorder::SetCompletionObserver(std::function<void(u64)> observer) {
     impl->completion_observer = std::move(observer);
 }
 
+void Recorder::SetQueueFinishObserver(std::function<void(u64)> observer) {
+    std::lock_guard lock{impl->observer_mutex};
+    impl->queue_finish_observer = std::move(observer);
+}
+
 Recorder::~Recorder() {
     impl->sink.SetCompletionCallback({});
+    impl->sink.SetQueueFinishCallback({});
     FlushDestroys();
 }
 
 void Recorder::SetDeviceModes(u32 window_origin, u32 depth_mode) {
+    impl->window_origin.store(window_origin, std::memory_order_relaxed);
     impl->sink.SetDeviceModes(window_origin, depth_mode);
 }
 
@@ -966,7 +1079,6 @@ void Recorder::SetSyntheticListCap(u64 bytes, u64 idle_presents) {
 }
 
 void Recorder::Impl::PruneReinitializedLocked() {
-    // Gone (retired), or finalized through a copy of the object: the retirement covers those.
     std::erase_if(reinitialized_textures, [this](u64 serial) {
         const TextureObject* texture = textures.Get(serial);
         return texture == nullptr || texture->finalized;
@@ -980,7 +1092,6 @@ void Recorder::Impl::PruneReinitializedLocked() {
 
 TextureHolderCounts Recorder::PublishTextureHolders() {
     Impl& s = *impl;
-    // Lists are immutable: take them under the lock and read them outside it.
     std::vector<std::pair<bool, std::shared_ptr<const List>>> lists;
     {
         std::lock_guard lock{s.lists_mutex};
@@ -991,7 +1102,6 @@ TextureHolderCounts Recorder::PublishTextureHolders() {
             }
         }
     }
-    // Textures the game finalized that are not destroyed yet, and the re-initialised ones.
     std::unordered_map<u64, TextureHolder> holders;
     {
         std::lock_guard lock{s.retire_mutex};
@@ -1010,9 +1120,7 @@ TextureHolderCounts Recorder::PublishTextureHolders() {
             holders.emplace(serial, TextureHolder::Reinitialized);
         }
     }
-    // A finalized texture a list references lives as long as that list: a list in the game's
-    // command memory dies when the game records over it, a synthetic one only by eviction.
-    std::unordered_map<u64, u8> referenced; // serial -> 1 guest list, 2 synthetic list
+    std::unordered_map<u64, u8> referenced;
     for (const auto& [synthetic, list] : lists) {
         for (const u64 ref : list->refs) {
             const auto it = holders.find(ref);
@@ -1045,7 +1153,6 @@ TextureHolderCounts Recorder::PublishTextureHolders() {
         }
     }
     std::lock_guard lock{s.sink_mutex};
-    // The view objects go with their texture (sink_mutex guards TextureObject::views).
     TextureHolderReport report;
     report.serials.reserve(holders.size());
     for (const auto& [serial, holder] : holders) {
@@ -1062,7 +1169,6 @@ TextureHolderCounts Recorder::PublishTextureHolders() {
     return counts;
 }
 
-// ---- Device / queue --------------------------------------------------------------------------------------
 
 bool Recorder::DeviceInitialize(u64 device_va) {
     return impl->Create(impl->devices, ObjectKind::Device, device_va) != nullptr;
@@ -1111,13 +1217,17 @@ u64 Recorder::QueueSubmitCommands(u64 queue_va, std::span<const u64> handles) {
     std::vector<u64> refs;
     actions.reserve(64);
     refs.reserve(256);
+    std::optional<UniformBindingCollector> uniforms;
+    if (UniformSnapshotEnabled() && !impl->snapshot_pools.empty()) {
+        uniforms.emplace(impl->snapshot_scratch, impl->snapshot_totals);
+    }
     {
         std::lock_guard lists_lock{impl->lists_mutex};
         const u64 presents = impl->stats.presents.load(std::memory_order_relaxed);
         for (const u64 handle : handles) {
             std::vector<u64> words;
-            words.reserve(impl->last_expanded_words);
-            if (!impl->ExpandLocked(handle, words, actions, refs, 0, presents)) {
+            if (!impl->ExpandLocked(handle, words, actions, refs, 0, presents,
+                                     uniforms ? &*uniforms : nullptr)) {
                 NVN_WARN_LIMITED(impl->stats.unknown_call_handle,
                                  "[nvn] QueueSubmitCommands of unknown command handle {:#x}",
                                  handle);
@@ -1129,13 +1239,18 @@ u64 Recorder::QueueSubmitCommands(u64 queue_va, std::span<const u64> handles) {
             }
             impl->last_expanded_words = (std::min<size_t>)(
                 (std::max)(words.size() + 1, impl->last_expanded_words), size_t{4} << 20);
-            words.push_back(0); // End record: op 0, flags 0, size 8
-            words.back() = u64{8} << 32;
+            words.push_back(u64{8} << 32);
+            if (RecordedWordPool::Fits(words.capacity())) {
+                submission.word_pool = impl->recorded_word_pool;
+            }
             submission.lists.push_back(std::move(words));
         }
     }
     if (submission.lists.empty()) {
         return queue->last_seq.load();
+    }
+    if (uniforms) {
+        impl->CaptureUniformsLocked(submission);
     }
     return impl->FinishSubmitLocked(*queue, std::move(submission), std::move(actions),
                                     std::move(refs));
@@ -1164,7 +1279,7 @@ u64 Recorder::QueueFenceSync(u64 queue_va, u64 sync_va, u32 condition, u32 flags
     *header = RecordHeader{static_cast<u16>(Op::FenceSync), 0, 8 + sizeof(FenceSyncPayload)};
     *reinterpret_cast<FenceSyncPayload*>(words.data() + 1) =
         FenceSyncPayload{sync->serial, condition, flags};
-    words[3] = u64{8} << 32; // End
+    words[3] = u64{8} << 32;
     Action action;
     action.kind = Action::Kind::FenceSync;
     action.a = sync->serial;
@@ -1181,7 +1296,7 @@ u64 Recorder::QueueWaitSync(u64 queue_va, u64 sync_va) {
     auto* header = reinterpret_cast<RecordHeader*>(words.data());
     *header = RecordHeader{static_cast<u16>(Op::WaitSync), 0, 8 + sizeof(WaitSyncPayload)};
     *reinterpret_cast<WaitSyncPayload*>(words.data() + 1) = WaitSyncPayload{sync->serial};
-    words[2] = u64{8} << 32; // End
+    words[2] = u64{8} << 32;
     return impl->SubmitInternal(*queue, std::move(words), {}, {sync->serial});
 }
 
@@ -1195,7 +1310,54 @@ u64 Recorder::QueueLastSeq(u64 queue_va) {
 
 bool Recorder::QueueFinish(u64 queue_va, std::chrono::nanoseconds timeout) {
     const QueueObject* queue = impl->Lookup(impl->queues, ObjectKind::Queue, queue_va, __func__);
-    return queue && WaitForSeq(queue->last_seq.load(), timeout);
+    if (!queue) {
+        return false;
+    }
+    const u64 seq = queue->last_seq.load();
+    if (!RequestQueueFinish(seq)) {
+        return WaitForSeq(seq, timeout);
+    }
+    std::unique_lock lock{impl->completion_mutex};
+    const auto ready = [&] { return impl->QueueFinishReadyLocked(seq); };
+    if (ready()) {
+        return true;
+    }
+    ++impl->native_queue_finish_waiters;
+    SCOPE_EXIT { --impl->native_queue_finish_waiters; };
+    if (timeout.count() < 0 || timeout >= std::chrono::hours{24 * 365}) {
+        impl->queue_finish_cv.wait(lock, ready);
+        return true;
+    }
+    return impl->queue_finish_cv.wait_for(lock, timeout, ready);
+}
+
+bool Recorder::RequestQueueFinish(u64 seq) {
+    if (impl->completed_seq.load() >= seq) {
+        return false;
+    }
+    u64 predecessor{};
+    {
+        std::lock_guard lock{impl->completion_mutex};
+        const auto it = std::ranges::lower_bound(impl->pending, seq, {}, &Impl::Pending::seq);
+        if (it == impl->pending.end() || it->seq != seq || !it->finish_marker) {
+            return false;
+        }
+        if (it->finish_ready) {
+            return true;
+        }
+        predecessor = it->finish_predecessor;
+    }
+    std::lock_guard lock{impl->sink_mutex};
+    impl->sink.RequestQueueFinish(seq, predecessor);
+    return true;
+}
+
+bool Recorder::QueueFinishReady(u64 seq) {
+    if (impl->completed_seq.load() >= seq) {
+        return true;
+    }
+    std::lock_guard lock{impl->completion_mutex};
+    return impl->QueueFinishReadyLocked(seq);
 }
 
 u64 Recorder::QueuePresentTexture(u64 queue_va, u64 window_va, u32 slot) {
@@ -1219,7 +1381,6 @@ u64 Recorder::QueuePresentTexture(u64 queue_va, u64 window_va, u32 slot) {
     queue->last_seq.store(seq);
     window->slot_seq[slot].store(seq);
     ++impl->stats.presents;
-    // The uniform snapshot's "written lately" is this frame or the last; re-arm once per present.
     if (impl->uniform_snapshot.load(std::memory_order_relaxed) != UniformSnapshotMode::Off) {
         RearmUniformSnapshotPools(impl->snapshot_pools, impl->snapshot_cpu, impl->memory,
                                   impl->snapshot_scratch.runs, impl->snapshot_cpu.presents + 1);
@@ -1227,11 +1388,11 @@ u64 Recorder::QueuePresentTexture(u64 queue_va, u64 window_va, u32 slot) {
     ++impl->snapshot_cpu.presents;
     impl->snapshot_cpu.last_rearm_presents = impl->snapshot_cpu.presents;
     impl->sink.Present(PresentRequest{seq, queue->index, window->textures[slot], slot,
-                                      window->interval, window->crop});
+                                      window->interval, window->crop,
+                                      impl->window_origin.load(std::memory_order_relaxed)});
     return seq;
 }
 
-// ---- Completion -----------------------------------------------------------------------------------------
 
 u64 Recorder::LastSeq() const {
     return impl->next_seq.load();
@@ -1247,8 +1408,6 @@ bool Recorder::WaitForSeq(u64 seq, std::chrono::nanoseconds timeout) {
     if (done()) {
         return true;
     }
-    // NVN's "wait forever" is ~0ULL, which wraps to -1 ns as a signed duration: treat any negative
-    // timeout as infinite.
     if (timeout.count() < 0 || timeout >= std::chrono::hours{24 * 365}) {
         impl->completion_cv.wait(lock, done);
         return true;
@@ -1262,7 +1421,6 @@ void Recorder::FlushDestroys() {
     impl->FlushDestroysLocked();
 }
 
-// ---- Memory pools ----------------------------------------------------------------------------------------
 
 bool Recorder::MemoryPoolInitialize(u64 pool_va, u64 storage_va, u64 size, u32 flags) {
     MemoryPoolObject* pool = impl->Create(impl->memory_pools, ObjectKind::MemoryPool, pool_va);
@@ -1271,8 +1429,6 @@ bool Recorder::MemoryPoolInitialize(u64 pool_va, u64 storage_va, u64 size, u32 f
     }
     constexpr u32 VirtualPoolFlag = 0x200;
     if ((flags & VirtualPoolFlag) != 0 && storage_va == 0) {
-        // A virtual pool has no guest storage: give it a GPU address range of its own, so buffer
-        // addresses (pool address + offset) resolve to it and to nothing else.
         const u64 span = (size + VIRTUAL_POOL_ALIGNMENT - 1) / VIRTUAL_POOL_ALIGNMENT *
                          VIRTUAL_POOL_ALIGNMENT;
         storage_va = impl->virtual_pool_cursor.fetch_add(span ? span : VIRTUAL_POOL_ALIGNMENT);
@@ -1346,7 +1502,6 @@ void Recorder::NotifyHostWrite(u64 address, u64 size) {
 }
 
 u64 Recorder::GpuWriteMarker() {
-    // Under the sink mutex, as the commands it counts: every submit this guest thread made is in.
     std::lock_guard lock{impl->sink_mutex};
     return impl->sink.GpuWriteMarker();
 }
@@ -1372,7 +1527,6 @@ bool Recorder::FlushTextureToGuest(u64 texture_va) {
         return false;
     }
     const u64 serial = texture->serial;
-    // Not under sink_mutex: the call blocks until the replay thread has read the texture back.
     return impl->sink.FlushTextureToGuest(serial);
 }
 
@@ -1393,14 +1547,12 @@ void Recorder::MemoryPoolFinalize(u64 pool_va) {
                 impl->memory.Untrack(it->second.track_id);
             }
             impl->snapshot_pools.erase(it);
-            std::erase_if(impl->snapshot_cpu.written, [low, high](const auto& page) {
+            boost::unordered::erase_if(impl->snapshot_cpu.written, [low, high](const auto& page) {
                 return (page.first << 12) >= low && (page.first << 12) < high;
             });
             SharedUniformSnapshot().Forget(low, high);
         }
     }
-    // Lists recorded into the pool's memory die with it: drop them and their references, or the
-    // textures and programs they use are never destroyed (VRAM would leak across level loads).
     std::vector<std::shared_ptr<const List>> removed;
     {
         std::lock_guard lock{impl->lists_mutex};
@@ -1415,8 +1567,6 @@ void Recorder::MemoryPoolFinalize(u64 pool_va) {
             impl->ReleaseRefs(list->refs);
         }
     }
-    // Registered texture-pool slots copy descriptors by value on hardware, so TextureFinalize lets
-    // them outlive the CPU struct, but finalizing the backing memory pool unmaps their storage.
     const std::vector<u64> removed_textures = impl->texture_table.ClearIf([&](u64 tex_serial) {
         const TextureObject* texture = impl->textures.Get(tex_serial);
         return texture == nullptr || texture->desc.pool_serial == serial;
@@ -1444,7 +1594,6 @@ std::optional<PoolInfo> Recorder::QueryMemoryPool(u64 pool_va) {
     return std::nullopt;
 }
 
-// ---- Descriptor pools -------------------------------------------------------------------------------------
 
 bool Recorder::TexturePoolInitialize(u64 pool_va_of_tp, u64 memory_pool_va, s64 offset, s32 count) {
     const MemoryPoolObject* pool =
@@ -1495,8 +1644,6 @@ bool PlainView(const TextureViewDesc& view) {
 }
 
 void SetDescriptorSlot(Recorder::Impl& impl, DescriptorTable& table, u32 base, u32 id, u64 serial) {
-    // Take the pool reference before publishing `serial` so a concurrent Release/ClearIf cannot
-    // observe the slot before the reference count is incremented.
     impl.AddPoolRef(serial);
     u64 previous = 0;
     if (table.Set(base, id, serial, previous)) {
@@ -1560,7 +1707,7 @@ void WriteSamplerDescriptor(Recorder::Impl& impl, const DescriptorPoolObject& po
     }
     impl.GuestWrite(memory->address + pool.offset + u64{id} * bytes, &entry, bytes);
 }
-} // namespace
+}
 
 bool Recorder::Impl::ReadView(u64 view_va, TextureViewDesc& view) {
     std::memset(&view, 0, sizeof(view));
@@ -1616,7 +1763,7 @@ void RegisterTextureImpl(Recorder::Impl& impl, u64 texture_pool_va, s32 id, u64 
     }
     SetDescriptorSlot(impl, impl.texture_table, pool->base, static_cast<u32>(id), serial);
 }
-} // namespace
+}
 
 void Recorder::RegisterTexture(u64 texture_pool_va, s32 id, u64 texture_va, u64 view_va) {
     RegisterTextureImpl(*impl, texture_pool_va, id, texture_va, view_va, false, __func__);
@@ -1710,7 +1857,6 @@ void Recorder::RegisterSamplerParams(u64 sampler_pool_va, s32 id, const SamplerD
     SetDescriptorSlot(*impl, impl->sampler_table, pool->base, static_cast<u32>(id), serial);
 }
 
-// ---- Textures, samplers, buffers ---------------------------------------------------------------------
 
 bool Recorder::TextureInitialize(u64 texture_va, const TextureDesc& desc, u64 memory_pool_va,
                                  u64 pool_offset) {
@@ -1742,9 +1888,6 @@ bool Recorder::TextureInitialize(u64 texture_va, const TextureDesc& desc, u64 me
         impl->sink.CreateTexture(texture->desc);
     }
     if (previous) {
-        // A texture pool entry names the object at its guest address. Reinitializing that address
-        // gives it a new serial, so future submissions must resolve the same registrations to the
-        // new object (and its views), while old submissions keep their immutable snapshots.
         const auto replace_pool_serial = [&](u64 old_serial, u64 new_serial) {
             const u32 replaced = impl->texture_table.ReplaceSerial(old_serial, new_serial);
             if (replaced != 0) {
@@ -1830,14 +1973,15 @@ bool Recorder::BufferInitialize(u64 buffer_va, u64 memory_pool_va, u64 offset, u
     buffer->gpu_begin = begin;
     buffer->gpu_end = end;
     if (size != 0) {
+        const Impl::BufferSpan span{begin, end, buffer->serial};
         const std::unique_lock lock{impl->buffer_spans_mutex};
         if (size > Impl::BUFFER_SPAN_LARGE_LIMIT) {
-            impl->buffer_spans_large.push_back({begin, end, buffer->serial});
+            impl->buffer_spans_large.emplace(buffer->serial, span);
         } else {
             const u64 first_chunk = begin >> Impl::BUFFER_SPAN_CHUNK_SHIFT;
             const u64 last_chunk = (end - 1) >> Impl::BUFFER_SPAN_CHUNK_SHIFT;
             for (u64 chunk = first_chunk; chunk <= last_chunk; ++chunk) {
-                impl->buffer_span_chunks[chunk].push_back({begin, end, buffer->serial});
+                impl->buffer_span_chunks[chunk].emplace(buffer->serial, span);
             }
         }
     }
@@ -1851,17 +1995,9 @@ void Recorder::BufferFinalize(u64 buffer_va) {
         const u64 end = buffer->gpu_end;
         const u64 serial = buffer->serial;
         if (end > begin) {
-            const auto erase_serial = [serial](std::vector<Impl::BufferSpan>& spans) {
-                for (size_t i = spans.size(); i-- > 0;) {
-                    if (spans[i].serial == serial) {
-                        spans[i] = spans.back();
-                        spans.pop_back();
-                    }
-                }
-            };
             const std::unique_lock lock{impl->buffer_spans_mutex};
             if (end - begin > Impl::BUFFER_SPAN_LARGE_LIMIT) {
-                erase_serial(impl->buffer_spans_large);
+                impl->buffer_spans_large.erase(serial);
             } else {
                 const u64 first_chunk = begin >> Impl::BUFFER_SPAN_CHUNK_SHIFT;
                 const u64 last_chunk = (end - 1) >> Impl::BUFFER_SPAN_CHUNK_SHIFT;
@@ -1870,7 +2006,7 @@ void Recorder::BufferFinalize(u64 buffer_va) {
                     if (it == impl->buffer_span_chunks.end()) {
                         continue;
                     }
-                    erase_serial(it->second);
+                    it->second.erase(serial);
                     if (it->second.empty()) {
                         impl->buffer_span_chunks.erase(it);
                     }
@@ -1886,18 +2022,59 @@ u32 Recorder::Impl::BufferBytesFrom(u64 address) {
     u64 end = 0;
     if (const auto it = buffer_span_chunks.find(address >> BUFFER_SPAN_CHUNK_SHIFT);
         it != buffer_span_chunks.end()) {
-        for (const BufferSpan& span : it->second) {
+        for (const auto& entry : it->second) {
+            const BufferSpan& span = entry.second;
             if (span.begin <= address && address < span.end) {
                 end = (std::max)(end, span.end);
             }
         }
     }
-    for (const BufferSpan& span : buffer_spans_large) {
+    for (const auto& entry : buffer_spans_large) {
+        const BufferSpan& span = entry.second;
         if (span.begin <= address && address < span.end) {
             end = (std::max)(end, span.end);
         }
     }
     return static_cast<u32>((std::min<u64>)(end != 0 ? end - address : 0, 0xFFFF'FFFFu));
+}
+
+std::optional<u32> Recorder::TryMemoryPoolFlags(u64 pool_va) {
+    GuestTag tag{};
+    if (!pool_va || !impl->memory.TryReadNormalPage(pool_va, &tag, sizeof(tag)) ||
+        tag.magic != GUEST_TAG_MAGIC || tag.kind != static_cast<u32>(ObjectKind::MemoryPool)) {
+        return std::nullopt;
+    }
+    std::optional<u32> flags;
+    impl->memory_pools.TryWithLive(tag.serial, [&](const MemoryPoolObject& pool) {
+        flags = pool.flags;
+        return true;
+    });
+    return flags;
+}
+
+std::optional<BufferInfo> Recorder::TryGetBuffer(u64 buffer_va) {
+    struct BufferFields {
+        GuestTag tag;
+        u64 reserved;
+        u64 offset;
+        u64 size;
+    } fields{};
+    static_assert(offsetof(BufferFields, offset) == GUEST_BUFFER_OFFSET_OFFSET);
+    static_assert(offsetof(BufferFields, size) == GUEST_BUFFER_SIZE_OFFSET);
+    if (!buffer_va || !impl->memory.TryReadNormalPage(buffer_va, &fields, sizeof(fields)) ||
+        fields.tag.magic != GUEST_TAG_MAGIC ||
+        fields.tag.kind != static_cast<u32>(ObjectKind::Buffer)) {
+        return std::nullopt;
+    }
+    std::optional<BufferInfo> result;
+    impl->buffers.TryWithLive(fields.tag.serial, [&](const BufferObject& buffer) {
+        return impl->memory_pools.TryWithLive(buffer.pool_serial, [&](const MemoryPoolObject& pool) {
+            result = BufferInfo{buffer.serial, pool.serial, pool.address + fields.offset,
+                                fields.offset, fields.size, pool.flags};
+            return true;
+        });
+    });
+    return result;
 }
 
 std::optional<BufferInfo> Recorder::GetBuffer(u64 buffer_va) {
@@ -1916,10 +2093,9 @@ std::optional<BufferInfo> Recorder::GetBuffer(u64 buffer_va) {
         return std::nullopt;
     }
     return BufferInfo{buffer->serial, buffer->pool_serial, pool->address + fields[0], fields[0],
-                      fields[1]};
+                      fields[1], pool->flags};
 }
 
-// ---- Programs ---------------------------------------------------------------------------------------------
 
 namespace {
 
@@ -1943,8 +2119,6 @@ bool ReadControlSection(Recorder::Impl& impl, u64 va, ControlSection& out) {
         u16 stage = 0;
         std::memcpy(&stage, header + 0x56, 2);
         out.stage = stage < PROGRAM_STAGES ? stage : -1;
-        // [UNVERIFIED] full length of an NVN2 control section: 0x100 covers the compute c0 fields
-        // (+0xa9..+0xba); fall back to the 0x58-byte header.
         out.bytes.resize(0x100);
         if (!impl.memory.Read(va, out.bytes.data(), out.bytes.size())) {
             out.bytes.assign(header, header + sizeof(header));
@@ -1962,7 +2136,7 @@ bool ReadControlSection(Recorder::Impl& impl, u64 va, ControlSection& out) {
     return true;
 }
 
-} // namespace
+}
 
 bool Recorder::ProgramInitialize(u64 program_va) {
     return impl->Create(impl->programs, ObjectKind::Program, program_va) != nullptr;
@@ -2007,7 +2181,7 @@ bool Recorder::ProgramSetShaders(u64 program_va, std::span<const ShaderStageInpu
         }
     }
     ProgramObject* program =
-        impl->Create(impl->programs, ObjectKind::Program, program_va, /*count_reinit=*/false);
+        impl->Create(impl->programs, ObjectKind::Program, program_va, false);
     if (!program) {
         return false;
     }
@@ -2046,7 +2220,6 @@ bool Recorder::ProgramSetShaders(u64 program_va, s32 count, u64 shader_data_va) 
                                                                           static_cast<size_t>(count)});
 }
 
-// ---- Sync / events -------------------------------------------------------------------------------------
 
 bool Recorder::SyncInitialize(u64 sync_va) {
     return impl->Create(impl->syncs, ObjectKind::Sync, sync_va) != nullptr;
@@ -2059,8 +2232,6 @@ void Recorder::SyncFinalize(u64 sync_va) {
 }
 
 bool Recorder::SyncSetSignaled(u64 sync_va) {
-    // The SDK overwrites the whole sync object: an object that is not a live sync becomes one.
-    // A live sync keeps its host object (recreating it every frame would pile up objects).
     SyncObject* sync = nullptr;
     GuestTag tag{};
     if (sync_va != 0 && impl->memory.Read(sync_va, &tag, sizeof(tag)) &&
@@ -2118,7 +2289,6 @@ bool Recorder::EventInitialize(u64 event_va, u64 memory_pool_va, s64 offset) {
     }
     event->address = pool->address + static_cast<u64>(offset);
     {
-        // A new event over this memory starts from whatever the guest word holds.
         std::lock_guard lock{impl->sink_mutex};
         impl->sink.NotifyEventCpu(event->address, EventCpuChange::Forget, 0);
     }
@@ -2161,7 +2331,6 @@ void Recorder::EventSignal(u64 event_va, u32 mode, u32 value) {
                               mode == 1 ? EventCpuChange::Add : EventCpuChange::Write, value);
 }
 
-// ---- Window ------------------------------------------------------------------------------------------
 
 bool Recorder::WindowInitialize(u64 window_va, std::span<const u64> texture_vas,
                                 u32 present_interval) {
@@ -2214,4 +2383,4 @@ u64 Recorder::WindowSlotSeq(u64 window_va, u32 slot) {
     return window && slot < window->count ? window->slot_seq[slot].load() : 0;
 }
 
-} // namespace VideoCommon::Nvn
+}

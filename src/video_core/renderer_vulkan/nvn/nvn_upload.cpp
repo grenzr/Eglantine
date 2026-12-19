@@ -21,6 +21,7 @@
 #include "common/frame_stats.h"
 #include "common/cityhash.h"
 #include "common/thread.h"
+#include "video_core/nvn/guest_memory.h"
 #include "video_core/renderer_vulkan/nvn/nvn_upload.h"
 #include "video_core/surface.h"
 #include "video_core/texture_cache/decode_bc.h"
@@ -50,8 +51,6 @@ VkImageAspectFlags AspectOf(const HostFormat& host) {
     return VK_IMAGE_ASPECT_COLOR_BIT;
 }
 
-/// A small persistent pool for ASTC / BCn decoding and big unswizzles. The replay thread takes part
-/// in the work, so one decode never waits for a worker that is busy with another.
 class DecodePool {
 public:
     DecodePool() {
@@ -94,7 +93,6 @@ public:
             condition.notify_all();
         }
         Work(*job);
-        // Every index was claimed; wait for the ones helpers are still working on.
         std::unique_lock lock{job->mutex};
         job->done_condition.wait(lock, [&] { return job->finished == job->count; });
     }
@@ -151,7 +149,7 @@ DecodePool& GetDecodePool() {
     return pool;
 }
 
-} // Anonymous namespace
+}
 
 void RunParallel(size_t count, const std::function<void(size_t)>& fn) {
     if (count <= 1) {
@@ -161,6 +159,39 @@ void RunParallel(size_t count, const std::function<void(size_t)>& fn) {
         return;
     }
     GetDecodePool().Execute(count, fn);
+}
+
+namespace {
+template <typename F>
+void ForUploadSlices(size_t size, F&& copy) {
+    constexpr size_t SLICE = 1 << 20;
+    if (size < 4 * SLICE) {
+        if (size != 0) {
+            copy(0, size);
+        }
+        return;
+    }
+    RunParallel(1 + (size - 1) / SLICE, [&](size_t i) {
+        const size_t offset = i * SLICE;
+        copy(offset, (std::min)(SLICE, size - offset));
+    });
+}
+}
+
+void CopyUploadBytes(u8* destination, const u8* source, size_t size) {
+    ForUploadSlices(size, [=](size_t offset, size_t length) {
+        std::memcpy(destination + offset, source + offset, length);
+    });
+}
+
+bool ReadUploadBytes(VC::GuestMemory& memory, u64 address, u8* destination, size_t size) {
+    std::atomic<bool> complete{true};
+    ForUploadSlices(size, [&](size_t offset, size_t length) {
+        if (!memory.Read(address + offset, destination + offset, length)) {
+            complete.store(false, std::memory_order_relaxed);
+        }
+    });
+    return complete.load(std::memory_order_relaxed);
 }
 
 u64 HashGuestBytes(const u8* data, u64 size) {
@@ -175,7 +206,6 @@ u64 SampleGuestBytes(const u8* data, u64 size, bool batch_lines) {
     if (size <= LINE * LINES) {
         return HashGuestBytes(data, size);
     }
-    // Evenly spaced 64-byte lines, the first and the last one included.
     const u64 last_line = (size - LINE) / LINE;
     if (batch_lines) {
         std::array<u8, LINE * LINES> samples;
@@ -205,7 +235,6 @@ u64 SampleGuestBytesBy(u64 size,
         return Common::CityHash64(reinterpret_cast<const char*>(all.data()),
                                   static_cast<size_t>(size));
     }
-    // The same lines, in the same order, as SampleGuestBytes.
     const u64 last_line = (size - LINE) / LINE;
     if (batch_lines) {
         std::array<u8, LINE * LINES> samples;
@@ -244,9 +273,6 @@ void DecodeBlocks(const HostFormat& host, const BlockInfo& block, std::span<cons
     VideoCommon::DecompressBCn(blocks, out, copy, host.pixel_format);
 }
 
-/// EDEN_NX2_NVN_DUMP_ASTC=<dir>: the base level of every decoded ASTC texture of at least 256
-/// texels (TGA, at most 96 files), named by size, format and order, to look at what the decoder
-/// produced.
 static void DumpDecodedLevel(const Storage& s, const UploadPlan& plan, const UploadPiece& piece,
                              const u8* rgba) {
     static const char* const directory = std::getenv("EDEN_NX2_NVN_DUMP_ASTC");
@@ -365,7 +391,6 @@ void FillStorageUpload(const Storage& s, const UploadPlan& plan, const u8* guest
             block_destination = blocks.data();
         }
         if (plan.linear) {
-            // Rows at the texture's pitch; the copy reads the pitch straight from the guest bytes.
             const u64 pitch = s.layout.layer_size / (std::max)(piece.height, 1u);
             std::memset(block_destination, 0, static_cast<size_t>(block_bytes));
             for (u32 row = 0; row < piece.rows; ++row) {
@@ -379,7 +404,6 @@ void FillStorageUpload(const Storage& s, const UploadPlan& plan, const u8* guest
             }
         }
         if (!plan.linear) {
-            // The unswizzle reads whole GOBs: a storage that stops short of the last one is padded.
             const u64 needed = Tegra::Texture::CalculateSize(true, block.bytes, piece.cols,
                                                              piece.rows, piece.slices,
                                                              piece.tile_h, piece.tile_d);
@@ -394,7 +418,7 @@ void FillStorageUpload(const Storage& s, const UploadPlan& plan, const u8* guest
             Tegra::Texture::UnswizzleTexture(
                 std::span<u8>{block_destination, static_cast<size_t>(block_bytes)}, input,
                 block.bytes, piece.cols, piece.rows, piece.slices, piece.tile_h, piece.tile_d, 0,
-                true);
+                !s.desc.maxwell_gob_layout);
         }
         if (plan.decode != UploadPlan::Decode::None) {
             DecodeBlocks(s.host, block, blocks, piece.width, piece.height, piece.slices,
@@ -402,7 +426,6 @@ void FillStorageUpload(const Storage& s, const UploadPlan& plan, const u8* guest
             DumpDecodedLevel(s, plan, piece, destination);
         }
     };
-    // Plain copies are memory-bound and small: only decodes and big unswizzles fan out.
     const bool heavy = plan.decode != UploadPlan::Decode::None || plan.staging_size >= (u64{1} << 20);
     if (heavy) {
         RunParallel(plan.pieces.size(), fill);
@@ -442,4 +465,4 @@ std::vector<VkBufferImageCopy> MakeUploadRegions(const Storage& s, const UploadP
     return regions;
 }
 
-} // namespace Vulkan::Nvn
+}
