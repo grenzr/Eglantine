@@ -214,6 +214,10 @@ inline bool IsRigidView(const Matrix& view) {
            std::abs(view[14]) < 0.0001f && std::abs(view[15] - 1) < 0.0001f;
 }
 
+inline bool HasChaseLensShift(const Matrix& projection) {
+    return projection[6] <= -.15f && projection[6] >= -.25f;
+}
+
 inline bool IsMainCameraProjection(const Matrix& projection) {
     for (float value : projection) {
         if (!std::isfinite(value)) {
@@ -234,9 +238,12 @@ inline bool IsMainCameraProjection(const Matrix& projection) {
             return false;
         }
     }
+    // The chase camera also steps through intermediate near planes during a race.
+    // Keep the stricter test for other 16:9 cameras, including menu previews.
     const float near_plane = projection[11] / (projection[10] - 1.0f);
     return std::abs(near_plane - .1f) < .002f || std::abs(near_plane - .2f) < .004f ||
-           std::abs(near_plane - 1.0f) < .01f;
+           std::abs(near_plane - 1.0f) < .01f ||
+           (HasChaseLensShift(projection) && near_plane >= .1f && near_plane <= 1.0f);
 }
 
 // MKW's camera behind the kart, and no other of its cameras, is drawn with its lens shifted down
@@ -245,8 +252,7 @@ inline bool IsMainCameraProjection(const Matrix& projection) {
 // have none; while the fly-over turns into the driving camera the shift grows from 0. Field of
 // view (it widens with speed) and near plane (0.1 to 1) vary while driving, the shift does not.
 inline bool IsChaseProjection(const Matrix& projection) {
-    return IsMainCameraProjection(projection) && projection[6] <= -.15f &&
-           projection[6] >= -.25f;
+    return HasChaseLensShift(projection) && IsMainCameraProjection(projection);
 }
 
 inline std::array<float, 4> CameraFieldOfView(const Matrix& projection) {

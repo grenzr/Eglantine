@@ -874,41 +874,48 @@ void CheckRaceNearPlane() {
              0, 0, -1.00004f, -.400008f, 0, 0, -1, 0};
     const EyeFrustum lens{{-1.28f, 1, 1.11f, -1.19f}, true};
     const Matrix view = RigidInverse(LocalTransform({.yaw = .4f, .right = 100.0f, .up = 3.0f}));
-    for (bool short_range : {false, true}) {
-        if (short_range) {
-            p[10] = -1.00133f;
-            p[11] = -.400266f;
+    for (float far_plane : {10000.f, 300.f}) {
+        for (int step = 1; step <= 10; ++step) {
+            const float near_plane = step * .1f;
+            p[10] = -(far_plane + near_plane) / (far_plane - near_plane);
+            p[11] = -2.f * far_plane * near_plane / (far_plane - near_plane);
+            Check(IsChaseProjection(p), "moving race projection rejected");
+            for (unsigned bank : {4u, 8u}) {
+                std::array<std::uint8_t, 0xc0> bytes{};
+                const Matrix vp = Multiply(p, view);
+                const size_t p_at = bank == 4 ? 0x70 : 0x40;
+                std::memcpy(bytes.data(), view.data(), bank == 4 ? 48 : 64);
+                std::memcpy(bytes.data() + (bank == 4 ? 0x30 : 0x80), vp.data(), 64);
+                std::memcpy(bytes.data() + p_at, p.data(), 64);
+                Check(TransformCameraBank(bytes, bank, {.right = .032f}, nullptr, &lens),
+                      "race camera bank did not transform");
+                Matrix eye;
+                std::memcpy(eye.data(), bytes.data() + p_at, 64);
+                Check(eye[10] == p[10] && eye[11] == p[11] && eye[14] == p[14] && eye[15] == p[15],
+                      "race camera lost its depth range");
+            }
+            Matrix inverse;
+            Check(InvertMatrix4(p, inverse), "race projection singular");
+            const Matrix camera = RigidInverse(view);
+            std::array<std::uint8_t, 0x70> sky;
+            std::memcpy(sky.data(), inverse.data(), 64);
+            std::memcpy(sky.data() + 0x40, camera.data(), 48);
+            Check(TransformInverseCameraBlocks(sky, {.right = -.032f}, &lens) == 1,
+                  "race inverse sky camera rejected");
         }
-        Check(IsMainCameraProjection(p), "observed near-0.2 race projection rejected");
-        for (unsigned bank : {4u, 8u}) {
-            std::array<std::uint8_t, 0xc0> bytes{};
-            const Matrix vp = Multiply(p, view);
-            const size_t p_at = bank == 4 ? 0x70 : 0x40;
-            std::memcpy(bytes.data(), view.data(), bank == 4 ? 48 : 64);
-            std::memcpy(bytes.data() + (bank == 4 ? 0x30 : 0x80), vp.data(), 64);
-            std::memcpy(bytes.data() + p_at, p.data(), 64);
-            Check(TransformCameraBank(bytes, bank, {.right = .032f}, nullptr, &lens),
-                  "race camera bank did not transform");
-            Matrix eye;
-            std::memcpy(eye.data(), bytes.data() + p_at, 64);
-            Check(eye[10] == p[10] && eye[11] == p[11] && eye[14] == p[14] && eye[15] == p[15],
-                  "race camera lost its depth range");
-        }
-        Matrix inverse;
-        Check(InvertMatrix4(p, inverse), "race projection singular");
-        const Matrix camera = RigidInverse(view);
-        std::array<std::uint8_t, 0x70> sky;
-        std::memcpy(sky.data(), inverse.data(), 64);
-        std::memcpy(sky.data() + 0x40, camera.data(), 48);
-        Check(TransformInverseCameraBlocks(sky, {.right = -.032f}, &lens) == 1,
-              "race inverse sky camera rejected");
     }
-    Matrix unrelated = p;
-    unrelated[11] *= 1.5f;
-    Check(!IsMainCameraProjection(unrelated), "unobserved near-0.3 camera accepted");
+    Matrix preview = p;
+    preview[6] = 0;
+    preview[11] *= .3f;
+    Check(!IsMainCameraProjection(preview), "unrelated near-0.3 camera accepted");
+    for (const float near_plane : {.05f, 1.5f, 10.0f}) {
+        Matrix unrelated = p;
+        unrelated[11] = p[11] * near_plane;
+        Check(!IsMainCameraProjection(unrelated), "camera with a near plane out of range accepted");
+    }
     Matrix square = p;
     square[5] = square[0];
-    Check(!IsMainCameraProjection(square), "square near-0.2 camera accepted");
+    Check(!IsMainCameraProjection(square), "square camera accepted");
 }
 
 void CheckMenuPreviewPanel() {
