@@ -702,8 +702,9 @@ void VrPresenter::Impl::LatchNext() {
     d.next_eye = eye ^ 1;
     XrPosef pose = d.LocateEye(eye);
     const bool live = VideoCommon::VR::geometry_probe.Snapshot().continuous;
+    const XrPosef other = live ? d.LocateEye(eye ^ 1) : XrPosef{};
+    std::scoped_lock sample{VideoCommon::VR::headset_sample_mutex};
     if (live) {
-        const XrPosef other = d.LocateEye(eye ^ 1);
         pose.position = Scale(Add(pose.position, other.position), 0.5f);
         std::array<VideoCommon::VR::GeometryEyePose, 2> poses{};
         for (size_t e = 0; e < 2; ++e) {

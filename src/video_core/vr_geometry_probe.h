@@ -173,6 +173,11 @@ struct NvnStereoControl {
     std::atomic<std::uint64_t> seeds{}, invalidations{}, flagged{}, camera_copies{};
     std::atomic<std::uint64_t> eye_dispatches{}, eye_copies{};
 };
+/// Held while the head's eye poses and the camera offset made from them are written (the
+/// presenter, once a headset frame) or read (the replay, at a frame's start), so the cameras a
+/// frame is rendered with and the poses it is submitted with come from one sample of the head.
+inline std::mutex headset_sample_mutex;
+
 inline NvnStereoControl nvn_stereo;
 
 } // namespace VideoCommon::VR

@@ -288,9 +288,12 @@ void Context::Impl::VrBeginFrame() {
     vr.frustum[0] = own ? headset[0] : settings.fov;
     // Headset lenses are mirror images; the bench gives the right eye the mirrored frustum.
     vr.frustum[1] = own ? headset[1] : VR::MirrorFrustum(settings.fov);
-    vr.poses = control.HeadsetPoses();
     VR::CameraOffset base = settings.mount;
-    VR::camera_override.ActiveOffset(base);
+    {
+        std::scoped_lock sample{VR::headset_sample_mutex};
+        vr.poses = control.HeadsetPoses();
+        VR::camera_override.ActiveOffset(base);
+    }
     for (size_t eye = 0; eye < 2; ++eye) {
         VR::ProbeEyeContext& context = vr.eye[eye];
         context.offset = VR::OffsetEye(base, (eye == 0 ? -0.5f : 0.5f) * settings.separation);
