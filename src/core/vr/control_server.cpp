@@ -22,6 +22,10 @@
 #include <windows.h>
 #endif
 
+#ifdef EGLANTINE_PROFILE_DUMP
+extern "C" int __llvm_profile_write_file(void);
+#endif
+
 namespace Core::VR {
 
 namespace {
@@ -630,6 +634,15 @@ std::string ControlServer::Handle(const std::string& line) {
         VideoCommon::VR::nvn_stereo.submit_us.store(interval);
         VideoCommon::VR::nvn_stereo.submit_pass_us.store(pass);
         return "OK";
+    }
+    if (command == "profile_dump") {
+        // An instrumented (clang -fprofile-generate) build writes its counters now: test runs are
+        // stopped from outside, which skips the write at exit.
+#ifdef EGLANTINE_PROFILE_DUMP
+        return __llvm_profile_write_file() == 0 ? "OK profile written" : "ERR profile write failed";
+#else
+        return "ERR not an instrumented build";
+#endif
     }
     if (command == "stereo_trace") {
         VideoCommon::VR::nvn_stereo.trace.store(1);
