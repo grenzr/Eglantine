@@ -320,6 +320,16 @@ void Context::Impl::VrBeginFrame() {
                  vr.camera_stats[0], vr.camera_stats[1], vr.camera_stats[2], vr.camera_stats[3],
                  vr.camera_stats[4], vr.camera_stats[5], vr.camera_stats[6], vr.camera_stats[7]);
     }
+    {
+        std::scoped_lock lock{VR::nvn_stereo.refs_mutex};
+        for (size_t i = 0; i < VR::nvn_stereo.refs.size(); ++i) {
+            const VR::CameraReference& reference = VR::camera_override.references[i];
+            const VR::Matrix& p = reference.projection;
+            VR::nvn_stereo.refs[i] = reference.valid
+                ? std::array<float, 6>{p[0], p[5], p[2], p[6], p[10], p[11]}
+                : std::array<float, 6>{};
+        }
+    }
     const bool own = headset[0].valid && headset[1].valid;
     vr.frustum[0] = own ? headset[0] : settings.fov;
     // Headset lenses are mirror images; the bench gives the right eye the mirrored frustum.

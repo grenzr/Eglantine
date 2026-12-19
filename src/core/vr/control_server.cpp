@@ -64,6 +64,7 @@ constexpr char HelpText[] =
     "  stereo_mask <0|1>    replay the validated two-layer screen mask\n"
     "  stereo_masklens <0|1> retarget the validated shadow-mask ray lens\n"
     "  stereo_raceonly <0|1> stereo only while driving; menus and scenes flat (default 1)\n"
+    "  stereo_refs          projections of the cameras the last stereo frame was drawn with\n"
     "  stereo_cascades <0|1> retarget the lighting pass's view-to-shadow matrices (default 1)\n"
     "  stereo_volume <0|1>  build the fog volume for each eye's camera (default 1)\n"
     "  stereo_blobs <0|1>   retarget the blob shadows' table of matrices (default 1)\n"
@@ -676,6 +677,18 @@ std::string ControlServer::Handle(const std::string& line) {
         VideoCommon::VR::nvn_stereo.race_only.store(mode != 0, std::memory_order_relaxed);
         return mode ? "OK stereo only behind the kart; menus and scenes flat"
                     : "OK stereo for every frame";
+    }
+    if (command == "stereo_refs") {
+        auto& s = VideoCommon::VR::nvn_stereo;
+        std::ostringstream out;
+        std::scoped_lock lock{s.refs_mutex};
+        for (const auto& r : s.refs) {
+            if (r[0] != 0) {
+                out << "[p0=" << r[0] << " p5=" << r[1] << " p2=" << r[2] << " p6=" << r[3]
+                    << " near=" << r[5] / (r[4] - 1.0f) << " far=" << r[5] / (r[4] + 1.0f) << "] ";
+            }
+        }
+        return out.str().empty() ? "none" : out.str();
     }
     if (command == "stereo_nvn") {
         const auto& s = VideoCommon::VR::nvn_stereo;

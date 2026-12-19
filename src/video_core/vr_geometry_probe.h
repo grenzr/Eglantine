@@ -183,6 +183,10 @@ struct NvnStereoControl {
     std::atomic<int> race{0};
     /// Presents whose frame drew with that camera, with other main cameras only, with none.
     std::atomic<std::uint64_t> chase_presents{}, other_presents{}, blank_presents{};
+    /// Diagnostic (stereo_refs): the projections of the cameras the last frame was drawn with,
+    /// newest first, as {p0, p5, p2, p6, p10, p11}; p0 = 0 where there is none.
+    std::mutex refs_mutex;
+    std::array<std::array<float, 6>, 4> refs{};
 };
 /// Held while the head's eye poses and the camera offset made from them are written (the
 /// presenter, once a headset frame) or read (the replay, at a frame's start), so the cameras a
