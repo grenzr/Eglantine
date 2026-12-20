@@ -2246,6 +2246,16 @@ std::string Context::DescribeMemory() const {
                             "{} MiB",
                             mib(private_bytes), mib(private_ws), mib(shared_commit));
     }
+    if (VideoCommon::VR::nvn_stereo.vma_dump_request.exchange(0) != 0) {
+        char* stats{};
+        vmaBuildStatsString(impl->vma, &stats, VK_TRUE);
+        const char* path = std::getenv("EDEN_VR_VMA_DUMP");
+        if (std::FILE* file = std::fopen(path && *path ? path : "vma-dump.json", "wb")) {
+            std::fputs(stats, file);
+            std::fclose(file);
+        }
+        vmaFreeStatsString(impl->vma, stats);
+    }
     {
         const VkPhysicalDeviceMemoryProperties* properties{};
         vmaGetMemoryProperties(impl->vma, &properties);

@@ -381,7 +381,7 @@ vk::Image MemoryAllocator::CreateImage(const VkImageCreateInfo &ci, bool dedicat
             .preferredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
             .memoryTypeBits = 0,
             .pool = VK_NULL_HANDLE,
-            .pUserData = nullptr,
+            .pUserData = reinterpret_cast<void*>(static_cast<uintptr_t>(kind) + 1),
             .priority = 0.f,
     };
 
@@ -618,7 +618,7 @@ vk::Buffer MemoryAllocator::CreateBuffer(const VkBufferCreateInfo &ci, MemoryUsa
         .preferredFlags = MemoryUsagePreferredVmaFlags(usage) | anv_flags,
         .memoryTypeBits = usage == MemoryUsage::Stream ? 0u : valid_memory_types,
         .pool = VK_NULL_HANDLE,
-        .pUserData = nullptr,
+        .pUserData = reinterpret_cast<void*>(static_cast<uintptr_t>(kind) + 1),
         .priority = 0.f,
     };
 

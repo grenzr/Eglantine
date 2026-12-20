@@ -299,6 +299,10 @@ std::string ControlServer::Handle(const std::string& line) {
         VideoCommon::VR::nvn_stereo.vram_squeeze_mib.store(mib);
         return "OK";
     }
+    if (command == "vr_vma_dump") {
+        VideoCommon::VR::nvn_stereo.vma_dump_request.store(1);
+        return "OK written at the next heartbeat (within 10 s)";
+    }
     if (command == "vr_turbo") {
         int enabled{};
         if (!(stream >> enabled) || (enabled != 0 && enabled != 1)) {

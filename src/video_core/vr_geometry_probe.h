@@ -219,6 +219,10 @@ struct NvnStereoControl {
     /// Diagnostic (vr_vram_squeeze <MiB>): taken off the device memory budget the replay sees,
     /// to reproduce offline the budget another program (a headset compositor) leaves it.
     std::atomic<std::uint64_t> vram_squeeze_mib{0};
+    /// Diagnostic (vr_vma_dump): the next heartbeat writes the replay allocator's detailed
+    /// statistics (every allocation with its size, usage and kind) to the file named by
+    /// EDEN_VR_VMA_DUMP, or vma-dump.json in the working directory.
+    std::atomic<int> vma_dump_request{0};
     /// Diagnostic (vr_turbo 0): pauses the GPU clock-boost load of the force-max-clock setting.
     std::atomic<int> turbo_paused{0};
     /// Diagnostic: why the replay did or did not hand a piece of a submission to the GPU early.
