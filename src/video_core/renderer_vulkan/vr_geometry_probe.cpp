@@ -1,13 +1,39 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
 #include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <string>
 #include <fmt/format.h>
+#include "common/fs/path_util.h"
 #include "common/logging.h"
 #include "video_core/renderer_vulkan/maxwell_to_vk.h"
 #include "video_core/renderer_vulkan/vk_frame_dump.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vr_geometry_probe.h"
 #include "video_core/vulkan_common/vulkan_device.h"
+
+namespace VideoCommon::VR {
+
+std::string DumpDir() {
+    std::string dir;
+    if (const char* const env = std::getenv("EDEN_VR_DUMP_DIR"); env != nullptr && *env != '\0') {
+        dir = env;
+    } else {
+        dir = Common::FS::PathToUTF8String(
+            Common::FS::GetEdenPath(Common::FS::EdenPath::DumpDir) / "vr-dump");
+    }
+    std::replace(dir.begin(), dir.end(), '\\', '/');
+    while (dir.size() > 1 && dir.back() == '/') {
+        dir.pop_back();
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::u8path(dir), ec);
+    return dir;
+}
+
+} // namespace VideoCommon::VR
 
 namespace Vulkan {
 

@@ -6,10 +6,15 @@
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <string>
 
 #include "video_core/vr_camera_override.h"
 
 namespace VideoCommon::VR {
+
+/// Where the VR diagnostics write their files (forward slashes, no trailing one): the directory
+/// EDEN_VR_DUMP_DIR names, or "vr-dump" in the emulator's dump directory. It is created.
+[[nodiscard]] std::string DumpDir();
 
 inline bool IsGeometryProbeTarget(unsigned width, unsigned height, unsigned colors,
                                   unsigned images, bool has_depth) {
@@ -315,7 +320,7 @@ struct XrTiming {
 inline XrTiming xr_timing;
 
 /// Diagnostic (vr_handover_dump): the detached hand-over writes the next picture it gives the
-/// runtime, as the runtime's image holds it, to C:/Work/vr-dump.
+/// runtime, as the runtime's image holds it, to DumpDir().
 inline std::atomic<int> handover_dump_request{0};
 
 /// The headset's display refresh rate (vr_refresh, XR_FB_display_refresh_rate). The game makes

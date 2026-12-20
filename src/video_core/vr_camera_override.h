@@ -1903,7 +1903,7 @@ struct VrTuning {
     // Game projection: tangent-derived half angles in degrees (left, right, up, down).
     std::array<float, 4> fov{-48.56f, 48.56f, 27.58f, -36.93f};
     std::atomic<std::uint32_t> recenter{};
-    std::atomic<std::uint32_t> dump_frames{}; // eye images left to write to C:/Work/vr-dump
+    std::atomic<std::uint32_t> dump_frames{}; // eye images left to write to DumpDir()
     std::atomic<std::uint64_t> pairs{}, mono{}, panels{}, duplicates{}, stale{};
     std::atomic<std::uint64_t> mirror_frames{}, offscreen_frames{}, direct_frames{};
 

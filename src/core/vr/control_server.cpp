@@ -386,7 +386,8 @@ std::string ControlServer::Handle(const std::string& line) {
     }
     if (command == "vr_handover_dump") {
         VideoCommon::VR::handover_dump_request.store(1);
-        return "OK the next handed-over picture goes to C:/Work/vr-dump (detached hand-over only)";
+        return "OK the next handed-over picture goes to " + VideoCommon::VR::DumpDir() +
+               " (detached hand-over only)";
     }
     if (command == "vr_refresh") {
         auto& refresh = VideoCommon::VR::xr_refresh;
@@ -435,7 +436,7 @@ std::string ControlServer::Handle(const std::string& line) {
             unsigned count = 4;
             stream >> count;
             tuning.dump_frames.store(std::clamp(count, 1u, 16u));
-            return "OK dumping eye images to C:/Work/vr-dump";
+            return "OK dumping eye images to " + VideoCommon::VR::DumpDir();
         }
         if (command == "vr_banks") {
             unsigned mask{};
@@ -454,7 +455,7 @@ std::string ControlServer::Handle(const std::string& line) {
             return "OK";
         }
         if (command == "vr_peek_save") {
-            std::string path = "C:/Work/vr-peek.bin";
+            std::string path = VideoCommon::VR::DumpDir() + "/vr-peek.bin";
             stream >> path;
             const auto bytes = VideoCommon::VR::camera_override.TakePeek();
             if (bytes.empty()) {
@@ -469,7 +470,8 @@ std::string ControlServer::Handle(const std::string& line) {
             return "OK " + std::to_string(bytes.size()) + " bytes";
         }
         if (command == "vr_scan_save") {
-            return VideoCommon::VR::camera_override.SaveScanSamples("C:/Work/vr-scan");
+            return VideoCommon::VR::camera_override.SaveScanSamples(VideoCommon::VR::DumpDir() +
+                                                                    "/vr-scan");
         }
         if (command == "vr_scan") {
             int on{};

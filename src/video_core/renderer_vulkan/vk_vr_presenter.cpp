@@ -1190,8 +1190,7 @@ void VrPresenter::Impl::DumpHandover(const std::array<VkImage, 2>& target, size_
     const VkExtent2D extent{static_cast<uint32_t>(d.eyes[0].width),
                             static_cast<uint32_t>(d.eyes[0].height)};
     const VkDeviceSize size = VkDeviceSize{extent.width} * extent.height * 4;
-    std::error_code ec;
-    std::filesystem::create_directories("C:/Work/vr-dump", ec);
+    const std::string dump_dir = VideoCommon::VR::DumpDir();
     const uint64_t index = d.dump_index++;
     for (size_t e = 0; e < count; ++e) {
         try {
@@ -1253,7 +1252,7 @@ void VrPresenter::Impl::DumpHandover(const std::array<VkImage, 2>& target, size_
             }
             buffer.Invalidate();
             const std::string stem =
-                fmt::format("C:/Work/vr-dump/handover_{:03}_eye{}", index, e);
+                fmt::format("{}/handover_{:03}_eye{}", dump_dir, index, e);
             {
                 std::ofstream raw(stem + ".rgba", std::ios::binary);
                 const auto bytes = buffer.Mapped();
@@ -1653,10 +1652,8 @@ void VrPresenter::Impl::Dump(VkImage image, VkExtent2D extent, const char* kind,
     d.scheduler->Finish();
     buffer.Invalidate();
 
-    std::error_code ec;
-    std::filesystem::create_directories("C:/Work/vr-dump", ec);
-    const std::string stem = fmt::format("C:/Work/vr-dump/{:03}_{}_eye{}_s{}", d.dump_index++,
-                                         kind, eye, serial);
+    const std::string stem = fmt::format("{}/{:03}_{}_eye{}_s{}", VideoCommon::VR::DumpDir(),
+                                         d.dump_index++, kind, eye, serial);
     {
         std::ofstream raw(stem + ".rgba", std::ios::binary);
         const auto bytes = buffer.Mapped();
