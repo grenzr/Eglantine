@@ -71,11 +71,12 @@ u32 UniformSnapshotView::Layer(u64 address, const u8* data, u64 size) {
         if (dropped[i] != 0) {
             continue;
         }
-        const VC::UniformSnapshot::Range& range = snapshot->ranges[i];
+        VC::UniformSnapshot::Range& range = snapshot->ranges[i];
         const u64 lo = (std::max)(address, range.begin);
         const u64 hi = (std::min)(end, range.end);
         std::memcpy(snapshot->bytes.data() + range.offset + (lo - range.begin),
                     data + (lo - address), hi - lo);
+        ++range.generation;
         uploads[i] = Upload{};
         ++count;
     }

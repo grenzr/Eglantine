@@ -13,10 +13,13 @@
 #pragma once
 
 #include <array>
+#include <atomic>
+#include <memory>
 #include <unordered_map>
 #include <vector>
 
 #include "common/common_types.h"
+#include "common/container/unordered_map.h"
 #include "video_core/vr_camera_override.h"
 #include "video_core/vr_geometry_probe.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
@@ -63,6 +66,7 @@ struct VrState {
     int show_bound{};
     std::shared_ptr<Storage> show_target;
     u32 trace_cameras{};
+    u32 trace_unsnap_logs{};
     /// Each eye's camera (vr_camera_override.h): [0] also records the game's own cameras.
     std::array<VideoCommon::VR::ProbeEyeContext, 2> eye{};
     std::array<VideoCommon::VR::EyeFrustum, 2> frustum{};
@@ -83,18 +87,29 @@ struct VrState {
         u8 bank{};
         u8 flags{};
         bool matched{}; ///< false: looked at and not a camera
+        /// Original bytes, kept only when no snapshot range backs the copy (so a later lookup can
+        /// check the content directly).
         std::vector<u8> source;
-        /// Where the submission's uniform snapshot holds `source`, as of `stable_epoch` (null:
-        /// the bytes came from elsewhere, or with an inline update over them).
+        /// Where the submission's uniform snapshot holds the source bytes and that range's
+        /// mutation generation (null: the bytes came from elsewhere or with an inline update).
         const u8* stable{};
-        u64 stable_epoch{};
+        u64 stable_gen{};
+        /// Guest-memory write epoch for a copy whose bytes are not in a uniform snapshot.
+        const std::atomic<u64>* watch_epoch{};
+        u64 watch_epoch_value{};
         std::array<VkDescriptorBufferInfo, 2> info{};
     };
     std::vector<CameraCopy> camera_cache;
-    std::unordered_multimap<u64, size_t> camera_index;
+    Common::unordered_map<u64, size_t> camera_index;
     u64 camera_cache_seq{~u64{0}};
-    /// Counts the inline updates layered into a uniform snapshot: its bytes changed in place.
-    u64 camera_epoch{};
+    u32 camera_cache_cursor{};
+    struct CameraWatch {
+        u64 address{};
+        u64 size{};
+        u64 track{};
+        std::shared_ptr<const std::atomic<u64>> write_epoch;
+    };
+    std::vector<CameraWatch> camera_watches;
     /// (trace) Camera bank lookups: all, found by snapshot, found by content, new.
     /// Then, of a traced frame's slow lookups: not in the snapshot, no snapshot, under an
     /// inline update, first seen or changed.

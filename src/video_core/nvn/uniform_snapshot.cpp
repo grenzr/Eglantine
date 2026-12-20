@@ -374,6 +374,21 @@ u64 UniformSnapshotShared::ExcludeGpuWritten(std::vector<UniformBindingRange>& r
     return dropped;
 }
 
+bool UniformSnapshotShared::Overlaps(u64 begin, u64 end) const {
+    if (end <= begin) {
+        return false;
+    }
+    std::scoped_lock lock{mutex};
+    auto it = written.upper_bound(begin);
+    if (it != written.begin()) {
+        const auto previous = std::prev(it);
+        if (previous->second > begin) {
+            return true;
+        }
+    }
+    return it != written.end() && it->first < end;
+}
+
 size_t UniformSnapshotShared::Runs() const {
     std::scoped_lock lock{mutex};
     return written.size();

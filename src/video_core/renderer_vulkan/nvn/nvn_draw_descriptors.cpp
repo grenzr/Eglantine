@@ -17,6 +17,7 @@
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "video_core/buffer_cache/raw_coverage.h"
 #include "video_core/nvn/shader/nvn_handle_program.h"
+#include "video_core/nvn/uniform_snapshot.h"
 #include "video_core/pathdiff.h"
 #include "video_core/renderer_vulkan/nvn/nvn_command_stream.h"
 #include "video_core/renderer_vulkan/nvn/nvn_draw.h"
@@ -2721,9 +2722,9 @@ bool DrawContext::EyeBankCopies(const BufferBinding& binding, u32 bank, u32 stag
     const u8 flags = static_cast<u8>((graphics ? 0 : 1) | (geometry_stage ? 2 : 0));
     VrState& vr = impl.vr;
     if (vr.camera_cache_seq != seq) {
-        // The copies live in the submission's arena.
-        vr.camera_cache.clear();
+        // The copies live in the submission's arena; the vectors and index are kept for reuse.
         vr.camera_index.clear();
+        vr.camera_cache_cursor = 0;
         vr.camera_cache_seq = seq;
     }
     ++vr.camera_stats[0];
@@ -2740,26 +2741,38 @@ bool DrawContext::EyeBankCopies(const BufferBinding& binding, u32 bank, u32 stag
             break;
         }
     }
-    // A snapshot's bytes only change when an inline update is layered into it (camera_epoch), so
-    // the copies made from them are found again without reading the bank: a lens bank is 40 KiB
-    // and every draw of the scene binds it.
+    // A snapshot's bytes only change when an inline update is layered into that range, which
+    // bumps its generation, so copies made from them are found again without reading the bank.
     const u8* const stable = snapshot != UniformSnapshotView::npos && !overlaps
                                  ? usnap.Bytes(snapshot, binding.address)
                                  : nullptr;
+    const u64 stable_gen = stable != nullptr ? usnap.GenerationAt(snapshot) : 0;
     const u64 key = (binding.address * 0x9e3779b97f4a7c15ULL) ^ (u64{size} << 20) ^
                     (u64{bank} << 8) ^ flags;
+    const u64 map_key = (key << 1) | (stable != nullptr ? 1ULL : 0ULL);
+    const auto existing = vr.camera_index.find(map_key);
     VrState::CameraCopy* found = nullptr;
-    const auto [first, last] = vr.camera_index.equal_range(key);
-    if (stable != nullptr) {
-        for (auto it = first; it != last; ++it) {
-            VrState::CameraCopy& copy = vr.camera_cache[it->second];
-            if (copy.stable == stable && copy.stable_epoch == vr.camera_epoch &&
-                copy.address == binding.address && copy.size == size && copy.bank == bank &&
-                copy.flags == flags) {
-                found = &copy;
-                ++vr.camera_stats[1];
-                break;
-            }
+    if (existing != vr.camera_index.end() && stable != nullptr) {
+        VrState::CameraCopy& copy = vr.camera_cache[existing->second];
+        if (copy.stable == stable && copy.stable_gen == stable_gen &&
+            copy.address == binding.address && copy.size == size && copy.bank == bank &&
+            copy.flags == flags) {
+            found = &copy;
+            ++vr.camera_stats[1];
+        }
+    }
+    // A copy whose bytes are not in a uniform snapshot lives in guest memory that the guest may
+    // still be writing. For a large binding, the pages' write epoch stands in for comparing the
+    // whole range on every draw; the bytes are copied again only when that epoch changes.
+    VC::GuestMemory* const memory = impl.guest.load(std::memory_order_acquire);
+    if (found == nullptr && stable == nullptr && existing != vr.camera_index.end()) {
+        VrState::CameraCopy& copy = vr.camera_cache[existing->second];
+        if (copy.stable == nullptr && copy.address == binding.address && copy.size == size &&
+            copy.bank == bank && copy.flags == flags && copy.watch_epoch != nullptr &&
+            copy.watch_epoch->load(std::memory_order_acquire) == copy.watch_epoch_value &&
+            !VC::SharedUniformSnapshot().Overlaps(binding.address, binding.address + size)) {
+            found = &copy;
+            ++vr.camera_stats[2];
         }
     }
     thread_local std::vector<u8> bytes;
@@ -2772,10 +2785,37 @@ bool DrawContext::EyeBankCopies(const BufferBinding& binding, u32 bank, u32 stag
                 LOG_INFO(Render_Vulkan,
                          "[nvn] vr trace:   camera lookup slow: bank {} size {:#x} addr {:#x} "
                          "graphics={} stage {} snapshot={} active={} overlaps={} inline={} "
-                         "epoch={}",
+                         "gen={}",
                          bank, size, binding.address, graphics, stage,
                          snapshot != UniformSnapshotView::npos, usnap.Active(), overlaps,
-                         inline_updates.size(), vr.camera_epoch);
+                         inline_updates.size(), stable_gen);
+            }
+            if (snapshot == UniformSnapshotView::npos && vr.trace_unsnap_logs < 30) {
+                ++vr.trace_unsnap_logs;
+                Pool* trace_pool = nullptr;
+                u64 trace_offset = 0;
+                const bool trace_resolved =
+                    impl.ResolveBuffer(binding.address, size, trace_pool, trace_offset);
+                LOG_INFO(Render_Vulkan,
+                         "[nvn] vr trace:   camera lookup unsnapshotted: bank {} size {:#x} addr "
+                         "{:#x} graphics={} stage {} active={} overlaps={} inline={} state={} "
+                         "resolved={} pool={:#x} flags={:#x} backing={} mirror_track={} "
+                         "mirror_epoch={} pages={}",
+                         bank, size, binding.address, graphics, stage, usnap.Active(), overlaps,
+                         inline_updates.size(), usnap.LookupState(binding.address, size),
+                         trace_resolved, trace_resolved ? trace_pool->serial : 0,
+                         trace_resolved ? trace_pool->flags : 0,
+                         trace_resolved ? static_cast<int>(trace_pool->backing) : -1,
+                         trace_resolved ? trace_pool->mirror_track : 0,
+                         trace_resolved && trace_pool->mirror_write_epoch ? 1 : 0,
+                         trace_resolved ? trace_pool->page_write_gen.size() : 0);
+            }
+            if (snapshot == UniformSnapshotView::npos && vr.trace_unsnap_logs <= 3) {
+                LOG_INFO(Render_Vulkan,
+                         "[nvn] vr trace:   unsnapshotted binding gpu-written={} track_capable={}",
+                         VC::SharedUniformSnapshot().Overlaps(
+                             binding.address, binding.address + size),
+                         memory != nullptr);
             }
         }
         // Where nothing lies over the bytes they are compared where they are.
@@ -2790,8 +2830,10 @@ bool DrawContext::EyeBankCopies(const BufferBinding& binding, u32 bank, u32 stag
             } else {
                 if (const u8* const source = impl.GuestPointer(binding.address, size)) {
                     std::memcpy(bytes.data(), source, size);
-                } else if (VC::GuestMemory* memory = impl.guest.load(std::memory_order_acquire);
-                           !memory || !memory->Read(binding.address, bytes.data(), size)) {
+                } else if (VC::GuestMemory* source_memory =
+                               impl.guest.load(std::memory_order_acquire);
+                           !source_memory ||
+                           !source_memory->Read(binding.address, bytes.data(), size)) {
                     return false;
                 }
                 impl.ApplyPendingInlineWrites(binding.address, bytes.data(), size, seq);
@@ -2806,103 +2848,176 @@ bool DrawContext::EyeBankCopies(const BufferBinding& binding, u32 bank, u32 stag
             }
         }
         const u8* const current = direct != nullptr ? direct : bytes.data();
-        for (auto it = first; it != last; ++it) {
-            VrState::CameraCopy& copy = vr.camera_cache[it->second];
-            if (copy.address == binding.address && copy.size == size && copy.bank == bank &&
-                copy.flags == flags && std::memcmp(copy.source.data(), current, size) == 0) {
+        if (stable == nullptr && existing != vr.camera_index.end()) {
+            VrState::CameraCopy& copy = vr.camera_cache[existing->second];
+            if (copy.stable == nullptr && copy.watch_epoch == nullptr &&
+                copy.address == binding.address && copy.size == size && copy.bank == bank &&
+                copy.flags == flags && copy.source.size() == size &&
+                std::memcmp(copy.source.data(), current, size) == 0) {
                 found = &copy;
                 ++vr.camera_stats[2];
-                break;
             }
         }
-        if (found != nullptr && stable != nullptr) {
-            found->stable = stable;
-            found->stable_epoch = vr.camera_epoch;
-        }
-        if (found == nullptr && direct != nullptr) {
-            bytes.assign(direct, direct + size);
-        }
-    }
-    if (found == nullptr) {
-        ++vr.camera_stats[3];
-        VrState::CameraCopy copy;
-        copy.address = binding.address;
-        copy.size = size;
-        copy.bank = static_cast<u8>(bank);
-        copy.flags = flags;
-        copy.source = bytes;
-        copy.stable = stable;
-        copy.stable_epoch = vr.camera_epoch;
-        if (bank == 4 && geometry_stage && size >= 0xb0 && !vr.chase_seen) {
-            VR::Matrix projection;
-            std::memcpy(projection.data(), bytes.data() + 0x70, sizeof(projection));
-            vr.chase_seen = VR::IsChaseProjection(projection);
-            vr.other_seen =
-                vr.other_seen || (!vr.chase_seen && VR::IsMainCameraProjection(projection));
-        }
-        thread_local std::vector<u8> right;
-        right = bytes;
-        VR::ProbeEyeContext* const outer = VR::probe_eye;
-        const u64 ui_before = vr.eye[1].ui_camera_matches;
-        VR::probe_eye = &vr.eye[0];
-        const bool matched_left = VR::camera_override.Apply(bytes, bank, !graphics, geometry_stage);
-        VR::probe_eye = &vr.eye[1];
-        const bool matched_right = VR::camera_override.Apply(right, bank, !graphics, geometry_stage);
-        VR::probe_eye = outer;
-        VR::nvn_stereo.ui_cameras.fetch_add(vr.eye[1].ui_camera_matches - ui_before,
-                                            std::memory_order_relaxed);
-        if (vr.trace && bank == 4 && geometry_stage && size >= 0xb0 &&
-            !matched_left && !matched_right) {
-            NoteRejectedCamera(copy.source, size);
-        }
-        if (impl.vr.trace && (matched_left || matched_right) && vr.trace_cameras < 12)
-            [[unlikely]] {
-            ++vr.trace_cameras;
-            const size_t at = bank == 4 ? 0x70 : bank == 8 ? 0x40 : 0xa0;
-            std::array<float, 16> original{}, l{}, r{};
-            if (at + 64 <= size) {
-                std::memcpy(original.data(), copy.source.data() + at, 64);
-                std::memcpy(l.data(), bytes.data() + at, 64);
-                std::memcpy(r.data(), right.data() + at, 64);
-            }
-            LOG_INFO(Render_Vulkan,
-                     "[nvn] vr trace:   camera bank {} size {:#x} stage {} matched L{} R{} "
-                     "proj[0,2,5,6] game {:.3f} {:.3f} {:.3f} {:.3f} left {:.3f} {:.3f} {:.3f} "
-                     "{:.3f} right {:.3f} {:.3f} {:.3f} {:.3f} view.x L {:.4f} R {:.4f}",
-                     bank, size, stage, matched_left, matched_right, original[0], original[2],
-                     original[5], original[6], l[0], l[2], l[5], l[6], r[0], r[2], r[5], r[6],
-                     [&] { float v; std::memcpy(&v, bytes.data() + 12, 4); return v; }(),
-                     [&] { float v; std::memcpy(&v, right.data() + 12, 4); return v; }());
-        }
-        if (matched_left || matched_right) {
-            u8* left_pointer = nullptr;
-            u8* right_pointer = nullptr;
-            const BufferRef left_copy = AllocArena(size, 256, &left_pointer);
-            const BufferRef right_copy = AllocArena(size, 256, &right_pointer);
-            if (left_copy.buffer && right_copy.buffer && left_pointer && right_pointer) {
-                std::memcpy(left_pointer, bytes.data(), size);
-                std::memcpy(right_pointer, right.data(), size);
-                if (const int debug = VR::nvn_stereo.debug.load(std::memory_order_relaxed))
-                    [[unlikely]] {
-                    if (debug & 1) {
-                        std::memset(left_pointer, 0, size);
-                    }
-                    if (debug & 2) {
-                        std::memset(right_pointer, 0, size);
+        if (found == nullptr) {
+            ++vr.camera_stats[3];
+            u64 watch_track = 0;
+            const std::atomic<u64>* watch_epoch = nullptr;
+            u64 watch_epoch_value = 0;
+            if (stable == nullptr && direct != nullptr && size >= 0x4000 && memory) {
+                const VrState::CameraWatch* found_watch = nullptr;
+                for (const VrState::CameraWatch& watch : vr.camera_watches) {
+                    if (watch.address == binding.address && watch.size == size) {
+                        found_watch = &watch;
+                        break;
                     }
                 }
-                copy.info[0] = {left_copy.buffer, left_copy.offset, size};
-                copy.info[1] = {right_copy.buffer, right_copy.offset, size};
-                copy.matched = true;
-                VR::nvn_stereo.camera_copies.fetch_add(1, std::memory_order_relaxed);
-                if (bank < vr.bank_matches.size()) {
-                    ++vr.bank_matches[bank];
+                if (found_watch == nullptr && vr.camera_watches.size() < 16 &&
+                    !VC::SharedUniformSnapshot().Overlaps(binding.address,
+                                                          binding.address + size)) {
+                    const u64 track = memory->Track(binding.address, size);
+                    if (track != 0) {
+                        memory->Arm(track, binding.address, size);
+                        vr.camera_watches.push_back(
+                            {binding.address, size, track, memory->WriteEpoch(track)});
+                        found_watch = &vr.camera_watches.back();
+                    }
+                }
+                if (found_watch != nullptr) {
+                    watch_track = found_watch->track;
+                    watch_epoch = found_watch->write_epoch.get();
                 }
             }
+            if (direct != nullptr) {
+                bool fresh = false;
+                if (watch_epoch != nullptr) {
+                    thread_local std::vector<std::pair<u64, u64>> drained;
+                    for (int attempt = 0; attempt < 2; ++attempt) {
+                        drained.clear();
+                        memory->TakeWritten(watch_track, binding.address, size, drained);
+                        const u64 before = watch_epoch->load(std::memory_order_acquire);
+                        bytes.assign(direct, direct + size);
+                        if (watch_epoch->load(std::memory_order_acquire) == before) {
+                            watch_epoch_value = before;
+                            fresh = true;
+                            break;
+                        }
+                    }
+                }
+                if (!fresh) {
+                    if (watch_epoch != nullptr) {
+                        watch_epoch = nullptr;
+                    } else {
+                        bytes.assign(direct, direct + size);
+                    }
+                }
+            }
+            u32 slot = 0;
+            const bool had_entry = existing != vr.camera_index.end();
+            if (had_entry) {
+                slot = static_cast<u32>(existing->second);
+            } else if (vr.camera_cache_cursor < vr.camera_cache.size()) {
+                slot = vr.camera_cache_cursor++;
+            } else {
+                slot = static_cast<u32>(vr.camera_cache.size());
+                vr.camera_cache.emplace_back();
+                vr.camera_cache_cursor = slot + 1;
+            }
+            if (!had_entry) {
+                vr.camera_index.emplace(map_key, static_cast<size_t>(slot));
+            }
+            VrState::CameraCopy& copy = vr.camera_cache[slot];
+            copy.address = binding.address;
+            copy.size = size;
+            copy.bank = static_cast<u8>(bank);
+            copy.flags = flags;
+            copy.stable = stable;
+            copy.stable_gen = stable_gen;
+            copy.watch_epoch = stable == nullptr ? watch_epoch : nullptr;
+            copy.watch_epoch_value = stable == nullptr ? watch_epoch_value : 0;
+            copy.matched = false;
+            copy.info = {};
+            if (stable != nullptr) {
+                copy.source.clear();
+            } else {
+                copy.source.assign(bytes.data(), bytes.data() + size);
+            }
+            if (bank == 4 && geometry_stage && size >= 0xb0 && !vr.chase_seen) {
+                VR::Matrix projection;
+                std::memcpy(projection.data(), bytes.data() + 0x70, sizeof(projection));
+                vr.chase_seen = VR::IsChaseProjection(projection);
+                vr.other_seen =
+                    vr.other_seen || (!vr.chase_seen && VR::IsMainCameraProjection(projection));
+            }
+            std::array<float, 16> original_trace{};
+            const size_t trace_at = bank == 4 ? 0x70 : bank == 8 ? 0x40 : 0xa0;
+            const bool save_trace = impl.vr.trace && trace_at + 64 <= size;
+            if (save_trace) {
+                std::memcpy(original_trace.data(), bytes.data() + trace_at, 64);
+            }
+            thread_local std::vector<u8> right;
+            right = bytes;
+            VR::ProbeEyeContext* const outer = VR::probe_eye;
+            const u64 ui_before = vr.eye[1].ui_camera_matches;
+            VR::probe_eye = &vr.eye[0];
+            const bool matched_left =
+                VR::camera_override.Apply(bytes, bank, !graphics, geometry_stage);
+            VR::probe_eye = &vr.eye[1];
+            const bool matched_right =
+                VR::camera_override.Apply(right, bank, !graphics, geometry_stage);
+            VR::probe_eye = outer;
+            VR::nvn_stereo.ui_cameras.fetch_add(vr.eye[1].ui_camera_matches - ui_before,
+                                                std::memory_order_relaxed);
+            if (vr.trace && bank == 4 && geometry_stage && size >= 0xb0 && !matched_left &&
+                !matched_right) {
+                NoteRejectedCamera(bytes, size);
+            }
+            if (impl.vr.trace && (matched_left || matched_right) && vr.trace_cameras < 12)
+                [[unlikely]] {
+                ++vr.trace_cameras;
+                std::array<float, 16> l{}, r{};
+                if (trace_at + 64 <= size) {
+                    std::memcpy(l.data(), bytes.data() + trace_at, 64);
+                    std::memcpy(r.data(), right.data() + trace_at, 64);
+                }
+                LOG_INFO(Render_Vulkan,
+                         "[nvn] vr trace:   camera bank {} size {:#x} stage {} matched L{} R{} "
+                         "proj[0,2,5,6] game {:.3f} {:.3f} {:.3f} {:.3f} left {:.3f} {:.3f} "
+                         "{:.3f} {:.3f} right {:.3f} {:.3f} {:.3f} {:.3f} view.x L {:.4f} R "
+                         "{:.4f}",
+                         bank, size, stage, matched_left, matched_right, original_trace[0],
+                         original_trace[2], original_trace[5], original_trace[6], l[0], l[2],
+                         l[5], l[6], r[0], r[2], r[5], r[6],
+                         [&] { float v; std::memcpy(&v, bytes.data() + 12, 4); return v; }(),
+                         [&] { float v; std::memcpy(&v, right.data() + 12, 4); return v; }());
+            }
+            if (matched_left || matched_right) {
+                u8* left_pointer = nullptr;
+                u8* right_pointer = nullptr;
+                const BufferRef left_copy = AllocArena(size, 256, &left_pointer);
+                const BufferRef right_copy = AllocArena(size, 256, &right_pointer);
+                if (left_copy.buffer && right_copy.buffer && left_pointer && right_pointer) {
+                    std::memcpy(left_pointer, bytes.data(), size);
+                    std::memcpy(right_pointer, right.data(), size);
+                    if (const int debug = VR::nvn_stereo.debug.load(std::memory_order_relaxed))
+                        [[unlikely]] {
+                        if (debug & 1) {
+                            std::memset(left_pointer, 0, size);
+                        }
+                        if (debug & 2) {
+                            std::memset(right_pointer, 0, size);
+                        }
+                    }
+                    copy.info[0] = {left_copy.buffer, left_copy.offset, size};
+                    copy.info[1] = {right_copy.buffer, right_copy.offset, size};
+                    copy.matched = true;
+                    VR::nvn_stereo.camera_copies.fetch_add(1, std::memory_order_relaxed);
+                    if (bank < vr.bank_matches.size()) {
+                        ++vr.bank_matches[bank];
+                    }
+                }
+            }
+            found = &copy;
         }
-        vr.camera_index.emplace(key, vr.camera_cache.size());
-        vr.camera_cache.push_back(std::move(copy));
-        found = &vr.camera_cache.back();
     }
     if (!found->matched) {
         return false; // not a camera: the ordinary binding

@@ -43,6 +43,7 @@ public:
     void NoteGpuWrite(u64 begin, u64 end);
     void Forget(u64 begin, u64 end);
     u64 ExcludeGpuWritten(std::vector<UniformBindingRange>& ranges) const;
+    [[nodiscard]] bool Overlaps(u64 begin, u64 end) const;
     [[nodiscard]] size_t Runs() const;
 
 private:

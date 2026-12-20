@@ -315,6 +315,7 @@ void Context::Impl::VrBeginFrame() {
         VR::nvn_stereo.trace.fetch_sub(1, std::memory_order_relaxed);
         vr.trace = true;
         vr.trace_cameras = 0;
+        vr.trace_unsnap_logs = 0;
         LOG_INFO(Render_Vulkan, "[nvn] vr trace: frame begins (camera copies by bank: 3={} 4={} "
                                 "8={} 9={}; lookups {} by snapshot {} by content {} new {}; "
                                 "slow in traced frames: unsnapshotted {} no snapshot {} inline {} "

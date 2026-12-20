@@ -121,6 +121,7 @@ struct UniformSnapshot {
         u64 begin;
         u64 end;
         u64 offset;
+        u64 generation{};
     };
     std::vector<Range> ranges;
     std::vector<u8> bytes;
