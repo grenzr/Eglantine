@@ -228,6 +228,9 @@ struct NvnStereoControl {
     /// statistics (every allocation with its size, usage and kind) to the file named by
     /// EDEN_VR_VMA_DUMP, or vma-dump.json in the working directory.
     std::atomic<int> vma_dump_request{0};
+    /// Diagnostic (vr_timeline <0|1>): the frame timeline of EDEN_NX2_NVN_TIMELINE, switched at
+    /// run time so a few seconds of one scene can be logged.
+    std::atomic<bool> timeline{false};
     /// Sparse texture residency (vr_sparse). same_flight_async: a bind for an image the current
     /// submission already used is handed to the GPU like any other instead of being waited for.
     /// Waiting drains everything the replay has submitted: with a headset's compositor sharing

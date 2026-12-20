@@ -66,7 +66,7 @@ bool GpuProfileOn() {
 
 bool TimelineOn() {
     static const bool on = DiagnosticEnabled("EDEN_NX2_NVN_TIMELINE");
-    return on;
+    return on || VideoCommon::VR::nvn_stereo.timeline.load(std::memory_order_relaxed);
 }
 
 }

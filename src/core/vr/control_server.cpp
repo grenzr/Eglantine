@@ -360,6 +360,14 @@ std::string ControlServer::Handle(const std::string& line) {
         VideoCommon::VR::nvn_stereo.pressure_idle_presents.store(idle);
         return "OK";
     }
+    if (command == "vr_timeline") {
+        int enabled{};
+        if (!(stream >> enabled) || (enabled != 0 && enabled != 1)) {
+            return "ERR vr_timeline <0|1>";
+        }
+        VideoCommon::VR::nvn_stereo.timeline.store(enabled != 0);
+        return "OK";
+    }
     if (command == "vr_vma_dump") {
         VideoCommon::VR::nvn_stereo.vma_dump_request.store(1);
         return "OK written at the next heartbeat (within 10 s)";

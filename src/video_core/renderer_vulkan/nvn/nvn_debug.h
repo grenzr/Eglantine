@@ -14,6 +14,7 @@
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 
 #include "common/common_types.h"
+#include "video_core/vr_geometry_probe.h"
 
 namespace Vulkan::Nvn::Debug {
 
@@ -106,7 +107,7 @@ struct Config {
 extern bool g_timeline;
 void TimelineEvent(const char* event, u64 seq, std::string_view detail = {});
 [[nodiscard]] inline bool Timeline() {
-    return g_timeline;
+    return g_timeline || VideoCommon::VR::nvn_stereo.timeline.load(std::memory_order_relaxed);
 }
 
 extern Config g_config;
