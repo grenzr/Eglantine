@@ -758,6 +758,9 @@ Context::Impl::~Impl() {
     game_fsr3.clear();
     fsr3_gpu.reset();
     game_dlss.clear();
+    // (Images of the allocator that is about to go: the members are destroyed after it.)
+    vr.headset_scratch = {};
+    vr.fake_headset = {};
     allocator.reset();
     command_buffer_allocations.clear();
     vr.eye_cmd_allocations.clear();
