@@ -79,6 +79,7 @@ Switches (environment variables, read at start):
 | `EDEN_VR_XR_QUEUE=1` | Give the headset runtime a second graphics queue (detached hand-over). |
 | `EDEN_VR_REFRESH_HZ=<Hz>` | Ask the runtime for a display refresh rate it offers. |
 | `EDEN_VR_ANISOTROPY=<2\|4\|8\|16>` | Raise anisotropic filtering for the session (Mario Kart World). |
+| `EDEN_VR_HANDHELD=1` | Run the session in handheld mode: 1920x1080 an eye instead of 2560x1440 (Mario Kart World). |
 | `EDEN_VR_FAKE_HEADSET=1`, `EDEN_VR_NULL_RUNTIME=1` | Run the stereo path without a headset, for timing and tests. |
 
 Building and running (Windows, MSVC):

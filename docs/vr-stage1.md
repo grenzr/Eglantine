@@ -145,12 +145,24 @@ Leads for what the driver still sees, none confirmed:
   made for a camera above and behind the kart. `EDEN_VR_ANISOTROPY=<2|4|8|16>` (build 256)
   raises it for the session. At 16 the road 10-30 m ahead holds about 10% more detail (mean
   gradient 7.12 against 6.49 in the same crop), the road under the kart is unchanged, and the
-  rate stays 60.0 pairs per second offline. A small gain; off unless asked for. The rest of the
-  softness is the picture's size: 1920x1080 over the lens's 97 by 64.5 degrees is 20 by 17
-  pixels a degree, against the panel's 20.
+  rate stays 60.0 pairs per second offline. A small gain; off unless asked for. (An earlier
+  version of this note put the softness down to a 1920x1080 picture. That was wrong: docked,
+  the game draws 2560x1440 for each eye, which over the lens's 97 by 64.5 degrees is 26 by 22
+  pixels a degree against the panel's 20. The picture has more pixels than the headset shows.)
 - *Frame rate in traffic.* On the headset the replay thread was idle 29% of the time and the
   GPU 74-92% busy with Link's compositor and encoder on it: the card is the limit there, not
-  the replay. `EDEN_NX2_NVN_GPU_PROFILE` has not been run on a stereo race yet.
+  the replay. `EDEN_NX2_NVN_GPU_PROFILE=1` on an offline stereo race (build 256): 9.35 ms of
+  GPU work a pair on average (56% of the card at 60 pairs a second; p99 10.8), of it passes
+  4.6, compute 1.5, copies 1.4, unattributed 1.5; single frames in traffic reach 17-20 ms. The
+  main passes draw 2560x1440 for each eye.
+- *Handheld mode (`EDEN_VR_HANDHELD=1`, build 257).* Out of its dock the game draws 1920x1080
+  for each eye. Same view from the grid, offline, GPU profile on: 9.71 ms of GPU work a pair
+  against 11.97 docked (58% against 71% of the card; passes 5.0 against 6.6 ms), 60.0 against
+  59.1 pairs per second, frame time p99 17.6 against 19.8 ms. The picture is visibly coarser in
+  full-resolution crops of the headset image: stair-stepped edges on the sign's lettering and
+  the booth's stripes, and about a quarter less detail on the road ahead (mean gradient 1.31
+  against 1.83 across, 3.74 against 4.65 down). A trade of sharpness for about 19% of the
+  card's work; off unless asked for, and not run on the headset.
 
 ## Headset session 7 and GPU waits (20 December 2026, builds 241-245)
 
