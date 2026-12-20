@@ -100,8 +100,10 @@ bool ParseRotLayout(const char* text, RotLayout* out) {
 }
 
 CameraHook& CameraHook::Instance() {
-    static CameraHook instance;
-    return instance;
+    // Never destroyed: the system calls Shutdown() from its own destructor, which runs after
+    // function-local statics are gone.
+    static CameraHook* const instance = new CameraHook;
+    return *instance;
 }
 
 std::string CameraHook::DefaultConfigPath() {

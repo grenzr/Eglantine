@@ -38,6 +38,8 @@ private:
     std::atomic_bool running{};
     std::thread worker;
     Net::Socket listen_sock{Net::InvalidSocket};
+    /// The connection being served, so that Stop() can end a blocked read.
+    std::atomic<Net::Socket> client_sock{Net::InvalidSocket};
     u16 listen_port{};
 };
 

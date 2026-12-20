@@ -101,8 +101,10 @@ u64 ParseAddress(const std::string& text) {
 } // namespace
 
 ControlServer& ControlServer::Instance() {
-    static ControlServer instance;
-    return instance;
+    // Never destroyed: the system that stops the server is torn down after function-local
+    // statics, and destroying a thread that is still joinable ends the process with terminate.
+    static ControlServer* const instance = new ControlServer;
+    return *instance;
 }
 
 bool ControlServer::Start(const u16 port) {
@@ -156,6 +158,13 @@ void ControlServer::Stop() {
         Net::Close(listen_sock);
         listen_sock = Net::InvalidSocket;
     }
+    if (const Net::Socket client = client_sock.load(); client != Net::InvalidSocket) {
+#ifdef _WIN32
+        ::shutdown(client, SD_BOTH);
+#else
+        ::shutdown(client, SHUT_RDWR);
+#endif
+    }
     if (worker.joinable()) {
         worker.join();
     }
@@ -174,7 +183,9 @@ void ControlServer::Run() {
         if (client == Net::InvalidSocket) {
             continue;
         }
+        client_sock.store(client);
         Serve(client);
+        client_sock.store(Net::InvalidSocket);
         Net::Close(client);
     }
 }
