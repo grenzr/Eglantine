@@ -408,7 +408,14 @@ void Initialize() {
         using namespace Common::FS;
         const auto& log_dir = GetEdenPath(EdenPath::LogDir);
         void(CreateDir(log_dir));
-        logging_instance->file_backend.emplace(log_dir / LOG_FILE);
+        const char* const configured_file = std::getenv("EGLANTINE_LOG_FILE");
+        const auto log_path = configured_file != nullptr && *configured_file != '\0'
+                                  ? std::filesystem::path{configured_file}
+                                  : log_dir / LOG_FILE;
+        if (log_path.has_parent_path()) {
+            void(CreateDir(log_path.parent_path()));
+        }
+        logging_instance->file_backend.emplace(log_path);
 #endif
         InstallTerminateHandler();
     }

@@ -26,6 +26,7 @@
 #include "video_core/renderer_vulkan/nvn/nvn_impl.h"
 #include "video_core/renderer_vulkan/nvn/nvn_sparse.h"
 #include "video_core/vulkan_common/vma.h"
+#include "video_core/vr_geometry_probe.h"
 
 namespace Vulkan::Nvn {
 namespace {
@@ -256,6 +257,39 @@ bool Context::Impl::OverlapsImportedGuestRange(u64 begin, u64 size) const {
 }
 
 void Context::Impl::ImmediateSubmit(const std::function<void(vk::CommandBuffer)>& record) {
+    vk::Fence fence = device.GetLogical().CreateFence({
+        .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
+        .pNext = nullptr,
+        .flags = 0,
+    });
+    const VkCommandBuffer raw = SubmitOneOff(record, *fence);
+    {
+        const auto begin = std::chrono::steady_clock::now();
+        vk::Check(fence.Wait());
+        auto& timing = VideoCommon::VR::xr_timing;
+        const u64 waited = VideoCommon::VR::XrTiming::Since(begin);
+        timing.immediate_waits.fetch_add(1, std::memory_order_relaxed);
+        timing.immediate_wait_us.fetch_add(waited, std::memory_order_relaxed);
+        VideoCommon::VR::XrTiming::Max(timing.immediate_wait_max_us, waited);
+    }
+    std::scoped_lock lock{free_commands_mutex};
+    free_command_buffers.push_back(raw);
+}
+
+void Context::Impl::DeferredSubmit(const std::function<void(vk::CommandBuffer)>& record,
+                                   std::function<void()> release) {
+    const VkCommandBuffer raw = SubmitOneOff(record, VK_NULL_HANDLE);
+    VideoCommon::VR::xr_timing.deferred_submits.fetch_add(1, std::memory_order_relaxed);
+    retired.push_back({replay_seq.load(std::memory_order_relaxed) + 1,
+                       [this, raw, release = std::move(release)]() mutable {
+                           release();
+                           std::scoped_lock lock{free_commands_mutex};
+                           free_command_buffers.push_back(raw);
+                       }});
+}
+
+VkCommandBuffer Context::Impl::SubmitOneOff(const std::function<void(vk::CommandBuffer)>& record,
+                                            VkFence fence) {
     FlushSubmitBatch();
     const VkCommandBuffer raw = AcquireCommandBuffer();
     const vk::CommandBuffer cmd{raw, dld};
@@ -267,11 +301,6 @@ void Context::Impl::ImmediateSubmit(const std::function<void(vk::CommandBuffer)>
     });
     record(cmd);
     cmd.End();
-    vk::Fence fence = device.GetLogical().CreateFence({
-        .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
-        .pNext = nullptr,
-        .flags = 0,
-    });
     VkSubmitInfo submit_info{
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
         .pNext = nullptr,
@@ -298,28 +327,33 @@ void Context::Impl::ImmediateSubmit(const std::function<void(vk::CommandBuffer)>
             submit_info.pWaitSemaphores = &sparse_wait;
             submit_info.pWaitDstStageMask = &wait_stages;
         }
-        vk::Check(queue.Submit(submit_info, *fence));
+        vk::Check(queue.Submit(submit_info, fence));
     }
-    vk::Check(fence.Wait());
-    std::scoped_lock lock{free_commands_mutex};
-    free_command_buffers.push_back(raw);
+    return raw;
 }
 
 bool Context::Impl::ResolveBuffer(u64 address, u64 size, Pool*& pool, u64& offset) const {
     const u64 generation = pool_generation.load(std::memory_order_acquire);
     const u64 key = (address >> 17) * 0x9e3779b97f4a7c15ULL;
     auto& slots = resolve_cache[key >> (64 - ResolveSetBits)];
-    for (const ResolveSlot& slot : slots) {
+    {
+        const ResolveSlot& slot = slots[0];
         const u64 delta = address - slot.begin;
-        if (address >= slot.begin && delta < slot.size && size <= slot.size - delta &&
-            slot.generation == generation && slot.mappings == mkw_mapping_generation) {
+        if (slot.generation == generation && delta < slot.size && size <= slot.size - delta) {
             pool = slot.pool;
             offset = slot.offset + delta;
-            ++mkw_resolve_hits;
             return true;
         }
     }
-    ++mkw_resolve_misses;
+    {
+        const ResolveSlot& slot = slots[1];
+        const u64 delta = address - slot.begin;
+        if (slot.generation == generation && delta < slot.size && size <= slot.size - delta) {
+            pool = slot.pool;
+            offset = slot.offset + delta;
+            return true;
+        }
+    }
     auto it = pools_by_address.upper_bound(address);
     if (it == pools_by_address.begin()) {
         return false;
@@ -349,7 +383,7 @@ bool Context::Impl::ResolveBuffer(u64 address, u64 size, Pool*& pool, u64& offse
         span = (std::min)(span, next->first - base);
     }
     slots[1] = slots[0];
-    slots[0] = {generation, mkw_mapping_generation, base, span, pool, physical_offset};
+    slots[0] = {generation, base, span, pool, physical_offset};
     return true;
 }
 
@@ -360,6 +394,7 @@ void Context::Impl::CreatePoolNow(const VC::PoolDesc& desc) {
     pool->size = desc.size;
     pool->flags = desc.flags;
     pools[desc.serial] = pool;
+    ++pools_epoch;
     ++pool_generation;
     if (desc.size == 0) {
         return;
@@ -586,6 +621,7 @@ void Context::Impl::EnsureBacking(Pool& pool) {
     if (was_upload) {
         Pool* const one[] = {&pool};
         UploadWholePools(one);
+        ++pool_generation;
     }
     if (log && (was_pending || was_upload || deferred_mirror)) {
         LOG_INFO(Render_Vulkan,
@@ -792,6 +828,7 @@ void Context::Impl::BackPoolLocked(Pool& pool_ref) {
         path = "device-local";
         pool->backing = Pool::Backing::DeviceLocal;
         pool->upload_pending = true;
+        ++pool_generation;
     } catch (const vk::Exception& exception) {
         pool->backing = Pool::Backing::None;
         stats.pools_unsupported.fetch_add(1, std::memory_order_relaxed);
@@ -844,6 +881,14 @@ bool Context::Impl::UploadPoolRanges(std::span<const PoolUpload> ranges, bool in
             CreateHostBuffer(staging_size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, MemoryUsage::Upload,
                              AllocationKind::Staging);
         u8* const mapped = staging.Mapped().data();
+        const VkBuffer staging_handle = *staging;
+        // The last (as a rule the only) submit may be left to the GPU: the bytes are in the
+        // staging buffer by then, and the copy is ahead of whatever uses the pool on the queue.
+        const auto& upload_control = VideoCommon::VR::nvn_stereo;
+        const bool may_defer =
+            upload_control.pool_upload_async.load(std::memory_order_relaxed) &&
+            deferred_upload_bytes + staging_size <=
+                (u64{upload_control.pool_upload_pending_mib.load(std::memory_order_relaxed)} << 20);
         struct Copy {
             VkBuffer destination;
             u64 destination_offset;
@@ -853,13 +898,13 @@ bool Context::Impl::UploadPoolRanges(std::span<const PoolUpload> ranges, bool in
         };
         std::vector<Copy> copies;
         u64 used = 0;
-        const auto flush = [&] {
+        const auto flush = [&](bool last) {
             if (copies.empty()) {
                 return;
             }
             const auto wait_begin = Clock::now();
             staging.Flush();
-            ImmediateSubmit([&](vk::CommandBuffer cmd) {
+            const auto record = [&](vk::CommandBuffer cmd) {
                 const VkPipelineStageFlags user_stages =
                     vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER |
                     (device.IsExtConditionalRendering()
@@ -878,7 +923,7 @@ bool Context::Impl::UploadPoolRanges(std::span<const PoolUpload> ranges, bool in
                     if (copy.zero) {
                         cmd.FillBuffer(copy.destination, copy.destination_offset, copy.size, 0);
                     } else {
-                        cmd.CopyBuffer(*staging, copy.destination,
+                        cmd.CopyBuffer(staging_handle, copy.destination,
                                        VkBufferCopy{.srcOffset = copy.staging_offset,
                                                     .dstOffset = copy.destination_offset,
                                                     .size = copy.size});
@@ -893,7 +938,17 @@ bool Context::Impl::UploadPoolRanges(std::span<const PoolUpload> ranges, bool in
                 if (in_use) {
                     cmd.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, user_stages, 0, after);
                 }
-            });
+            };
+            if (last && may_defer) {
+                deferred_upload_bytes += staging_size;
+                auto keep = std::make_shared<vk::Buffer>(std::move(staging));
+                DeferredSubmit(record, [this, keep, staging_size]() mutable {
+                    *keep = vk::Buffer{};
+                    deferred_upload_bytes -= staging_size;
+                });
+            } else {
+                ImmediateSubmit(record);
+            }
             wait_ns += static_cast<u64>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - wait_begin)
                     .count());
@@ -912,7 +967,7 @@ bool Context::Impl::UploadPoolRanges(std::span<const PoolUpload> ranges, bool in
                 bool zero = source != nullptr ? IsAllZero(source, count) : memory == nullptr;
                 if (!zero) {
                     if (used + count > staging_size) {
-                        flush();
+                        flush(false);
                     }
                     if (source) {
                         std::memcpy(mapped + used, source, count);
@@ -932,7 +987,7 @@ bool Context::Impl::UploadPoolRanges(std::span<const PoolUpload> ranges, bool in
                 used += (count + 15) / 16 * 16;
             }
         }
-        flush();
+        flush(true);
         if (Debug::Get().upload_log) {
             LOG_INFO(Render_Vulkan,
                      "[nvn] pool contents upload: {} pools, {:.1f} MiB zero, {:.1f} MiB copied, {} "
@@ -1406,6 +1461,7 @@ void Context::Impl::DestroyNow(u64 serial) {
     if (const auto it = pools.find(serial); it != pools.end()) {
         std::shared_ptr<Pool> pool = std::move(it->second);
         pools.erase(it);
+        ++pools_epoch;
         sparse_users_dirty = true;
         after = (std::max)(after, pool->last_use_seq);
         pool->released.store(true, std::memory_order_relaxed);
@@ -1459,7 +1515,18 @@ void Context::Impl::DestroyNow(u64 serial) {
              alias = target_aliases.erase(alias)) {
             std::shared_ptr<TextureViews> alias_views =
                 draw_resources ? draw_resources->TakeViews(*alias->second) : nullptr;
+            if (alias->second->eye) {
+                std::shared_ptr<TextureViews> eye_views =
+                    draw_resources ? draw_resources->TakeViews(*alias->second->eye) : nullptr;
+                aliases.emplace_back(std::move(alias->second->eye), std::move(eye_views));
+            }
             aliases.emplace_back(std::move(alias->second), std::move(alias_views));
+        }
+        // And the views of its eye twin (stereo rendering, nvn_vr.h).
+        if (texture->eye) {
+            std::shared_ptr<TextureViews> eye_views =
+                draw_resources ? draw_resources->TakeViews(*texture->eye) : nullptr;
+            aliases.emplace_back(std::move(texture->eye), std::move(eye_views));
         }
         if (texture->scaled) {
             std::shared_ptr<TextureViews> twin_views =
@@ -1754,7 +1821,7 @@ const Context::Impl::RawWriteThroughTable& Context::Impl::RawStoreAliasTable() {
     const bool read_only_enabled = Common::DiagRequest::TrySwitchEnabled("TRY_RO_MIRROR_EXACT");
     const bool storage_enabled = Common::DiagRequest::TrySwitchEnabled("TRY_STORAGE_RAW_WRITE_THROUGH");
     const u64 current_split_gen = split_alias_generation.load(std::memory_order_acquire);
-    if (raw_write_through_table.mirror_generation == ro_alias_generation &&
+    if (raw_write_through_table.mirror_generation == pool_generation.load(std::memory_order_acquire) &&
         raw_write_through_table.split_generation == current_split_gen &&
         raw_write_through_table.read_only_enabled == read_only_enabled &&
         raw_write_through_table.storage_enabled == storage_enabled) {
@@ -1820,7 +1887,7 @@ const Context::Impl::RawWriteThroughTable& Context::Impl::RawStoreAliasTable() {
     }
     RawWriteThroughTable table;
     table.generation = ++raw_write_through_table_generation;
-    table.mirror_generation = ro_alias_generation;
+    table.mirror_generation = pool_generation.load(std::memory_order_acquire);
     table.split_generation = current_split_gen;
     table.read_only_enabled = read_only_enabled;
     table.storage_enabled = storage_enabled;

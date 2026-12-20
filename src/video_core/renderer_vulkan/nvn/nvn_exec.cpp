@@ -272,12 +272,16 @@ public:
     u32 op_log_count{0};
     std::filesystem::path gpu_capture_png;
     void WatchSnapshot(std::string tag, u64 peek_address = 0, u32 size_override = 0);
-    [[nodiscard]] bool RecordPresent(Texture& texture, Frame& frame, std::vector<Frame*>& generated,
+    [[nodiscard]] bool RecordPresent(Texture& texture, Frame*& window, std::vector<Frame*>& generated,
                                      const VideoCommon::Nvn::PresentCrop& window_crop,
                                      u32 window_origin);
     VkImage RawPresentCopy(Storage& s, VkFormat raw_format, bool sampled = false);
     void RecordDebugRawPresent(InFlight::Capture& capture, Storage& s, const Storage& guest,
                                const PixelRect& crop);
+    /// Stereo rendering: the picture presented also goes to the headset, as the pair of eyes
+    /// when the right one is current and as a flat picture otherwise.
+    void RecordHeadset(Storage& guest, Storage& left, const PixelRect& left_crop,
+                       const PixelRect& guest_crop, bool flip_y);
     struct PictureReadback {
         vk::Image image;
         vk::Buffer buffer;
@@ -300,7 +304,44 @@ public:
         return flight;
     }
     vk::CommandBuffer HostCmd() override {
+        const vk::CommandBuffer cmd = Cmd();
+        if (eye_cmd != VK_NULL_HANDLE) {
+            return vk::CommandBuffer{*cmd, impl.vr.tee_dld, segments.back().compute_binding.get()};
+        }
+        return cmd;
+    }
+    vk::CommandBuffer HostCmdMain() override {
         return Cmd();
+    }
+    vk::CommandBuffer HostEyeCmd() override {
+        return eye_cmd != VK_NULL_HANDLE ? vk::CommandBuffer{eye_cmd, command_dispatch}
+                                         : vk::CommandBuffer{};
+    }
+    bool HostEyePrepareTarget(Storage& s) override;
+    /// The owner's image is being replaced: the eye twin is made again like the new one.
+    void DropEyeImage(Storage& s);
+    void HostEyeBegin(VkCommandBuffer secondary, VkRenderPass render_pass,
+                      VkFramebuffer framebuffer) override {
+        if (impl.vr.tee_real != &command_dispatch) {
+            BuildTeeDispatch(command_dispatch, impl.vr.tee_dld);
+            impl.vr.tee_real = &command_dispatch;
+        }
+        CommandStream::BeginSecondary(command_dispatch, secondary, render_pass, framebuffer);
+        tee_target.real = &command_dispatch;
+        tee_target.eye = secondary;
+        eye_cmd = secondary;
+    }
+    void HostEyeFinish(VkCommandBuffer secondary) override {
+        CommandStream::EndSecondary(command_dispatch, secondary);
+    }
+    void HostEyeEnd() override {
+        EyeConditionEnd();
+        tee_target.eye = VK_NULL_HANDLE;
+        eye_cmd = VK_NULL_HANDLE;
+        // vkCmdExecuteCommands leaves the primary's bound pipelines and sets undefined.
+        if (!segments.empty() && segments.back().compute_binding) {
+            segments.back().compute_binding->pipeline = VK_NULL_HANDLE;
+        }
     }
     void HostFlushBarrier() override {
         FlushPending(true);
@@ -516,13 +557,33 @@ public:
         if (!condition_open) {
             return false;
         }
-        impl.counters_engine->EndConditional(Cmd());
+        ConditionEnd();
         condition_open = false;
         return true;
     }
     void HostResumeCondition() override {
-        impl.counters_engine->BeginConditional(Cmd(), condition_slot);
+        ConditionBegin();
         condition_open = true;
+    }
+    /// The render condition gates what both eyes draw: it is begun and ended in the right eye's
+    /// open pass (a secondary command buffer inherits none) as in the game's own.
+    void ConditionBegin() {
+        impl.counters_engine->BeginConditional(Cmd(), condition_slot);
+        if (eye_cmd != VK_NULL_HANDLE) [[unlikely]] {
+            impl.counters_engine->BeginConditional(vk::CommandBuffer{eye_cmd, command_dispatch},
+                                                   condition_slot);
+            eye_condition_open = true;
+        }
+    }
+    void ConditionEnd() {
+        impl.counters_engine->EndConditional(Cmd());
+        EyeConditionEnd();
+    }
+    void EyeConditionEnd() {
+        if (eye_condition_open && eye_cmd != VK_NULL_HANDLE) {
+            impl.counters_engine->EndConditional(vk::CommandBuffer{eye_cmd, command_dispatch});
+        }
+        eye_condition_open = false;
     }
     void HostBeforeDraw() override {
         if (queue.occlusion_counting && !occlusion && InPassCounters()) {
@@ -1049,6 +1110,12 @@ private:
     UntileFlightBudget untile_budget;
     bool in_segment_end{false};
     const char* current_overlap_caller{nullptr};
+    /// Stereo rendering: the secondary command buffer of the open right-eye pass.
+    VkCommandBuffer eye_cmd{};
+    bool eye_condition_open{};
+    /// A transition of a storage also moves its eye twin to the same layout (off around the
+    /// copies between the two).
+    bool eye_mirror_layouts{true};
 };
 
 void Recorder::BeginSegment(bool keep_shadows) {
@@ -1134,7 +1201,7 @@ void Recorder::Abort() {
     draw.EndSubmission();
     if (!segments.empty() && !segments.back().ended) {
         if (condition_open) {
-            impl.counters_engine->EndConditional(Cmd());
+            ConditionEnd();
             condition_open = false;
         }
         if (occlusion) {
@@ -1314,6 +1381,32 @@ void Recorder::PrepareImagesSpan(std::span<const std::pair<Storage*, VkImageLayo
                              layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL ||
                              layout == VK_IMAGE_LAYOUT_GENERAL)) {
             NoteGpuWrite(*storage);
+        }
+        if (Storage* const twin = eye_mirror_layouts ? storage->eye.get() : nullptr;
+            twin != nullptr && twin->image && twin->current_layout != layout) {
+            // The eye twin is used wherever this image is, in the same layout.
+            img_src_stages |= ImageLayoutStages(twin->current_layout);
+            img_dst_stages |= ImageLayoutStages(layout);
+            barriers.push_back(VkImageMemoryBarrier{
+                .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                .pNext = nullptr,
+                .srcAccessMask = ImageLayoutSrcAccess(twin->current_layout),
+                .dstAccessMask = ImageLayoutDstAccess(layout),
+                .oldLayout = twin->current_layout,
+                .newLayout = layout,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .image = *twin->image,
+                .subresourceRange{
+                    .aspectMask = twin->aspect,
+                    .baseMipLevel = 0,
+                    .levelCount = VK_REMAINING_MIP_LEVELS,
+                    .baseArrayLayer = 0,
+                    .layerCount = VK_REMAINING_ARRAY_LAYERS,
+                },
+            });
+            twin->current_layout = layout;
+            NoteTouched(storage->eye);
         }
         if (storage->current_layout == layout) {
             continue;
@@ -2135,7 +2228,10 @@ bool Recorder::ResolvePoolRange(u64 address, u64 size, Pool*& pool, u64& offset,
         Failed(op, reason);
         return false;
     }
-    impl.EnsureBacking(*pool);
+    if (pool->pending.load(std::memory_order_acquire) || pool->upload_pending ||
+        (pool->backing == Pool::Backing::Mirror && !pool->buffer && pool->size > 0)) {
+        impl.EnsureBacking(*pool);
+    }
     if (pool->backing == Pool::Backing::None) {
         Unsupported(op, fmt::format("pool {:#x} has no backing", pool->address));
         return false;
@@ -2397,6 +2493,7 @@ bool Recorder::UpgradeImageCaps(Storage& s, bool need_storage, bool need_unrestr
             s.pending_unrestricted_formats = false;
         }
     };
+    DropEyeImage(s);
     if (!s.image) {
         apply_flags();
         impl.NoteBindlessStorageChanged(s);
@@ -2507,6 +2604,16 @@ void Recorder::NoteGpuWrite(Storage& s) {
         NoteGpuWrite(*owner);
         owner->scale_state = Rescale::AfterScaledWrite();
         return;
+    }
+    if (s.eye_owner != nullptr) {
+        return; // an eye twin: host-only, the pass or copy that wrote it says what it holds
+    }
+    if (s.eye_valid) {
+        // Only this image received the write: the right eye's version is behind until a stereo
+        // pass or copy writes both again (DrawContext::EndPass sets it after this).
+        s.eye_valid = false;
+        s.eye_lost_present = impl.presents_recorded;
+        VideoCommon::VR::nvn_stereo.invalidations.fetch_add(1, std::memory_order_relaxed);
     }
     const bool linear_wb = ShouldWriteBackLinear(impl, s);
     if (linear_wb) {
@@ -2697,7 +2804,94 @@ bool Recorder::PrepareScaledTarget(Storage& native) {
     return true;
 }
 
+void Recorder::DropEyeImage(Storage& s) {
+    s.eye_valid = false;
+    if (!s.eye || !s.eye->image) {
+        return;
+    }
+    // Earlier submissions and this one may still use the twin's image through its views.
+    Storage& twin = *s.eye;
+    auto old_image = std::make_shared<vk::Image>(std::move(twin.image));
+    auto old_views = std::make_shared<std::vector<vk::ImageView>>(
+        impl.draw_resources ? impl.draw_resources->TakeStorageViews(twin)
+                            : std::vector<vk::ImageView>{});
+    impl.retired.push_back({flight.seq, [old_image, old_views]() mutable {
+                                old_views->clear();
+                                *old_image = vk::Image{};
+                            }});
+    twin.image = vk::Image{};
+    twin.current_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+}
+
+bool Recorder::HostEyePrepareTarget(Storage& s) {
+    Storage* const twin = impl.EyeTwinOf(s);
+    if (twin == nullptr || !impl.EnsureImage(*twin)) {
+        return false;
+    }
+    NoteTouched(s.eye);
+    twin->last_used_seq = flight.seq;
+    s.last_used_present = twin->last_used_present =
+        impl.stats.presents.load(std::memory_order_relaxed);
+    constexpr VkImageUsageFlags both =
+        VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (s.eye_valid || !s.image || !s.contents_valid ||
+        s.current_layout == VK_IMAGE_LAYOUT_UNDEFINED || (s.usage & both) != both) {
+        // Nothing to bring over (the twin is current, or the pass draws over what it has). The
+        // twin is used in the layout its owner is in.
+        if (s.image && s.current_layout != VK_IMAGE_LAYOUT_UNDEFINED &&
+            twin->current_layout != s.current_layout) {
+            const bool saved_track = std::exchange(track_writes, false);
+            PrepareImages({{twin, s.current_layout}});
+            track_writes = saved_track;
+        }
+        return true;
+    }
+    // The right eye starts from what the left one holds (a first use, or a write only this image
+    // received: an upload, a copy, a clear outside a pass).
+    const bool saved_track = std::exchange(track_writes, false);
+    const bool saved_mirror = std::exchange(eye_mirror_layouts, false);
+    PrepareImages({{&s, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL},
+                   {twin, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL}});
+    track_writes = saved_track;
+    eye_mirror_layouts = saved_mirror;
+    std::vector<VkImageCopy> copies;
+    copies.reserve(s.levels);
+    for (u32 level = 0; level < s.levels; ++level) {
+        const VkImageSubresourceLayers layers{CopyAspect(s), level, 0, s.layers};
+        copies.push_back(VkImageCopy{
+            .srcSubresource = layers,
+            .srcOffset = {0, 0, 0},
+            .dstSubresource = layers,
+            .dstOffset = {0, 0, 0},
+            .extent = {(std::max)(s.extent.width >> level, 1u),
+                       (std::max)(s.extent.height >> level, 1u),
+                       (std::max)(s.extent.depth >> level, 1u)},
+        });
+    }
+    Cmd().CopyImage(*s.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, *twin->image,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, copies);
+    MarkWritten(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+    VideoCommon::VR::nvn_stereo.seeds.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
 Storage& Recorder::PresentSource(Storage& guest) {
+    if (impl.vr.trace) [[unlikely]] {
+        LOG_INFO(Render_Vulkan,
+                 "[nvn] vr trace: present {}x{} f{:#x} flagged={} twin={} eye_valid={} origin={} "
+                 "present_eye={} image={:#x} twin_image={:#x}",
+                 guest.extent.width, guest.extent.height, guest.desc.format, guest.eye_flagged,
+                 guest.eye && guest.eye->image, guest.eye_valid, static_cast<int>(guest.origin),
+                 VideoCommon::VR::nvn_stereo.present_eye.load(std::memory_order_relaxed),
+                 std::bit_cast<u64>(*guest.image),
+                 guest.eye && guest.eye->image ? std::bit_cast<u64>(*guest.eye->image) : u64{0});
+    }
+    if (VideoCommon::VR::nvn_stereo.present_eye.load(std::memory_order_relaxed) == 1 &&
+        guest.eye && guest.eye_valid && guest.eye->image) {
+        // Diagnostic: the window (and its screenshots) shows the right eye.
+        NoteTouched(guest.eye);
+        return *guest.eye;
+    }
     if (guest.scaled && Rescale::TwinIsCurrent(guest.scale_state) &&
         impl.EnsureImage(*guest.scaled)) {
         NoteTouched(guest.scaled);
@@ -3017,7 +3211,10 @@ void Recorder::SyncSparse(Storage& s, bool will_overwrite, bool used_in_flight) 
     }
     const Common::FrameStats::Scope stall{Common::FrameStats::Cause::TextureUpload};
     SparseBacking::Uploads uploads;
-    auto retain = used_in_flight ? std::shared_ptr<Storage>{} : s.weak_from_this().lock();
+    const bool wait_for_bind =
+        used_in_flight &&
+        !VideoCommon::VR::nvn_stereo.sparse_same_flight_async.load(std::memory_order_relaxed);
+    auto retain = wait_for_bind ? std::shared_ptr<Storage>{} : s.weak_from_this().lock();
     if (!sparse.Prepare(impl, s, uploads, std::move(retain))) {
         return;
     }
@@ -3760,6 +3957,7 @@ bool Recorder::Restandin(Storage& s, AstcStandin standin, bool deferred) {
         impl.UnaccountImage(s);
     }
     impl.SetStandin(s, standin);
+    DropEyeImage(s);
     s.current_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     s.contents_valid = false;
     impl.NoteBindlessLayoutDirty(s);
@@ -5044,6 +5242,10 @@ bool Recorder::TransferOverlap(Storage& source, Storage& destination) {
                                 .width = destination.extent.width,
                                 .height = destination.extent.height}
                  : GpuProf::Tag{}};
+        const bool eye_copy = impl.vr.active && source.eye_valid && source.eye &&
+                              source.eye->image && source.scale_owner == nullptr &&
+                              destination.scale_owner == nullptr &&
+                              HostEyePrepareTarget(destination);
         const bool saved = track_writes;
         track_writes = false;
         PrepareImages({{&source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL},
@@ -5051,6 +5253,22 @@ bool Recorder::TransferOverlap(Storage& source, Storage& destination) {
         track_writes = saved;
         Cmd().CopyImage(*source.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, *destination.image,
                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, plan.image_copies);
+        if (eye_copy) {
+            // The right eye's pixels of the same bytes.
+            Cmd().CopyImage(*source.eye->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                            *destination.eye->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                            plan.image_copies);
+            VideoCommon::VR::nvn_stereo.eye_copies.fetch_add(1, std::memory_order_relaxed);
+        }
+        destination.eye_valid = eye_copy;
+        if (impl.vr.trace) [[unlikely]] {
+            LOG_INFO(Render_Vulkan,
+                     "[nvn] vr trace: alias copy {}x{} f{:#x} -> {}x{} f{:#x} source eye_valid={} "
+                     "-> {}",
+                     source.extent.width, source.extent.height, source.desc.format,
+                     destination.extent.width, destination.extent.height, destination.desc.format,
+                     source.eye_valid, eye_copy ? "both eyes" : "mono");
+        }
         MarkWritten(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
         impl.stats.alias_transfers.fetch_add(1, std::memory_order_relaxed);
         return true;
@@ -5061,6 +5279,9 @@ bool Recorder::TransferOverlap(Storage& source, Storage& destination) {
         return false;
     }
     NoteTouched(source.shared_from_this());
+    const bool eye_copy = impl.vr.active && source.eye_valid && source.eye && source.eye->image &&
+                          source.scale_owner == nullptr && destination.scale_owner == nullptr &&
+                          HostEyePrepareTarget(destination);
     GpuProf::Flight* const prof = flight.gpu_prof.get();
     const GpuProf::Scope prof_scope{
         prof, prof ? Cmd() : vk::CommandBuffer{},
@@ -5107,6 +5328,33 @@ bool Recorder::TransferOverlap(Storage& source, Storage& destination) {
                         xfer_barrier);
     cmd.CopyBufferToImage(scratch, *destination.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                           dst_regions);
+    if (eye_copy) {
+        // The right eye's pixels of the same bytes, through the same scratch.
+        const VkMemoryBarrier again{
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .pNext = nullptr,
+            .srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+            .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+        };
+        cmd.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                            again);
+        cmd.CopyImageToBuffer(*source.eye->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, scratch,
+                              src_regions);
+        cmd.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                            xfer_barrier);
+        cmd.CopyBufferToImage(scratch, *destination.eye->image,
+                              VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, dst_regions);
+        VideoCommon::VR::nvn_stereo.eye_copies.fetch_add(1, std::memory_order_relaxed);
+    }
+    destination.eye_valid = eye_copy;
+    if (impl.vr.trace) [[unlikely]] {
+        LOG_INFO(Render_Vulkan,
+                 "[nvn] vr trace: alias copy (bytes) {}x{} f{:#x} -> {}x{} f{:#x} source "
+                 "eye_valid={} -> {}",
+                 source.extent.width, source.extent.height, source.desc.format,
+                 destination.extent.width, destination.extent.height, destination.desc.format,
+                 source.eye_valid, eye_copy ? "both eyes" : "mono");
+    }
     MarkWritten(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
     impl.stats.alias_transfers.fetch_add(1, std::memory_order_relaxed);
     return true;
@@ -6415,6 +6663,10 @@ void Recorder::CopyTextureToTexture(const VC::CopyTextureToTexturePayload& p) {
         MarkWritten(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
         return;
     }
+    // Stereo rendering: a copy of a picture that has a right eye copies that eye too.
+    const bool eye_copy = impl.vr.active && src->eye_valid && src->eye && src->eye->image &&
+                          src->scale_owner == nullptr && dst->scale_owner == nullptr &&
+                          HostEyePrepareTarget(*dst);
     if (same) {
         PrepareImages({{src, VK_IMAGE_LAYOUT_GENERAL}});
     } else {
@@ -6437,63 +6689,71 @@ void Recorder::CopyTextureToTexture(const VC::CopyTextureToTexturePayload& p) {
         .baseArrayLayer = dst_3d ? 0u : dst_first,
         .layerCount = layers,
     };
-    if (mirror) {
-        const VkImageBlit region{
-            .srcSubresource = src_sub,
-            .srcOffsets = {{static_cast<s32>(sx), static_cast<s32>(sy),
-                            static_cast<s32>(src_3d ? sz : 0)},
-                           {static_cast<s32>(sx + sw), static_cast<s32>(sy + sh),
-                            static_cast<s32>((src_3d ? sz : 0) + depth)}},
-            .dstSubresource = dst_sub,
-            .dstOffsets = {{static_cast<s32>(dx + (mirror_x ? dw : 0)),
-                            static_cast<s32>(dy + (mirror_y ? dh : 0)),
-                            static_cast<s32>(dst_3d ? dz : 0)},
-                           {static_cast<s32>(dx + (mirror_x ? 0 : dw)),
-                            static_cast<s32>(dy + (mirror_y ? 0 : dh)),
-                            static_cast<s32>((dst_3d ? dz : 0) + depth)}},
-        };
-        Cmd().BlitImage(*src->image, src_layout, *dst->image, dst_layout, region, VK_FILTER_NEAREST);
-    } else if (resolve) {
-        const VkImageResolve region{
-            .srcSubresource = src_sub,
-            .srcOffset = {static_cast<s32>(sx), static_cast<s32>(sy),
-                          static_cast<s32>(src_3d ? sz : 0)},
-            .dstSubresource = dst_sub,
-            .dstOffset = {static_cast<s32>(dx), static_cast<s32>(dy),
-                          static_cast<s32>(dst_3d ? dz : 0)},
-            .extent = {width, height, depth},
-        };
-        Cmd().ResolveImage(*src->image, src_layout, *dst->image, dst_layout, region);
-    } else if (resized) {
-        const bool linear_filter =
-            (p.flags & static_cast<u32>(VC::NVNcopyFlags::LINEAR_FILTER_BIT)) != 0;
-        const bool filtered =
-            linear_filter && !src_view.depth && !src_view.stencil &&
-            !VideoCore::Surface::IsPixelFormatInteger(src_view.pixel_format) &&
-            impl.device.IsFormatSupported(src->host.format,
-                                          VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT,
-                                          FormatType::Optimal);
-        const VkImageBlit region{
-            .srcSubresource = src_sub,
-            .srcOffsets = {{static_cast<s32>(sx), static_cast<s32>(sy), 0},
-                           {static_cast<s32>(sx + sw), static_cast<s32>(sy + sh), 1}},
-            .dstSubresource = dst_sub,
-            .dstOffsets = {{static_cast<s32>(dx), static_cast<s32>(dy), 0},
-                           {static_cast<s32>(dx + dw), static_cast<s32>(dy + dh), 1}},
-        };
-        Cmd().BlitImage(*src->image, src_layout, *dst->image, dst_layout, region,
-                        filtered ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
-    } else {
-        const VkImageCopy region{
-            .srcSubresource = src_sub,
-            .srcOffset = {static_cast<s32>(sx), static_cast<s32>(sy),
-                          static_cast<s32>(src_3d ? sz : 0)},
-            .dstSubresource = dst_sub,
-            .dstOffset = {static_cast<s32>(dx), static_cast<s32>(dy),
-                          static_cast<s32>(dst_3d ? dz : 0)},
-            .extent = {width, height, depth},
-        };
-        Cmd().CopyImage(*src->image, src_layout, *dst->image, dst_layout, region);
+    const auto record = [&](VkImage source_image, VkImage destination_image) {
+        if (mirror) {
+            const VkImageBlit region{
+                .srcSubresource = src_sub,
+                .srcOffsets = {{static_cast<s32>(sx), static_cast<s32>(sy),
+                                static_cast<s32>(src_3d ? sz : 0)},
+                               {static_cast<s32>(sx + sw), static_cast<s32>(sy + sh),
+                                static_cast<s32>((src_3d ? sz : 0) + depth)}},
+                .dstSubresource = dst_sub,
+                .dstOffsets = {{static_cast<s32>(dx + (mirror_x ? dw : 0)),
+                                static_cast<s32>(dy + (mirror_y ? dh : 0)),
+                                static_cast<s32>(dst_3d ? dz : 0)},
+                               {static_cast<s32>(dx + (mirror_x ? 0 : dw)),
+                                static_cast<s32>(dy + (mirror_y ? 0 : dh)),
+                                static_cast<s32>((dst_3d ? dz : 0) + depth)}},
+            };
+            Cmd().BlitImage(source_image, src_layout, destination_image, dst_layout, region, VK_FILTER_NEAREST);
+        } else if (resolve) {
+            const VkImageResolve region{
+                .srcSubresource = src_sub,
+                .srcOffset = {static_cast<s32>(sx), static_cast<s32>(sy),
+                              static_cast<s32>(src_3d ? sz : 0)},
+                .dstSubresource = dst_sub,
+                .dstOffset = {static_cast<s32>(dx), static_cast<s32>(dy),
+                              static_cast<s32>(dst_3d ? dz : 0)},
+                .extent = {width, height, depth},
+            };
+            Cmd().ResolveImage(source_image, src_layout, destination_image, dst_layout, region);
+        } else if (resized) {
+            const bool linear_filter =
+                (p.flags & static_cast<u32>(VC::NVNcopyFlags::LINEAR_FILTER_BIT)) != 0;
+            const bool filtered =
+                linear_filter && !src_view.depth && !src_view.stencil &&
+                !VideoCore::Surface::IsPixelFormatInteger(src_view.pixel_format) &&
+                impl.device.IsFormatSupported(src->host.format,
+                                              VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT,
+                                              FormatType::Optimal);
+            const VkImageBlit region{
+                .srcSubresource = src_sub,
+                .srcOffsets = {{static_cast<s32>(sx), static_cast<s32>(sy), 0},
+                               {static_cast<s32>(sx + sw), static_cast<s32>(sy + sh), 1}},
+                .dstSubresource = dst_sub,
+                .dstOffsets = {{static_cast<s32>(dx), static_cast<s32>(dy), 0},
+                               {static_cast<s32>(dx + dw), static_cast<s32>(dy + dh), 1}},
+            };
+            Cmd().BlitImage(source_image, src_layout, destination_image, dst_layout, region,
+                            filtered ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+        } else {
+            const VkImageCopy region{
+                .srcSubresource = src_sub,
+                .srcOffset = {static_cast<s32>(sx), static_cast<s32>(sy),
+                              static_cast<s32>(src_3d ? sz : 0)},
+                .dstSubresource = dst_sub,
+                .dstOffset = {static_cast<s32>(dx), static_cast<s32>(dy),
+                              static_cast<s32>(dst_3d ? dz : 0)},
+                .extent = {width, height, depth},
+            };
+            Cmd().CopyImage(source_image, src_layout, destination_image, dst_layout, region);
+        }
+    };
+    record(*src->image, *dst->image);
+    if (eye_copy) {
+        record(*src->eye->image, *dst->eye->image);
+        dst->eye_valid = true;
+        VideoCommon::VR::nvn_stereo.eye_copies.fetch_add(1, std::memory_order_relaxed);
     }
     MarkWritten(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
 }
@@ -6596,6 +6856,7 @@ void Recorder::Suspend() {
         return;
     }
     SubmitPiece();
+    VideoCommon::VR::nvn_stereo.es_suspends.fetch_add(1, std::memory_order_relaxed);
     const auto& entries = impl.submit_batch.entries;
     if (impl.mario_kart_world && impl.mkw_coalesce_early_submit && impl.options.early_submit &&
         SubmitAtEventWait(entries.size(), impl.gpu_submitted_seq.load(std::memory_order_relaxed),
@@ -6638,7 +6899,7 @@ bool Recorder::BeginRenderCondition() {
         occlusion = engine->BeginOcclusion(Cmd(), Counters());
     }
     if (render_state == RenderState::Conditional) {
-        engine->BeginConditional(Cmd(), condition_slot);
+        ConditionBegin();
         condition_open = true;
         engine->Stats().ops_gated.fetch_add(1, std::memory_order_relaxed);
     }
@@ -6650,7 +6911,7 @@ bool Recorder::BeginRenderCondition() {
 
 void Recorder::EndRenderCondition() {
     if (condition_open) {
-        impl.counters_engine->EndConditional(Cmd());
+        ConditionEnd();
         condition_open = false;
     }
 }
@@ -7737,6 +7998,159 @@ VkImage Recorder::RawPresentCopy(Storage& s, VkFormat raw_format, bool sampled) 
     return *scratch.image;
 }
 
+void Recorder::RecordHeadset(Storage& guest, Storage& left, const PixelRect& left_crop,
+                             const PixelRect& guest_crop, bool flip_y) {
+    Storage* const twin = guest.eye.get();
+    const bool pair = impl.vr.active && &left == &guest && twin != nullptr && guest.eye_valid &&
+                      twin->image;
+    impl.vr.presented_image = reinterpret_cast<u64>(&guest);
+    impl.vr.presented_pair = pair;
+    if (pair) {
+        auto& stereo = VideoCommon::VR::nvn_stereo;
+        std::scoped_lock lock{stereo.picture_mutex};
+        stereo.crop_size.Observe(guest_crop.width, guest_crop.height);
+        stereo.scene_size.Observe(impl.vr.scene_viewport.width, impl.vr.scene_viewport.height);
+    }
+    if (impl.vr.active && !pair) [[unlikely]] {
+        auto& stereo = VideoCommon::VR::nvn_stereo;
+        stereo.race_flat_presents.fetch_add(1, std::memory_order_relaxed);
+        if (stereo.flat_trace.load(std::memory_order_relaxed) > 0) {
+            stereo.flat_trace.fetch_sub(1, std::memory_order_relaxed);
+            // (RecordPresent has counted this present already.)
+            LOG_INFO(Render_Vulkan,
+                     "[nvn] vr: flat picture while stereo is on, present {}: the game's own image "
+                     "{}, twin {}, twin image {}, twin current {} (lost in present {}), {}x{} "
+                     "f{:#x}; the next frame is traced",
+                     impl.presents_recorded - 1, &left == &guest, twin != nullptr,
+                     twin != nullptr && twin->image, guest.eye_valid, guest.eye_lost_present,
+                     guest.extent.width, guest.extent.height, guest.desc.format);
+            stereo.trace.store(1, std::memory_order_relaxed);
+        }
+    }
+    if (left_crop.width == 0 || left_crop.height == 0 ||
+        !impl.VrAcquireHeadset(pair, {guest_crop.width, guest_crop.height})) {
+        return;
+    }
+    const VrState::Headset& target = impl.vr.headset;
+    if (impl.vr.headset_scratch_extent.width != target.extent.width ||
+        impl.vr.headset_scratch_extent.height != target.extent.height) {
+        for (auto& encoding : impl.vr.headset_scratch) {
+            for (vk::Image& image : encoding) {
+                if (image) {
+                    auto old = std::make_shared<vk::Image>(std::move(image));
+                    impl.retired.push_back({flight.seq, [old]() mutable { *old = vk::Image{}; }});
+                }
+            }
+        }
+        impl.vr.headset_scratch_extent = target.extent;
+    }
+    const bool srgb = UnormOfSrgb(left.host.format) != left.host.format;
+    auto& scratch = impl.vr.headset_scratch[srgb ? 1 : 0];
+    const u32 count = pair ? 2 : 1;
+    for (u32 e = 0; e < count; ++e) {
+        if (!scratch[e]) {
+            scratch[e] = impl.allocator->CreateImage({
+                .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+                .pNext = nullptr,
+                .flags = 0,
+                .imageType = VK_IMAGE_TYPE_2D,
+                .format = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM,
+                .extent = {target.extent.width, target.extent.height, 1},
+                .mipLevels = 1,
+                .arrayLayers = 1,
+                .samples = VK_SAMPLE_COUNT_1_BIT,
+                .tiling = VK_IMAGE_TILING_OPTIMAL,
+                .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+                .queueFamilyIndexCount = 0,
+                .pQueueFamilyIndices = nullptr,
+                .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+            });
+        }
+    }
+    if (pair) {
+        NoteTouched(guest.eye);
+        PrepareImages({{&left, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL},
+                       {twin, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL}});
+    } else {
+        PrepareImages({{&left, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL}});
+    }
+    // A pair fills each eye's image (it was rendered with that lens's frustum); a flat picture
+    // keeps its shape inside the left one.
+    const VkRect2D rect = pair ? VkRect2D{{0, 0}, target.extent} : target.content;
+    const VkImageSubresourceRange range{
+        .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+        .baseMipLevel = 0,
+        .levelCount = 1,
+        .baseArrayLayer = 0,
+        .layerCount = 1,
+    };
+    const VkImageSubresourceLayers layers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    for (u32 e = 0; e < count; ++e) {
+        const Storage& source = e == 0 ? left : *twin;
+        const PixelRect& crop = e == 0 ? left_crop : guest_crop;
+        VkImageMemoryBarrier barriers[2];
+        for (u32 i = 0; i < 2; ++i) {
+            barriers[i] = {
+                .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                .pNext = nullptr,
+                .srcAccessMask = 0,
+                .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+                .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+                .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .image = i == 0 ? *scratch[e] : target.image[e],
+                .subresourceRange = range,
+            };
+        }
+        Cmd().PipelineBarrier(ALL_STAGES, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, barriers[0]);
+        Cmd().PipelineBarrier(ALL_STAGES, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, barriers[1]);
+        const VkImageBlit blit{
+            .srcSubresource = layers,
+            .srcOffsets = {{static_cast<s32>(crop.x),
+                            static_cast<s32>(flip_y ? crop.y + crop.height : crop.y), 0},
+                           {static_cast<s32>(crop.x + crop.width),
+                            static_cast<s32>(flip_y ? crop.y : crop.y + crop.height), 1}},
+            .dstSubresource = layers,
+            .dstOffsets = {{rect.offset.x, rect.offset.y, 0},
+                           {rect.offset.x + static_cast<s32>(rect.extent.width),
+                            rect.offset.y + static_cast<s32>(rect.extent.height), 1}},
+        };
+        Cmd().BlitImage(*source.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, *scratch[e],
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, blit, VK_FILTER_LINEAR);
+        barriers[0].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        barriers[0].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        barriers[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        barriers[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        Cmd().PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                              barriers[0]);
+        const VkImageCopy copy{
+            .srcSubresource = layers,
+            .srcOffset = {rect.offset.x, rect.offset.y, 0},
+            .dstSubresource = layers,
+            .dstOffset = {rect.offset.x, rect.offset.y, 0},
+            .extent = {rect.extent.width, rect.extent.height, 1},
+        };
+        Cmd().CopyImage(*scratch[e], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target.image[e],
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, copy);
+        // The runtime takes its images back in the layout it handed them out in.
+        barriers[1].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        barriers[1].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        barriers[1].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        barriers[1].newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        Cmd().PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
+                              VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, barriers[1]);
+    }
+    if (impl.vr.trace) [[unlikely]] {
+        LOG_INFO(Render_Vulkan,
+                 "[nvn] vr trace: headset {} from {}x{} f{:#x} host format {} into {}x{}",
+                 pair ? "pair" : "flat picture", guest.extent.width, guest.extent.height,
+                 guest.desc.format, static_cast<int>(left.host.format), target.extent.width,
+                 target.extent.height);
+    }
+}
+
 bool Recorder::RecordWindowFilter(Texture& texture, VkFormat source_format, const Frame& frame,
                                   const PixelRect& crop, const PixelRect& picture,
                                   Settings::ScalingFilter filter, bool aligned_area,
@@ -7902,7 +8316,7 @@ GpuProf::Tag Recorder::ProfTexture(GpuProf::Kind kind, u64 serial, u32 count) co
     return tag;
 }
 
-bool Recorder::RecordPresent(Texture& texture, Frame& frame, std::vector<Frame*>& generated,
+bool Recorder::RecordPresent(Texture& texture, Frame*& window, std::vector<Frame*>& generated,
                              const VideoCommon::Nvn::PresentCrop& window_crop,
                              u32 window_origin) {
     VideoCommon::NvnDrawProbe::OnPresent();
@@ -7926,7 +8340,10 @@ bool Recorder::RecordPresent(Texture& texture, Frame& frame, std::vector<Frame*>
     NoteTouched(texture.storage);
     const bool image_ready = EnsureContentsAs("Present", guest, false, true);
     Storage& s = image_ready ? PresentSource(guest) : guest;
-    const Rescale::Factor present_scale = &s != &guest ? impl.RescaleFactor() : Rescale::Factor{};
+    // (Stereo diagnostic: the eye twin, which is the guest's size.)
+    const bool eye_source = s.eye_owner != nullptr;
+    const bool scaled_source = &s != &guest && !eye_source;
+    const Rescale::Factor present_scale = scaled_source ? impl.RescaleFactor() : Rescale::Factor{};
     if (!image_ready || !s.image) {
         Unsupported("Present", "the source image could not be created");
         return false;
@@ -7951,6 +8368,48 @@ bool Recorder::RecordPresent(Texture& texture, Frame& frame, std::vector<Frame*>
         .scale_percent = static_cast<u32>(setting.UpFactor() * 100.0f + 0.5f),
         .stage = own_upscaled ? own_stage : VideoCore::GameFrameSize::Stage::Game,
     });
+    const u64 present_index = ++impl.presents_recorded;
+    std::erase_if(impl.game_fsr3, [present_index](const auto& entry) {
+        return Fsr3Gpu::IsIdle(entry.second.last_present, present_index);
+    });
+    if (impl.costsplit) {
+        impl.costsplit->OnPresent(present_index);
+    }
+    if (Debug::OnPresent(present_index)) {
+        for (auto& [index, context] : impl.draw_contexts) {
+            context->DebugEndFrame();
+        }
+    }
+    if (impl.VrHeadsetWanted()) [[unlikely]] {
+        const PixelRect eye_crop =
+            CropRectOf(window_crop.x, window_crop.y, window_crop.width, window_crop.height,
+                       guest.extent.width, guest.extent.height);
+        // (The left eye is the game's own picture, whichever the window shows.)
+        Storage& left = eye_source ? guest : s;
+        RecordHeadset(guest, left,
+                      scaled_source ? ScalePresentCrop(eye_crop, present_scale, s.extent.width,
+                                                       s.extent.height)
+                                    : eye_crop,
+                       eye_crop, PresentFlipsY(window_origin));
+        // RecordHeadset has its own images. Acquire a desktop frame only for mirroring,
+        // captures or fallback. Returning an unused frame would still submit a fence.
+        if (!window && impl.vr.headset.acquired &&
+            impl.capture_directory.empty() && gpu_capture_png.empty() &&
+            !Common::DiagRequest::FrameBudget().Active()) {
+            const auto* const pending = impl.screenshot_requests.load(std::memory_order_acquire);
+            if (!pending || !pending->screenshot_requested.load()) {
+                return true;
+            }
+        }
+    }
+    if (!window) {
+        const Common::FrameStats::Scope acquire{Common::FrameStats::Cause::PresentAcquire};
+        window = impl.present_target->AcquireFrame();
+        if (!window) {
+            return false;
+        }
+    }
+    Frame& frame = *window;
     const VkImageMemoryBarrier frame_in{
         .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
         .pNext = nullptr,
@@ -7982,7 +8441,7 @@ bool Recorder::RecordPresent(Texture& texture, Frame& frame, std::vector<Frame*>
         CropRectOf(window_crop.x, window_crop.y, window_crop.width, window_crop.height,
                    guest.extent.width, guest.extent.height);
     const PixelRect crop_rect =
-        &s != &guest
+        scaled_source
             ? ScalePresentCrop(guest_crop, present_scale, s.extent.width, s.extent.height)
             : guest_crop;
     const PixelRect picture_rect =
@@ -7995,7 +8454,9 @@ bool Recorder::RecordPresent(Texture& texture, Frame& frame, std::vector<Frame*>
     const bool raw_copy = raw_format != s.host.format && UnormOfSrgb(frame_format) == frame_format;
     const VkFormat filter_format =
         UnormOfSrgb(frame_format) == frame_format ? raw_format : texture_format;
-    const auto filter_twin = &s != &guest ? impl.ScaledTextureOf(texture) : nullptr;
+    const auto filter_twin = eye_source      ? impl.EyeTextureOf(texture)
+                             : scaled_source ? impl.ScaledTextureOf(texture)
+                                             : nullptr;
     Texture& filter_texture = filter_twin ? *filter_twin : texture;
     const Debug::Config& debug = Debug::Get();
     const auto window_filter =
@@ -8241,18 +8702,6 @@ bool Recorder::RecordPresent(Texture& texture, Frame& frame, std::vector<Frame*>
         }
         return result;
     }();
-    const u64 present_index = ++impl.presents_recorded;
-    std::erase_if(impl.game_fsr3, [present_index](const auto& entry) {
-        return Fsr3Gpu::IsIdle(entry.second.last_present, present_index);
-    });
-    if (impl.costsplit) {
-        impl.costsplit->OnPresent(present_index);
-    }
-    if (Debug::OnPresent(present_index)) {
-        for (auto& [index, context] : impl.draw_contexts) {
-            context->DebugEndFrame();
-        }
-    }
     bool capture_due = present_index >= schedule.first && present_index <= schedule.last;
     if (schedule.skip_frames != 0) {
         const DrawCounters* counters =
@@ -8306,6 +8755,62 @@ bool Recorder::RecordPresent(Texture& texture, Frame& frame, std::vector<Frame*>
             RecordPictureReadback(readback, *frame.image, VK_IMAGE_LAYOUT_GENERAL,
                                   {0, 0, frame.width, frame.height}, VK_FILTER_NEAREST,
                                   {0, 0, readback.picture.width, readback.picture.height});
+        } else if (impl.vr.fake_headset[0] && impl.vr.headset.acquired &&
+                   (VideoCommon::VR::nvn_stereo.debug.load(std::memory_order_relaxed) & 4096) != 0) {
+            // Diagnostic: the screenshot is of the stand-in headset image this present wrote
+            // (the eye stereo_eye selects of a pair; the whole image, squeezed into the shot).
+            const u32 eye =
+                impl.vr.headset.pair &&
+                        VideoCommon::VR::nvn_stereo.present_eye.load(std::memory_order_relaxed) == 1
+                    ? 1
+                    : 0;
+            const VkImageMemoryBarrier to_source{
+                .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                .pNext = nullptr,
+                .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+                .oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .image = impl.vr.headset.image[eye],
+                .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
+            };
+            Cmd().PipelineBarrier(ALL_STAGES, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, to_source);
+            LOG_INFO(Render_Vulkan, "[nvn] vr show: stand-in headset image {} of a {}", eye,
+                     impl.vr.headset.pair ? "pair" : "flat picture");
+            RecordPictureReadback(readback, impl.vr.headset.image[eye],
+                                  VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                  {0, 0, impl.vr.headset.extent.width,
+                                   impl.vr.headset.extent.height},
+                                  VK_FILTER_LINEAR,
+                                  ScreenRect(requested_layout.screen, requested_layout.width,
+                                             requested_layout.height));
+        } else if (Storage* const shown =
+                       VideoCommon::VR::nvn_stereo.show.load(std::memory_order_relaxed) != 0
+                           ? impl.vr.show_target.get()
+                           : nullptr;
+                   shown != nullptr && shown->image && shown->aspect == VK_IMAGE_ASPECT_COLOR_BIT &&
+                   shown->samples == VK_SAMPLE_COUNT_1_BIT &&
+                   (shown->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0) {
+            // Diagnostic (stereo_show): the screenshot is of an intermediate target.
+            const bool right =
+                VideoCommon::VR::nvn_stereo.present_eye.load(std::memory_order_relaxed) == 1 &&
+                shown->eye && shown->eye->image;
+            NoteTouched(impl.vr.show_target);
+            PrepareImages({{shown, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL}});
+            LOG_INFO(Render_Vulkan,
+                     "[nvn] vr show: #{} {:#x} {}x{} f{:#x} levels {} eye_valid={} twin={} -> {} eye",
+                     impl.vr.show_bound, std::bit_cast<u64>(*shown->image), shown->extent.width,
+                     shown->extent.height, shown->desc.format, shown->levels,
+                     shown->eye_valid, shown->eye && shown->eye->image, right ? "right" : "left");
+            RecordPictureReadback(readback, right ? *shown->eye->image : *shown->image,
+                                  VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                  {0, 0, shown->extent.width, shown->extent.height},
+                                  VK_FILTER_LINEAR,
+                                  ScreenRect(requested_layout.screen, requested_layout.width,
+                                             requested_layout.height),
+                                  flip_y);
         } else {
             prepare_readback_source();
             RecordPictureReadback(readback, picture_source, picture_layout, crop_rect,
@@ -8512,6 +9017,12 @@ void Recorder::Finish(std::span<const VkSemaphore> binary_signals) {
     WriteReadbacks();
     EndSegment();
     draw.EndSubmission();
+    if (flight.counters && impl.counters_engine && impl.vr.active &&
+        VideoCommon::VR::nvn_stereo.early_fence.load(std::memory_order_relaxed) != 0) {
+        // The game may be let past this submission's sync before the GPU completes it.
+        impl.counters_engine->Preview(*flight.counters, impl.guest.load(std::memory_order_acquire),
+                                      impl.preview_report_clock);
+    }
     SubmitSegments(binary_signals);
     finished = true;
     if (impl.submit_batch.batching && binary_signals.empty() && !impl.submit_batch.entries.empty()) {
@@ -8643,6 +9154,17 @@ void Recorder::SubmitSegments(std::span<const VkSemaphore> binary_signals) {
         std::scoped_lock lock{impl.submit_mutex};
         const auto submit_locked = std::chrono::steady_clock::now();
         VkResult result = impl.queue.Submit(submits);
+        {
+            auto& timing = VideoCommon::VR::xr_timing;
+            using Timing = VideoCommon::VR::XrTiming;
+            const std::uint64_t waited = Timing::Between(submit_begin, submit_locked);
+            const std::uint64_t spent = Timing::Since(submit_locked);
+            timing.submits.fetch_add(1, std::memory_order_relaxed);
+            timing.submit_lock_us.fetch_add(waited, std::memory_order_relaxed);
+            timing.submit_us.fetch_add(spent, std::memory_order_relaxed);
+            Timing::Max(timing.submit_lock_max_us, waited);
+            Timing::Max(timing.submit_max_us, spent);
+        }
         if (const u64 from = impl.options.simulate_device_loss_from_seq;
             from != 0 && flight.seq >= from) {
             result = VK_ERROR_DEVICE_LOST;
@@ -8728,6 +9250,7 @@ void Recorder::WaitForSegment(u64 value) {
         .pSemaphores = &semaphore,
         .pValues = &value,
     };
+    const auto begin = std::chrono::steady_clock::now();
     for (;;) {
         const VkResult result = impl.dld.vkWaitSemaphores(impl.logical, &wait_info, 20'000'000);
         if (result == VK_TIMEOUT) {
@@ -8736,17 +9259,29 @@ void Recorder::WaitForSegment(u64 value) {
         vk::Check(result);
         break;
     }
+    auto& timing = VideoCommon::VR::xr_timing;
+    const u64 waited = VideoCommon::VR::XrTiming::Since(begin);
+    timing.segment_waits.fetch_add(1, std::memory_order_relaxed);
+    timing.segment_wait_us.fetch_add(waited, std::memory_order_relaxed);
+    VideoCommon::VR::XrTiming::Max(timing.segment_wait_max_us, waited);
 }
 
 void Recorder::MaybeSubmitEarly() {
     const Debug::Config& config = Debug::Get();
+    auto& es = VideoCommon::VR::nvn_stereo;
+    es.es_calls.fetch_add(1, std::memory_order_relaxed);
     if (config.early_interval_us == 0 || !impl.options.early_submit || finished) {
         return;
     }
     const auto ready = impl.submit_batch.ready_since;
     const bool can_split = !condition_open &&
                            (draw.PassOpen() || (!draw.HasInlineUpdates() && !draw.HasPendingClears()));
+    const auto note_blocked = [&] {
+        (condition_open ? es.es_cond : draw.HasInlineUpdates() ? es.es_inline : es.es_clears)
+            .fetch_add(1, std::memory_order_relaxed);
+    };
     if (!can_split && ready == std::chrono::steady_clock::time_point{}) {
+        note_blocked();
         return;
     }
     const auto now = std::chrono::steady_clock::now();
@@ -8761,20 +9296,40 @@ void Recorder::MaybeSubmitEarly() {
         }
     }
     if (!can_split) {
+        note_blocked();
         return;
     }
     const u64 elapsed = static_cast<u64>(
         std::chrono::duration_cast<std::chrono::microseconds>(now - piece_start).count());
     const u64 normal_us = early_pieces == 0 ? config.early_first_us : config.early_interval_us;
-    if (impl.mkw_coalesce_early_submit) {
+    const u64 stereo_us =
+        impl.vr.active && impl.mkw_coalesce_early_submit
+            ? static_cast<u64>(VideoCommon::VR::nvn_stereo.submit_us.load(std::memory_order_relaxed))
+            : 0;
+    if (stereo_us != 0) {
+        // Stereo rendering: see NvnStereoControl::submit_us.
+        const u64 pass_us = static_cast<u64>(
+            VideoCommon::VR::nvn_stereo.submit_pass_us.load(std::memory_order_relaxed));
+        if (elapsed < (early_pieces == 0 ? (std::min<u64>)(config.early_first_us, stereo_us)
+                                         : stereo_us)) {
+            es.es_time.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        if (draw.PassOpen() && (pass_us == 0 || elapsed < pass_us)) {
+            es.es_pass.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+    } else if (impl.mkw_coalesce_early_submit) {
         const u64 done = impl.gpu_completed_seq.load(std::memory_order_relaxed);
         const u64 busy_until = impl.gpu_submitted_seq.load(std::memory_order_relaxed);
         if (done < busy_until && busy_until < flight.seq &&
             elapsed < BusySubmitDelayUs(impl.mario_kart_world, busy_until - done)) {
+            es.es_flat.fetch_add(1, std::memory_order_relaxed);
             return;
         }
         if (!CoalescedEarlySubmitDue(early_pieces, elapsed, normal_us, config.early_pass_us,
                                      draw.PassOpen(), draw.HasShadows())) {
+            es.es_flat.fetch_add(1, std::memory_order_relaxed);
             return;
         }
     } else {
@@ -8789,6 +9344,12 @@ void Recorder::MaybeSubmitEarly() {
     impl.FlushSubmitBatch();
     ++early_pieces;
     impl.stats.early_submits.fetch_add(1, std::memory_order_relaxed);
+    es.es_pieces.fetch_add(1, std::memory_order_relaxed);
+    es.es_piece_us.fetch_add(
+        static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(
+                             std::chrono::steady_clock::now() - now)
+                             .count()),
+        std::memory_order_relaxed);
     if (Debug::Timeline()) {
         Debug::TimelineEvent("piece", flight.seq);
     }
@@ -8920,6 +9481,19 @@ VC::StreamItem::Step SubmissionItem::Advance(bool release) {
         if (Debug::Timeline()) {
             Debug::TimelineEvent("rec_end", submission.seq);
         }
+        {
+            auto& stereo = VideoCommon::VR::nvn_stereo;
+            if (submission.seq > stereo.replayed_seq.load(std::memory_order_relaxed)) {
+                stereo.replayed_seq.store(submission.seq, std::memory_order_release);
+            }
+            if (stereo.early_fence.load(std::memory_order_relaxed) != 0 && impl.vr.active) {
+                impl.FlushSubmitBatch();
+                std::scoped_lock wake_lock{VideoCommon::VR::early_fence_wake_mutex};
+                if (VideoCommon::VR::early_fence_wake) {
+                    VideoCommon::VR::early_fence_wake();
+                }
+            }
+        }
         recorder.reset();
     } catch (const std::exception& exception) {
         impl.stats.ops_failed.fetch_add(1, std::memory_order_relaxed);
@@ -9037,8 +9611,22 @@ void Context::Impl::FlushSubmitBatch() {
             {
                 const Common::FrameStats::Scope submit_stall{
                     Common::FrameStats::Cause::QueueSubmit};
+                const auto submit_begin = std::chrono::steady_clock::now();
                 std::scoped_lock lock{submit_mutex};
+                const auto submit_locked = std::chrono::steady_clock::now();
                 VkResult result = queue.Submit(submits);
+                {
+                    auto& timing = VideoCommon::VR::xr_timing;
+                    using Timing = VideoCommon::VR::XrTiming;
+                    const std::uint64_t waited =
+                        Timing::Between(submit_begin, submit_locked);
+                    const std::uint64_t spent = Timing::Since(submit_locked);
+                    timing.submits.fetch_add(1, std::memory_order_relaxed);
+                    timing.submit_lock_us.fetch_add(waited, std::memory_order_relaxed);
+                    timing.submit_us.fetch_add(spent, std::memory_order_relaxed);
+                    Timing::Max(timing.submit_lock_max_us, waited);
+                    Timing::Max(timing.submit_max_us, spent);
+                }
                 if (const u64 from = options.simulate_device_loss_from_seq;
                     from != 0 && max_seq >= from) {
                     result = VK_ERROR_DEVICE_LOST;
@@ -9200,7 +9788,9 @@ void Context::Impl::ExecutePresent(const VC::PresentRequest& request, InFlight& 
         if (Debug::Timeline()) {
             Debug::TimelineEvent("pres_begin", request.seq);
         }
-        if (displayable) {
+        const bool defer_window = displayable && VrHeadsetWanted() &&
+                                  !VideoCommon::VR::vr_tuning.mirror.load();
+        if (displayable && !defer_window) {
             const Common::FrameStats::Scope acquire{Common::FrameStats::Cause::PresentAcquire};
             frame = present_target->AcquireFrame();
         }
@@ -9210,8 +9800,9 @@ void Context::Impl::ExecutePresent(const VC::PresentRequest& request, InFlight& 
         Recorder recorder(*this, request.queue, flight, true);
         recorder.gpu_capture_png = std::move(gpu_capture_png);
         replay_stage.store("present: record", std::memory_order_relaxed);
-        if (frame && !recorder.RecordPresent(*texture, *frame, generated, request.crop,
-                                                   request.window_origin)) {
+        if ((frame || defer_window) &&
+            !recorder.RecordPresent(*texture, frame, generated, request.crop, request.window_origin) &&
+            frame) {
             present_target->ReleaseFrame(std::exchange(frame, nullptr));
         }
         replay_stage.store("present: finish", std::memory_order_relaxed);
@@ -9237,6 +9828,8 @@ void Context::Impl::ExecutePresent(const VC::PresentRequest& request, InFlight& 
         }
         FlushSubmitBatch();
         work_submitted = true;
+        const bool headset_only = !frame && vr.headset.acquired;
+        VrReleaseHeadset(true, flight.semaphore, flight.value);
         replay_stage.store("present: hand over", std::memory_order_relaxed);
         if (frame) {
             const Common::FrameStats::Scope hand_over{Common::FrameStats::Cause::PresentHandOver};
@@ -9256,6 +9849,9 @@ void Context::Impl::ExecutePresent(const VC::PresentRequest& request, InFlight& 
             frame->light_frame_arrival = light ? std::chrono::steady_clock::now()
                                                : std::chrono::steady_clock::time_point{};
             present_target->PresentFrame(frame);
+        } else if (headset_only) {
+            VideoCommon::VR::vr_tuning.direct_frames.fetch_add(1, std::memory_order_relaxed);
+            present_target->HeadsetFrameDisplayed();
         }
         if (draw_resources) {
             draw_resources->NoteAsyncSkips(presents_recorded);
@@ -9266,6 +9862,9 @@ void Context::Impl::ExecutePresent(const VC::PresentRequest& request, InFlight& 
                 draw_resources->TracePresent(presents_recorded);
             }
         }
+        // Stereo rendering: the frame boundary, where the next frame's eye cameras are read.
+        VrBeginFrame();
+        preview_report_clock.EndFrame();
         replay_stage.store("present: done", std::memory_order_relaxed);
         if (Debug::Timeline()) {
             Debug::TimelineEvent("pres_end", request.seq);
@@ -9279,6 +9878,7 @@ void Context::Impl::ExecutePresent(const VC::PresentRequest& request, InFlight& 
                 present_target->ReleaseFrame(extra);
             }
         }
+        VrReleaseHeadset(work_submitted, flight.semaphore, flight.value);
         stats.ops_failed.fetch_add(1, std::memory_order_relaxed);
         LOG_ERROR(Render_Vulkan, "[nvn] present {} failed: {}", request.seq, exception.what());
         NoteIfDeviceLost("a present");

@@ -24,6 +24,8 @@ namespace Vulkan::vk {
 
 namespace {
 
+DeviceCreateOverride device_create_override{};
+
 template <typename T, typename Query>
 VkResult Enumerate(std::vector<T>& values, Query&& query) {
     static constexpr int MAX_ATTEMPTS = 8;
@@ -661,15 +663,22 @@ Device Device::Create(VkPhysicalDevice physical_device, Span<VkDeviceQueueCreate
         .ppEnabledExtensionNames = enabled_extensions.data(),
         .pEnabledFeatures = nullptr,
     };
-    VkDevice device;
-    Check(dispatch.vkCreateDevice(physical_device, &ci, nullptr, &device));
+    VkDevice device = VK_NULL_HANDLE;
+    if (device_create_override == nullptr ||
+        !device_create_override(physical_device, ci, dispatch.vkGetInstanceProcAddr, device)) {
+        Check(dispatch.vkCreateDevice(physical_device, &ci, nullptr, &device));
+    }
     Load(device, dispatch);
     return Device(device, dispatch);
 }
 
-Queue Device::GetQueue(u32 family_index) const noexcept {
+void SetDeviceCreateOverride(DeviceCreateOverride override) noexcept {
+    device_create_override = override;
+}
+
+Queue Device::GetQueue(u32 family_index, u32 queue_index) const noexcept {
     VkQueue queue;
-    dld->vkGetDeviceQueue(handle, family_index, 0, &queue);
+    dld->vkGetDeviceQueue(handle, family_index, queue_index, &queue);
     return Queue(queue, *dld);
 }
 

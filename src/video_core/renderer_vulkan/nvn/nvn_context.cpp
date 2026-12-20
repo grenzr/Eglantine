@@ -36,7 +36,11 @@
 #include "video_core/renderer_vulkan/nvn/nvn_impl.h"
 #include "video_core/renderer_vulkan/vk_present_manager.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
+#include "video_core/renderer_vulkan/vk_vr_presenter.h"
 #include "video_core/renderer_vulkan/nvn/nvn_sparse.h"
+#ifdef _WIN32
+#include "common/windows/cpu_layout.h"
+#endif
 #include "video_core/renderer_vulkan/nvn/nvn_write_back.h"
 #include "video_core/vulkan_common/vma.h"
 #ifdef _WIN32
@@ -136,6 +140,10 @@ public:
 
     void PresentFrame(Frame* frame) override {
         present_manager.PresentSubmitted(frame);
+        window.OnFrameDisplayed();
+    }
+
+    void HeadsetFrameDisplayed() override {
         window.OnFrameDisplayed();
     }
 
@@ -382,6 +390,9 @@ Context::Impl::Impl(const Device& device_, std::mutex& submit_mutex_,
     draw_resources = std::make_unique<DrawResources>(*this);
     replay_thread = std::thread([this] {
         Common::SetCurrentThreadName("NvnReplay");
+#ifdef _WIN32
+        Common::Windows::StartNx2CpuLayout();
+#endif
         CommandStream stream{dld};
         ReplayMain();
     });
@@ -649,6 +660,10 @@ Context::Impl::~Impl() {
         replay_thread.join();
     }
     DropDebugCapture();
+    if (VrPresenter* const presenter = vr_presenter.load(std::memory_order_acquire)) {
+        // (It polls the queues' timeline semaphores for the pictures it has not shown yet.)
+        presenter->ForgetExternal();
+    }
     try {
         streams.Clear();
     } catch (const std::exception& exception) {
@@ -743,6 +758,7 @@ Context::Impl::~Impl() {
         }
     }
     pools.clear();
+    ++pools_epoch;
     if (sparse_pages) {
         ASSERT_MSG(sparse_pages.use_count() == 1, "a sparse backing outlives the context");
         sparse_pages.reset();
@@ -785,8 +801,12 @@ Context::Impl::~Impl() {
     game_fsr3.clear();
     fsr3_gpu.reset();
     game_dlss.clear();
+    // (Images of the allocator that is about to go: the members are destroyed after it.)
+    vr.headset_scratch = {};
+    vr.fake_headset = {};
     allocator.reset();
     command_buffer_allocations.clear();
+    vr.eye_cmd_allocations.clear();
     command_pool.reset();
     if (vma) {
         vmaDestroyAllocator(vma);
@@ -1752,6 +1772,11 @@ void Context::Impl::CompleteMain() {
             free_command_buffers.insert(free_command_buffers.end(), flight->command_buffers.begin(),
                                         flight->command_buffers.end());
         }
+        if (!flight->eye_command_buffers.empty()) {
+            std::scoped_lock lock{free_commands_mutex};
+            vr.free_eye_cmds.insert(vr.free_eye_cmds.end(), flight->eye_command_buffers.begin(),
+                                    flight->eye_command_buffers.end());
+        }
         if (gpu_complete && !flight->staging.empty() &&
             !device_lost.load(std::memory_order_acquire)) {
             std::scoped_lock lock{staging_cache_mutex};
@@ -2408,6 +2433,11 @@ void Context::SetScreenshotRequests(VideoCore::RendererSettings& settings) {
     impl->screenshot_requests.store(&settings, std::memory_order_release);
 }
 
+void Context::SetVrPresenter(VrPresenter* presenter, Scheduler& scheduler) {
+    impl->vr_scheduler = &scheduler;
+    impl->vr_presenter.store(presenter, std::memory_order_release);
+}
+
 void Context::NoteTextureHolders(VC::TextureHolderReport&& report) {
     impl->Enqueue(CmdTextureHolders{std::move(report)}, nullptr);
 }
@@ -2487,6 +2517,16 @@ std::string Context::DescribeMemory() const {
         text += fmt::format("process private {} MiB, private working set {} MiB, shared commit "
                             "{} MiB",
                             mib(private_bytes), mib(private_ws), mib(shared_commit));
+    }
+    if (VideoCommon::VR::nvn_stereo.vma_dump_request.exchange(0) != 0) {
+        char* stats{};
+        vmaBuildStatsString(impl->vma, &stats, VK_TRUE);
+        const char* path = std::getenv("EDEN_VR_VMA_DUMP");
+        if (std::FILE* file = std::fopen(path && *path ? path : "vma-dump.json", "wb")) {
+            std::fputs(stats, file);
+            std::fclose(file);
+        }
+        vmaFreeStatsString(impl->vma, stats);
     }
     {
         const VkPhysicalDeviceMemoryProperties* properties{};

@@ -255,6 +255,11 @@ struct CommandStream::Impl {
         Array<&DispatchTable::vkCmdCopyImageToBuffer>(count, regions, cmd, src, layout, dst);
     }
 
+    static void VKAPI_CALL ExecuteCommands(VkCommandBuffer cmd, u32 count,
+                                           const VkCommandBuffer* buffers) {
+        Array<&DispatchTable::vkCmdExecuteCommands>(count, buffers, cmd);
+    }
+
     static void VKAPI_CALL SetBlendConstants(VkCommandBuffer cmd, const float* values) {
         const auto fn = current->direct.vkCmdSetBlendConstants;
         const std::array constants{values[0], values[1], values[2], values[3]};
@@ -519,6 +524,7 @@ struct CommandStream::Impl {
         set(&DispatchTable::vkCmdClearDepthStencilImage,
             &ClearImage<&DispatchTable::vkCmdClearDepthStencilImage, VkClearDepthStencilValue>);
         set(&DispatchTable::vkCmdCopyBuffer, CopyBuffer);
+        set(&DispatchTable::vkCmdExecuteCommands, ExecuteCommands);
         set(&DispatchTable::vkCmdCopyBufferToImage, CopyBufferToImage);
         set(&DispatchTable::vkCmdCopyImage, CopyImage);
         set(&DispatchTable::vkCmdCopyImageToBuffer, CopyImageToBuffer);
@@ -560,6 +566,65 @@ void CommandStream::Drain() {
     if (auto* const stream = Impl::current) {
         stream->queue.Drain();
     }
+}
+
+namespace {
+
+void BeginSecondaryNow(PFN_vkBeginCommandBuffer fn, VkCommandBuffer secondary,
+                       VkRenderPass render_pass, VkFramebuffer framebuffer) {
+    const VkCommandBufferInheritanceInfo inheritance{
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO,
+        .pNext = nullptr,
+        .renderPass = render_pass,
+        .subpass = 0,
+        .framebuffer = framebuffer,
+        .occlusionQueryEnable = VK_FALSE,
+        .queryFlags = 0,
+        .pipelineStatistics = 0,
+    };
+    const VkCommandBufferBeginInfo begin{
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+        .pNext = nullptr,
+        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT |
+                 VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT,
+        .pInheritanceInfo = &inheritance,
+    };
+    if (const VkResult result = fn(secondary, &begin); result != VK_SUCCESS) {
+        LOG_ERROR(Render_Vulkan, "[nvn] vr: secondary command buffer begin failed ({})",
+                  static_cast<int>(result));
+    }
+}
+
+void EndSecondaryNow(PFN_vkEndCommandBuffer fn, VkCommandBuffer secondary) {
+    if (const VkResult result = fn(secondary); result != VK_SUCCESS) {
+        LOG_ERROR(Render_Vulkan, "[nvn] vr: secondary command buffer end failed ({})",
+                  static_cast<int>(result));
+    }
+}
+
+}
+
+void CommandStream::BeginSecondary(const vk::DeviceDispatch& dispatch, VkCommandBuffer secondary,
+                                   VkRenderPass render_pass, VkFramebuffer framebuffer) {
+    auto* const stream = Impl::current;
+    if (stream && &stream->commands == &dispatch) {
+        const auto fn = stream->direct.vkBeginCommandBuffer;
+        stream->queue.Record([=](const std::byte*) {
+            BeginSecondaryNow(fn, secondary, render_pass, framebuffer);
+        });
+        return;
+    }
+    BeginSecondaryNow(dispatch.vkBeginCommandBuffer, secondary, render_pass, framebuffer);
+}
+
+void CommandStream::EndSecondary(const vk::DeviceDispatch& dispatch, VkCommandBuffer secondary) {
+    auto* const stream = Impl::current;
+    if (stream && &stream->commands == &dispatch) {
+        const auto fn = stream->direct.vkEndCommandBuffer;
+        stream->queue.Record([=](const std::byte*) { EndSecondaryNow(fn, secondary); });
+        return;
+    }
+    EndSecondaryNow(dispatch.vkEndCommandBuffer, secondary);
 }
 
 bool CommandStream::QueueTemplate(const vk::DeviceDispatch& direct, VkCommandBuffer cmd,

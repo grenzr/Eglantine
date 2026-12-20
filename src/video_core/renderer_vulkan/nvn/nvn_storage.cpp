@@ -34,6 +34,7 @@
 #include "video_core/renderer_vulkan/nvn/nvn_storage_pressure.h"
 #include "video_core/renderer_vulkan/nvn/nvn_upload.h"
 #include "video_core/textures/decoders.h"
+#include "video_core/vr_geometry_probe.h"
 
 namespace Vulkan::Nvn {
 namespace {
@@ -46,8 +47,11 @@ u32 Mip(u32 size, u32 level) {
 
 u64 Context::Impl::PollTick() {
     constexpr u64 IDLE_FRAME_TICKS = 4;
-    const auto now = std::chrono::steady_clock::now();
     const u64 presents = stats.presents.load(std::memory_order_relaxed);
+    if (poll_cached_valid && presents == poll_cached_presents) {
+        return poll_tick;
+    }
+    const auto now = std::chrono::steady_clock::now();
     if (poll_last_change == std::chrono::steady_clock::time_point{}) {
         poll_presents_seen = presents;
         poll_last_change = now;
@@ -71,6 +75,8 @@ u64 Context::Impl::PollTick() {
                              .count()) /
         16;
     poll_tick = (std::max)(poll_tick, poll_tick_at_change + idle);
+    poll_cached_valid = true;
+    poll_cached_presents = presents;
     return poll_tick;
 }
 
@@ -112,6 +118,12 @@ bool Context::Impl::TakePoolCpuWrites(Pool& pool) {
                     const size_t index = static_cast<size_t>(page);
                     if (index < pool.page_write_gen.size()) {
                         pool.page_write_gen[index] = pool.cpu_write_gen;
+                        if ((index >> 3) < pool.page_write_block_gen.size()) {
+                            pool.page_write_block_gen[index >> 3] = pool.cpu_write_gen;
+                        }
+                        if ((index >> 9) < pool.page_write_super_gen.size()) {
+                            pool.page_write_super_gen[index >> 9] = pool.cpu_write_gen;
+                        }
                     }
                 }
             }
@@ -129,6 +141,8 @@ bool Context::Impl::TakePoolCpuWrites(Pool& pool) {
         const size_t page_count =
             static_cast<size_t>((pool.size + Pool::MIRROR_PAGE - 1) / Pool::MIRROR_PAGE);
         pool.page_write_gen.assign(page_count, 0);
+        pool.page_write_block_gen.assign((page_count + 63) / 8, 0);
+        pool.page_write_super_gen.assign((page_count + 511) / 512, 0);
         pool.mirror_armed_bits.assign((page_count + 63) / 64, 0);
         pool.mirror_write_epoch = memory->WriteEpoch(pool.mirror_track);
         pool.mirror_epoch_clean = pool.mirror_write_epoch
@@ -167,6 +181,12 @@ bool Context::Impl::TakePoolCpuWrites(Pool& pool) {
             }
             if (index < pool.page_write_gen.size()) {
                 pool.page_write_gen[index] = pool.cpu_write_gen;
+                if ((index >> 3) < pool.page_write_block_gen.size()) {
+                    pool.page_write_block_gen[index >> 3] = pool.cpu_write_gen;
+                }
+                if ((index >> 9) < pool.page_write_super_gen.size()) {
+                    pool.page_write_super_gen[index >> 9] = pool.cpu_write_gen;
+                }
             }
         }
     }
@@ -241,7 +261,7 @@ void Context::Impl::ArmPoolMirrorPages(Pool& pool, u64 first_page, u64 last_page
 }
 
 bool Context::Impl::PoolWrittenSince(const Pool& pool, u64 offset, u64 size, u32 gen) {
-    if (size == 0) {
+    if (size == 0 || pool.cpu_write_gen <= gen) {
         return false;
     }
     const u64 first = offset / Pool::MIRROR_PAGE;
@@ -249,12 +269,58 @@ bool Context::Impl::PoolWrittenSince(const Pool& pool, u64 offset, u64 size, u32
     if (last >= pool.page_write_gen.size()) {
         return true;
     }
-    for (u64 page = first; page <= last; ++page) {
-        if (pool.page_write_gen[static_cast<size_t>(page)] > gen) {
+    const auto any_written = [&](u64 begin, u64 end) {
+        for (u64 page = begin; page <= end; ++page) {
+            if (pool.page_write_gen[static_cast<size_t>(page)] > gen) {
+                return true;
+            }
+        }
+        return false;
+    };
+    const size_t blocks = pool.page_write_block_gen.size();
+    if (blocks * 8 < pool.page_write_gen.size()) {
+        return any_written(first, last);
+    }
+    const u64 first_block = first >> 3;
+    const u64 last_block = last >> 3;
+    if (first_block == last_block) {
+        return any_written(first, last);
+    }
+    if (pool.page_write_block_gen[static_cast<size_t>(first_block)] > gen &&
+        any_written(first, ((first_block + 1) << 3) - 1)) {
+        return true;
+    }
+    u64 block = first_block + 1;
+    const u64 super_count = pool.page_write_super_gen.size();
+    if (super_count * 64 >= blocks * 8) {
+        while (block < last_block && (block & 63) != 0) {
+            if (pool.page_write_block_gen[static_cast<size_t>(block)] > gen &&
+                any_written(block << 3, ((block + 1) << 3) - 1)) {
+                return true;
+            }
+            ++block;
+        }
+        while (block + 64 <= last_block) {
+            if (pool.page_write_super_gen[static_cast<size_t>(block >> 6)] > gen) {
+                for (u64 k = 0; k < 64; ++k) {
+                    const u64 inner = block + k;
+                    if (pool.page_write_block_gen[static_cast<size_t>(inner)] > gen &&
+                        any_written(inner << 3, ((inner + 1) << 3) - 1)) {
+                        return true;
+                    }
+                }
+            }
+            block += 64;
+        }
+    }
+    for (; block < last_block; ++block) {
+        if (pool.page_write_block_gen[static_cast<size_t>(block)] > gen &&
+            any_written(block << 3, ((block + 1) << 3) - 1)) {
             return true;
         }
     }
-    return false;
+    return pool.page_write_block_gen[static_cast<size_t>(last_block)] > gen &&
+           any_written(last_block << 3, last);
 }
 
 bool Context::Impl::SettleLinearWriteback(Storage& s) {
@@ -310,11 +376,16 @@ void Context::Impl::DetectGuestChange(Storage& s, u64 seq) {
     }
     s.checked_seq = seq;
     const u64 tick = PollTick();
-    const auto pool_it = pools.find(s.pool_serial);
-    if (pool_it == pools.end() || s.pool_offset >= pool_it->second->size) {
+    if (s.pool_cache_epoch != pools_epoch) {
+        const auto it = pools.find(s.pool_serial);
+        s.pool_cache = it != pools.end() ? it->second.get() : nullptr;
+        s.pool_cache_epoch = pools_epoch;
+    }
+    Pool* const pool_ptr = s.pool_cache;
+    if (pool_ptr == nullptr || s.pool_offset >= pool_ptr->size) {
         return;
     }
-    Pool& pool = *pool_it->second;
+    Pool& pool = *pool_ptr;
     const bool watching = s.origin == StorageOrigin::Gpu;
     if (watching && ((pool.flags & PoolFlag::CpuNoAccess) != 0 || pool.IsVirtual())) {
         return;
@@ -1104,7 +1175,7 @@ void Context::Impl::MapVirtualNow(u64 pool_serial, const std::vector<VC::Virtual
     }
     Pool& pool = *found->second;
     if (!mappings.empty()) {
-        ++mkw_mapping_generation;
+        ++pool_generation;
     }
     PoolIndex* const index = [&]() -> PoolIndex* {
         const auto it = storage_index.find(pool_serial);
@@ -1955,7 +2026,9 @@ void Context::Impl::TrimStorageCache(bool at_present, u64 retire_seq) {
         const u64 slack = presents >= trim_slack_credit_resume_present
                               ? snapshot.replay_allocator_slack
                               : 0;
-        return MeasureStoragePressure(snapshot.budget, snapshot.occupied, slack);
+        return MeasureStoragePressure(
+            snapshot.budget, snapshot.occupied, slack,
+            VideoCommon::VR::nvn_stereo.pressure_reserve_pct.load(std::memory_order_relaxed));
     };
     StoragePressure current_pressure{};
     if (!trim_legacy) {
@@ -1977,6 +2050,8 @@ void Context::Impl::TrimStorageCache(bool at_present, u64 retire_seq) {
     }
     auto plan = PlanStorageTrim(storage_cache_bytes, storage_cache_budget,
                                 memory ? memory->budget : 0, current_pressure);
+    plan.pressure_idle =
+        VideoCommon::VR::nvn_stereo.pressure_idle_presents.load(std::memory_order_relaxed);
     if (!at_present && trim_budget_pending && !plan.pressure && presents < trim_next_present) {
         trim_floor_bytes = storage_cache_bytes + (std::max)(storage_cache_budget / 32, u64{1});
         return;
@@ -2040,12 +2115,49 @@ bool Context::Impl::TrimResidentImages(const StorageTrimPlan& plan, bool at_pres
     std::vector<Candidate> from_guest;
     std::vector<Candidate> demotable;
     std::vector<Candidate> live_gpu_demotable;
+    // Stereo render targets the game left behind when its dynamic resolution moved on.
+    // Their twins were released above; under device memory pressure the owner images go too.
+    std::vector<Candidate> stale_eye_targets;
     std::vector<Candidate> rebuilt_targets;
     std::vector<Candidate> cold_scaled;
     const auto idle_target = [&](const Storage& s) {
         return !s.InUseAfter(done_seq) && s.bindless_active_count == 0 &&
                presents >= s.last_used_present &&
                presents - s.last_used_present >= DEMOTE_KEEP_GPU_PRESENTS;
+    };
+    // Stereo rendering: the right eye's twin of an image is used only where the image is, so a
+    // twin whose image nothing has used for a while is given back. The game keeps the targets of
+    // every scene it has shown (a preview for each kart and driver of the menus, the targets of
+    // the last race), and their twins, which no texture names and no budget counts, came to
+    // 2 GiB within ten minutes. The image itself stays, under the rules below; an image that is
+    // used again gets a new twin, started from what the image holds (HostEyePrepareTarget).
+    const u64 twin_idle_presents = plan.pressure ? StorageTrimPlan::PRESSURE_IDLE
+                                   : trim_age_presents != 0 ? trim_age_presents
+                                                            : StorageTrimPlan::BUDGET_IDLE * 2;
+    const auto release_idle_twin = [&](Storage& s) {
+        Storage& twin = *s.eye;
+        if (s.InUseAfter(done_seq) || twin.InUseAfter(done_seq) ||
+            s.bindless_active_count != 0 || twin.bindless_active_count != 0 ||
+            presents < s.last_used_present ||
+            presents - s.last_used_present < twin_idle_presents ||
+            presents < twin.last_used_present ||
+            presents - twin.last_used_present < twin_idle_presents) {
+            return;
+        }
+        auto old_image = std::make_shared<vk::Image>(std::move(twin.image));
+        auto old_views = std::make_shared<std::vector<vk::ImageView>>(
+            draw_resources ? draw_resources->TakeStorageViews(twin)
+                           : std::vector<vk::ImageView>{});
+        const u64 after_seq = (std::max)(retire_seq, (std::max)(s.last_used_seq, twin.last_used_seq));
+        retired.push_back({after_seq, [old_image, old_views]() mutable {
+                               old_views->clear();
+                               *old_image = vk::Image{};
+                           }});
+        twin.image = vk::Image{};
+        twin.current_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        ++twin.image_gen;
+        s.eye_valid = false;
+        VideoCommon::VR::nvn_stereo.twins_released.fetch_add(1, std::memory_order_relaxed);
     };
     if (plan.pressure || !trim_for_budget) {
         trim_candidates.clear();
@@ -2067,10 +2179,16 @@ bool Context::Impl::TrimResidentImages(const StorageTrimPlan& plan, bool at_pres
         const auto it = storage_entries[slot];
         const auto& storage = it->second;
         const bool live = storage.use_count() > 1;
+        if (at_present && storage->eye && storage->eye->image) {
+            release_idle_twin(*storage);
+        }
         if ((live && !can_demote) || storage->sparse || storage->InUseAfter(done_seq) ||
             storage->bindless_active_count != 0 ||
             (!live && storage->scaled && (storage->scaled.use_count() > 1 ||
-                                           storage->scaled->InUseAfter(done_seq)))) {
+                                           storage->scaled->InUseAfter(done_seq))) ||
+            (storage->eye && storage->eye->image &&
+             (live || storage->eye.use_count() > 1 || storage->eye->InUseAfter(done_seq)))) {
+            // (A target with an eye twin keeps its image: the twin is made like it.)
             continue;
         }
         const bool gpu = storage->origin == StorageOrigin::Gpu;
@@ -2098,10 +2216,16 @@ bool Context::Impl::TrimResidentImages(const StorageTrimPlan& plan, bool at_pres
                     demotable.push_back({storage->last_used_seq, it, keep_below});
                 }
             } else if (gpu && idle >= DEMOTE_KEEP_GPU_PRESENTS) {
-                auto& candidates = plan.DeferRebuiltTarget(presents, storage->last_demoted_present,
-                                                            idle)
-                                       ? rebuilt_targets
-                                       : live_gpu_demotable;
+                const bool stale_eye_target =
+                    plan.pressure && storage->eye != nullptr && !storage->eye->image &&
+                    (storage->usage & TARGET_USAGE) != 0 && !storage->force_upload &&
+                    storage->linear_writeback_seq == 0 &&
+                    (!storage->scaled || !storage->scaled->image);
+                auto& candidates =
+                    stale_eye_target ? stale_eye_targets
+                    : plan.DeferRebuiltTarget(presents, storage->last_demoted_present, idle)
+                        ? rebuilt_targets
+                        : live_gpu_demotable;
                 candidates.push_back({storage->last_used_seq, it});
             }
             continue;
@@ -2303,6 +2427,20 @@ bool Context::Impl::TrimResidentImages(const StorageTrimPlan& plan, bool at_pres
             }
         };
         reclaim_targets(live_gpu_demotable);
+        std::sort(stale_eye_targets.begin(), stale_eye_targets.end(), by_age);
+        for (const Candidate& candidate : stale_eye_targets) {
+            if (storage_cache_bytes <= target || operations >= max_ops ||
+                demote_ops >= demote_limit) {
+                break;
+            }
+            Storage& storage = *candidate.entry->second;
+            if (storage.eye && storage.eye->image) {
+                continue;
+            }
+            demote_storage(storage, Release::Superseded);
+            VideoCommon::VR::nvn_stereo.stale_targets_released.fetch_add(
+                1, std::memory_order_relaxed);
+        }
         std::sort(demotable.begin(), demotable.end(), by_age);
         for (size_t i = 0; i < demotable.size(); ++i) {
             const auto& candidate = demotable[i];
@@ -2411,7 +2549,7 @@ void Context::Impl::LogStorageCensus() {
         u64 count{};
         u64 bytes{};
     };
-    Kind sparse, targets, depth, astc, other, gpu_written;
+    Kind sparse, targets, depth, astc, other, gpu_written, eye_twins;
     std::array<Kind, ASTC_STANDIN_COUNT> held_by_format{};
     u64 sparse_bound = 0;
     std::vector<const Storage*> largest;
@@ -2437,6 +2575,11 @@ void Context::Impl::LogStorageCensus() {
         if (s.origin == StorageOrigin::Gpu) {
             ++gpu_written.count;
             gpu_written.bytes += s.vram_bytes;
+        }
+        if (s.eye && s.eye->image) {
+            // Stereo rendering: the right eye's twin of this image, which no texture names.
+            ++eye_twins.count;
+            eye_twins.bytes += s.eye->vram_bytes;
         }
         largest.push_back(&s);
     };
@@ -2467,11 +2610,12 @@ void Context::Impl::LogStorageCensus() {
     LOG_INFO(Render_Vulkan,
              "[nvn] storage census: {} images, estimated MiB (count): sparse {} ({}, bound {}), depth {} "
              "({}), colour targets {} ({}), compressed stand-ins {} ({}; {}), other {} "
-             "({}); GPU-written {} ({}); cache {} MiB; sparse pages bound/reserved {}/{} MiB",
+             "({}); GPU-written {} ({}); right-eye twins {} ({}); cache {} MiB; sparse pages "
+             "bound/reserved {}/{} MiB",
              seen.size(), mib(sparse.bytes), sparse.count, mib(sparse_bound), mib(depth.bytes),
              depth.count, mib(targets.bytes), targets.count, mib(astc.bytes), astc.count, as_bc,
              mib(other.bytes), other.count, mib(gpu_written.bytes), gpu_written.count,
-             mib(storage_cache_bytes), sparse_pages ? mib(sparse_pages->UsedBytes()) : 0,
+             mib(eye_twins.bytes), eye_twins.count, mib(storage_cache_bytes), sparse_pages ? mib(sparse_pages->UsedBytes()) : 0,
              sparse_pages ? mib(sparse_pages->ReservedBytes()) : 0);
     if (smart_bc.enabled) {
         const auto total = [](const std::atomic<u64>& value) {
@@ -2636,13 +2780,14 @@ void Context::Impl::LogStorageCensus() {
     }
     for (size_t i = 0; i < top; ++i) {
         const Storage& s = *largest[i];
-        LOG_INFO(Render_Vulkan, "[nvn] storage census: #{} {}x{}x{} lv {} fmt {:#x} flags {:#x} {} MiB{}{}{}{}",
+        LOG_INFO(Render_Vulkan, "[nvn] storage census: #{} {}x{}x{} lv {} fmt {:#x} flags {:#x} {} MiB{}{}{}{}{}",
                  i + 1, s.extent.width, s.extent.height, s.layers, s.levels, s.desc.format,
                  s.desc.flags, mib(s.vram_bytes), s.sparse ? " sparse" : "",
                  s.host.needs_transcode ? " stand-in" : "",
                  s.host.bc_standin ? fmt::format(" {}", AstcStandinName(BcStandinOf(s.host)))
                                    : std::string{},
-                 s.origin == StorageOrigin::Gpu ? " gpu-written" : "");
+                 s.origin == StorageOrigin::Gpu ? " gpu-written" : "",
+                 s.eye && s.eye->image ? " +right-eye twin" : "");
     }
 }
 

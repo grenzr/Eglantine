@@ -37,6 +37,7 @@
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_memory_budget.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
+#include "video_core/vr_geometry_probe.h"
 #include "video_core/gpu_logging/gpu_logging.h"
 #ifdef EGLANTINE_STREAMLINE
 #include "video_core/vulkan_common/streamline.h"
@@ -776,6 +777,11 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
 
     graphics_queue = logical.GetQueue(graphics_family);
     present_queue = logical.GetQueue(present_family);
+    if (WantsAuxGraphicsQueue()) {
+        aux_graphics_queue = logical.GetQueue(graphics_family, 1);
+        has_aux_graphics_queue = true;
+        LOG_INFO(Render_Vulkan, "A second graphics queue was created for the headset runtime");
+    }
 
 #ifdef EGLANTINE_STREAMLINE
     if (streamline_extensions) {
@@ -1810,6 +1816,7 @@ void Device::SetupFamilies(VkSurfaceKHR surface) {
     }
     if (graphics) {
         graphics_family = *graphics;
+        graphics_queue_count = queue_family_properties[*graphics].queueCount;
         graphics_family_sparse_binding =
             (queue_family_properties[*graphics].queueFlags & VK_QUEUE_SPARSE_BINDING_BIT) != 0;
     }
@@ -1899,6 +1906,11 @@ Device::DeviceMemoryPressure Device::GetDeviceMemoryPressure(VmaAllocator replay
     if (is_integrated) {
         result.budget = (std::min)(result.budget, device_access_memory);
     }
+    if (const u64 squeeze = VideoCommon::VR::nvn_stereo.vram_squeeze_mib.load(
+            std::memory_order_relaxed) << 20;
+        squeeze != 0) {
+        result.budget -= (std::min)(result.budget / 2, squeeze);
+    }
     return result;
 }
 
@@ -1984,8 +1996,16 @@ void Device::CollectToolingInfo() {
 #endif
 }
 
+bool Device::WantsAuxGraphicsQueue() const {
+    static const bool wanted = [] {
+        const char* const value = std::getenv("EDEN_VR_XR_QUEUE");
+        return value != nullptr && *value != '\0' && *value != '0';
+    }();
+    return wanted && graphics_queue_count >= 2;
+}
+
 std::vector<VkDeviceQueueCreateInfo> Device::GetDeviceQueueCreateInfos() const {
-    static constexpr float QUEUE_PRIORITY = 1.0f;
+    static constexpr float QUEUE_PRIORITIES[2] = {1.0f, 1.0f};
 
     ::Common::unordered_set<u32> unique_queue_families{graphics_family, present_family};
     std::vector<VkDeviceQueueCreateInfo> queue_cis;
@@ -1997,10 +2017,10 @@ std::vector<VkDeviceQueueCreateInfo> Device::GetDeviceQueueCreateInfos() const {
             .pNext = nullptr,
             .flags = 0,
             .queueFamilyIndex = queue_family,
-            .queueCount = 1,
+            .queueCount = queue_family == graphics_family && WantsAuxGraphicsQueue() ? 2u : 1u,
             .pQueuePriorities = nullptr,
         });
-        ci.pQueuePriorities = &QUEUE_PRIORITY;
+        ci.pQueuePriorities = QUEUE_PRIORITIES;
     }
 
     return queue_cis;

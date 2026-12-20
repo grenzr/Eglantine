@@ -6,11 +6,14 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <initializer_list>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -43,12 +46,17 @@ public:
     void NoteGpuWrite(u64 begin, u64 end);
     void Forget(u64 begin, u64 end);
     u64 ExcludeGpuWritten(std::vector<UniformBindingRange>& ranges) const;
+    [[nodiscard]] bool Overlaps(u64 begin, u64 end) const;
+    [[nodiscard]] u64 Generation() const noexcept {
+        return write_generation.load(std::memory_order_acquire);
+    }
     [[nodiscard]] size_t Runs() const;
 
 private:
     std::atomic<UniformSnapshotMode> mode{UniformSnapshotMode::Off};
     mutable std::mutex mutex;
     std::map<u64, u64> written;
+    std::atomic<u64> write_generation{0};
 };
 
 [[nodiscard]] UniformSnapshotShared& SharedUniformSnapshot();
@@ -60,11 +68,81 @@ struct UniformSnapshotPool {
     std::shared_ptr<const std::atomic<u64>> write_epoch;
     u64 epoch_clean{};
 };
-using UniformSnapshotPools = std::map<u64, UniformSnapshotPool>;
+class UniformSnapshotPools {
+public:
+    using Entry = std::pair<u64, UniformSnapshotPool>;
+    using iterator = std::vector<Entry>::iterator;
+    using const_iterator = std::vector<Entry>::const_iterator;
+
+    UniformSnapshotPools() = default;
+    UniformSnapshotPools(std::initializer_list<Entry> initial) : entries(initial) {
+        std::sort(entries.begin(), entries.end(),
+                  [](const Entry& a, const Entry& b) { return a.first < b.first; });
+    }
+
+    [[nodiscard]] bool empty() const noexcept {
+        return entries.empty();
+    }
+    [[nodiscard]] size_t size() const noexcept {
+        return entries.size();
+    }
+    iterator begin() noexcept {
+        return entries.begin();
+    }
+    iterator end() noexcept {
+        return entries.end();
+    }
+    const_iterator begin() const noexcept {
+        return entries.begin();
+    }
+    const_iterator end() const noexcept {
+        return entries.end();
+    }
+    iterator lower_bound(u64 key) noexcept {
+        return std::lower_bound(entries.begin(), entries.end(), key,
+                                [](const Entry& entry, u64 value) { return entry.first < value; });
+    }
+    const_iterator lower_bound(u64 key) const noexcept {
+        return std::lower_bound(entries.begin(), entries.end(), key,
+                                [](const Entry& entry, u64 value) { return entry.first < value; });
+    }
+    iterator upper_bound(u64 key) noexcept {
+        return std::upper_bound(entries.begin(), entries.end(), key,
+                                [](u64 value, const Entry& entry) { return value < entry.first; });
+    }
+    const_iterator upper_bound(u64 key) const noexcept {
+        return std::upper_bound(entries.begin(), entries.end(), key,
+                                [](u64 value, const Entry& entry) { return value < entry.first; });
+    }
+    iterator find(u64 key) noexcept {
+        const iterator it = lower_bound(key);
+        return it != entries.end() && it->first == key ? it : entries.end();
+    }
+    const_iterator find(u64 key) const noexcept {
+        const const_iterator it = lower_bound(key);
+        return it != entries.end() && it->first == key ? it : entries.end();
+    }
+    UniformSnapshotPool& operator[](u64 key) {
+        iterator it = lower_bound(key);
+        if (it == entries.end() || it->first != key) {
+            it = entries.insert(it, Entry{key, UniformSnapshotPool{}});
+        }
+        return it->second;
+    }
+    iterator erase(iterator it) {
+        return entries.erase(it);
+    }
+
+private:
+    std::vector<Entry> entries;
+};
 
 struct UniformSnapshotPageState {
     u64 written{};
     u64 checked{};
+    // Present through which this page stays classified CPU-written without write traps.
+    // While hot the snapshot still copies the page's current bytes on every capture.
+    u64 hot_until{};
 };
 
 struct UniformSnapshotCpuPages {
@@ -90,12 +168,19 @@ struct UniformSnapshotTotals {
 
 struct RecordHeader;
 
+struct UniformBindingSpan {
+    u64 begin;
+    u64 end;
+};
+
 class UniformBindingCollector {
 public:
     UniformBindingCollector(UniformSnapshotScratch& scratch, UniformSnapshotTotals& totals);
     void Add(const RecordHeader* header);
     void AddStorage(const RecordHeader* header);
     bool storage{};
+    void AddList(const u64* words, std::span<const size_t> offsets);
+    void AddSpans(std::span<const UniformBindingSpan> spans, u64 slots);
 
 private:
     std::vector<UniformBindingRange>& ranges;
@@ -103,6 +188,7 @@ private:
     decltype(UniformSnapshotScratch::recent)& recent;
 };
 
+inline constexpr u64 UNIFORM_SNAPSHOT_HOT_PRESENTS = 16;
 inline constexpr u64 UNIFORM_SNAPSHOT_MERGE_GAP = 256;
 inline constexpr u64 UNIFORM_SNAPSHOT_MERGE_LIMIT = 64 * 1024;
 inline constexpr u64 UNIFORM_SNAPSHOT_MAX_BINDING = 64 * 1024;

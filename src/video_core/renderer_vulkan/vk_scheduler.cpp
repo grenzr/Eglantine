@@ -315,27 +315,33 @@ void Scheduler::RealizeDeferredClear() {
     }
     const DeferredClear dc = deferred_clear;
     deferred_clear = {};
+    EndRenderPass();
+    BeginClearedRenderPass(dc.framebuffer,
+                           {dc.color_clear_mask, dc.color_values, dc.depth_stencil,
+                            dc.depth_stencil_value});
+}
 
+void Scheduler::BeginClearedRenderPass(const Framebuffer* framebuffer,
+                                       const RenderPassClear& clear) {
     std::array<VkClearValue, 9> clear_values{};
     u32 count = 0;
-    const RenderPassKey& base = dc.framebuffer->RenderPassKeyBase();
+    const RenderPassKey& base = framebuffer->RenderPassKeyBase();
     for (u32 slot = 0; slot < 8; ++slot) {
         if (base.color_formats[slot] == VideoCore::Surface::PixelFormat::Invalid) {
             continue;
         }
-        clear_values[count++] = dc.color_values[slot];
+        clear_values[count++] = clear.color_values[slot];
     }
     if (base.depth_format != VideoCore::Surface::PixelFormat::Invalid) {
-        clear_values[count++] = dc.depth_stencil_value;
+        clear_values[count++] = clear.depth_stencil_value;
     }
     const u32 color_discard_mask =
-        dc.framebuffer->DiscardsMsaaColor() ? dc.color_clear_mask : 0u;
+        framebuffer->DiscardsMsaaColor() ? clear.color_clear_mask : 0u;
     const bool depth_stencil_discard =
-        dc.depth_stencil && dc.framebuffer->DiscardsMsaaDepthStencil();
-    const VkRenderPass renderpass = dc.framebuffer->RenderPassVariant(
-        dc.color_clear_mask, dc.depth_stencil, color_discard_mask, depth_stencil_discard);
-    EndRenderPass();
-    BeginRenderPassImpl(dc.framebuffer, renderpass, clear_values.data(), count);
+        clear.depth_stencil && framebuffer->DiscardsMsaaDepthStencil();
+    const VkRenderPass renderpass = framebuffer->RenderPassVariant(
+        clear.color_clear_mask, clear.depth_stencil, color_discard_mask, depth_stencil_discard);
+    BeginRenderPassImpl(framebuffer, renderpass, clear_values.data(), count);
 }
 
 bool Scheduler::DeferColorClear(const Framebuffer* framebuffer, u32 rt_slot,
@@ -390,6 +396,20 @@ void Scheduler::RequestRenderpass(const Framebuffer* framebuffer) {
     }
     EndRenderPass();
     BeginRenderPassImpl(framebuffer, renderpass, nullptr, 0);
+}
+
+void Scheduler::RequestRenderpass(const Framebuffer* framebuffer, const RenderPassClear& clear) {
+    EndRenderPass();
+    BeginClearedRenderPass(framebuffer, clear);
+}
+
+bool Scheduler::GetDeferredClear(const Framebuffer* framebuffer, RenderPassClear& clear) const {
+    if (deferred_clear.framebuffer != framebuffer) {
+        return false;
+    }
+    clear = {deferred_clear.color_clear_mask, deferred_clear.color_values,
+             deferred_clear.depth_stencil, deferred_clear.depth_stencil_value};
+    return true;
 }
 
 bool Scheduler::UpdateGraphicsPipelineImpl(GraphicsPipeline* pipeline) {

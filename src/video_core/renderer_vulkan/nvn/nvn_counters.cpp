@@ -595,6 +595,10 @@ void CounterEngine::Complete(CounterFlight& flight, VideoCommon::Nvn::GuestMemor
         VideoCommon::Nvn::CurrentTimestampMode() == VideoCommon::Nvn::TimestampMode::Legacy;
     const bool switch2 = Settings::CurrentProgramIsSwitch2();
     const auto clock = Settings::values.gpu_clock.GetValue();
+    std::unique_lock timestamp_lock{timestamp_mutex, std::defer_lock};
+    if (!flight.timestamps.empty()) {
+        timestamp_lock.lock();
+    }
     for (TimestampReport& report : flight.timestamps) {
         u64 field = 0;
         if (legacy) {
@@ -614,6 +618,9 @@ void CounterEngine::Complete(CounterFlight& flight, VideoCommon::Nvn::GuestMemor
         } else if (memory) {
             memory->Write(report.address + sizeof(u64), &field, sizeof(field));
         }
+    }
+    if (timestamp_lock.owns_lock()) {
+        timestamp_lock.unlock();
     }
     flight.timestamps.clear();
     for (TimestampReport& report : flight.traced_samples) {
@@ -635,6 +642,49 @@ void CounterEngine::Complete(CounterFlight& flight, VideoCommon::Nvn::GuestMemor
         }
     }
     flight.blocks.clear();
+}
+
+void CounterEngine::Preview(const CounterFlight& flight, VideoCommon::Nvn::GuestMemory* memory,
+                            VideoCommon::Nvn::FrameReportClock& report_clock) {
+    if (flight.timestamps.empty()) {
+        return;
+    }
+    const bool legacy =
+        VideoCommon::Nvn::CurrentTimestampMode() == VideoCommon::Nvn::TimestampMode::Legacy;
+    const bool switch2 = Settings::CurrentProgramIsSwitch2();
+    const auto clock = Settings::values.gpu_clock.GetValue();
+    std::scoped_lock timestamp_lock{timestamp_mutex};
+    const u64 now_ns = VideoCommon::Nvn::GuestClockNanoseconds();
+    u64 floor_ns = 0;
+    for (const TimestampReport& report : flight.timestamps) {
+        u64 field = 0;
+        if (legacy) {
+            field = VideoCommon::Nvn::LegacyReportField();
+        } else {
+            // Reports are in command order: one the GPU has not reached yet, or a value out of
+            // that order, reads as now, which no measured value of this submission is later than.
+            std::array<u64, 2> result{};
+            const VkResult status = device.GetLogical().GetQueryResults(
+                *flight.blocks[report.query.block].timestamp, report.query.slot, 1,
+                sizeof(result), result.data(), sizeof(result),
+                VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+            u64 guest_ns = now_ns;
+            if (status == VK_SUCCESS && result[1] != 0) {
+                const u64 measured = TicksToNanoseconds(result[0]);
+                if (measured >= floor_ns && measured <= now_ns) {
+                    guest_ns = measured;
+                }
+            }
+            floor_ns = guest_ns;
+            field = switch2 ? report_clock.Map(guest_ns, clock)
+                            : VideoCommon::Nvn::GuestNanosecondsToReportField(guest_ns);
+        }
+        if (report.host) {
+            std::memcpy(report.host + sizeof(u64), &field, sizeof(field));
+        } else if (memory) {
+            memory->Write(report.address + sizeof(u64), &field, sizeof(field));
+        }
+    }
 }
 
 }

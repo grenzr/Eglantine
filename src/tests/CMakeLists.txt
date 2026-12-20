@@ -141,6 +141,7 @@ add_executable(tests
     video_core/image_allocation_pool.cpp
     video_core/plain_unswizzle.cpp
     video_core/uniform_stream_reuse.cpp
+    video_core/vr_camera_override.cpp
     video_core/shader_invalidation.cpp
     video_core/vertex_input_cache.cpp
     video_core/pipeline_layout_cache.cpp

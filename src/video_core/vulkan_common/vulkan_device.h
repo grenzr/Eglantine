@@ -299,6 +299,16 @@ public:
         return graphics_queue;
     }
 
+    /// A second queue of the graphics family that the renderers never submit to
+    /// (EDEN_VR_XR_QUEUE): the headset runtime waits for the queue it is given to drain.
+    bool HasAuxGraphicsQueue() const {
+        return has_aux_graphics_queue;
+    }
+
+    vk::Queue GetAuxGraphicsQueue() const {
+        return aux_graphics_queue;
+    }
+
     float GetTimestampPeriod() const {
         return properties.properties.limits.timestampPeriod;
     }
@@ -1234,6 +1244,9 @@ private:
 
     std::vector<VkDeviceQueueCreateInfo> GetDeviceQueueCreateInfos() const;
 
+    /// EDEN_VR_XR_QUEUE is set and the graphics family has a second queue.
+    bool WantsAuxGraphicsQueue() const;
+
     bool ComputeIsOptimalAstcSupported() const;
 
     bool TestDepthStencilBlits(VkFormat format) const;
@@ -1251,6 +1264,9 @@ private:
     vk::Device logical;
     vk::Queue graphics_queue;
     vk::Queue present_queue;
+    vk::Queue aux_graphics_queue;
+    bool has_aux_graphics_queue{};
+    u32 graphics_queue_count{1};
     vk::PipelineCache static_pipeline_cache;
     bool owns_static_pipeline_cache{};
     u32 instance_version{};

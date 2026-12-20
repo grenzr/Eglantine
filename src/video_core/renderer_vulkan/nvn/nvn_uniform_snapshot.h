@@ -49,6 +49,37 @@ public:
     [[nodiscard]] const VC::UniformSnapshot::Range& RangeAt(size_t index) const {
         return snapshot->ranges[index];
     }
+    [[nodiscard]] u64 GenerationAt(size_t index) const {
+        return snapshot->ranges[index].generation;
+    }
+    /// A cached snapshot range is still live and holds the same bytes as `generation`.
+    [[nodiscard]] bool ValidAt(size_t index, u64 address, u64 size, u64 generation) const noexcept {
+        if (snapshot == nullptr || index >= snapshot->ranges.size() || dropped[index] != 0) {
+            return false;
+        }
+        const VC::UniformSnapshot::Range& range = snapshot->ranges[index];
+        return range.generation == generation && address >= range.begin && address < range.end &&
+               size != 0 && size <= range.end - address;
+    }
+    /// Diagnostic (trace): why a binding is not in the snapshot. 0 no range starts at or before
+    /// the address, 1 the range ends before the binding does, 2 the range was dropped, 3 present.
+    [[nodiscard]] int LookupState(u64 address, u64 size) const {
+        if (snapshot == nullptr) {
+            return -1;
+        }
+        const auto& ranges = snapshot->ranges;
+        const auto it = std::upper_bound(
+            ranges.begin(), ranges.end(), address,
+            [](u64 value, const VC::UniformSnapshot::Range& range) { return value < range.end; });
+        const size_t index = static_cast<size_t>(it - ranges.begin());
+        if (index >= ranges.size() || address < ranges[index].begin) {
+            return 0;
+        }
+        if (size > ranges[index].end - address) {
+            return 1;
+        }
+        return dropped[index] == 0 ? 3 : 2;
+    }
     [[nodiscard]] const u8* Bytes(size_t index, u64 address) const {
         const VC::UniformSnapshot::Range& range = snapshot->ranges[index];
         return snapshot->bytes.data() + range.offset + (address - range.begin);
@@ -85,7 +116,7 @@ private:
     size_t live_ranges{};
     std::vector<u8> dropped;
     std::vector<Upload> uploads;
-    mutable std::array<size_t, 128> recent{};
+    mutable std::array<size_t, 512> recent{};
 };
 
 class UniformSnapshotTracker {

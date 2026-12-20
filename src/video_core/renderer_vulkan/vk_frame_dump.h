@@ -185,9 +185,22 @@ public:
                    ImageView* depth_stencil = nullptr);
     void NoteDraw(std::span<const u64> shader_hashes, VkPipeline pipeline, bool linked,
                   const std::function<std::string()>& details);
+    [[nodiscard]] u32 DrawCount() const noexcept {
+        return draws;
+    }
+    /// Captures the current pass; returns true when copies were recorded.
     bool EndPass();
     void CaptureDispatch(u64 shader_hash, std::span<ImageView* const> written);
     void CapturePresent(ImageView& view);
+    /// Records a caller-owned single-sample color or depth image (mip 0, layer 0 or 1, GENERAL,
+    /// TRANSFER_SRC). Depth readbacks use the host depth-aspect encoding, without stencil.
+    /// Name is a nonempty ASCII alphanumeric/_/- stem; tags is an unbraced JSON member fragment
+    /// without a leading/trailing comma. The selected layer must exist and the image must
+    /// survive the scheduled GPU copy.
+    /// Returns true when a copy was recorded, ending the current render pass.
+    bool CaptureProbeImage(VkImage image, VideoCore::Surface::PixelFormat format,
+                           VkExtent2D extent, std::string name, std::string tags, u32 layer = 0);
+    /// Waits for pending readbacks and writes them once they pass the staging budget.
     void DrainIfFull();
     void TickFrame();
     void Arm(std::filesystem::path directory, bool sampled, bool buffers, u64 ticket,

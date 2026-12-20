@@ -930,6 +930,66 @@ void FrameDump::CapturePresent(ImageView& view) {
     }
 }
 
+bool FrameDump::CaptureProbeImage(VkImage image, PixelFormat format, VkExtent2D extent,
+                                  std::string name, std::string tags, u32 layer) {
+    using namespace VideoCore::Surface;
+    if (!Capturing() || image == VK_NULL_HANDLE || layer > 1 || extent.width == 0 || extent.height == 0 ||
+        extent.width > static_cast<u32>((std::numeric_limits<int>::max)() / 3) ||
+        extent.height > static_cast<u32>((std::numeric_limits<int>::max)()) || name.empty() ||
+        !std::ranges::all_of(name, [](char c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                   (c >= '0' && c <= '9') || c == '_' || c == '-';
+        }) ||
+        static_cast<u32>(format) >= MaxPixelFormat || DefaultBlockWidth(format) != 1 ||
+        DefaultBlockHeight(format) != 1 || BytesPerBlock(format) == 0) {
+        return false;
+    }
+    DepthEncoding encoding = DepthEncoding::None;
+    const auto type = GetFormatType(format);
+    if (type == SurfaceType::Depth || type == SurfaceType::DepthStencil) {
+        switch (MaxwellToVK::SurfaceFormat(device, FormatType::Optimal, true, format).format) {
+        case VK_FORMAT_D16_UNORM:
+        case VK_FORMAT_D16_UNORM_S8_UINT:
+            encoding = DepthEncoding::Unorm16;
+            break;
+        case VK_FORMAT_X8_D24_UNORM_PACK32:
+        case VK_FORMAT_D24_UNORM_S8_UINT:
+            encoding = DepthEncoding::Unorm24;
+            break;
+        case VK_FORMAT_D32_SFLOAT:
+        case VK_FORMAT_D32_SFLOAT_S8_UINT:
+            encoding = DepthEncoding::Float32;
+            break;
+        default:
+            return false;
+        }
+    } else if (type != SurfaceType::ColorTexture) {
+        return false;
+    }
+    const u64 pixels = u64{extent.width} * extent.height;
+    if (pixels > SIZE_CAP / BytesPerBlock(format)) {
+        return false;
+    }
+    const Target target{
+        .slot = 0,
+        .image = image,
+        .format = format,
+        .width = extent.width,
+        .height = extent.height,
+        .depth = 1,
+        .level = 0,
+        .layer = static_cast<s32>(layer),
+        .gpu_addr = 0,
+        .rescaled = false,
+        .msaa = false,
+        .depth_encoding = encoding,
+    };
+    if (tags.empty()) {
+        tags = R"("kind":"probe")";
+    }
+    return Record(target, fmt::format("{:04}_{}", sequence++, name), std::move(tags));
+}
+
 bool FrameDump::Record(const Target& target, std::string name, std::string tags) {
     name += target.depth > 1 ? fmt::format("_{}_{}x{}x{}_{:x}", target.format, target.width,
                                            target.height, target.depth, target.gpu_addr)

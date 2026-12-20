@@ -79,6 +79,7 @@ public:
     [[nodiscard]] u64 ShaderHash() const noexcept {
         return shader_hash;
     }
+    [[nodiscard]] bool CanReplayImages() const;
 
     [[nodiscard]] std::span<const VideoCommon::ImageViewId> WrittenImages() const noexcept {
         return written_images;

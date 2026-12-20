@@ -39,13 +39,15 @@ size_t UniformSnapshotView::Find(u64 address, u64 size) const {
     if (address < ranges.front().begin || address >= ranges.back().end) {
         return npos;
     }
-    size_t& index = recent[((address >> 8) ^ (address >> 16)) % recent.size()];
-    if (index >= ranges.size() || address >= ranges[index].end ||
-        (address < ranges[index].begin && index != 0 && address < ranges[index - 1].end)) {
+    const size_t recent_at = static_cast<size_t>((address >> 8) * 0x9e3779b97f4a7c15ULL >> 55);
+    size_t& index = recent[recent_at & (recent.size() - 1)];
+    if (index >= ranges.size() || address < ranges[index].begin || address >= ranges[index].end) {
         index = First(address);
+        if (index >= ranges.size() || address < ranges[index].begin) {
+            return npos;
+        }
     }
-    const auto& range = ranges[index];
-    return address >= range.begin && !dropped[index] && size <= range.end - address ? index : npos;
+    return !dropped[index] && size <= ranges[index].end - address ? index : npos;
 }
 
 u32 UniformSnapshotView::Drop(u64 begin, u64 end) {
@@ -77,11 +79,12 @@ u32 UniformSnapshotView::Layer(u64 address, const u8* data, u64 size) {
         if (dropped[i] != 0) {
             continue;
         }
-        const VC::UniformSnapshot::Range& range = snapshot->ranges[i];
+        VC::UniformSnapshot::Range& range = snapshot->ranges[i];
         const u64 lo = (std::max)(address, range.begin);
         const u64 hi = (std::min)(end, range.end);
         std::memcpy(snapshot->bytes.data() + range.offset + (lo - range.begin),
                     data + (lo - address), hi - lo);
+        ++range.generation;
         uploads[i] = Upload{};
         ++count;
     }
@@ -330,7 +333,7 @@ std::optional<VkDescriptorBufferInfo> DrawContext::SnapshotUniform(size_t index,
 void DrawContext::OnEventWaitPassed(u64 event_address) {
     impl.uniform_snapshots.OnEventWait(usnap, event_address);
     if (host != nullptr) {
-        impl.InvalidatePendingInlineBytes(host->HostFlight().seq);
+        impl.InvalidatePendingInlineBytes((*flight_ptr).seq);
     }
 }
 

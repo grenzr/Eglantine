@@ -1,0 +1,27 @@
+# 0024: Require a stable driving camera before entering stereo
+
+## Status
+
+Accepted for the VR branch.
+
+## Context
+
+The race introduction briefly uses the same projection as the driving camera.
+Switching to the seat after two frames made the introduction alternate between
+the flat panel and stereo. Menus and previews need the original screen layout.
+A pause can keep presenting images without drawing a new world camera.
+
+## Decision
+
+In automatic race mode, start stereo after 90 consecutive driving-camera
+presents. A different camera or a missing camera resets the entry count.
+While driving, ignore an isolated different camera and short gaps. Two
+consecutive different cameras or 30 consecutive missing cameras return to the
+panel. Disabling live rendering clears the state immediately.
+
+## Consequences
+
+At 60 game frames per second, entering or resuming stereo takes 1.5 seconds
+of stable driving views. Slower games take longer. The thresholds are in game
+presents, independent of the headset refresh rate. A long preview with an
+identical camera can still qualify. The policy does not identify game events.

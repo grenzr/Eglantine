@@ -250,11 +250,22 @@ void PhysicalCore::Idle(KernelCore& kernel) {
         const KProcess* process = kernel.ApplicationProcess();
         const bool pause = idle_pause && process != nullptr && process->IsSwitch2();
         const auto deadline = std::chrono::steady_clock::now() + spin;
-        while (!m_is_interrupted.load(std::memory_order_acquire) &&
-               std::chrono::steady_clock::now() < deadline) {
-            if (pause) {
-                Common::CpuRelax();
-            } else {
+        if (pause) {
+            // Check the clock once per batch of pauses: an idle core spinning in here was
+            // spending several percent of its time in steady_clock::now() alone.
+            while (!m_is_interrupted.load(std::memory_order_acquire)) {
+                for (u32 i = 0; i < 64 && !m_is_interrupted.load(std::memory_order_relaxed);
+                     ++i) {
+                    Common::CpuRelax();
+                }
+                if (m_is_interrupted.load(std::memory_order_acquire) ||
+                    std::chrono::steady_clock::now() >= deadline) {
+                    break;
+                }
+            }
+        } else {
+            while (!m_is_interrupted.load(std::memory_order_acquire) &&
+                   std::chrono::steady_clock::now() < deadline) {
                 std::this_thread::yield();
             }
         }

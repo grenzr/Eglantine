@@ -8,6 +8,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <cstddef>
+#include <future>
 #include <optional>
 #include <span>
 #include <utility>
@@ -20,9 +21,11 @@
 #include <vulkan/vulkan_core.h>
 #include "core/frontend/emu_window.h"
 #include "video_core/vulkan_common/vulkan_instance.h"
+#include "video_core/renderer_vulkan/vk_vr_presenter.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 #ifdef EGLANTINE_STREAMLINE
 #include <algorithm>
+#include <cstdlib>
 #include <string>
 #include "video_core/vulkan_common/streamline.h"
 #endif
@@ -135,7 +138,8 @@ void RemoveUnavailableLayers(const vk::InstanceDispatch& dld, std::vector<const 
 
 VkResult TryCreateInstance(const Common::DynamicLibrary& library, vk::InstanceDispatch& dld,
                            u32 required_version, vk::Instance& output,
-                           Core::Frontend::WindowSystemType window_type, bool enable_validation) {
+                           Core::Frontend::WindowSystemType window_type, bool enable_validation,
+                           bool allow_xr_runtime) {
     if (!library.IsOpen()) {
         LOG_ERROR(Render_Vulkan, "Vulkan library not available");
         return VK_ERROR_INITIALIZATION_FAILED;
@@ -169,8 +173,26 @@ VkResult TryCreateInstance(const Common::DynamicLibrary& library, vk::InstanceDi
         return VK_ERROR_INCOMPATIBLE_DRIVER;
     }
     vk::Instance instance;
-    if (const VkResult result = vk::Instance::Create(layers, extensions, dld, instance);
-        result != VK_SUCCESS) {
+    // OpenXR runtimes only accept instances they created, so let the runtime make it when the
+    // experimental VR presenter is requested.
+    VkInstance runtime_instance = VK_NULL_HANDLE;
+    const bool adopted =
+        allow_xr_runtime && std::async([&] {
+            return VrRuntime::Instance().CreateVulkanInstance(available_version, layers,
+                                                              extensions,
+                                                              dld.vkGetInstanceProcAddr,
+                                                              runtime_instance);
+        }).get();
+    if (adopted) {
+        // vk::Instance::Create loads this itself; the handle cannot be released without it.
+        dld.vkDestroyInstance = reinterpret_cast<PFN_vkDestroyInstance>(
+            dld.vkGetInstanceProcAddr(runtime_instance, "vkDestroyInstance"));
+        if (dld.vkDestroyInstance == nullptr) {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        instance = vk::Instance(runtime_instance, dld);
+    } else if (const VkResult result = vk::Instance::Create(layers, extensions, dld, instance);
+               result != VK_SUCCESS) {
         return result;
     }
     const auto destroy = dld.vkDestroyInstance;

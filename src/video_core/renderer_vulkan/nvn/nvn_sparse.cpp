@@ -16,6 +16,7 @@
 #include "common/logging.h"
 #include "video_core/nx2.h"
 #include "video_core/renderer_vulkan/nvn/nvn_sparse.h"
+#include "video_core/vr_geometry_probe.h"
 
 namespace Vulkan::Nvn {
 namespace {
@@ -859,7 +860,12 @@ void Context::Impl::WaitSparseImageBinds(const Storage& storage) {
                                          return entry.storage.get() == &storage;
                                      });
     if (flight != sparse_bind_flights.rend()) {
+        const auto begin = std::chrono::steady_clock::now();
         static_cast<void>(sparse_bind_timeline.Wait(flight->value));
+        auto& timing = VideoCommon::VR::xr_timing;
+        timing.sparse_image_waits.fetch_add(1, std::memory_order_relaxed);
+        timing.sparse_image_wait_us.fetch_add(VideoCommon::VR::XrTiming::Since(begin),
+                                              std::memory_order_relaxed);
         RetireSparseBinds();
     }
 }
@@ -868,7 +874,9 @@ VkResult Context::Impl::SubmitSparseBind(VkBindSparseInfo info,
                                         std::shared_ptr<const Storage> storage,
                                         std::span<const u32> detached_pages, u32 image_binds,
                                         bool& queued) {
-    constexpr size_t MAX_PENDING_BINDS = 8;
+    const size_t MAX_PENDING_BINDS = std::clamp<size_t>(
+        VideoCommon::VR::nvn_stereo.sparse_pending_cap.load(std::memory_order_relaxed), 1, 512);
+    auto& timing = VideoCommon::VR::xr_timing;
     RetireSparseBinds();
     queued = false;
     vk::Fence fence;
@@ -923,6 +931,8 @@ VkResult Context::Impl::SubmitSparseBind(VkBindSparseInfo info,
                 .image_binds = image_binds,
             });
         } else {
+            (storage ? timing.sparse_full : timing.sparse_same_flight)
+                .fetch_add(1, std::memory_order_relaxed);
             fence = device.GetLogical().CreateFence({.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO});
         }
         const auto begin = std::chrono::steady_clock::now();
@@ -934,6 +944,7 @@ VkResult Context::Impl::SubmitSparseBind(VkBindSparseInfo info,
                 sparse_bind_flights.back().submitted = accepted;
                 queued = true;
                 submitted_value = signal_value;
+                timing.sparse_async.fetch_add(1, std::memory_order_relaxed);
             } else {
                 sparse_bind_flights.pop_back();
             }
@@ -953,6 +964,11 @@ VkResult Context::Impl::SubmitSparseBind(VkBindSparseInfo info,
         const auto begin = std::chrono::steady_clock::now();
         result = fence.Wait();
         const auto wait = std::chrono::steady_clock::now() - begin;
+        {
+            const u64 waited = VideoCommon::VR::XrTiming::Since(begin);
+            timing.sparse_wait_us.fetch_add(waited, std::memory_order_relaxed);
+            VideoCommon::VR::XrTiming::Max(timing.sparse_wait_max_us, waited);
+        }
         if (wait >= std::chrono::milliseconds{20}) {
             LOG_INFO(Render_Vulkan, "[nvn] sparse residency fence: {:.1f} ms, {} image binds",
                      std::chrono::duration<double, std::milli>(wait).count(), image_binds);
@@ -1026,6 +1042,8 @@ bool SparseBacking::Prepare(Context::Impl& impl, const Storage& s, Uploads& uplo
                     !BindUnit(impl, s, tail, id, true, image_binds, opaque_binds, &reused,
                               allow_alloc)) {
                     exhausted = true;
+                    VideoCommon::VR::xr_timing.sparse_starved.fetch_add(1,
+                                                                        std::memory_order_relaxed);
                     if (!std::exchange(starved_logged_, true)) {
                         LOG_WARNING(Render_Vulkan,
                                     "[nvn] sparse texture {}x{}x{}: out of device memory for tiles "

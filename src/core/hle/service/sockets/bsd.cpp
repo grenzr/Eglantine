@@ -44,6 +44,15 @@
 #include "core/memory.h"
 #include "network/network.h"
 
+// WinSock's INVALID_SOCKET is a macro, so it cannot be named through the class on Windows.
+namespace {
+#ifdef _WIN32
+const auto INVALID_SOCKET_FD = INVALID_SOCKET;
+#else
+constexpr auto INVALID_SOCKET_FD = Network::SocketBase::INVALID_SOCKET;
+#endif
+} // namespace
+
 namespace Service::Sockets {
 
 namespace {

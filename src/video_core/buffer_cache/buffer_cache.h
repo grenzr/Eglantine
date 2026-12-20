@@ -38,6 +38,7 @@
 #include "video_core/nx2_profile.h"
 #include "video_core/savestate_channel.h"
 #include "video_core/texture_cache/util.h"
+#include "video_core/vr_camera_override.h"
 
 namespace VideoCommon {
 
@@ -1628,6 +1629,53 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
     const Binding& binding = channel_state->uniform_buffers[stage][index];
     const DAddr device_addr = binding.device_addr;
     const u32 size = (std::min)(binding.size, (*channel_state->uniform_buffer_sizes)[stage][index]);
+    if constexpr (!IS_OPENGL) {
+        if (index == 9 && size >= 0x3e10 && size <= 0x10000 && VR::probe_eye != nullptr &&
+            VR::probe_eye->retarget_lens && VR::probe_eye->frustum.valid &&
+            VR::probe_eye->have_reference_projection &&
+            gpu_memory != nullptr && gpu_memory->UsesNativeTiling() &&
+            !memory_tracker.IsRegionGpuModified(device_addr, size)) {
+            std::vector<u8> data(size);
+            device_memory.ReadBlockUnsafe(device_addr, data.data(), size);
+            if (VR::camera_override.Apply(data, index, false, stage != 4)) {
+                const auto destination = runtime.BindMappedUniformBuffer(stage, binding_index, size);
+                std::memcpy(destination.data(), data.data(), size);
+                channel_state->fast_bound_uniform_buffers[stage] |= 1u << binding_index;
+                channel_state->uniform_buffer_binding_sizes[stage][binding_index] = size;
+                return;
+            }
+        }
+        if (VR::camera_override.Scanning() && size >= 64 && size <= 4096 && gpu_memory != nullptr &&
+            gpu_memory->UsesNativeTiling() && !memory_tracker.IsRegionGpuModified(device_addr, size)) {
+            std::array<u8, 4096> scan_data;
+            device_memory.ReadBlockUnsafe(device_addr, scan_data.data(), size);
+            VR::camera_override.Scan(std::span<const u8>{scan_data.data(), size}, index);
+        }
+        if (VR::probe_eye != nullptr && (index == 3 || index == 4) && size >= 0x30 &&
+            size <= 4096 && VR::probe_eye->trace_banks) {
+            LOG_INFO(HW_GPU, "VR eye bank: stage={} bank={} size={:#x} native={} gpu_modified={}",
+                     stage, index, size, gpu_memory != nullptr && gpu_memory->UsesNativeTiling(),
+                     memory_tracker.IsRegionGpuModified(device_addr, size));
+        }
+        // Private eye copies also take small effect/sky banks carrying main-camera copies.
+        if ((index == 3 || index == 4 || index == 8) &&
+            size >= (VR::probe_eye != nullptr ? 0x30u : 0xb0u) && size <= 4096 &&
+            VR::camera_override.Enabled() && gpu_memory != nullptr && gpu_memory->UsesNativeTiling() &&
+            !memory_tracker.IsRegionGpuModified(device_addr, size)) {
+            std::array<u8, 4096> data{};
+            device_memory.ReadBlockUnsafe(device_addr, data.data(), size);
+            const std::span<u8> candidate{data.data(), size};
+            if (VR::camera_override.Apply(candidate, index, false, stage != 4)) {
+                const auto destination = runtime.BindMappedUniformBuffer(stage, binding_index, size);
+                std::memcpy(destination.data(), data.data(), size);
+                channel_state->fast_bound_uniform_buffers[stage] |= 1u << binding_index;
+                channel_state->uniform_buffer_binding_sizes[stage][binding_index] = size;
+                return;
+            }
+        }
+    }
+    // EDEN_NX2_BIND_STATS: bind cost by size class, and whether the bytes equal this slot's
+    // previous bind (what extending the stream reuse to larger buffers could exploit).
     bool uniform_same = false;
     if (VideoCommon::Nx2DrawStats::HashContents() && size != 0) [[unlikely]] {
         static thread_local std::vector<u8> scratch;
@@ -2164,6 +2212,19 @@ void BufferCache<P>::BindHostComputeUniformBuffers() {
         Buffer& buffer = slot_buffers[binding.buffer_id];
         const u32 size =
             (std::min)(binding.size, (*channel_state->compute_uniform_buffer_sizes)[index]);
+        if constexpr (!IS_OPENGL) {
+            if (index == 3 && size >= (VR::probe_eye != nullptr ? 0x30u : 0x260u) && size <= 4096 &&
+                VR::camera_override.Enabled() && gpu_memory != nullptr && gpu_memory->UsesNativeTiling() &&
+                !memory_tracker.IsRegionGpuModified(binding.device_addr, size)) {
+                std::array<u8, 4096> data{};
+                device_memory.ReadBlockUnsafe(binding.device_addr, data.data(), size);
+                if (VR::camera_override.Apply(std::span<u8>{data.data(), size}, index, true)) {
+                    const auto destination = runtime.BindMappedUniformBuffer(0, binding_index, size);
+                    std::memcpy(destination.data(), data.data(), size);
+                    return;
+                }
+            }
+        }
         const bool has_host_buffer = binding.buffer_id != NULL_BUFFER_ID;
         const u32 offset = has_host_buffer ? buffer.Offset(binding.device_addr) : 0;
         const bool needs_alignment_stream = [&]() {

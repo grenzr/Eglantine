@@ -24,6 +24,17 @@ add_library(core STATIC
     game_settings.h
     core_timing.cpp
     core_timing.h
+    vr/camera_hook.cpp
+    vr/camera_hook.h
+    vr/control_server.cpp
+    vr/control_server.h
+    vr/memory_scanner.cpp
+    vr/memory_scanner.h
+    vr/pose_source.cpp
+    vr/pose_source.h
+    vr/vr_net.cpp
+    vr/vr_net.h
+    vr/vr_types.h
     cpu_manager.cpp
     cpu_manager.h
     det_mode.cpp

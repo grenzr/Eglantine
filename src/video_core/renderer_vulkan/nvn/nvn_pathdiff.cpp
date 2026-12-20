@@ -48,7 +48,7 @@ std::vector<u8> DrawContext::PathDiffUniformBytes(u64 address, u64 size) const {
         std::memcpy(bytes.data(), source, size);
     }
     if (host != nullptr) {
-        impl.ApplyPendingInlineWrites(address, bytes.data(), size, host->HostFlight().seq);
+        impl.ApplyPendingInlineWrites(address, bytes.data(), size, (*flight_ptr).seq);
     }
     for (const InlineUpdate& update : inline_updates) {
         const u64 begin = (std::max)(update.address, address);
@@ -356,7 +356,7 @@ void DrawContext::PathDiffEnd(InFlight::PathDiff&& pending) {
     }
     host->HostMarkWritten();
     host->HostNeedHostReadBarrier();
-    host->HostFlight().pathdiffs.push_back(std::move(pending));
+    (*flight_ptr).pathdiffs.push_back(std::move(pending));
 }
 
 void DrawContext::PathDiffTextures(const PipelineBase& pipe, bool graphics, PD::Capture& capture) {

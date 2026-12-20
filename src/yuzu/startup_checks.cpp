@@ -26,6 +26,13 @@
 #include "yuzu/startup_checks.h"
 
 void CheckVulkan() {
+    // The loader check must not open an OpenXR session for the experimental VR presenter.
+#ifdef _WIN32
+    _putenv("EDEN_VR_STEREO=");
+#else
+    unsetenv("EDEN_VR_STEREO");
+#endif
+    // Probe the Vulkan loader from the startup child process.
     Vulkan::vk::InstanceDispatch dld;
     const auto library = Vulkan::OpenLibrary();
     Vulkan::vk::Instance instance;

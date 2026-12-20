@@ -89,8 +89,25 @@ public:
 
     void DispatchWork();
 
+    /// The attachment clear a deferred render pass will apply, without its source framebuffer.
+    /// Stereo eye replay uses this to reproduce the canonical target's clear on private targets.
+    struct RenderPassClear {
+        u32 color_clear_mask = 0;
+        std::array<VkClearValue, 8> color_values{};
+        bool depth_stencil = false;
+        VkClearValue depth_stencil_value{};
+    };
+
+    /// Requests to begin a renderpass.
     void RequestRenderpass(const Framebuffer* framebuffer);
 
+    /// Begins a new renderpass with an explicit clear, leaving any canonical clear state alone.
+    void RequestRenderpass(const Framebuffer* framebuffer, const RenderPassClear& clear);
+
+    /// Snapshots a pending clear for `framebuffer`; false when there is no matching clear.
+    bool GetDeferredClear(const Framebuffer* framebuffer, RenderPassClear& clear) const;
+
+    /// Defers a full-attachment color clear so it becomes the next render pass.
     bool DeferColorClear(const Framebuffer* framebuffer, u32 rt_slot, const VkClearValue& value);
 
     bool DeferDepthStencilClear(const Framebuffer* framebuffer, const VkClearValue& value);
@@ -539,6 +556,9 @@ private:
     bool UpdateGraphicsPipelineImpl(GraphicsPipeline* pipeline);
 
     void RealizeDeferredClear();
+
+    /// Begins a cleared render pass; the caller has already ended the previous pass.
+    void BeginClearedRenderPass(const Framebuffer* framebuffer, const RenderPassClear& clear);
 
     void WorkerThread(std::stop_token stop_token);
 

@@ -30,6 +30,13 @@ public:
     static void PushTemplate(vk::CommandBuffer cmd, VkDescriptorUpdateTemplate update_template,
                              VkPipelineLayout layout, u32 set, std::span<const std::byte> data);
 
+    /// Stereo rendering (nvn_vr.h): begins and ends a secondary command buffer that continues a
+    /// render pass, in order with the commands recorded through `dispatch` (the table Dispatch()
+    /// returned, or the direct one).
+    static void BeginSecondary(const vk::DeviceDispatch& dispatch, VkCommandBuffer secondary,
+                               VkRenderPass render_pass, VkFramebuffer framebuffer);
+    static void EndSecondary(const vk::DeviceDispatch& dispatch, VkCommandBuffer secondary);
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl;

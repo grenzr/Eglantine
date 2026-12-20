@@ -81,6 +81,7 @@
 #include "core/reporter.h"
 #include "core/tools/freezer.h"
 #include "core/tools/renderdoc.h"
+#include "core/vr/camera_hook.h"
 #include "hid_core/hid_core.h"
 #include "network/network.h"
 #include "video_core/host1x/host1x.h"
@@ -657,7 +658,9 @@ struct System::Impl {
 
 System::System() : impl{std::make_unique<Impl>(*this)} {}
 
-System::~System() = default;
+System::~System() {
+    VR::CameraHook::Instance().Shutdown();
+}
 
 CpuManager& System::GetCpuManager() {
     return impl->cpu_manager;
@@ -669,9 +672,13 @@ const CpuManager& System::GetCpuManager() const {
 
 void System::Initialize() {
     impl->Initialize(*this);
+    VR::CameraHook::Instance().Install(*this);
 }
 
 void System::Run() {
+    // Bind to the system that actually runs, not the one that was merely initialised: the
+    // frontend can rebuild the system, and timing clears pending events between boots.
+    VR::CameraHook::Instance().Install(*this);
     impl->Run();
 }
 

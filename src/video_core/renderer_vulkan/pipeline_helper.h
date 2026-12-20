@@ -30,6 +30,7 @@
 #include "shader_recompiler/shader_info.h"
 #include "video_core/renderer_vulkan/vk_descriptor_pool.h"
 #include "video_core/renderer_vulkan/vk_texture_cache.h"
+#include "video_core/renderer_vulkan/vk_stereo_image_replay.h"
 #include "video_core/renderer_vulkan/vk_update_descriptor.h"
 #include "video_core/surface.h"
 #include "video_core/texture_cache/types.h"
@@ -731,6 +732,9 @@ inline void PushImageDescriptors(TextureCache& texture_cache,
                 if (null_image_view != VK_NULL_HANDLE) vk_image_view = null_image_view;
             }
             Sampler& sampler{texture_cache.GetSampler(sampler_id)};
+            if (auto* replay = StereoImageReplay::Active()) {
+                vk_image_view = replay->Bind(image_view, vk_image_view, desc.type, std::nullopt, false);
+            }
             const VkSampler vk_sampler{sampler.HandleFor(image_view, desc.is_depth)};
             guest_descriptor_queue.AddSampledImage(vk_image_view, vk_sampler);
             if (rescaling_active) {
@@ -749,10 +753,15 @@ inline void PushImageDescriptors(TextureCache& texture_cache,
             bool is_rescaled{};
             for (u32 index = 0; index < desc.count; ++index) {
                 ImageView& image_view{texture_cache.GetImageView((views++)->id)};
-                if (desc.is_written) {
+                auto* replay = StereoImageReplay::Active();
+                if (desc.is_written && !(replay && replay->IsEye())) {
                     texture_cache.MarkModification(image_view.image_id);
                 }
-                const VkImageView vk_image_view{image_view.StorageView(desc.type, desc.format)};
+                VkImageView vk_image_view{image_view.StorageView(desc.type, desc.format)};
+                if (replay) {
+                    vk_image_view = replay->Bind(image_view, vk_image_view, desc.type, desc.format,
+                                                 desc.is_written);
+                }
                 guest_descriptor_queue.AddImage(vk_image_view);
                 if (rescaling_active) {
                     is_rescaled |= texture_cache.IsRescaling(image_view);

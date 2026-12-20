@@ -28,6 +28,7 @@
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
 #include "video_core/renderer_vulkan/vk_driver_build_report.h"
 #include "video_core/renderer_vulkan/vk_frame_dump.h"
+#include "video_core/renderer_vulkan/vk_stereo_image_replay.h"
 #include "video_core/nx2_resource_trace.h"
 #include "video_core/nx2_draw_stats.h"
 #include "shader_recompiler/bindless_table.h"
@@ -48,6 +49,7 @@
 #include "video_core/gpu_logging/gpu_logging.h"
 #include "common/settings.h"
 #include "video_core/nx2_profile.h"
+#include "video_core/vr_camera_override.h"
 
 #if defined(__clang__) && defined(NDEBUG)
 #define LAMBDA_FORCEINLINE __attribute__((always_inline))
@@ -759,6 +761,34 @@ void GraphicsPipeline::AddTransition(GraphicsPipeline* transition) {
     transitions.push_back(transition);
 }
 
+bool GraphicsPipeline::CanReplayGeometry(bool isolated_storage) const {
+    for (const auto& info : stage_infos) {
+        // Lowered NVN global stores go through storage descriptors. An untracked global write
+        // is never replayed, even when the known descriptor buffers can be snapshotted.
+        if ((info.stores_global_memory &&
+             (!isolated_storage || info.storage_buffers_descriptors.empty())) ||
+            info.uses_typeless_image_writes || info.uses_atomic_image_u32) {
+            return false;
+        }
+        for (const auto& desc : info.storage_buffers_descriptors) {
+            if (desc.is_written && !isolated_storage) {
+                return false;
+            }
+        }
+        for (const auto& desc : info.image_descriptors) {
+            if (desc.is_written) {
+                return false;
+            }
+        }
+        for (const auto& desc : info.image_buffer_descriptors) {
+            if (desc.is_written) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 template <typename Spec>
 bool GraphicsPipeline::ConfigureImpl(bool is_indexed, bool use_generated_indices) {
     boost::container::small_vector<VideoCommon::ImageViewInOut, 160> views;
@@ -1074,7 +1104,8 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed, bool use_generated_indices
     } else {
         texture_cache.EndDepthFeedback();
     }
-    if (RecordingSampledTextures() || VideoCommon::ResourceTrace::Sampling()) {
+    if (RecordingSampledTextures() || VideoCommon::ResourceTrace::Sampling() ||
+        (RecordingWrittenImages() && StereoImageReplay::Active() != nullptr)) {
         sampled_images.clear();
         size_t view_index{};
         size_t sampler_index{};

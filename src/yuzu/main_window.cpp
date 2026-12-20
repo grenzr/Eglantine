@@ -2851,7 +2851,16 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     }
 
     const auto* preset = Settings::FindGamePreset(title_id);
-    if (preset != nullptr && allow_recommended_settings_prompt &&
+    // Scripted VR runs answer the recommended-settings prompt from the environment.
+    const QByteArray test_preset = qgetenv("EDEN_VR_TEST_MKW_PRESET");
+    if (preset != nullptr && (test_preset == "0" || test_preset == "1")) {
+        const bool accepted = test_preset == "1";
+        LOG_INFO(Config, "Recommended settings for {:016X} scripted: {}", title_id, accepted);
+        if (Settings::ApplyGamePreset(Settings::values, title_id, accepted)) {
+            QtCommon::system->ApplySettings();
+            Settings::UpdateGPUAccuracy();
+        }
+    } else if (preset != nullptr && allow_recommended_settings_prompt &&
         !UISettings::values.skipped_recommended_settings.contains(title_id) &&
         asked_recommended_settings.insert(title_id).second) {
         RecommendedSettingsDialog dialog(*preset, per_game_config.has_value(),
@@ -2885,6 +2894,53 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
                      "Applied recommended settings for {:016X} after per-game configuration",
                      title_id);
         }
+    }
+
+    const bool vr_fast = qEnvironmentVariableIntValue("EDEN_VR_GPU_FAST") == 1;
+    const bool vr_native_resolution = qEnvironmentVariableIntValue("EDEN_VR_RESOLUTION_1X") == 1;
+    // MKW's GPU-written command lists make the front wait on the host GPU many times a frame. That
+    // load is too bursty for the driver to leave idle clocks, which lengthens every wait.
+    const bool vr_max_clock = qEnvironmentVariableIntValue("EDEN_VR_FORCE_MAX_CLOCK") == 1;
+    // EDEN_VR_ANISOTROPY=<2|4|8|16>: the seat in the kart is close to the road, which the
+    // game's own filtering (made for a camera above and behind the kart) leaves blurred.
+    const int vr_anisotropy = qEnvironmentVariableIntValue("EDEN_VR_ANISOTROPY");
+    const bool vr_anisotropy_set = vr_anisotropy == 2 || vr_anisotropy == 4 ||
+                                   vr_anisotropy == 8 || vr_anisotropy == 16;
+    // EDEN_VR_HANDHELD=1: the console out of its dock. Docked, the game draws 2560x1440 for each
+    // eye, which is 26 pixels a degree across a Quest 2 lens whose panel shows 20.
+    const bool vr_handheld = qEnvironmentVariableIntValue("EDEN_VR_HANDHELD") == 1;
+    if (title_id == Settings::MarioKartWorldProgramId &&
+        (vr_fast || vr_native_resolution || vr_max_clock || vr_anisotropy_set || vr_handheld)) {
+        if (vr_fast) {
+            Settings::values.gpu_accuracy.SetGlobal(false);
+            Settings::values.gpu_accuracy.SetValue(Settings::GpuAccuracy::Low);
+        }
+        if (vr_native_resolution) {
+            Settings::values.resolution_setup.SetGlobal(false);
+            Settings::values.resolution_setup.SetValue(Settings::ResolutionSetup::Res1X);
+        }
+        if (vr_max_clock) {
+            Settings::values.renderer_force_max_clock.SetGlobal(false);
+            Settings::values.renderer_force_max_clock.SetValue(true);
+        }
+        if (vr_anisotropy_set) {
+            Settings::values.max_anisotropy.SetGlobal(false);
+            Settings::values.max_anisotropy.SetValue(
+                vr_anisotropy == 2   ? Settings::AnisotropyMode::X2
+                : vr_anisotropy == 4 ? Settings::AnisotropyMode::X4
+                : vr_anisotropy == 8 ? Settings::AnisotropyMode::X8
+                                     : Settings::AnisotropyMode::X16);
+        }
+        if (vr_handheld) {
+            Settings::values.use_docked_mode.SetValue(Settings::ConsoleMode::Handheld);
+        }
+        QtCommon::system->ApplySettings();
+        Settings::UpdateGPUAccuracy();
+        LOG_INFO(Config,
+                 "VR test launch: Fast={}, 1x={}, max clock={}, anisotropy={}, handheld={} "
+                 "(session overrides)",
+                 vr_fast, vr_native_resolution, vr_max_clock,
+                 vr_anisotropy_set ? vr_anisotropy : 0, vr_handheld);
     }
 
     Settings::LogSettings();

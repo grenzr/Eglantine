@@ -44,6 +44,7 @@
 #include "video_core/nvn/sink.h"
 #include "video_core/nvn/timestamp_mode.h"
 #include "video_core/renderer_base.h"
+#include "video_core/vr_geometry_probe.h"
 
 namespace Core::NvnHle::Hle {
 
@@ -66,7 +67,7 @@ bool GpuProfileOn() {
 
 bool TimelineOn() {
     static const bool on = DiagnosticEnabled("EDEN_NX2_NVN_TIMELINE");
-    return on;
+    return on || VideoCommon::VR::nvn_stereo.timeline.load(std::memory_order_relaxed);
 }
 
 }
@@ -116,6 +117,9 @@ public:
     }
     void Arm(u64 id, u64 va, u64 size) override {
         memory.PageTracker().Arm(id, va, size);
+    }
+    void ArmRuns(u64 id, u64 base, std::span<const std::pair<u64, u64>> runs) override {
+        memory.PageTracker().ArmRuns(id, base, runs);
     }
     void TakeWritten(u64 id, u64 va, u64 size, std::vector<std::pair<u64, u64>>& runs) override {
         memory.PageTracker().CollectDirty(id, va, size, runs);
@@ -328,6 +332,10 @@ bool Runtime::Start(VideoCommon::Nvn::Sink& target,
     gate = std::make_unique<VideoCommon::Nvn::SinkGate>(target);
     recorder = std::make_unique<VideoCommon::Nvn::Recorder>(*memory, *gate);
     recorder->SetCompletionObserver([this](u64 seq) { WakeWaiters(seq); });
+    {
+        std::scoped_lock wake_lock{VideoCommon::VR::early_fence_wake_mutex};
+        VideoCommon::VR::early_fence_wake = [this] { WakeWaiters(); };
+    }
     recorder->SetQueueFinishObserver([this](u64 seq) { WakeQueueFinish(seq); });
     heartbeat = std::jthread{[this](std::stop_token token) { HeartbeatLoop(token); }};
     return true;
@@ -479,6 +487,10 @@ void Runtime::Shutdown() {
     VideoCommon::Nvn::SetLegacyTickSource({});
     VideoCommon::Nvn::SetGuestClockSource({});
     Bridge::Instance().SetUnsupportedProvider({});
+    {
+        std::scoped_lock wake_lock{VideoCommon::VR::early_fence_wake_mutex};
+        VideoCommon::VR::early_fence_wake = {};
+    }
     if (recorder) {
         recorder->SetCompletionObserver({});
         recorder->SetQueueFinishObserver({});

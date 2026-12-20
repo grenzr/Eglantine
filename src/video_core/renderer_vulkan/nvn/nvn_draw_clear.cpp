@@ -257,6 +257,21 @@ bool DrawClearTriangle(DrawHost& host, Context::Impl& impl, VkRenderPass render_
 
 }
 
+VkImageView DrawContext::EyeClearView(Texture& texture, const ViewKey& key) {
+    // (A twin that is behind is brought up to date from this image by the next pass over it.)
+    const Storage& storage = *texture.storage;
+    if (!impl.vr.active || !storage.eye_valid || !storage.eye || !storage.eye->image ||
+        storage.eye->current_layout != storage.current_layout) [[likely]] {
+        return VK_NULL_HANDLE;
+    }
+    const std::shared_ptr<Texture> twin = impl.EyeTextureOf(texture);
+    if (!twin) {
+        return VK_NULL_HANDLE;
+    }
+    host->HostNoteTouched(twin->storage);
+    return resources.GetView(*twin, key);
+}
+
 bool DrawContext::MaskedColorClear(const VC::ClearColorPayload& p, VkRect2D rect, bool gated) {
     const TargetBinding& target = color_targets[p.index];
     Texture& texture = *target.texture;
@@ -313,6 +328,11 @@ bool DrawContext::MaskedColorClear(const VC::ClearColorPayload& p, VkRect2D rect
                                *resources.clears.layout, color, gated)) {
             return false;
         }
+        if (const VkImageView eye_view = EyeClearView(texture, view_key)) {
+            // Stereo rendering: the right eye's version of the target is cleared like it.
+            DrawClearTriangle(*host, impl, render_pass, eye_view, shape.extent, rect,
+                              clear_pipeline, *resources.clears.layout, color, gated);
+        }
     }
     return true;
 }
@@ -356,6 +376,10 @@ bool DrawContext::MaskedStencilClear(const VC::ClearDepthStencilPayload& p, VkRe
         if (!DrawClearTriangle(*host, impl, render_pass, view, shape.extent, rect, clear_pipeline,
                                *resources.clears.layout, depth, gated)) {
             return false;
+        }
+        if (const VkImageView eye_view = EyeClearView(texture, view_key)) {
+            DrawClearTriangle(*host, impl, render_pass, eye_view, shape.extent, rect,
+                              clear_pipeline, *resources.clears.layout, depth, gated);
         }
     }
     return true;

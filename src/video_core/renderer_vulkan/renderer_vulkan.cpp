@@ -41,6 +41,7 @@
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_state_tracker.h"
+#include "video_core/renderer_vulkan/vk_stereo_present.h"
 #include "video_core/renderer_vulkan/vk_swapchain.h"
 #include "video_core/textures/decoders.h"
 #include "video_core/vulkan_common/vulkan_debug_callback.h"
@@ -50,6 +51,7 @@
 #include "video_core/vulkan_common/vulkan_memory_allocator.h"
 #include "video_core/vulkan_common/vulkan_surface.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
+#include "video_core/vr_presentation.h"
 #ifdef EGLANTINE_STREAMLINE
 #include "video_core/vulkan_common/streamline.h"
 #endif
@@ -122,11 +124,18 @@ std::string BuildCommaSeparatedExtensions(
 Device CreateDevice(const vk::Instance& instance, const vk::InstanceDispatch& dld, VkSurfaceKHR surface) {
     const std::vector<VkPhysicalDevice> devices = instance.EnumeratePhysicalDevices();
     const u32 device_index = Settings::values.vulkan_device.GetValue();
-    if (device_index >= u32(devices.size())) {
-        LOG_ERROR(Render_Vulkan, "Invalid device index {}!", device_index);
-        throw vk::Exception(VK_ERROR_INITIALIZATION_FAILED);
+
+    VkPhysicalDevice chosen = VK_NULL_HANDLE;
+    if (VrRuntime::Instance().PickPhysicalDevice(*instance, chosen)) {
+        LOG_INFO(Render_Vulkan, "VR: using the OpenXR runtime's Vulkan device");
+    } else {
+        if (device_index >= u32(devices.size())) {
+            LOG_ERROR(Render_Vulkan, "Invalid device index {}!", device_index);
+            throw vk::Exception(VK_ERROR_INITIALIZATION_FAILED);
+        }
+        chosen = devices[device_index];
     }
-    const vk::PhysicalDevice physical_device(devices[device_index], dld);
+    const vk::PhysicalDevice physical_device(chosen, dld);
     return Device(*instance, physical_device, surface, dld);
 }
 
@@ -147,7 +156,9 @@ try
                             dld,
                             VK_API_VERSION_1_1,
                             render_window.GetWindowInfo().type,
-                            Settings::values.renderer_debug.GetValue()))
+                            Settings::values.renderer_debug.GetValue(),
+                            /*allow_xr_runtime=*/true))
+    // Create debug messenger if debug is enabled
     , debug_messenger(Settings::values.renderer_debug ? CreateDebugUtilsCallback(instance)
                                                     : vk::DebugUtilsMessenger{})
     , surface(CreateSurface(instance, render_window.GetWindowInfo()))
@@ -215,6 +226,11 @@ try
                     turbo_mode ? std::function<void()>{[this] { turbo_mode->QueueSubmitted(); }}
                                : std::function<void()>{});
                 nvn_context->SetScreenshotRequests(renderer_settings);
+                if (VrPresenter::Requested()) {
+                    // The replay presents to the headset itself; Composite leaves it alone.
+                    vr_presenter.SetAllocator(&memory_allocator);
+                    nvn_context->SetVrPresenter(&vr_presenter, scheduler);
+                }
                 LOG_INFO(Render_Vulkan, "[nvn] Vulkan replay context created");
                 VideoCommon::ShaderLog::Start();
                 Settings::SetAstcRecompressionOverride(Settings::AstcRecompression::Uncompressed);
@@ -268,48 +284,96 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
         return;
     }
 
-    Frame* frame = present_manager.GetRenderFrame();
-    frame->is_generated = false;
-    frame->generation_index = 0;
-    frame->generation_count = 0;
+    SCOPE_EXIT {
+        gpu.RendererFrameEndNotify();
+        rasterizer.TickFrame();
+    };
+    auto& tuning = VideoCommon::VR::vr_tuning;
+    const bool requested = VrPresenter::Requested() && !nvn_context;
+    const bool mirror = tuning.mirror.load(std::memory_order_relaxed);
+    const bool ready_pair = stereo_present.ready && stereo_present.continuous &&
+        stereo_present.image[0] && stereo_present.image[1] &&
+        stereo_present.fov[0].valid && stereo_present.fov[1].valid;
+    bool accelerated_source{};
+    if (requested && vr_presenter.Active() && !mirror && ready_pair && framebuffers.size() == 1) {
+        const auto& source = framebuffers.front();
+        // Display-source selection and frame-dump bookkeeping must still run without a mirror.
+        accelerated_source = rasterizer.AccelerateDisplay(
+            source, source.address + source.offset, source.stride).has_value();
+    }
+    const auto path = VideoCommon::VR::ChoosePresentationPath(
+        requested, vr_presenter.Active(), mirror, ready_pair, framebuffers.size() == 1,
+        accelerated_source);
+    const auto& layout = render_window.GetFramebufferLayout();
+    if (path == VideoCommon::VR::PresentationPath::DirectStereo) {
+        VideoCommon::VR::camera_override.FinishFrame();
+        vr_presenter.SetAllocator(&memory_allocator);
+        if (vr_presenter.EnsureStarted(device, scheduler, swapchain.GetImageViewFormat(),
+                                      VkExtent2D{layout.width, layout.height})) {
+            vr_presenter.SubmitEye(VK_NULL_HANDLE, swapchain.GetImageViewFormat(), {});
+        }
+        scheduler.Flush();
+        tuning.direct_frames.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    const bool offscreen = path == VideoCommon::VR::PresentationPath::OffscreenComposite;
+    Frame* frame = offscreen ? &vr_frame : present_manager.GetRenderFrame();
+    if (!offscreen) {
+        frame->is_generated = false;
+        frame->generation_index = 0;
+        frame->generation_count = 0;
+    }
 
-    const auto layout = render_window.GetFramebufferLayout();
     scheduler.RequestOutsideRenderPassOperationContext();
     blit_swapchain.DrawToFrame(device, rasterizer, frame, framebuffers, layout,
                                present_manager.SwapchainImageCount(),
                                swapchain.GetImageViewFormat());
 
 #ifdef HAS_LSFG
-    void(frame_gen.WantedGenerations(present_manager.MaxExtraFrames()));
+    if (!offscreen) {
+        void(frame_gen.WantedGenerations(present_manager.MaxExtraFrames()));
 
-    frame_gen.Process(device, frame, present_manager.SwapchainImageFormat(),
-                      GuestExtent(framebuffers));
+        frame_gen.Process(device, frame, present_manager.SwapchainImageFormat(),
+                          GuestExtent(framebuffers));
 
-    const size_t generated_frames = frame_gen.GeneratedFrameCount();
-    for (size_t generation = 0; generation < generated_frames; ++generation) {
-        Frame* generated = present_manager.TryGetRenderFrame();
-        if (!generated) {
-            break;
+        const size_t generated_frames = frame_gen.GeneratedFrameCount();
+        for (size_t generation = 0; generation < generated_frames; ++generation) {
+            Frame* generated = present_manager.TryGetRenderFrame();
+            if (!generated) {
+                break;
+            }
+            generated->is_generated = true;
+            generated->generation_index = static_cast<u32>(generation);
+            generated->generation_count = static_cast<u32>(generated_frames);
+            blit_swapchain.PrepareFrame(device, generated, render_window.GetFramebufferLayout());
+            frame_gen.GenerateInto(device, generated, generation);
+            scheduler.Flush(*generated->render_ready);
+            present_manager.Present(generated);
         }
-        generated->is_generated = true;
-        generated->generation_index = static_cast<u32>(generation);
-        generated->generation_count = static_cast<u32>(generated_frames);
-        blit_swapchain.PrepareFrame(device, generated, layout);
-        frame_gen.GenerateInto(device, generated, generation);
-        scheduler.Flush(*generated->render_ready);
-        present_manager.Present(generated);
     }
 #endif
 
-    scheduler.Flush(*frame->render_ready);
+    VideoCommon::VR::camera_override.FinishFrame();
+    vr_presenter.SetAllocator(&memory_allocator);
+    if (requested &&
+        vr_presenter.EnsureStarted(device, scheduler, swapchain.GetImageViewFormat(),
+                                   VkExtent2D{frame->width, frame->height})) {
+        // Composition above left the fallback image in the layout the presenter samples.
+        vr_presenter.SubmitEye(*frame->image, swapchain.GetImageViewFormat(),
+                               VkExtent2D{frame->width, frame->height});
+    }
 
-    present_manager.Present(frame);
+    if (offscreen) {
+        scheduler.Flush();
+        tuning.offscreen_frames.fetch_add(1, std::memory_order_relaxed);
+    } else {
+        scheduler.Flush(*frame->render_ready);
+        present_manager.Present(frame);
+        tuning.mirror_frames.fetch_add(1, std::memory_order_relaxed);
+    }
 #ifdef HAS_LSFG
     scheduler.DispatchWork();
 #endif
-
-    gpu.RendererFrameEndNotify();
-    rasterizer.TickFrame();
 }
 
 void RendererVulkan::Report() const {

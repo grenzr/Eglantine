@@ -6,6 +6,7 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -25,6 +26,7 @@ public:
     u64 Register(u64 va, u64 size, bool armed = true);
     void Unregister(u64 id);
     void Arm(u64 id, u64 va, u64 size);
+    void ArmRuns(u64 id, u64 base, std::span<const std::pair<u64, u64>> runs);
     void CollectDirty(u64 id, u64 va, u64 size, std::vector<std::pair<u64, u64>>& runs);
     void PeekDirty(u64 id, u64 va, u64 size, std::vector<std::pair<u64, u64>>& runs);
     void CollectDirtyAndDisarm(u64 id, u64 va, u64 size, std::vector<std::pair<u64, u64>>& runs);

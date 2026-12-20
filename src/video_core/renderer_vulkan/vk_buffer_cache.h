@@ -22,6 +22,7 @@
 #include "video_core/renderer_vulkan/vk_master_semaphore.h"
 #include "video_core/renderer_vulkan/vk_multi_range_buffer.h"
 #include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
+#include "video_core/renderer_vulkan/vk_stereo_buffer_replay.h"
 #include "video_core/renderer_vulkan/vk_update_descriptor.h"
 #include "video_core/surface.h"
 #include "video_core/vulkan_common/vulkan_memory_allocator.h"
@@ -296,16 +297,34 @@ public:
     }
 
     void BindUniformBuffer(const Buffer& buffer, u32 offset, u32 size) {
+        if (auto* replay = StereoBufferReplay::Active()) {
+            const auto binding = replay->Bind(
+                {buffer.Handle(), buffer.DeviceAddress(), offset, size}, false, false);
+            guest_descriptor_queue.AddBuffer(binding.buffer, binding.address, binding.offset,
+                                             binding.size);
+            return;
+        }
         BindBuffer(buffer, offset, size);
     }
 
     void BindStorageBuffer(const Buffer& buffer, u32 offset, u32 size,
-                           [[maybe_unused]] bool is_written) {
+                           bool is_written) {
+        if (auto* replay = StereoBufferReplay::Active()) {
+            const auto binding = replay->Bind(
+                {buffer.Handle(), buffer.DeviceAddress(), offset, size}, is_written, true);
+            guest_descriptor_queue.AddBuffer(binding.buffer, binding.address, binding.offset,
+                                             binding.size);
+            return;
+        }
         BindBuffer(buffer, offset, size);
     }
 
     void BindTextureBuffer(Buffer& buffer, u32 offset, u32 size,
                            VideoCore::Surface::PixelFormat format) {
+        if (auto* replay = StereoBufferReplay::Active()) {
+            replay->Reject(); // Texel-buffer aliases are not isolated by this diagnostic yet.
+        }
+        // An unmapped texture buffer has no format; its view is the null buffer's anyway.
         if (format == VideoCore::Surface::PixelFormat::Invalid) {
             format = VideoCore::Surface::PixelFormat::R8_UNORM;
         }

@@ -67,30 +67,30 @@ enum class StorageSource : u8 {
 };
 
 struct DescriptorBinding {
-    u32 binding{};
     DescriptorKind kind{DescriptorKind::UniformBuffer};
     DescriptorRole role{DescriptorRole::UniformBuffer};
+    ShaderStage stage{};
+    StorageSource storage_source{StorageSource::None};
     u32 count{1};
     u32 slot{};
-    StorageSource storage_source{StorageSource::None};
-    u32 storage_bank{};
-    u32 storage_offset{};
-    u32 storage_index{};
-    ShaderStage stage{};
-    u32 stage_mask{};
+    Shader::TextureType type{Shader::TextureType::Color2D};
     HandleRef texture;
     HandleRef sampler;
-    std::vector<u32> handle_program;
-    Shader::TextureType type{Shader::TextureType::Color2D};
-    Shader::ImageFormat image_format{Shader::ImageFormat::Typeless};
+    bool is_written{};
+    bool is_read{};
+    bool is_raw_global_table{};
+    bool supported{true};
     bool is_depth{};
     bool is_multisample{};
     bool is_integer{};
-    bool is_written{};
     bool is_atomic_target{};
-    bool is_raw_global_table{};
-    bool is_read{};
-    bool supported{true};
+    u32 binding{};
+    u32 storage_bank{};
+    u32 storage_offset{};
+    u32 storage_index{};
+    u32 stage_mask{};
+    Shader::ImageFormat image_format{Shader::ImageFormat::Typeless};
+    std::vector<u32> handle_program;
     std::string issue;
 };
 

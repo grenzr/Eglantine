@@ -712,6 +712,9 @@ void BufferCacheRuntime::ClearBuffer(VkBuffer dest_buffer, u32 offset, size_t si
 }
 
 bool BufferCacheRuntime::BindMultiRangeStorageBuffer(u64 key, bool is_written) {
+    if (auto* replay = StereoBufferReplay::Active()) {
+        replay->Reject(); // Sparse multi-range aliases need a separate per-eye mapping.
+    }
     if (multi_range_sources.empty() || multi_range_total == 0) {
         return false;
     }

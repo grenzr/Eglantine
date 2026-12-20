@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -28,6 +29,7 @@
 #include "common/settings.h"
 
 #include "video_core/renderer_vulkan/vk_texture_cache.h"
+#include "video_core/vr_replay_plan.h"
 #include "video_core/renderer_vulkan/vk_gpu_pass_timer.h"
 #include "video_core/nx2.h"
 #include "video_core/gpu_logging/gpu_logging.h"
@@ -4590,6 +4592,8 @@ ImageView::ImageView(TextureCacheRuntime& runtime, const VideoCommon::ImageViewI
         }
         image_views[static_cast<size_t>(tex_type)] = std::move(handle);
     };
+    descriptor_view_template = create_info;
+    descriptor_view_template.pNext = nullptr;
     switch (info.type) {
     case VideoCommon::ImageViewType::e1D:
     case VideoCommon::ImageViewType::e1DArray:
@@ -4704,6 +4708,41 @@ VkImageView ImageView::StorageView(Shader::TextureType texture_type,
         return *view;
     }
     return VK_NULL_HANDLE;
+}
+
+vk::ImageView ImageView::PrivateDescriptorView(
+    VkImage replacement, VkFormat replacement_format, Shader::TextureType texture_type,
+    std::optional<Shader::ImageFormat> storage_format, u32 replacement_layers) const {
+    auto ci = descriptor_view_template;
+    if (texture_type == Shader::TextureType::Color2D) {
+        ci.subresourceRange.layerCount = 1;
+    }
+    // A 3D replacement is only registered for a 3D source, whose template is already a 3D view.
+    const bool volume = texture_type == Shader::TextureType::Color3D &&
+                        ci.viewType == VK_IMAGE_VIEW_TYPE_3D && replacement_layers == 1;
+    if (!replacement || !ci.image || ci.format != replacement_format ||
+        (texture_type != Shader::TextureType::Color2D &&
+         texture_type != Shader::TextureType::ColorArray2D && !volume) ||
+        ci.subresourceRange.baseMipLevel != 0 || ci.subresourceRange.levelCount != 1 ||
+        !VideoCommon::VR::IsPrivateImageLayerRange(ci.subresourceRange.baseArrayLayer,
+                                                  ci.subresourceRange.layerCount,
+                                                  replacement_layers) ||
+        samples != VK_SAMPLE_COUNT_1_BIT) {
+        return {};
+    }
+    ci.image = replacement;
+    ci.viewType = ImageViewType(texture_type);
+    if (storage_format) {
+        const VkFormat storage_vk_format = *storage_format == Shader::ImageFormat::Typeless ?
+            ci.format : Format(*storage_format);
+        if (storage_vk_format != replacement_format ||
+            ci.subresourceRange.aspectMask != VK_IMAGE_ASPECT_COLOR_BIT) {
+            return {};
+        }
+        ci.components = {VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,
+                         VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY};
+    }
+    return device->GetLogical().CreateImageView(ci);
 }
 
 bool ImageView::IsRescaled() const noexcept {
@@ -4990,6 +5029,48 @@ Framebuffer::Framebuffer(TextureCacheRuntime& runtime, ImageView* color_buffer,
     : render_area{extent} {
     std::array<ImageView*, NUM_RT> color_buffers{color_buffer};
     CreateFramebuffer(runtime, color_buffers, depth_buffer, is_rescaled_);
+}
+
+Framebuffer::Framebuffer(TextureCacheRuntime& runtime, const Framebuffer& source,
+                         std::span<const VkImage> replacement_images,
+                         std::span<const VkImageView> replacement_views,
+                         std::span<const u32> replacement_layers)
+    : render_area{source.render_area}, samples{source.samples},
+      num_color_buffers{source.num_color_buffers}, num_images{source.num_images},
+      image_ranges{source.image_ranges}, rt_map{source.rt_map}, has_depth{source.has_depth},
+      has_stencil{source.has_stencil}, is_rescaled{source.is_rescaled}, runtime_ptr{&runtime},
+      render_pass_key{source.render_pass_key}, render_pass_cache{&runtime.render_pass_cache} {
+    if (source.runtime_ptr != &runtime || source.render_pass_cache != render_pass_cache ||
+        samples != VK_SAMPLE_COUNT_1_BIT || render_pass_key.samples != VK_SAMPLE_COUNT_1_BIT ||
+        render_pass_key.resolve_color || render_pass_key.resolve_depth_stencil ||
+        source.num_resolve_shadows != 0 || num_images == 0 ||
+        replacement_images.size() != num_images || replacement_views.size() != num_images ||
+        (!replacement_layers.empty() && replacement_layers.size() != num_images)) {
+        throw std::invalid_argument("Unsupported framebuffer replacement attachments");
+    }
+    for (u32 index = 0; index < num_images; ++index) {
+        const auto& range = image_ranges[index];
+        const u32 layers = replacement_layers.empty() ? 1u : replacement_layers[index];
+        if (range.baseMipLevel != 0 || range.levelCount != 1 ||
+            !VideoCommon::VR::IsPrivateImageLayerRange(range.baseArrayLayer, range.layerCount, layers) ||
+            range.layerCount != 1 || replacement_images[index] == VK_NULL_HANDLE ||
+            replacement_views[index] == VK_NULL_HANDLE) {
+            throw std::invalid_argument("Invalid framebuffer replacement handle or subresource range");
+        }
+        images[index] = replacement_images[index];
+    }
+    renderpass = runtime.render_pass_cache.Get(render_pass_key);
+    framebuffer = runtime.device.GetLogical().CreateFramebuffer({
+        .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+        .pNext = nullptr,
+        .flags = 0,
+        .renderPass = renderpass,
+        .attachmentCount = num_images,
+        .pAttachments = replacement_views.data(),
+        .width = render_area.width,
+        .height = render_area.height,
+        .layers = 1,
+    });
 }
 
 Framebuffer::~Framebuffer() = default;

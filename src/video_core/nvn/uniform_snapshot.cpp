@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <mutex>
 
 #include "video_core/nvn/record.h"
@@ -118,6 +119,14 @@ void AssignPools(std::vector<Range>& ranges, const UniformSnapshotPools& pools) 
     ranges.resize(kept);
 }
 
+u64 HotPresents() {
+    static const u64 value = [] {
+        const char* const text = std::getenv("EDEN_NX2_UBO_HOT_PRESENTS");
+        return text != nullptr ? std::strtoull(text, nullptr, 10) : UNIFORM_SNAPSHOT_HOT_PRESENTS;
+    }();
+    return value;
+}
+
 void MarkWrittenRuns(const std::vector<std::pair<u64, u64>>& runs, UniformSnapshotCpuPages& cpu,
                      u64 stamp) {
     for (const auto& [begin, end] : runs) {
@@ -127,11 +136,22 @@ void MarkWrittenRuns(const std::vector<std::pair<u64, u64>>& runs, UniformSnapsh
     }
 }
 
+void MarkHotRuns(const std::vector<std::pair<u64, u64>>& runs, UniformSnapshotCpuPages& cpu,
+                 u64 hot_until) {
+    for (const auto& [begin, end] : runs) {
+        for (u64 page = begin >> PAGE_BITS; page < (end >> PAGE_BITS); ++page) {
+            cpu.written[page].hot_until = hot_until;
+        }
+    }
+}
+
 }
 
 void RearmUniformSnapshotPools(UniformSnapshotPools& pools, UniformSnapshotCpuPages& cpu,
                                GuestMemory& memory, std::vector<std::pair<u64, u64>>& runs,
                                u64 stamp_presents) {
+    const u64 hot = HotPresents();
+    const bool soft = hot != 0 && memory.SupportsDisarmWritten();
     for (auto& [pool_begin, pool] : pools) {
         if (pool.track_id == 0) {
             continue;
@@ -144,8 +164,20 @@ void RearmUniformSnapshotPools(UniformSnapshotPools& pools, UniformSnapshotCpuPa
             }
         }
         runs.clear();
-        memory.TakeWritten(pool.track_id, pool_begin, pool.end - pool_begin, runs);
+        if (soft) {
+            // Collect the pages the CPU wrote and leave them writable. Re-trapping every page
+            // each present costs two VirtualProtect calls per page and frame on the submit
+            // thread; instead KeepCpuWritten treats a written page as CPU-written for a grace
+            // period (still refreshing its snapshot bytes each capture) and only re-arms it when
+            // that period ends.
+            memory.DisarmWritten(pool.track_id, pool_begin, pool.end - pool_begin, runs);
+        } else {
+            memory.TakeWritten(pool.track_id, pool_begin, pool.end - pool_begin, runs);
+        }
         MarkWrittenRuns(runs, cpu, stamp_presents);
+        if (soft) {
+            MarkHotRuns(runs, cpu, stamp_presents + hot);
+        }
         if (pool.write_epoch) {
             pool.epoch_clean = ep;
         }
@@ -198,22 +230,38 @@ u64 KeepCpuWritten(std::vector<Range>& ranges, UniformSnapshotPools& pools,
                     arm_count = 0;
                 }
             };
+            const auto arm_page = [&](u64 page) {
+                if (arm_count == 0 || arm_from + arm_count != page) {
+                    flush_arm();
+                    arm_from = page;
+                }
+                ++arm_count;
+            };
             for (u64 page = first; page <= last; ++page) {
                 const auto [it, inserted] =
                     cpu.written.try_emplace(page, UniformSnapshotPageState{});
+                UniformSnapshotPageState& state = it->second;
                 if (inserted) {
                     if (pool.write_epoch) {
-                        it->second.checked = cur_epoch;
+                        state.checked = cur_epoch;
                     }
-                    if (arm_count == 0 || arm_from + arm_count != page) {
-                        flush_arm();
-                        arm_from = page;
-                    }
-                    ++arm_count;
-                } else if (it->second.written < current_present && !epoch_unchanged &&
-                           (!pool.write_epoch || it->second.checked != cur_epoch)) {
+                    arm_page(page);
+                } else if (state.hot_until >= current_present) {
+                    // Still within the grace period after a CPU write: keep the page's ranges in
+                    // the snapshot without trapping it. The snapshot copies current bytes anyway.
+                    state.written = current_present;
+                } else if (state.hot_until != 0) {
+                    // Grace period over: trap the page again to see whether it is still written
+                    // every frame.
+                    state.hot_until = 0;
                     if (pool.write_epoch) {
-                        it->second.checked = cur_epoch;
+                        state.checked = cur_epoch;
+                    }
+                    arm_page(page);
+                } else if (state.written < current_present && !epoch_unchanged &&
+                           (!pool.write_epoch || state.checked != cur_epoch)) {
+                    if (pool.write_epoch) {
+                        state.checked = cur_epoch;
                     }
                     need_first = (std::min)(need_first, page);
                     need_last = page;
@@ -324,10 +372,12 @@ void UniformSnapshotShared::NoteGpuWrite(u64 begin, u64 end) {
         it = written.erase(it);
     }
     written.emplace(begin, end);
+    write_generation.fetch_add(1, std::memory_order_release);
 }
 
 void UniformSnapshotShared::Forget(u64 begin, u64 end) {
     std::scoped_lock lock{mutex};
+    const bool had = !written.empty();
     std::vector<std::pair<u64, u64>> keep;
     auto it = written.upper_bound(begin);
     if (it != written.begin()) {
@@ -347,6 +397,9 @@ void UniformSnapshotShared::Forget(u64 begin, u64 end) {
         it = written.erase(it);
     }
     written.insert(keep.begin(), keep.end());
+    if (had) {
+        write_generation.fetch_add(1, std::memory_order_release);
+    }
 }
 
 u64 UniformSnapshotShared::ExcludeGpuWritten(std::vector<UniformBindingRange>& ranges) const {
@@ -373,6 +426,21 @@ u64 UniformSnapshotShared::ExcludeGpuWritten(std::vector<UniformBindingRange>& r
     }
     ranges.resize(kept);
     return dropped;
+}
+
+bool UniformSnapshotShared::Overlaps(u64 begin, u64 end) const {
+    if (end <= begin) {
+        return false;
+    }
+    std::scoped_lock lock{mutex};
+    auto it = written.upper_bound(begin);
+    if (it != written.begin()) {
+        const auto previous = std::prev(it);
+        if (previous->second > begin) {
+            return true;
+        }
+    }
+    return it != written.end() && it->first < end;
 }
 
 size_t UniformSnapshotShared::Runs() const {
@@ -411,13 +479,17 @@ void UniformBindingCollector::AddStorage(const RecordHeader* header) {
     }
 }
 
-void UniformBindingCollector::Add(const RecordHeader* header) {
-    if (RecordPayloadSize(header) < sizeof(BindBuffersPayload)) {
+namespace {
+
+inline void AddBindingHeader(const RecordHeader* header, std::vector<UniformBindingRange>& ranges,
+                             u64& bindings, std::array<u32, 4096>& recent) {
+    const u32 payload_size = RecordPayloadSize(header);
+    if (payload_size < sizeof(BindBuffersPayload)) {
         return;
     }
     const auto* payload = RecordPayload<BindBuffersPayload>(header);
-    const u32 available = static_cast<u32>(
-        (RecordPayloadSize(header) - sizeof(BindBuffersPayload)) / sizeof(BufferRange));
+    const u32 available = (payload_size - static_cast<u32>(sizeof(BindBuffersPayload))) /
+                          static_cast<u32>(sizeof(BufferRange));
     const BufferRange* bound = TrailingArray<BufferRange>(payload);
     const u32 count = (std::min)(payload->count, available);
     bindings += count;
@@ -429,11 +501,41 @@ void UniformBindingCollector::Add(const RecordHeader* header) {
         }
         const u64 end = begin + size;
         const u64 block = begin >> 8;
-        auto& slot = recent[(block ^ (block >> 12) ^ (block >> 24)) & (recent.size() - 1)];
+        u32& slot = recent[(block ^ (block >> 12) ^ (block >> 24)) & (recent.size() - 1)];
         if (slot < ranges.size()) {
-            Range& previous = ranges[slot];
+            const UniformBindingRange& previous = ranges[slot];
             if (previous.begin == begin && previous.end == end) {
-                ++previous.bindings;
+                continue;
+            }
+        }
+        slot = static_cast<u32>(ranges.size());
+        ranges.push_back({begin, end});
+    }
+}
+
+}
+
+void UniformBindingCollector::Add(const RecordHeader* header) {
+    AddBindingHeader(header, ranges, bindings, recent);
+}
+
+void UniformBindingCollector::AddList(const u64* words, std::span<const size_t> offsets) {
+    for (const size_t offset : offsets) {
+        AddBindingHeader(reinterpret_cast<const RecordHeader*>(words + offset), ranges, bindings,
+                         recent);
+    }
+}
+
+void UniformBindingCollector::AddSpans(std::span<const UniformBindingSpan> spans, u64 slots) {
+    bindings += slots;
+    for (const UniformBindingSpan& span : spans) {
+        const u64 begin = span.begin;
+        const u64 end = span.end;
+        const u64 block = begin >> 8;
+        u32& slot = recent[(block ^ (block >> 12) ^ (block >> 24)) & (recent.size() - 1)];
+        if (slot < ranges.size()) {
+            const UniformBindingRange& previous = ranges[slot];
+            if (previous.begin == begin && previous.end == end) {
                 continue;
             }
         }

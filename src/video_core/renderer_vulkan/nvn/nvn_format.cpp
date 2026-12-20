@@ -132,7 +132,18 @@ constexpr std::array<PixelFormat, 14> ASTC_SRGB{
 
 
 
+// MSVC 19.50 loads the optional's value as a qword and indexes the inlined block-size switch
+// table with all 64 bits, engaged flag included, which reads far outside the table. Taking the
+// format as an argument of a function that is not inlined keeps the index to its 32 bits.
+#ifdef _MSC_VER
+__declspec(noinline)
+#endif
+bool HasSingleTexelBlocks(PixelFormat format) {
+    return VideoCore::Surface::DefaultBlockWidth(format) == 1 &&
+           VideoCore::Surface::DefaultBlockHeight(format) == 1;
 }
+
+} // Anonymous namespace
 
 std::optional<PixelFormat> NvnToPixelFormat(s32 f) {
     if (f >= 0x79 && f <= 0x94) {
@@ -195,9 +206,9 @@ std::optional<HostFormat> ResolveHostFormat(const Device& device, s32 nvn_format
             device.IsFormatSupported(view, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT, FormatType::Optimal)) {
             result.storage_view = view;
         }
-        using namespace VideoCore::Surface;
-        if (DefaultBlockWidth(*pixel_format) == 1 && DefaultBlockHeight(*pixel_format) == 1) {
-            const VkFormat alias = SameSizeUintFormat(BytesPerBlock(*pixel_format));
+        if (HasSingleTexelBlocks(*pixel_format)) {
+            const VkFormat alias =
+                SameSizeUintFormat(VideoCore::Surface::BytesPerBlock(*pixel_format));
             result.storage_alias =
                 alias != VK_FORMAT_UNDEFINED &&
                 device.IsFormatSupported(alias, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT,

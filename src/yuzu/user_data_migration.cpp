@@ -270,6 +270,10 @@ void UserDataMigrator::ReconcileLegacyPaths(QMainWindow* main_window, QtConfig& 
     if (!UISettings::values.check_legacy_paths.GetValue()) {
         return;
     }
+    // Scripted VR runs have nobody to answer the prompt: keep the folders as configured.
+    if (qEnvironmentVariableIsSet("EDEN_VR_TEST_MKW_PRESET")) {
+        return;
+    }
 
     const fs::path eden_dir = Common::FS::GetEdenPath(EdenPath::EdenDir);
     static constexpr std::array paths{EdenPath::NANDDir,  EdenPath::SDMCDir, EdenPath::SaveDir,

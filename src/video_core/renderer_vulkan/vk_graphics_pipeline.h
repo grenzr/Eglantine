@@ -235,6 +235,8 @@ public:
         return !IsRejected() && configure_func(this, is_indexed, use_generated_indices);
     }
 
+    bool CanReplayGeometry(bool isolated_storage = false) const;
+
     [[nodiscard]] GraphicsPipeline* Next(const GraphicsPipelineCacheKey& current_key) noexcept;
 
     void MarkUsed(u64 frame) noexcept {

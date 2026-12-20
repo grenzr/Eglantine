@@ -583,7 +583,8 @@ RasterizerVulkan::RasterizerVulkan(Core::Frontend::EmuWindow& emu_window_, Tegra
                      gpu.ShaderNotify(), memory_allocator),
       accelerate_dma(buffer_cache, texture_cache, scheduler),
       fence_manager(*this, gpu, texture_cache, buffer_cache, query_cache, device, scheduler),
-      frame_dump(device, memory_allocator, scheduler),
+       frame_dump(device, memory_allocator, scheduler),
+       geometry_stereo_probe(device, memory_allocator, scheduler, texture_cache_runtime),
       wfi_event(device.GetLogical().CreateEvent()) {
     scheduler.SetQueryCache(query_cache);
     buffer_cache.SetPendingCpuWrites(
@@ -1499,7 +1500,58 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, bool is_indirect, Func&& dra
         buffer_cache.Nx2CollectListCopies(false);
     };
 
-    const DrawPath path = delta_pipeline && !verify_pipeline ? DrawPath::Delta : DrawPath::Full;
+    const bool skip_guest_index_binding =
+        use_generated_indices && TrimDrawCommands() && !frame_dump.CapturingBuffers();
+    const bool stereo_capture = geometry_stereo_probe.Rendering(frame_dump.Capturing());
+    const auto geometry_before =
+        VideoCommon::VR::camera_override.detected_geometry.load(std::memory_order_relaxed);
+    std::optional<StereoBufferReplay::Scope> collect_stereo_buffers;
+    std::optional<StereoImageReplay::Scope> collect_stereo_images;
+    if (stereo_capture) {
+        // Pipeline configuration can realize a deferred canonical clear before FrameDumpPass.
+        // Snapshot it while the draw still owns the original pending render-pass state.
+        geometry_stereo_probe.CaptureDeferredClear(*texture_cache.GetFramebuffer());
+        geometry_stereo_probe.Storage().BeginDraw();
+        collect_stereo_buffers.emplace(geometry_stereo_probe.Storage(),
+                                        StereoBufferReplay::Mode::Collect);
+        if (geometry_stereo_probe.ReplayPostProcess()) {
+            geometry_stereo_probe.Images().BeginDispatch();
+            collect_stereo_images.emplace(geometry_stereo_probe.Images(),
+                                           StereoImageReplay::Mode::Collect);
+        }
+    }
+    const u64 vertex_hash = pipeline->ShaderHashes()[1];
+    const bool validated_ui = geometry_stereo_probe.RetargetUi() &&
+        (vertex_hash == 0x01f7e5c80186561cULL || vertex_hash == 0x5658edc7fb4d2d8aULL ||
+         vertex_hash == 0xb587d3c0a4427f9eULL || vertex_hash == 0x63e4936ebb61ba8cULL ||
+         vertex_hash == 0xff81a3ef76f9c678ULL || vertex_hash == 0xc2709cfd11cd0020ULL ||
+         vertex_hash == 0x2f7c6d2eba478e57ULL || vertex_hash == 0xa23b5cb67df678e5ULL ||
+         vertex_hash == 0xfdc14455b97d8efdULL || vertex_hash == 0xdc26e631af209a2aULL ||
+         vertex_hash == 0xf8d1b150254da1f4ULL);
+    // The guest's own draw is the left eye; it outlives the right eye scope and the restore below.
+    const bool canonical_left = stereo_capture && geometry_stereo_probe.CanonicalLeft();
+    std::optional<VideoCommon::VR::ProbeEyeScope> canonical_eye;
+    const auto begin_canonical_eye = [&](bool ui) {
+        canonical_eye.reset();
+        if (!canonical_left) {
+            return;
+        }
+        canonical_eye.emplace(geometry_stereo_probe.EyeOffset(0),
+                              geometry_stereo_probe.EyeFrustum(0),
+                              geometry_stereo_probe.RetargetLens(),
+                              geometry_stereo_probe.RetargetSky());
+        canonical_eye->Canonical();
+        geometry_stereo_probe.ApplyHistory(*canonical_eye);
+        canonical_eye->UiCamera(ui, geometry_stereo_probe.UiEyeX(0),
+                                vertex_hash == 0xc2709cfd11cd0020ULL);
+        // Panel mapping only matches geometry-stage camera banks, as in the eye replay.
+        canonical_eye->PanelCamera(geometry_stereo_probe.RetargetUi(),
+                                   geometry_stereo_probe.UiEyeX(0));
+    };
+    begin_canonical_eye(validated_ui);
+    // Stereo capture replays the full configuration for each eye: no delta draws while it runs.
+    const DrawPath path =
+        delta_pipeline && !verify_pipeline && !stereo_capture ? DrawPath::Delta : DrawPath::Full;
     if (path == DrawPath::Delta) {
         if (Profile::Scope scope{Profile::Zone::Configure}; !pipeline->ConfigureDelta(is_indexed)) {
             report_failure("configure failed");
@@ -1507,9 +1559,7 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, bool is_indirect, Func&& dra
         }
         ++fast_draw_stats.delta;
     } else {
-        const bool skip_guest_index_binding =
-            use_generated_indices && TrimDrawCommands() && !frame_dump.CapturingBuffers();
-        if (fast_draw_on) {
+        if (fast_draw_on && !stereo_capture) {
             pipeline->CaptureNextDelta(verify_views);
         }
         if (Profile::Scope scope{Profile::Zone::Configure};
@@ -1520,6 +1570,22 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, bool is_indirect, Func&& dra
         if (verify_views && pipeline->DeltaMismatch()) {
             ++fast_draw_stats.view_mismatches;
         }
+    }
+    collect_stereo_buffers.reset();
+    collect_stereo_images.reset();
+    const bool has_geometry_camera =
+        VideoCommon::VR::camera_override.detected_geometry.load(std::memory_order_relaxed) !=
+        geometry_before;
+    if (canonical_left && validated_ui && has_geometry_camera) {
+        // The eye replay maps validated UI shaders only when they carry no world camera.
+        begin_canonical_eye(false);
+        if (!pipeline->Configure(is_indexed, skip_guest_index_binding)) {
+            report_failure("configure failed");
+            return;
+        }
+    }
+    if (canonical_left && has_geometry_camera && canonical_eye->GeometryMatches() == 0) {
+        geometry_stereo_probe.NoteTransformSkip(0);
     }
     if (VideoCommon::ResourceTrace::Sampling() &&
         VideoCommon::ResourceTrace::BeginDraw(
@@ -1541,6 +1607,31 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, bool is_indirect, Func&& dra
                                    &texture_cache.GetSampler(image.sampler)});
             }
             recorded = frame_dump.NoteSampled(sampled);
+        }
+        if (stereo_capture && geometry_stereo_probe.ReplayPostProcess() &&
+            !frame_dump.CapturingSampled()) {
+            // Keep stereo dependency evidence bounded to screen-sized, uncompressed inputs.
+            // An unrestricted sampled capture can exhaust its budget on large world textures
+            // before reaching the scene's lighting, visibility and history resources.
+            boost::container::small_vector<FrameDump::Sampled, 16> sampled;
+            for (const auto& binding : pipeline->SampledImages()) {
+                auto& view = texture_cache.GetImageView(binding.id);
+                const auto* image = view.BackingImage();
+                if (!image || image->info.type != VideoCommon::ImageType::e2D) {
+                    continue;
+                }
+                const auto& size = image->info.size;
+                if (size.width < 640 || size.height < 360 || size.width > 4096 ||
+                    size.height > 2400 ||
+                    std::abs(s64{size.width} * 9 - s64{size.height} * 16) > 64 ||
+                    VideoCore::Surface::DefaultBlockWidth(view.format) != 1 ||
+                    VideoCore::Surface::DefaultBlockHeight(view.format) != 1) {
+                    continue;
+                }
+                sampled.push_back({binding.stage, binding.tic, &view,
+                                   &texture_cache.GetSampler(binding.sampler)});
+            }
+            recorded |= frame_dump.NoteSampled(sampled);
         }
         if (frame_dump.CapturingBuffers()) {
             recorded |= FrameDumpBuffers(false, shader_hashes);
@@ -1565,6 +1656,97 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, bool is_indirect, Func&& dra
     {
         Profile::Scope scope{Profile::Zone::DynamicState};
         UpdateDynamicStates(pipeline);
+    }
+
+    bool probe_ready = false;
+    if (frame_dump.Capturing()) {
+        VideoCommon::VR::geometry_probe.seen_capturing.fetch_add(1, std::memory_order_relaxed);
+        if (geometry_stereo_probe.Active()) {
+            VideoCommon::VR::geometry_probe.seen_active.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    if (geometry_stereo_probe.Active() && has_geometry_camera) {
+        geometry_stereo_probe.NoteCameraTarget(*texture_cache.GetFramebuffer());
+        if (stereo_capture) {
+            geometry_stereo_probe.NoteCanonicalCameraDraw();
+        }
+    }
+    const bool replay_all = geometry_stereo_probe.ReplayAll();
+    if (stereo_capture && frame_dump.Capturing() && !has_geometry_camera &&
+        geometry_stereo_probe.ReplayPostProcess()) {
+        const auto* target = texture_cache.GetFramebuffer();
+        if (target->RenderArea().width >= 640 && target->RenderArea().height >= 360) {
+            LOG_INFO(Render_Vulkan,
+                     "VR post trace: frame={} target={:#x} {}x{} colors={} images={} format={} "
+                     "dependent={} safe={} ps={:016x}",
+                     geometry_stereo_probe.DebugFrame(),
+                     reinterpret_cast<uintptr_t>(target->Images()[0]),
+                     target->RenderArea().width, target->RenderArea().height,
+                     target->NumColorBuffers(), target->NumImages(),
+                     static_cast<u32>(target->RenderPassKeyBase().color_formats[0]),
+                     geometry_stereo_probe.Images().HasDependency(),
+                     pipeline->CanReplayGeometry(true), pipeline->ShaderHashes()[5]);
+        }
+    }
+    if (stereo_capture) {
+        // Guest-visible writes must not run again in a diagnostic eye draw.
+        const bool tf = maxwell3d->regs.transform_feedback_enabled != 0;
+        const bool diag = VideoCommon::Nx2Diag::SamplesEnabled();
+        const bool replay_safe = pipeline->CanReplayGeometry(true) &&
+                                 geometry_stereo_probe.Storage().Valid();
+        if (!has_geometry_camera) {
+            geometry_stereo_probe.NoteNoCamera();
+        }
+        const bool candidate = has_geometry_camera || replay_all;
+        if (candidate && (tf || diag || !replay_safe)) {
+            static bool logged_tf{}, logged_diag{}, logged_replay{};
+            if (tf && !std::exchange(logged_tf, true)) {
+                LOG_INFO(Render_Vulkan, "VR stereo probe: skipping draws with transform feedback");
+            }
+            if (diag && !std::exchange(logged_diag, true)) {
+                LOG_INFO(Render_Vulkan, "VR stereo probe: skipping draws while NX2 diag samples run");
+            }
+            if (!replay_safe && !std::exchange(logged_replay, true)) {
+                const auto hashes = pipeline->ShaderHashes();
+                LOG_INFO(Render_Vulkan,
+                         "VR stereo probe: draw writes storage resources, not replay-safe "
+                         "vs={:016x} ps={:016x}", hashes[1], hashes[5]);
+            }
+            if (has_geometry_camera ||
+                geometry_stereo_probe.Matches(*texture_cache.GetFramebuffer())) {
+                geometry_stereo_probe.NoteSkip();
+                geometry_stereo_probe.NoteUnsafeSkip();
+            }
+        } else if (candidate) {
+            const auto* source = texture_cache.GetFramebuffer();
+            if (!has_geometry_camera) {
+                geometry_stereo_probe.NoteOffscreenPrerender(*source);
+            }
+            probe_ready = geometry_stereo_probe.Prepare(*source, has_geometry_camera);
+            if (!probe_ready) {
+                GPUVAddr color_address{};
+                for (const auto id : texture_cache.GetRenderTargets().color_buffer_ids) {
+                    if (id) {
+                        color_address = texture_cache.GetImageView(id).GpuAddr();
+                        break;
+                    }
+                }
+                probe_ready = geometry_stereo_probe.PreparePostProcess(
+                    *source, color_address,
+                    validated_ui && !has_geometry_camera &&
+                        geometry_stereo_probe.UiPrerenderSeen());
+            }
+            if (probe_ready && !geometry_stereo_probe.Storage().Prepare()) {
+                geometry_stereo_probe.NoteSkip();
+                probe_ready = false;
+            }
+            if (probe_ready) {
+                VideoCommon::VR::geometry_probe.prepare_ok.fetch_add(1, std::memory_order_relaxed);
+            } else if (has_geometry_camera) {
+                geometry_stereo_probe.NotePrepareFailed(*source);
+            }
+            scheduler.RequestRenderpass(source);
+        }
     }
 
     query_cache.NotifySegment(true);
@@ -1607,6 +1789,111 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, bool is_indirect, Func&& dra
             cmdbuf.EndQuery(pool, static_cast<u32>(diag_query));
         });
         g_diag_query = diag_query;
+    }
+    if (probe_ready && diag_query < 0) {
+        scheduler.RequestOutsideRenderPassOperationContext();
+        query_cache.CounterEnable(VideoCommon::QueryType::ZPassPixelCount64, false);
+        bool any_eye = false;
+        bool both_eyes = true;
+        geometry_stereo_probe.Images().BeginReplay();
+        for (size_t eye = canonical_left ? 1 : 0; eye < 2; ++eye) {
+            StereoImageReplay::Scope images{geometry_stereo_probe.Images(),
+                eye == 0 ? StereoImageReplay::Mode::Left : StereoImageReplay::Mode::Right};
+            StereoBufferReplay::Scope buffers{geometry_stereo_probe.Storage(),
+                eye == 0 ? StereoBufferReplay::Mode::Left : StereoBufferReplay::Mode::Right};
+            VideoCommon::VR::ProbeEyeScope scope{geometry_stereo_probe.EyeOffset(eye),
+                                                 geometry_stereo_probe.EyeFrustum(eye),
+                                                 geometry_stereo_probe.RetargetLens(),
+                                                 geometry_stereo_probe.RetargetSky()};
+            geometry_stereo_probe.ApplyHistory(scope);
+            scope.UiCamera(validated_ui && !has_geometry_camera,
+                           geometry_stereo_probe.UiEyeX(eye),
+                           vertex_hash == 0xc2709cfd11cd0020ULL);
+            scope.PanelCamera(geometry_stereo_probe.RetargetUi() && has_geometry_camera,
+                              geometry_stereo_probe.UiEyeX(eye));
+            if (geometry_stereo_probe.SkipUiBackgroundPass()) {
+                both_eyes = false;
+                continue;
+            }
+            {
+                static u32 traced{};
+                const u64 ps = pipeline->ShaderHashes()[5];
+                if (eye == 0 && frame_dump.Capturing() && traced < 12 &&
+                    (ps == 0x31c81b90c02f1495ULL || ps == 0xd7802c964028e6adULL)) {
+                    ++traced;
+                    scope.TraceBanks(true);
+                }
+            }
+            if (!pipeline->Configure(is_indexed, skip_guest_index_binding)) {
+                both_eyes = false;
+                continue;
+            }
+            scope.TraceBanks(false);
+            if (geometry_stereo_probe.SkipBank8() && scope.Matches(8) != 0) {
+                geometry_stereo_probe.NoteTransformSkip(eye);
+                both_eyes = false;
+                continue;
+            }
+            // A draw without the camera is repeated unchanged, reading this eye's own images.
+            const u64 geometry_matches = scope.GeometryMatches();
+            if ((has_geometry_camera && geometry_matches == 0) ||
+                !geometry_stereo_probe.Storage().Valid() ||
+                !geometry_stereo_probe.Images().Valid()) {
+                if (has_geometry_camera && geometry_matches == 0) {
+                    geometry_stereo_probe.NoteTransformSkip(eye);
+                }
+                both_eyes = false;
+                continue;
+            }
+            if (eye == 0 && !has_geometry_camera && frame_dump.Capturing() &&
+                scope.Matches() == 0 && scope.InverseCameraMatches() == 0 &&
+                scope.ScreenLensMatches() == 0 && scope.CameraFormMatches() == 0 &&
+                scope.UiCameraMatches() == 0) {
+                std::string banks;
+                buffer_cache.ForEachBoundBuffer(false, [&](u32 stage, bool storage, u32 index, bool,
+                                                           const auto&, u32 size, const auto*, u32) {
+                    banks += fmt::format(" {}s{}b{}:{:x}", storage ? "ssbo:" : "", stage, index,
+                                         size);
+                });
+                const auto hashes = pipeline->ShaderHashes();
+                const auto area = texture_cache.GetFramebuffer()->RenderArea();
+                LOG_INFO(Render_Vulkan,
+                         "VR unchanged eye draw: dump_draw={} target={}x{} main={} vs={:016x} "
+                         "ps={:016x}{}",
+                         frame_dump.DrawCount() - 1, area.width, area.height,
+                         geometry_stereo_probe.Matches(*texture_cache.GetFramebuffer()), hashes[1],
+                         hashes[5], banks);
+            }
+            geometry_stereo_probe.NoteEyeDraw(eye, has_geometry_camera && geometry_matches != 0);
+            geometry_stereo_probe.NoteScreenLensDraw(eye, scope.ScreenLensMatches() != 0);
+            geometry_stereo_probe.NoteInverseCameraDraw(eye, scope.InverseCameraMatches() != 0);
+            geometry_stereo_probe.NoteCameraFormDraw(eye, scope.CameraFormMatches() != 0);
+            geometry_stereo_probe.NoteUiCameraDraw(eye, scope.UiCameraMatches() != 0);
+            for (unsigned bank : {3U, 4U, 8U}) {
+                if (scope.Matches(bank) != 0) {
+                    geometry_stereo_probe.NoteBankDraw(eye, bank);
+                }
+            }
+            any_eye = true;
+            geometry_stereo_probe.RequestEyeRenderpass(eye);
+            UpdateDynamicStates(pipeline);
+            query_cache.NotifySegment(true);
+            draw_func();
+        }
+        if (any_eye && both_eyes) {
+            geometry_stereo_probe.NoteDraw();
+        } else if (any_eye || both_eyes) {
+            geometry_stereo_probe.NoteSkip();
+        }
+        // Restore canonical descriptors and attachments; only side-eye draw calls were repeated.
+        if (!pipeline->Configure(is_indexed, skip_guest_index_binding)) {
+            scheduler.InvalidateState();
+        }
+        scheduler.RequestRenderpass(texture_cache.GetFramebuffer());
+        UpdateDynamicStates(pipeline);
+        query_cache.NotifySegment(true);
+        query_cache.CounterEnable(VideoCommon::QueryType::ZPassPixelCount64,
+                                  maxwell3d->regs.zpass_pixel_count_enable);
     }
     submitted = true;
     TraceNormalTarget("submitted", pipeline);
@@ -2435,6 +2722,82 @@ void RasterizerVulkan::Clear(u32 layer_count) {
                                  regs.clear_surface.layer == 0 &&
                                  !scheduler.IsRenderPassActive() &&
                                  (!use_color || color_full_channels) && ds_deferrable;
+    const bool mirror_immediate_clear = !can_defer_clear &&
+                                        geometry_stereo_probe.Rendering(frame_dump.Capturing()) &&
+                                        geometry_stereo_probe.ReplayClears() &&
+                                        geometry_stereo_probe.Matches(*framebuffer);
+    SCOPE_EXIT {
+        if (mirror_immediate_clear) {
+            // Immediate clears are recorded outside PrepareDraw. Repeat them on the private eye
+            // attachments or the next eye pass loads geometry that the canonical pass discarded.
+            for (size_t eye = 0; eye < 2; ++eye) {
+                Framebuffer* const target = geometry_stereo_probe.SceneEyeFramebuffer(eye);
+                scheduler.RequestRenderpass(target);
+                if (has_color && (color_mask & format_mask) != 0) {
+                    if (color_full_channels) {
+                        VkClearValue clear_value{};
+                        if (!IsPixelFormatInteger(format)) {
+                            std::memcpy(clear_value.color.float32, regs.clear_color.data(),
+                                        sizeof(clear_value.color.float32));
+                        } else if (IsPixelFormatSignedInteger(format)) {
+                            std::memcpy(clear_value.color.int32, regs.clear_color.data(),
+                                        sizeof(clear_value.color.int32));
+                        } else {
+                            std::memcpy(clear_value.color.uint32, regs.clear_color.data(),
+                                        sizeof(clear_value.color.uint32));
+                        }
+                        scheduler.Record([color_attachment, clear_value,
+                                          clear_rect](vk::CommandBuffer cmdbuf) {
+                            const VkClearAttachment attachment{
+                                .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                                .colorAttachment = color_attachment,
+                                .clearValue = clear_value,
+                            };
+                            cmdbuf.ClearAttachments(attachment, clear_rect);
+                        });
+                    } else {
+                        const Region2D dst_region{
+                            Offset2D{.x = clear_rect.rect.offset.x, .y = clear_rect.rect.offset.y},
+                            Offset2D{.x = clear_rect.rect.offset.x + s32(clear_rect.rect.extent.width),
+                                     .y = clear_rect.rect.offset.y + s32(clear_rect.rect.extent.height)}};
+                        blit_image.ClearColor(target, color_mask, regs.clear_color, dst_region);
+                    }
+                }
+                VkImageAspectFlags aspect_flags = 0;
+                if (use_depth && framebuffer->HasAspectDepthBit()) {
+                    aspect_flags |= VK_IMAGE_ASPECT_DEPTH_BIT;
+                }
+                if (use_stencil && framebuffer->HasAspectStencilBit()) {
+                    aspect_flags |= VK_IMAGE_ASPECT_STENCIL_BIT;
+                }
+                if (aspect_flags != 0) {
+                    const Region2D dst_region{
+                        Offset2D{.x = clear_rect.rect.offset.x, .y = clear_rect.rect.offset.y},
+                        Offset2D{.x = clear_rect.rect.offset.x + s32(clear_rect.rect.extent.width),
+                                 .y = clear_rect.rect.offset.y + s32(clear_rect.rect.extent.height)}};
+                    if (stencil_partial) {
+                        blit_image.ClearDepthStencil(target, use_depth, regs.clear_depth,
+                                                     u8(regs.stencil_front_mask), regs.clear_stencil,
+                                                     regs.stencil_front_func_mask, dst_region);
+                    } else {
+                        scheduler.Record([clear_depth = regs.clear_depth,
+                                          clear_stencil = regs.clear_stencil, clear_rect,
+                                          aspect_flags](vk::CommandBuffer cmdbuf) {
+                            VkClearAttachment attachment;
+                            attachment.aspectMask = aspect_flags;
+                            attachment.colorAttachment = 0;
+                            attachment.clearValue.depthStencil.depth = clear_depth;
+                            attachment.clearValue.depthStencil.stencil = clear_stencil;
+                            cmdbuf.ClearAttachments(attachment, clear_rect);
+                        });
+                    }
+                }
+            }
+            geometry_stereo_probe.NoteImmediateClear();
+            scheduler.RequestRenderpass(framebuffer);
+        }
+    };
+    // A clear contributes no rasterized samples, including clears implemented with a blit draw.
     query_cache.CounterEnable(VideoCommon::QueryType::ZPassPixelCount64, false);
     if (!can_defer_clear) {
         scheduler.RequestRenderpass(framebuffer);
@@ -2586,11 +2949,33 @@ void RasterizerVulkan::DispatchCompute() {
             }
         }
     }
+    const bool stereo_images = geometry_stereo_probe.Rendering(frame_dump.Capturing()) &&
+                               pipeline->CanReplayImages();
+    std::optional<StereoImageReplay::Scope> collect_images;
+    if (stereo_images) {
+        geometry_stereo_probe.Images().BeginDispatch();
+        collect_images.emplace(geometry_stereo_probe.Images(), StereoImageReplay::Mode::Collect);
+    }
+    // The guest's own dispatch belongs to the left eye, including its restore below.
+    const bool canonical_left = geometry_stereo_probe.Rendering(frame_dump.Capturing()) &&
+                                geometry_stereo_probe.CanonicalLeft();
+    std::optional<VideoCommon::VR::ProbeEyeScope> canonical_eye;
+    if (canonical_left) {
+        canonical_eye.emplace(geometry_stereo_probe.EyeOffset(0),
+                              geometry_stereo_probe.EyeFrustum(0),
+                              geometry_stereo_probe.RetargetLens(),
+                              geometry_stereo_probe.RetargetSky());
+        canonical_eye->Canonical();
+        geometry_stereo_probe.ApplyHistory(*canonical_eye);
+    }
+    const u64 detected_before =
+        VideoCommon::VR::camera_override.detected.load(std::memory_order_relaxed);
     if (!pipeline->Configure(*kepler_compute, *gpu_memory, scheduler, buffer_cache,
                              texture_cache)) {
         if (kepler_compute->IsNativeMode()) throw Shader::RuntimeError("Native compute resources unavailable");
         return;
     }
+    collect_images.reset();
     const auto& qmd{kepler_compute->launch_description};
     const auto publish_collision_map = [&] {
         if (native_key != 0x6e0ae200ee9aa220ULL ||
@@ -2685,6 +3070,14 @@ void RasterizerVulkan::DispatchCompute() {
             scheduler.NoteComputeWrites();
         }
         NoteWriterDeps(*pipeline);
+        if (geometry_stereo_probe.CameraCompute() && stereo_images) {
+            static std::vector<u64> logged;
+            if (logged.size() < 32 && std::ranges::find(logged, native_key) == logged.end()) {
+                logged.push_back(native_key);
+                LOG_INFO(Render_Vulkan, "VR camera compute: key={:016x} indirect, not replayed",
+                         native_key);
+            }
+        }
         SubmitNx2ListCopies();
         publish_collision_map();
         return;
@@ -2693,6 +3086,34 @@ void RasterizerVulkan::DispatchCompute() {
     const std::array<u32, 3> max_dim{device.GetMaxComputeWorkGroupCount()};
     if (dim[0] > max_dim[0] || dim[1] > max_dim[1] || dim[2] > max_dim[2]) {
         return;
+    }
+    // A canonical-left scope counts every camera form it retargeted; otherwise the detector only
+    // sees the standard camera banks.
+    const bool camera_dependent = geometry_stereo_probe.CameraCompute() &&
+        (canonical_eye ? canonical_eye->Matches() + canonical_eye->ScreenLensMatches() +
+                                 canonical_eye->InverseCameraMatches() +
+                                 canonical_eye->CameraFormMatches() != 0
+                       : VideoCommon::VR::camera_override.detected.load(
+                             std::memory_order_relaxed) != detected_before);
+    const bool image_dependent = geometry_stereo_probe.Images().HasDependency();
+    const bool replay_images =
+        stereo_images && geometry_stereo_probe.Images().PrepareDispatch(camera_dependent);
+    if (geometry_stereo_probe.CameraCompute() &&
+        geometry_stereo_probe.Rendering(frame_dump.Capturing())) {
+        static std::vector<u64> logged;
+        if (logged.size() < 96 && std::ranges::find(logged, native_key) == logged.end()) {
+            logged.push_back(native_key);
+            LOG_INFO(Render_Vulkan,
+                     "VR camera compute: key={:016x} replayable={} camera={} canonical={} "
+                     "matches={}/{}/{}/{} image_dependent={} replay={} reason={}",
+                     native_key, pipeline->CanReplayImages(), camera_dependent,
+                     canonical_eye.has_value(), canonical_eye ? canonical_eye->Matches() : 0,
+                     canonical_eye ? canonical_eye->ScreenLensMatches() : 0,
+                     canonical_eye ? canonical_eye->InverseCameraMatches() : 0,
+                     canonical_eye ? canonical_eye->CameraFormMatches() : 0, image_dependent,
+                     replay_images,
+                     stereo_images ? geometry_stereo_probe.Images().RejectReason() : "not replayable");
+        }
     }
     scheduler.RequestOutsideRenderPassOperationContext();
     scheduler.Record([pipeline, dim](vk::CommandBuffer cmdbuf) {
@@ -2710,6 +3131,40 @@ void RasterizerVulkan::DispatchCompute() {
     SubmitNx2ListCopies();
     publish_collision_map();
 
+    if (replay_images) {
+        bool both = true;
+        for (size_t eye = canonical_left ? 1 : 0; eye < 2; ++eye) {
+            StereoImageReplay::Scope images{geometry_stereo_probe.Images(),
+                eye == 0 ? StereoImageReplay::Mode::Left : StereoImageReplay::Mode::Right};
+            VideoCommon::VR::ProbeEyeScope camera{geometry_stereo_probe.EyeOffset(eye),
+                                                  geometry_stereo_probe.EyeFrustum(eye),
+                                                  geometry_stereo_probe.RetargetLens(),
+                                                 geometry_stereo_probe.RetargetSky()};
+            geometry_stereo_probe.ApplyHistory(camera);
+            if (!pipeline->Configure(*kepler_compute, *gpu_memory, scheduler, buffer_cache,
+                                     texture_cache) || !geometry_stereo_probe.Images().Valid()) {
+                both = false;
+                continue;
+            }
+            scheduler.RequestOutsideRenderPassOperationContext();
+            scheduler.Record([pipeline, dim](vk::CommandBuffer cmd) {
+                if (pipeline->IsBound()) {
+                    cmd.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,
+                                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, READ_BARRIER);
+                    cmd.Dispatch(dim[0], dim[1], dim[2]);
+                }
+            });
+        }
+        if (both) {
+            geometry_stereo_probe.Images().NoteDispatch();
+        }
+        // Never publish split-front command-list copies or guest query results from eye dispatches.
+        if (!pipeline->Configure(*kepler_compute, *gpu_memory, scheduler, buffer_cache, texture_cache)) {
+            scheduler.InvalidateState();
+        }
+    }
+
+    // Log compute dispatch
     if (GPU::Logging::IsActive() &&
         Settings::values.gpu_log_vulkan_calls.GetValue()) {
         const std::string params = fmt::format("groupCountX={}, groupCountY={}, groupCountZ={}",
@@ -3348,11 +3803,13 @@ void RasterizerVulkan::TickFrame() {
     VideoCommon::ResourceTrace::TickFrame();
     draw_counter = 0;
     ServiceNx2DebugRequests();
+    geometry_stereo_probe.FinishFrame(frame_dump);
     if (fast_draw_on) {
         ReportFastDraws();
         VideoCommon::Nx2FastDraw::Break(VideoCommon::Nx2FastDraw::Reason::Frame);
     }
     frame_dump.TickFrame();
+    geometry_stereo_probe.BeginFrame(frame_dump.Capturing());
     if (VideoCommon::Nx2Diag::Active()) {
         auto& diag = VideoCommon::Nx2Diag::Diagnostics::Get();
         if (const u32 count = diag.QueryCount(); diag.Capturing() && count > 0 && g_diag_pool != nullptr) {
@@ -3769,6 +4226,18 @@ std::optional<FramebufferTextureInfo> RasterizerVulkan::AccelerateDisplay(
     if (!image_view) {
         return {};
     }
+    const auto& crop = config.crop_rect;
+    if (frame_dump.Capturing()) {
+        LOG_INFO(Render_Vulkan,
+                 "VR display crop: addr={:#x} texture={}x{} config={}x{} crop={},{},{},{}",
+                 image_view->GpuAddr(), image_view->size.width, image_view->size.height,
+                 config.width, config.height, crop.left, crop.top, crop.right, crop.bottom);
+    }
+    if (crop.IsEmpty() || (crop.left == 0 && crop.top == 0)) {
+        const VkExtent2D visible = crop.IsEmpty() ? VkExtent2D{config.width, config.height} :
+            VkExtent2D{static_cast<u32>(crop.right), static_cast<u32>(crop.bottom)};
+        geometry_stereo_probe.NotePresentedImage(*image_view, visible);
+    }
     if (frame_dump.Capturing()) {
         frame_dump.EndPass();
         frame_dump.CapturePresent(*image_view);
@@ -4083,6 +4552,9 @@ void RasterizerVulkan::FrameDumpPass(const Framebuffer* framebuffer) {
     const auto depth_id = texture_cache.GetRenderTargets().depth_buffer_id;
     ImageView* const depth_stencil = depth_id ? &texture_cache.GetImageView(depth_id) : nullptr;
     if (frame_dump.BeginPass(framebuffer, colors, depth_stencil)) {
+        if (geometry_stereo_probe.Active()) {
+            geometry_stereo_probe.CaptureProgress(frame_dump, *framebuffer);
+        }
         scheduler.RequestRenderpass(framebuffer);
     }
 }

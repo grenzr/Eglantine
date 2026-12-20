@@ -146,7 +146,7 @@ void DrawContext::DebugReadbackIndirect(u64 address, const BufferRef& args, u32 
     if (!dbg.selected || dbg.logged >= dbg.draw_log || !args.buffer) {
         return;
     }
-    InFlight& flight = host->HostFlight();
+    InFlight& flight = (*flight_ptr);
     const auto copy = [&](const BufferRef& source, u32 size, std::string tag) {
         InFlight::Watch entry;
         entry.size = size;

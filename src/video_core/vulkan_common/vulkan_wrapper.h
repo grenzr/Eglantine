@@ -215,6 +215,7 @@ struct DeviceDispatch : InstanceDispatch {
     PFN_vkCmdEndDebugUtilsLabelEXT vkCmdEndDebugUtilsLabelEXT{};
     PFN_vkCmdEndQuery vkCmdEndQuery{};
     PFN_vkCmdEndRenderPass vkCmdEndRenderPass{};
+    PFN_vkCmdExecuteCommands vkCmdExecuteCommands{};
     PFN_vkCmdEndTransformFeedbackEXT vkCmdEndTransformFeedbackEXT{};
     PFN_vkCmdFillBuffer vkCmdFillBuffer{};
     PFN_vkCmdPipelineBarrier vkCmdPipelineBarrier{};
@@ -361,6 +362,12 @@ bool Load(VkInstance, InstanceDispatch&) noexcept;
 
 void Destroy(VkInstance, const InstanceDispatch&) noexcept;
 void Destroy(VkDevice, const InstanceDispatch&) noexcept;
+
+/// Optional replacement for vkCreateDevice, used when an OpenXR runtime must create the device.
+/// Returns true when it created the device.
+using DeviceCreateOverride = bool (*)(VkPhysicalDevice, const VkDeviceCreateInfo&,
+                                      PFN_vkGetInstanceProcAddr, VkDevice&);
+void SetDeviceCreateOverride(DeviceCreateOverride override) noexcept;
 
 void Destroy(VkDevice, VkBuffer, const DeviceDispatch&) noexcept;
 void Destroy(VkDevice, VkBufferView, const DeviceDispatch&) noexcept;
@@ -972,7 +979,7 @@ public:
                                        Span<const char*> enabled_extensions, const void* next,
                                        DeviceDispatch& dispatch);
 
-    [[nodiscard]] Queue GetQueue(u32 family_index) const noexcept;
+    [[nodiscard]] Queue GetQueue(u32 family_index, u32 queue_index = 0) const noexcept;
 
     [[nodiscard]] BufferView CreateBufferView(const VkBufferViewCreateInfo& ci) const;
 
@@ -1207,6 +1214,10 @@ public:
 
     void EndRenderPass() const noexcept {
         dld->vkCmdEndRenderPass(handle);
+    }
+
+    void ExecuteCommands(VkCommandBuffer secondary) const noexcept {
+        dld->vkCmdExecuteCommands(handle, 1, &secondary);
     }
 
     void BeginQuery(VkQueryPool query_pool, u32 query, VkQueryControlFlags flags) const noexcept {

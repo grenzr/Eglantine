@@ -475,15 +475,21 @@ struct RecordIndex {
 
 struct List {
     std::vector<u64> words;
-    std::vector<u64> refs;
     RecordIndex index;
+    std::vector<u64> refs;
     std::vector<Action> actions;
+    // Parsed once when recording ends: the uniform records named by index.uniforms. A list is
+    // expanded again for every call, so re-reading those records each time is wasted work.
+    std::vector<UniformBindingSpan> uniform_spans;
+    u64 uniform_slots{};
+    bool uniform_cache{};
     std::vector<u64> callees;
 };
 
 [[nodiscard]] inline u64 ListBytes(const List& list) {
     return sizeof(List) + list.words.size() * sizeof(u64) + list.refs.size() * sizeof(u64) +
            list.actions.size() * sizeof(Action) + list.callees.size() * sizeof(u64) +
+           list.uniform_spans.size() * sizeof(UniformBindingSpan) +
            (list.index.expand.size() + list.index.uniforms.size() +
             list.index.storages.size()) * sizeof(size_t);
 }
@@ -715,6 +721,15 @@ struct Recorder::Impl {
     std::mutex lists_mutex;
     std::map<u64, ListEntry> lists;
     Common::unordered_map<u64, ListLookup> lists_by_handle;
+    struct ListLookupCache {
+        u64 handle{~u64{0}};
+        ListLookup lookup{};
+    };
+    // Two-way sets halve collision misses before falling back to the hash map.
+    [[nodiscard]] static constexpr size_t ListLookupSet(u64 handle) noexcept {
+        return static_cast<size_t>((handle * 0x9e3779b97f4a7c15ULL) >> 53);
+    }
+    std::array<std::array<ListLookupCache, 2>, 2048> lists_lookup_cache{};
     const std::shared_ptr<RecordedWordPool> recorded_word_pool;
     std::map<u64, u64> synthetic_lru;
     u64 lru_clock = 0;

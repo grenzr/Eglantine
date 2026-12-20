@@ -64,6 +64,7 @@
 #include "video_core/renderer_vulkan/nvn/nvn_storage_pressure.h"
 #include "video_core/renderer_vulkan/nvn/nvn_texture_layout.h"
 #include "video_core/renderer_vulkan/nvn/nvn_uniform_snapshot.h"
+#include "video_core/renderer_vulkan/nvn/nvn_vr.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_memory_allocator.h"
 #include "video_core/buffer_cache/raw_coverage.h"
@@ -235,6 +236,8 @@ struct Pool {
     std::shared_ptr<const std::atomic<u64>> mirror_write_epoch;
     u64 mirror_epoch_clean{};
     std::vector<u32> page_write_gen;
+    std::vector<u32> page_write_block_gen;
+    std::vector<u32> page_write_super_gen;
     u32 cpu_write_gen{1};
     u32 raw_write_gen{0};
     std::unique_ptr<PoolMirror> vram_mirror;
@@ -327,81 +330,90 @@ inline constexpr u64 DEFAULT_STORAGE_TRIM_AGE_PRESENTS = 0;
 }
 
 struct Storage : std::enable_shared_from_this<Storage> {
-    vk::Image image;
-    u32 image_gen{0};
-    std::weak_ptr<TextureViews> views;
-    u64 view_epoch{1};
+    // Hot fields first: one cache line holds the state touched by descriptor building, view
+    // lookup and render target setup.
+    bool image_failed{false};
+    bool contents_valid{false};
+    bool device_local{true};
+    bool force_upload{false};
+    bool can_upgrade_storage{false};
+    bool pending_unrestricted_formats{false};
+    bool bindless_layout_queued{false};
+    bool eye_valid{false};
+    bool eye_flagged{false};
+    /// Diagnostic: the present count when a write of this image alone last cleared eye_valid.
+    u64 eye_lost_present{};
+    bool dynamic{false};
+    bool watch_valid{false};
+    bool force_check{false};
+    bool coherency_unhashed{false};
+    bool gpu_guest_sig_valid{false};
+    bool gpu_takeover_armed{false};
+    u8 hot_pad{};
     HostFormat host;
-    VkImageType type{VK_IMAGE_TYPE_2D};
     VkExtent3D extent{};
+    VkImageType type{VK_IMAGE_TYPE_2D};
     VkSampleCountFlagBits samples{VK_SAMPLE_COUNT_1_BIT};
     VkImageAspectFlags aspect{VK_IMAGE_ASPECT_COLOR_BIT};
     u32 levels{1};
     u32 layers{1};
+    vk::Image image;
+    VkImageLayout current_layout{VK_IMAGE_LAYOUT_UNDEFINED};
+    u32 image_gen{0};
     u64 pool_serial{};
     u64 pool_offset{};
-    VkImageLayout current_layout{VK_IMAGE_LAYOUT_UNDEFINED};
-    std::shared_ptr<VkImageLayout> flip_layout;
-    bool contents_valid{false};
-    u32 bindless_tracked_count{0};
-    u32 bindless_active_count{0};
-    bool bindless_layout_queued{false};
-
-    VkImageCreateFlags create_flags{};
     VkImageUsageFlags usage{};
-    bool can_upgrade_storage{false};
-    bool pending_unrestricted_formats{false};
+    VkImageCreateFlags create_flags{};
     std::array<VkFormat, 2> view_formats{};
     u32 view_format_count{0};
     [[nodiscard]] bool FormatListAllows(VkFormat fmt) const noexcept {
         return view_format_count == 0 || fmt == view_formats[0] ||
                (view_format_count > 1 && fmt == view_formats[1]);
     }
-    bool image_failed{false};
-    bool device_local{true};
-    bool force_upload{false};
+    Storage* scale_owner{};
+    std::shared_ptr<Storage> eye;
+    Storage* eye_owner{};
+    Rescale::State scale_state{Rescale::State::Native};
+    u64 view_epoch{1};
     u64 last_used_seq{0};
     u64 last_used_present{0};
-    u64 last_demoted_present{~u64{0}};
+    u64 touched_seq{~u64{0}};
     u64 checked_seq{~u64{0}};
     u64 pool_gen_seen{~u64{0}};
     const void* pool_index{};
     u64 pool_index_epoch{0};
+    Pool* pool_cache{};
+    u64 pool_cache_epoch{0};
     u64 linear_writeback_seq{0};
-    std::shared_ptr<SparseBacking> sparse;
-    std::shared_ptr<Storage> scaled;
-    Storage* scale_owner{};
-    Rescale::State scale_state{Rescale::State::Native};
 
     [[nodiscard]] bool HasNewerTwin() const {
         return Rescale::NativeIsStale(scale_state) && scaled && scaled->image;
     }
 
+    std::weak_ptr<TextureViews> views;
+    std::shared_ptr<VkImageLayout> flip_layout;
+    u32 bindless_tracked_count{0};
+    u32 bindless_active_count{0};
+    u64 last_demoted_present{~u64{0}};
+    std::shared_ptr<SparseBacking> sparse;
+    std::shared_ptr<Storage> scaled;
     TextureLayoutDesc desc;
     TextureLayout layout;
     u64 vram_bytes{};
-
     StorageOrigin origin{StorageOrigin::None};
     u64 gpu_write_gen{0};
     u64 sync_gen{0};
     u64 feedback_epoch{0};
-    u64 touched_seq{~u64{0}};
 
     [[nodiscard]] bool InUseAfter(u64 completed) const {
         return last_used_seq > completed || (touched_seq != ~u64{0} && touched_seq > completed);
     }
     u64 guest_hash{0};
     u64 sample_hash{0};
-    bool coherency_unhashed{false};
     u64 gpu_guest_sig{0};
-    bool gpu_guest_sig_valid{false};
-    bool gpu_takeover_armed{false};
     u32 unchanged_checks{0};
     u64 next_check_tick{0};
     u64 next_full_tick{0};
-    bool force_check{false};
-    bool watch_valid{false};
-    bool dynamic{false};
     u64 cpu_trusted_pool{0};
     u32 cpu_trusted_gen{0};
     u64 cpu_probe_epoch{0};
@@ -415,13 +427,13 @@ struct Storage : std::enable_shared_from_this<Storage> {
     const u8* guest_pointer{};
     bool guest_pointer_resolved{false};
     bool cached{false};
-    size_t cache_slot{};
     bool astc_gpu{false};
     bool smart_standin{false};
     bool standin_pinned{false};
     bool standin_empty{false};
     bool standin_fresh{false};
     bool standin_srgb_view{false};
+    size_t cache_slot{};
     std::optional<AstcStandin> pending_standin;
     Tegra::Texture::ASTC::Channels standin_class{Tegra::Texture::ASTC::Channels::Rgba};
 };
@@ -459,11 +471,13 @@ struct DescriptorView {
 struct Texture {
     u64 serial{};
     std::shared_ptr<Storage> storage;
-    mutable std::shared_ptr<TextureViews> views;
-    u64 last_use_seq{0};
     bool live{true};
     DescriptorView descriptor;
+    u64 last_use_seq{0};
+    mutable std::shared_ptr<TextureViews> views;
     std::shared_ptr<Texture> scaled;
+    /// The eye twin of this texture object (Impl::EyeTextureOf), for views of `storage->eye`.
+    std::shared_ptr<Texture> eye;
     HostFormat host;
     VC::TextureDesc desc{};
 };
@@ -511,6 +525,7 @@ struct InFlight {
     std::vector<Readback> readbacks;
     std::vector<std::shared_ptr<Pool>> dirty_pools;
     std::vector<VkCommandBuffer> command_buffers;
+    std::vector<VkCommandBuffer> eye_command_buffers; ///< secondary: right-eye passes (nvn_vr.h)
     std::vector<std::shared_ptr<void>> keepalive;
     std::unordered_map<MirrorLineGuard*, MirrorLineGuard::Recording> line_merges;
     std::vector<std::shared_ptr<Storage>> touched;
@@ -1059,6 +1074,8 @@ struct Context::Impl {
     std::map<u64, std::shared_ptr<Pool>> pools_by_address;
     std::atomic<u64> pool_generation{0};
     std::atomic<u64> split_alias_generation{0};
+    u64 texture_epoch{1};
+    u64 texture_change_epoch{1};
 
     struct RawGlobalTable {
         u64 generation{~u64{0}};
@@ -1081,7 +1098,6 @@ struct Context::Impl {
         std::vector<u64> pool_serials;
         std::vector<Pool*> pools;
     } raw_write_through_table;
-    u64 ro_alias_generation{0};
     u64 raw_write_through_table_generation{0};
     [[nodiscard]] const RawWriteThroughTable& RawStoreAliasTable();
     [[nodiscard]] std::shared_ptr<RawTableBuffer> UploadRawTable(
@@ -1149,8 +1165,6 @@ struct Context::Impl {
         return std::nullopt;
     }};
     std::unordered_map<u64, u64> last_use;
-    u64 texture_epoch{1};
-    u64 texture_change_epoch{1};
     std::array<u64, 4096> texture_erased{};
     u64 storage_index_epoch{1};
     struct UseSlot {
@@ -1160,7 +1174,6 @@ struct Context::Impl {
     std::array<UseSlot, 4096> use_cache{};
     struct ResolveSlot {
         u64 generation{};
-        u64 mappings{};
         u64 begin{};
         u64 size{};
         Pool* pool{};
@@ -1168,9 +1181,6 @@ struct Context::Impl {
     };
     static constexpr unsigned ResolveSetBits = 11;
     mutable std::array<std::array<ResolveSlot, 2>, 1U << ResolveSetBits> resolve_cache{};
-    u64 mkw_mapping_generation{};
-    mutable u64 mkw_resolve_hits{};
-    mutable u64 mkw_resolve_misses{};
     std::vector<Retired> retired;
     u64 retired_checked_seq{};
     size_t retired_checked_count{};
@@ -1295,6 +1305,9 @@ struct Context::Impl {
     u64 poll_tick_at_change{0};
     std::chrono::steady_clock::time_point poll_last_change{};
     u64 poll_frame_ticks_x8{0};
+    u64 poll_cached_presents{0};
+    bool poll_cached_valid{false};
+    u64 pools_epoch{1};
     u64 full_hash_tick{~u64{0}};
     u64 full_hash_bytes{0};
     [[nodiscard]] u64 PollTick();
@@ -1328,6 +1341,8 @@ struct Context::Impl {
 
 
     std::unique_ptr<CounterEngine> counters_engine;
+    /// Replay thread: the report clock of the timestamp previews of the stereo early fence.
+    VideoCommon::Nvn::FrameReportClock preview_report_clock;
     std::atomic<CounterEngine*> counters_published{nullptr};
     bool counters_failed{false};
     std::unique_ptr<MeshIndirectGpu> mesh_indirect;
@@ -1585,6 +1600,15 @@ struct Context::Impl {
                                               MemoryUsage usage_hint,
                                               AllocationKind kind = AllocationKind::Other) const;
     void ImmediateSubmit(const std::function<void(vk::CommandBuffer)>& record);
+    /// Submits a one-off command buffer and does not wait for it. `release` runs, and the
+    /// command buffer is reused, once the GPU has finished the submission replayed after the
+    /// current one (whatever is submitted then is behind this on the queue). Replay thread only.
+    void DeferredSubmit(const std::function<void(vk::CommandBuffer)>& record,
+                        std::function<void()> release);
+    VkCommandBuffer SubmitOneOff(const std::function<void(vk::CommandBuffer)>& record,
+                                 VkFence fence);
+    /// Staging of pool uploads the GPU has not finished yet (DeferredSubmit), in bytes.
+    u64 deferred_upload_bytes{};
     [[nodiscard]] const u8* GuestPointer(u64 address, u64 size) const;
     void CountHostRuns(u64 address, u64 size, u64& runs, u64& first_break) const;
     bool ImportSplitRuns(Pool& pool, std::string& error);
@@ -1648,6 +1672,28 @@ struct Context::Impl {
     }
     [[nodiscard]] Rescale::Shape RescaleShapeOf(const Storage& s, bool alias) const;
     [[nodiscard]] Storage* ScaledTwinOf(Storage& s);
+    // ---- stereo rendering (nvn_vr.cpp) ----
+    VrState vr;
+    /// The right eye's twin of `s` (no image yet when new), or null for storages that have none
+    /// (twins themselves, sparse textures).
+    [[nodiscard]] Storage* EyeTwinOf(Storage& s);
+    /// A texture object over the eye twin of `texture`'s storage, for its views.
+    [[nodiscard]] std::shared_ptr<Texture> EyeTextureOf(Texture& texture);
+    /// A secondary command buffer for a right-eye pass; goes back with the flight.
+    [[nodiscard]] VkCommandBuffer AcquireEyeCommandBuffer();
+    /// Reads the stereo settings and the eye cameras of the frame about to be replayed.
+    void VrBeginFrame();
+    /// The headset (null: none asked for) and the scheduler its session setup names.
+    std::atomic<VrPresenter*> vr_presenter{};
+    Scheduler* vr_scheduler{};
+    /// True when presents are also handed to a headset (or its stand-in).
+    [[nodiscard]] bool VrHeadsetWanted() const;
+    /// Acquires the headset's images for the present being recorded (`vr.headset`).
+    [[nodiscard]] bool VrAcquireHeadset(bool pair, VkExtent2D source_extent);
+    /// Releases them once the present's commands are with the queue (`submitted`) or lost.
+    void VrReleaseHeadset(bool submitted, VkSemaphore semaphore = VK_NULL_HANDLE, u64 value = 0);
+    /// The twin texture object of `texture` (a Texture over the twin storage, same description:
+    /// guest sizes); null when its storage has no twin.
     [[nodiscard]] std::shared_ptr<Texture> ScaledTextureOf(Texture& texture);
     Rescale::SceneSizes rescale_scene_sizes;
     bool DownscaleNow(Storage& s);

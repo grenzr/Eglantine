@@ -200,6 +200,15 @@ void ComputePipeline::RunBuild() {
     build_task = nullptr;
 }
 
+bool ComputePipeline::CanReplayImages() const {
+    if (info.stores_global_memory || !info.texture_buffer_descriptors.empty() ||
+        !info.image_buffer_descriptors.empty()) {
+        return false;
+    }
+    return std::ranges::none_of(info.storage_buffers_descriptors,
+                               [](const auto& desc) { return desc.is_written; });
+}
+
 bool ComputePipeline::Configure(Tegra::Engines::KeplerCompute& kepler_compute,
                                 Tegra::MemoryManager& gpu_memory, Scheduler& scheduler,
                                 BufferCache& buffer_cache, TextureCache& texture_cache) {

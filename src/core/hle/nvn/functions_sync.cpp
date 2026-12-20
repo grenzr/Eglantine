@@ -13,6 +13,7 @@
 #include "core/core.h"
 #include "core/hle/nvn/hle_call.h"
 #include "core/hle/nvn/hle_runtime.h"
+#include "video_core/vr_geometry_probe.h"
 
 namespace Core::NvnHle::Hle {
 namespace {
@@ -76,8 +77,39 @@ void nvnSyncWait(Call& c) {
                               fmt::format("completed={}", rec.CompletedSeq()));
     }
     {
-        signaled = c.runtime.WaitUntil(c.system, [&rec, fence] { return rec.CompletedSeq() >= fence; },
-                                       wait, std::source_location::current(), 0, fence);
+        // What the replay must have recorded for an early release: this submission, or with the
+        // lag experiment the one the game waited for before it.
+        u64 target = fence;
+        if (auto& stereo = VideoCommon::VR::nvn_stereo;
+            stereo.early_fence_lag.load(std::memory_order_relaxed) != 0) {
+            const u64 waited_last = stereo.fence_last.load(std::memory_order_relaxed);
+            if (waited_last != fence) {
+                stereo.fence_prev.store(waited_last, std::memory_order_relaxed);
+                stereo.fence_last.store(fence, std::memory_order_relaxed);
+            }
+            const u64 prev = stereo.fence_prev.load(std::memory_order_relaxed);
+            if (prev != 0 && prev < fence) {
+                target = prev;
+            }
+        }
+        signaled = c.runtime.WaitUntil(
+            c.system,
+            [&rec, fence, target] {
+                const u64 done = rec.CompletedSeq();
+                if (done >= fence) {
+                    return true;
+                }
+                auto& stereo = VideoCommon::VR::nvn_stereo;
+                const int window = stereo.early_fence.load(std::memory_order_relaxed);
+                if (window == 0 || stereo.race.load(std::memory_order_relaxed) == 0 ||
+                    stereo.replayed_seq.load(std::memory_order_acquire) < target ||
+                    done + static_cast<u64>(window) < target) {
+                    return false;
+                }
+                stereo.early_fence_hits.fetch_add(1, std::memory_order_relaxed);
+                return true;
+            },
+            wait, std::source_location::current(), 0, fence);
     }
     if (timeline) {
         Runtime::TimelineNote("guest_wait_end", fence);
