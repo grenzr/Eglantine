@@ -8924,6 +8924,17 @@ void Recorder::SubmitSegments(std::span<const VkSemaphore> binary_signals) {
         std::scoped_lock lock{impl.submit_mutex};
         const auto submit_locked = std::chrono::steady_clock::now();
         VkResult result = impl.queue.Submit(submits);
+        {
+            auto& timing = VideoCommon::VR::xr_timing;
+            using Timing = VideoCommon::VR::XrTiming;
+            const std::uint64_t waited = Timing::Between(submit_begin, submit_locked);
+            const std::uint64_t spent = Timing::Since(submit_locked);
+            timing.submits.fetch_add(1, std::memory_order_relaxed);
+            timing.submit_lock_us.fetch_add(waited, std::memory_order_relaxed);
+            timing.submit_us.fetch_add(spent, std::memory_order_relaxed);
+            Timing::Max(timing.submit_lock_max_us, waited);
+            Timing::Max(timing.submit_max_us, spent);
+        }
         if (const u64 from = impl.options.simulate_device_loss_from_seq;
             from != 0 && flight.seq >= from) {
             result = VK_ERROR_DEVICE_LOST;
@@ -9009,6 +9020,7 @@ void Recorder::WaitForSegment(u64 value) {
         .pSemaphores = &semaphore,
         .pValues = &value,
     };
+    const auto begin = std::chrono::steady_clock::now();
     for (;;) {
         const VkResult result = impl.dld.vkWaitSemaphores(impl.logical, &wait_info, 20'000'000);
         if (result == VK_TIMEOUT) {
@@ -9017,6 +9029,11 @@ void Recorder::WaitForSegment(u64 value) {
         vk::Check(result);
         break;
     }
+    auto& timing = VideoCommon::VR::xr_timing;
+    const u64 waited = VideoCommon::VR::XrTiming::Since(begin);
+    timing.segment_waits.fetch_add(1, std::memory_order_relaxed);
+    timing.segment_wait_us.fetch_add(waited, std::memory_order_relaxed);
+    VideoCommon::VR::XrTiming::Max(timing.segment_wait_max_us, waited);
 }
 
 void Recorder::MaybeSubmitEarly() {
@@ -9337,8 +9354,22 @@ void Context::Impl::FlushSubmitBatch() {
             {
                 const Common::FrameStats::Scope submit_stall{
                     Common::FrameStats::Cause::QueueSubmit};
+                const auto submit_begin = std::chrono::steady_clock::now();
                 std::scoped_lock lock{submit_mutex};
+                const auto submit_locked = std::chrono::steady_clock::now();
                 VkResult result = queue.Submit(submits);
+                {
+                    auto& timing = VideoCommon::VR::xr_timing;
+                    using Timing = VideoCommon::VR::XrTiming;
+                    const std::uint64_t waited =
+                        Timing::Between(submit_begin, submit_locked);
+                    const std::uint64_t spent = Timing::Since(submit_locked);
+                    timing.submits.fetch_add(1, std::memory_order_relaxed);
+                    timing.submit_lock_us.fetch_add(waited, std::memory_order_relaxed);
+                    timing.submit_us.fetch_add(spent, std::memory_order_relaxed);
+                    Timing::Max(timing.submit_lock_max_us, waited);
+                    Timing::Max(timing.submit_max_us, spent);
+                }
                 if (const u64 from = options.simulate_device_loss_from_seq;
                     from != 0 && max_seq >= from) {
                     result = VK_ERROR_DEVICE_LOST;

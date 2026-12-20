@@ -299,6 +299,42 @@ std::string ControlServer::Handle(const std::string& line) {
         VideoCommon::VR::nvn_stereo.vram_squeeze_mib.store(mib);
         return "OK";
     }
+    if (command == "vr_xr") {
+        // Reading clears the maxima, so each reading covers the time since the last one.
+        auto& t = VideoCommon::VR::xr_timing;
+        std::ostringstream out;
+        out << "frames=" << t.frames.load() << " wait_frame_us=" << t.wait_frame_us.load()
+            << " begin_lock_us=" << t.begin_lock_us.load() << " begin_us=" << t.begin_us.load()
+            << " end_lock_us=" << t.end_lock_us.load() << " end_us=" << t.end_us.load()
+            << " end_max_us=" << t.end_max_us.exchange(0) << " acquires=" << t.acquires.load()
+            << " acquire_lock_us=" << t.acquire_lock_us.load()
+            << " acquire_us=" << t.acquire_us.load()
+            << " wait_image_us=" << t.wait_image_us.load()
+            << " wait_image_max_us=" << t.wait_image_max_us.exchange(0)
+            << " releases=" << t.releases.load()
+            << " release_lock_us=" << t.release_lock_us.load()
+            << " release_us=" << t.release_us.load()
+            << " release_max_us=" << t.release_max_us.exchange(0)
+            << " submits=" << t.submits.load() << " submit_lock_us=" << t.submit_lock_us.load()
+            << " submit_us=" << t.submit_us.load()
+            << " submit_lock_max_us=" << t.submit_lock_max_us.exchange(0)
+            << " submit_max_us=" << t.submit_max_us.exchange(0)
+            << " sparse_async=" << t.sparse_async.load()
+            << " sparse_same_flight=" << t.sparse_same_flight.load()
+            << " sparse_full=" << t.sparse_full.load()
+            << " sparse_wait_us=" << t.sparse_wait_us.load()
+            << " sparse_wait_max_us=" << t.sparse_wait_max_us.exchange(0)
+            << " sparse_starved=" << t.sparse_starved.load()
+            << " sparse_image_waits=" << t.sparse_image_waits.load()
+            << " sparse_image_wait_us=" << t.sparse_image_wait_us.load()
+            << " segment_waits=" << t.segment_waits.load()
+            << " segment_wait_us=" << t.segment_wait_us.load()
+            << " segment_wait_max_us=" << t.segment_wait_max_us.exchange(0)
+            << " immediate_waits=" << t.immediate_waits.load()
+            << " immediate_wait_us=" << t.immediate_wait_us.load()
+            << " immediate_wait_max_us=" << t.immediate_wait_max_us.exchange(0);
+        return out.str();
+    }
     if (command == "vr_pressure") {
         unsigned reserve{}, idle{};
         if (!(stream >> reserve >> idle) || reserve < 1 || reserve > 40 || idle < 16 ||

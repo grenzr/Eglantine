@@ -789,13 +789,23 @@ void VrPresenter::Impl::FrameLoop(std::stop_token stop) {
             continue;
         }
         XrFrameState frame{XR_TYPE_FRAME_STATE};
+        auto& timing = VideoCommon::VR::xr_timing;
+        using Timing = VideoCommon::VR::XrTiming;
+        const auto wait_begin = std::chrono::steady_clock::now();
         if (XR_FAILED(d.WaitFrame(d.session, nullptr, &frame))) {
             std::this_thread::sleep_for(std::chrono::milliseconds{5});
             continue;
         }
+        timing.wait_frame_us.fetch_add(Timing::Since(wait_begin), std::memory_order_relaxed);
         {
+            const auto lock_begin = std::chrono::steady_clock::now();
             std::scoped_lock queue{*d.queue_mutex};
-            if (XR_FAILED(d.BeginFrame(d.session, nullptr))) {
+            const auto locked = std::chrono::steady_clock::now();
+            timing.begin_lock_us.fetch_add(Timing::Between(lock_begin, locked),
+                                           std::memory_order_relaxed);
+            const XrResult begun = d.BeginFrame(d.session, nullptr);
+            timing.begin_us.fetch_add(Timing::Since(locked), std::memory_order_relaxed);
+            if (XR_FAILED(begun)) {
                 continue;
             }
         }
@@ -860,8 +870,16 @@ void VrPresenter::Impl::FrameLoop(std::stop_token stop) {
         }
         XrResult end_result{};
         {
+            const auto lock_begin = std::chrono::steady_clock::now();
             std::scoped_lock queue{*d.queue_mutex};
+            const auto locked = std::chrono::steady_clock::now();
+            timing.end_lock_us.fetch_add(Timing::Between(lock_begin, locked),
+                                         std::memory_order_relaxed);
             end_result = d.EndFrame(d.session, &end);
+            const std::uint64_t spent = Timing::Since(locked);
+            timing.end_us.fetch_add(spent, std::memory_order_relaxed);
+            Timing::Max(timing.end_max_us, spent);
+            timing.frames.fetch_add(1, std::memory_order_relaxed);
         }
         if (XR_SUCCEEDED(end_result) && show) {
             if (!d.shown.pair) {
@@ -1071,18 +1089,30 @@ bool VrPresenter::AcquireExternal(bool pair, ExternalImages& out) {
     bool ok = true;
     for (size_t e = 0; e < count && ok; ++e) {
         uint32_t index = 0;
+        auto& timing = VideoCommon::VR::xr_timing;
+        using Timing = VideoCommon::VR::XrTiming;
         {
+            const auto lock_begin = std::chrono::steady_clock::now();
             std::scoped_lock link{d.link_mutex};
             std::scoped_lock queue{*d.queue_mutex};
+            const auto locked = std::chrono::steady_clock::now();
+            timing.acquire_lock_us.fetch_add(Timing::Between(lock_begin, locked),
+                                             std::memory_order_relaxed);
             XrSwapchainImageAcquireInfo acquire{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
             ok = XR_SUCCEEDED(d.AcquireSwapchainImage(d.eyes[e].swapchain, &acquire, &index));
             d.acquired[e] = ok;
+            timing.acquire_us.fetch_add(Timing::Since(locked), std::memory_order_relaxed);
+            timing.acquires.fetch_add(1, std::memory_order_relaxed);
         }
         if (ok) {
+            const auto wait_begin = std::chrono::steady_clock::now();
             XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
             wait.timeout = XR_INFINITE_DURATION;
             ok = d.WaitSwapchainImage(d.eyes[e].swapchain, &wait) == XR_SUCCESS;
             out.image[e] = d.eyes[e].images[index].image;
+            const std::uint64_t spent = Timing::Since(wait_begin);
+            timing.wait_image_us.fetch_add(spent, std::memory_order_relaxed);
+            Timing::Max(timing.wait_image_max_us, spent);
         }
     }
     if (!ok) {
@@ -1105,6 +1135,9 @@ void VrPresenter::ReleaseExternal(bool pair, bool submitted,
                                   const std::array<VideoCommon::VR::EyeFrustum, 2>& frustums) {
 #ifdef EGLANTINE_HAS_OPENXR
     auto& d = *impl;
+    auto& timing = VideoCommon::VR::xr_timing;
+    using Timing = VideoCommon::VR::XrTiming;
+    auto lock_begin = std::chrono::steady_clock::now();
     std::scoped_lock link{d.link_mutex};
     bool released = true;
     for (size_t e = 0; e < 2; ++e) {
@@ -1112,8 +1145,16 @@ void VrPresenter::ReleaseExternal(bool pair, bool submitted,
             continue;
         }
         std::scoped_lock queue{*d.queue_mutex};
+        const auto locked = std::chrono::steady_clock::now();
+        timing.release_lock_us.fetch_add(Timing::Between(lock_begin, locked),
+                                         std::memory_order_relaxed);
         XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
         released &= XR_SUCCEEDED(d.ReleaseSwapchainImage(d.eyes[e].swapchain, &release));
+        const std::uint64_t spent = Timing::Since(locked);
+        timing.release_us.fetch_add(spent, std::memory_order_relaxed);
+        Timing::Max(timing.release_max_us, spent);
+        timing.releases.fetch_add(1, std::memory_order_relaxed);
+        lock_begin = std::chrono::steady_clock::now();
     }
     d.shown.valid = submitted && released;
     d.shown.pair = pair;

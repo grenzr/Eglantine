@@ -25,6 +25,7 @@
 #include "video_core/renderer_vulkan/nvn/nvn_impl.h"
 #include "video_core/renderer_vulkan/nvn/nvn_sparse.h"
 #include "video_core/vulkan_common/vma.h"
+#include "video_core/vr_geometry_probe.h"
 
 namespace Vulkan::Nvn {
 namespace {
@@ -266,7 +267,15 @@ void Context::Impl::ImmediateSubmit(const std::function<void(vk::CommandBuffer)>
         }
         vk::Check(queue.Submit(submit_info, *fence));
     }
-    vk::Check(fence.Wait());
+    {
+        const auto begin = std::chrono::steady_clock::now();
+        vk::Check(fence.Wait());
+        auto& timing = VideoCommon::VR::xr_timing;
+        const u64 waited = VideoCommon::VR::XrTiming::Since(begin);
+        timing.immediate_waits.fetch_add(1, std::memory_order_relaxed);
+        timing.immediate_wait_us.fetch_add(waited, std::memory_order_relaxed);
+        VideoCommon::VR::XrTiming::Max(timing.immediate_wait_max_us, waited);
+    }
     std::scoped_lock lock{free_commands_mutex};
     free_command_buffers.push_back(raw);
 }

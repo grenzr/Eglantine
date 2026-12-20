@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <functional>
 
 #include "video_core/vr_camera_override.h"
@@ -239,6 +240,45 @@ struct NvnStereoControl {
 inline std::mutex headset_sample_mutex;
 
 inline NvnStereoControl nvn_stereo;
+
+/// Diagnostic (vr_xr): where the hand-over to the headset runtime spends wall time, in
+/// microseconds and calls. `*_lock_us` is the wait for the presenter's and the Vulkan queue's
+/// mutexes, the rest is the time inside the call. submit_*: the replay's own queue submits.
+struct XrTiming {
+    std::atomic<std::uint64_t> frames{}, wait_frame_us{}, begin_lock_us{}, begin_us{},
+        end_lock_us{}, end_us{}, end_max_us{};
+    std::atomic<std::uint64_t> acquires{}, acquire_lock_us{}, acquire_us{}, wait_image_us{},
+        wait_image_max_us{};
+    std::atomic<std::uint64_t> releases{}, release_lock_us{}, release_us{}, release_max_us{};
+    std::atomic<std::uint64_t> submits{}, submit_lock_us{}, submit_us{}, submit_lock_max_us{},
+        submit_max_us{};
+    /// Sparse residency binds: handed to the GPU, or waited for by the replay because the image
+    /// was already used by the submission (same_flight) or too many were pending (full).
+    std::atomic<std::uint64_t> sparse_async{}, sparse_same_flight{}, sparse_full{},
+        sparse_wait_us{}, sparse_wait_max_us{}, sparse_starved{}, sparse_image_waits{},
+        sparse_image_wait_us{};
+    /// Other places the replay waits for the GPU to catch up: a segment it needs finished, and
+    /// one-off command buffers submitted and waited for at once.
+    std::atomic<std::uint64_t> segment_waits{}, segment_wait_us{}, segment_wait_max_us{},
+        immediate_waits{}, immediate_wait_us{}, immediate_wait_max_us{};
+
+    static std::uint64_t Since(std::chrono::steady_clock::time_point from) {
+        return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                              std::chrono::steady_clock::now() - from)
+                                              .count());
+    }
+    static std::uint64_t Between(std::chrono::steady_clock::time_point from,
+                                 std::chrono::steady_clock::time_point to) {
+        return static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::microseconds>(to - from).count());
+    }
+    static void Max(std::atomic<std::uint64_t>& max, std::uint64_t value) {
+        if (value > max.load(std::memory_order_relaxed)) {
+            max.store(value, std::memory_order_relaxed);
+        }
+    }
+};
+inline XrTiming xr_timing;
 
 /// Wakes game threads blocked in a sync wait so they re-check it (see early_fence).
 inline std::mutex early_fence_wake_mutex;
