@@ -29,6 +29,7 @@ It's written in C++ with portability in mind, with builds for Windows, Linux and
 </p>
 
 <p align="center">
+  <a href="#about-this-fork-vr">This fork (VR)</a> |
   <a href="#compatibility">Compatibility</a> |
   <a href="#development">Development</a> |
   <a href="#building">Building</a> |
@@ -36,6 +37,59 @@ It's written in C++ with portability in mind, with builds for Windows, Linux and
   <a href="#support">Support</a> |
   <a href="#license">License</a>
 </p>
+
+## About this fork: VR
+
+This is a personal, experimental fork of [Eglantine](https://github.com/Djihads80/Eglantine)
+that adds head-tracked stereoscopic output to a PC VR headset through OpenXR. It is developed
+and tested with one game and one setup only: Mario Kart World 1.0 on a Quest 2 over Link, an
+NVIDIA RTX 3080 Ti, Windows and the MSVC build. It is not a playable VR release, it is not
+affiliated with or endorsed by the upstream project, and nothing here has been submitted
+upstream. Everything below this section is the upstream README, unchanged.
+
+The work is on the `vr/nvn-port` branch, on top of upstream `nx2-experimental` (and `nx2`) as
+of 18 December 2026. With the VR switches off, the emulator behaves as upstream does.
+
+What the fork adds:
+
+- **Same-frame stereo on the VTX-HLE (NVN) graphics path.** The game's own render is the left
+  eye. Render targets that depend on the eye get a right-eye twin, draws inside a pass are
+  recorded for both eyes, and both eyes of a pair come from the same game frame. Each eye uses
+  the frustum the headset reports for its lens.
+- **Head tracking and a driver's-seat camera.** The headset's pose is applied to the game's
+  camera as each frame is replayed; the seat position is adjustable at run time.
+- **Stereo only while driving.** The 3D view is used while the game draws with the camera that
+  follows the kart. Menus, loading screens and results are shown as the game's flat picture on
+  a panel in front of the viewer.
+- **An OpenXR presenter** (`src/video_core/renderer_vulkan/vk_vr_presenter.cpp`) that submits
+  frames at the headset's rate from its own thread. Optionally the headset runtime gets a
+  graphics queue of its own, so that it and the renderer do not wait for each other.
+- **Changes for sharing the graphics card with a headset compositor**: the game is released
+  from its frame wait once the frame is recorded, sparse texture binds are handed to the GPU
+  without waiting, and storage is trimmed by device memory pressure.
+- **A local control port** (text commands on `127.0.0.1:9930`, loopback only) for tuning and
+  diagnostics while the game runs, and tools under [`tools/vr`](./tools/vr).
+
+Switches (environment variables, read at start):
+
+| Variable | Effect |
+|---|---|
+| `EDEN_VR_STEREO=1` | Enable the OpenXR presenter. The headset runtime must be running. |
+| `EDEN_NX2_NVN_HLE=1` | Select the VTX-HLE graphics path, which the stereo renderer needs. |
+| `EDEN_VR_XR_QUEUE=1` | Give the headset runtime a second graphics queue (detached hand-over). |
+| `EDEN_VR_REFRESH_HZ=<Hz>` | Ask the runtime for a display refresh rate it offers. |
+| `EDEN_VR_FAKE_HEADSET=1`, `EDEN_VR_NULL_RUNTIME=1` | Run the stereo path without a headset, for timing and tests. |
+
+Known limits: scenery behind the game's own view is not drawn when looking far to the side or
+behind; some diagnostics write to fixed development paths (`C:/Work/vr-dump`);
+`start-debug-run.ps1` is the author's own launcher and its paths need editing; Linux, macOS and
+other headsets, games and GPUs are untested.
+
+The working notes, measurements and build history are in
+[`docs/vr-stage1.md`](./docs/vr-stage1.md).
+
+This fork distributes no games, firmware or keys, and keeps upstream's licence (GPLv3 or
+later).
 
 ## Compatibility
 
