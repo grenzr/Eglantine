@@ -7834,6 +7834,8 @@ void Recorder::RecordHeadset(Storage& guest, Storage& left, const PixelRect& lef
     Storage* const twin = guest.eye.get();
     const bool pair = impl.vr.active && &left == &guest && twin != nullptr && guest.eye_valid &&
                       twin->image;
+    impl.vr.presented_image = reinterpret_cast<u64>(&guest);
+    impl.vr.presented_pair = pair;
     if (impl.vr.active && !pair) [[unlikely]] {
         auto& stereo = VideoCommon::VR::nvn_stereo;
         stereo.race_flat_presents.fetch_add(1, std::memory_order_relaxed);

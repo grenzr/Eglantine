@@ -217,6 +217,9 @@ struct NvnStereoControl {
     /// explained in the log, each with a pass-by-pass trace of the frame after it.
     std::atomic<std::uint64_t> race_flat_presents{};
     std::atomic<int> flat_trace{0};
+    /// stereo_flatwatch also: frames without a main camera while stereo was on that are still
+    /// to be described in the log (what they drew and presented, next to the frame before).
+    std::atomic<int> blank_trace{0};
     /// Diagnostic: graphics draw binding states compared with the previous draw of the pass.
     std::atomic<std::uint64_t> dbg_draws{}, dbg_same_pipe{}, dbg_same_tex{}, dbg_same_uni{},
         dbg_same_all{};

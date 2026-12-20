@@ -278,6 +278,38 @@ void Context::Impl::VrBeginFrame() {
     // which is a screen without a world.
     const bool chase = std::exchange(vr.chase_seen, false);
     const bool other = std::exchange(vr.other_seen, false);
+    {
+        auto& s = VR::nvn_stereo;
+        const VrState::FrameMark now{s.eye_passes.load(std::memory_order_relaxed),
+                                     s.mono_passes.load(std::memory_order_relaxed),
+                                     s.camera_copies.load(std::memory_order_relaxed),
+                                     s.eye_copies.load(std::memory_order_relaxed),
+                                     s.eye_dispatches.load(std::memory_order_relaxed)};
+        const VrState::FrameMark frame{now.eye_passes - vr.mark.eye_passes,
+                                       now.mono_passes - vr.mark.mono_passes,
+                                       now.camera_copies - vr.mark.camera_copies,
+                                       now.eye_copies - vr.mark.eye_copies,
+                                       now.eye_dispatches - vr.mark.eye_dispatches};
+        if (live && was_active && !chase && !other &&
+            s.blank_trace.load(std::memory_order_relaxed) > 0) [[unlikely]] {
+            s.blank_trace.fetch_sub(1, std::memory_order_relaxed);
+            const VrState::FrameMark& b = vr.frame_before;
+            LOG_INFO(Render_Vulkan,
+                     "[nvn] vr: frame without a main camera while stereo is on, present {}: eye "
+                     "passes {} mono passes {} camera copies {} eye copies {} eye dispatches {}, "
+                     "presented image {:#x} as a {}; the frame before: {} {} {} {} {}, image "
+                     "{:#x} as a {}",
+                     presents_recorded, frame.eye_passes, frame.mono_passes, frame.camera_copies,
+                     frame.eye_copies, frame.eye_dispatches, vr.presented_image,
+                     vr.presented_pair ? "pair" : "flat picture", b.eye_passes, b.mono_passes,
+                     b.camera_copies, b.eye_copies, b.eye_dispatches, vr.presented_before,
+                     vr.presented_pair_before ? "pair" : "flat picture");
+        }
+        vr.mark = now;
+        vr.frame_before = frame;
+        vr.presented_before = std::exchange(vr.presented_image, 0);
+        vr.presented_pair_before = std::exchange(vr.presented_pair, false);
+    }
     if (!live) {
         vr.chase_frames = vr.other_frames = vr.blank_frames = 0;
         vr.race = false;

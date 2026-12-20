@@ -847,6 +847,7 @@ std::string ControlServer::Handle(const std::string& line) {
             return "ERR stereo_flatwatch <flat pictures in a race to explain in the log 0..64>";
         }
         VideoCommon::VR::nvn_stereo.flat_trace.store(count);
+        VideoCommon::VR::nvn_stereo.blank_trace.store(count);
         return "OK";
     }
     if (command == "stereo_raceonly") {

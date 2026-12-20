@@ -50,6 +50,14 @@ struct VrState {
     /// The frame so far has drawn with the camera behind the kart, or with a main camera that
     /// is another; the presents on end that had the one, had only the other, had none.
     bool chase_seen{};
+    /// Diagnostic (stereo_flatwatch): the stereo counters at the last frame boundary, what the
+    /// last frame added to them, and the image each of the last two presents showed.
+    struct FrameMark {
+        u64 eye_passes{}, mono_passes{}, camera_copies{}, eye_copies{}, eye_dispatches{};
+    };
+    FrameMark mark{}, frame_before{};
+    u64 presented_image{}, presented_before{};
+    bool presented_pair{}, presented_pair_before{};
     u32 reject_lines{};
     bool other_seen{};
     u32 chase_frames{};
