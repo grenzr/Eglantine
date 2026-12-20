@@ -291,6 +291,14 @@ std::string ControlServer::Handle(const std::string& line) {
             << " g_prepared=" << VideoCommon::VR::geometry_probe.prepare_ok.load();
         return out.str();
     }
+    if (command == "vr_vram_squeeze") {
+        std::uint64_t mib{};
+        if (!(stream >> mib) || mib > 16384) {
+            return "ERR vr_vram_squeeze <MiB taken off the device memory budget, 0 = none>";
+        }
+        VideoCommon::VR::nvn_stereo.vram_squeeze_mib.store(mib);
+        return "OK";
+    }
     if (command == "vr_turbo") {
         int enabled{};
         if (!(stream >> enabled) || (enabled != 0 && enabled != 1)) {

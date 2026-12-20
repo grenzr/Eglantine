@@ -37,6 +37,7 @@
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_memory_budget.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
+#include "video_core/vr_geometry_probe.h"
 #include "video_core/gpu_logging/gpu_logging.h"
 #ifdef EGLANTINE_STREAMLINE
 #include "video_core/vulkan_common/streamline.h"
@@ -1898,6 +1899,11 @@ Device::DeviceMemoryPressure Device::GetDeviceMemoryPressure(VmaAllocator replay
                                                 budget.heapUsage, heap_budgets, replay);
     if (is_integrated) {
         result.budget = (std::min)(result.budget, device_access_memory);
+    }
+    if (const u64 squeeze = VideoCommon::VR::nvn_stereo.vram_squeeze_mib.load(
+            std::memory_order_relaxed) << 20;
+        squeeze != 0) {
+        result.budget -= (std::min)(result.budget / 2, squeeze);
     }
     return result;
 }
