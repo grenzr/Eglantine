@@ -360,6 +360,26 @@ std::string ControlServer::Handle(const std::string& line) {
         VideoCommon::VR::nvn_stereo.pressure_idle_presents.store(idle);
         return "OK";
     }
+    if (command == "vr_refresh") {
+        auto& refresh = VideoCommon::VR::xr_refresh;
+        float hz{};
+        if (stream >> hz) {
+            if (hz < 30.0f || hz > 240.0f) {
+                return "ERR vr_refresh [Hz, one of the rates the headset offers]";
+            }
+            refresh.request.store(hz);
+            return "OK requested; vr_refresh shows the result";
+        }
+        std::ostringstream out;
+        out << "OK supported=" << (refresh.supported.load() ? 1 : 0)
+            << " current=" << refresh.current.load() << " offered=";
+        const int count = refresh.offered_count.load();
+        for (int i = 0; i < count; ++i) {
+            out << (i == 0 ? "" : ",") << refresh.offered[static_cast<size_t>(i)].load();
+        }
+        out << " last_request=" << refresh.requested.load() << " result=" << refresh.result.load();
+        return out.str();
+    }
     if (command == "vr_timeline") {
         int enabled{};
         if (!(stream >> enabled) || (enabled != 0 && enabled != 1)) {

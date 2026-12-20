@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include <array>
+#include <atomic>
 #include <chrono>
 #include <functional>
 
@@ -294,6 +296,23 @@ struct XrTiming {
     }
 };
 inline XrTiming xr_timing;
+
+/// The headset's display refresh rate (vr_refresh, XR_FB_display_refresh_rate). The game makes
+/// 60 frames a second: at 72 Hz every sixth headset frame repeats a game frame, at 120 Hz each
+/// game frame is shown exactly twice.
+struct XrRefresh {
+    static constexpr int MAX_RATES = 8;
+    std::atomic<bool> supported{false};
+    std::array<std::atomic<float>, MAX_RATES> offered{};
+    std::atomic<int> offered_count{0};
+    std::atomic<float> current{0};
+    /// Rate to ask the runtime for, taken by the thread that polls the session. 0: none.
+    std::atomic<float> request{0};
+    /// The last rate asked for and the runtime's XrResult for it.
+    std::atomic<float> requested{0};
+    std::atomic<int> result{0};
+};
+inline XrRefresh xr_refresh;
 
 /// Wakes game threads blocked in a sync wait so they re-check it (see early_fence).
 inline std::mutex early_fence_wake_mutex;

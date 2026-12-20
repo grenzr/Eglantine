@@ -75,6 +75,30 @@ void* OpenXrModule() {
 }
 
 template <typename T>
+T LoadXr(const char* name);
+
+/// Optional runtime extensions, enabled when the runtime offers them.
+std::vector<const char*> InstanceExtensions(const char* required) {
+    std::vector<const char*> names{required};
+    const auto enumerate = LoadXr<PFN_xrEnumerateInstanceExtensionProperties>(
+        "xrEnumerateInstanceExtensionProperties");
+    uint32_t count = 0;
+    if (enumerate == nullptr || XR_FAILED(enumerate(nullptr, 0, &count, nullptr)) || count == 0) {
+        return names;
+    }
+    std::vector<XrExtensionProperties> offered(count, {XR_TYPE_EXTENSION_PROPERTIES});
+    if (XR_FAILED(enumerate(nullptr, count, &count, offered.data()))) {
+        return names;
+    }
+    for (const auto& extension : offered) {
+        if (std::strcmp(extension.extensionName, XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME) == 0) {
+            names.push_back(XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME);
+        }
+    }
+    return names;
+}
+
+template <typename T>
 T LoadXr(const char* name) {
     void* module = OpenXrModule();
     if (module == nullptr) {
@@ -146,6 +170,10 @@ struct VrPresenter::Impl {
     decltype(&xrBeginFrame) BeginFrame{};
     decltype(&xrEndFrame) EndFrame{};
     decltype(&xrLocateViews) LocateViews;
+    // XR_FB_display_refresh_rate; null when the runtime does not offer it.
+    PFN_xrEnumerateDisplayRefreshRatesFB EnumerateRefreshRates{};
+    PFN_xrGetDisplayRefreshRateFB GetRefreshRate{};
+    PFN_xrRequestDisplayRefreshRateFB RequestRefreshRate{};
     PfnGetVulkanRequirements GetVulkanRequirements{};
     PfnGetVulkanDevice1 GetVulkanDevice1{};
     PfnCreateVulkanInstance CreateVulkanInstance{};
@@ -240,6 +268,8 @@ struct VrPresenter::Impl {
     bool acquired[2]{};
     void PollEvents();
     void FrameLoop(std::stop_token stop);
+    void ReadRefreshRates();
+    void ApplyRefreshRequest();
 #endif
 
     void AdvanceFrame();
@@ -383,14 +413,14 @@ bool VrPresenter::EnsureStarted(const Device& device, Scheduler& scheduler, VkFo
         return false;
     }
 
-    const char* enabled_extensions[] = {"XR_KHR_vulkan_enable"};
+    const std::vector<const char*> enabled_extensions = InstanceExtensions("XR_KHR_vulkan_enable");
     XrInstanceCreateInfo instance_info{XR_TYPE_INSTANCE_CREATE_INFO};
     std::snprintf(instance_info.applicationInfo.applicationName,
                   XR_MAX_APPLICATION_NAME_SIZE, "Eglantine");
     instance_info.applicationInfo.applicationVersion = 1;
     instance_info.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 0);
-    instance_info.enabledExtensionCount = 1;
-    instance_info.enabledExtensionNames = enabled_extensions;
+    instance_info.enabledExtensionCount = static_cast<uint32_t>(enabled_extensions.size());
+    instance_info.enabledExtensionNames = enabled_extensions.data();
     const bool adopted = VrRuntime::Instance().Ready();
     d.borrowed_instance = adopted;
     if (adopted) {
@@ -437,6 +467,18 @@ bool VrPresenter::EnsureStarted(const Device& device, Scheduler& scheduler, VkFo
 
     XrGraphicsRequirementsVulkanKHR requirements{XR_TYPE_GRAPHICS_REQUIREMENTS_VULKAN_KHR};
     d.GetVulkanRequirements(d.instance, d.system, &requirements);
+
+    const auto optional = [&d](const char* name) {
+        PFN_xrVoidFunction function{};
+        return XR_SUCCEEDED(d.GetInstanceProcAddr(d.instance, name, &function)) ? function
+                                                                                : nullptr;
+    };
+    d.EnumerateRefreshRates = reinterpret_cast<PFN_xrEnumerateDisplayRefreshRatesFB>(
+        optional("xrEnumerateDisplayRefreshRatesFB"));
+    d.GetRefreshRate =
+        reinterpret_cast<PFN_xrGetDisplayRefreshRateFB>(optional("xrGetDisplayRefreshRateFB"));
+    d.RequestRefreshRate = reinterpret_cast<PFN_xrRequestDisplayRefreshRateFB>(
+        optional("xrRequestDisplayRefreshRateFB"));
 
     raw = nullptr;
     if (!adopted) {
@@ -575,6 +617,10 @@ bool VrPresenter::EnsureStarted(const Device& device, Scheduler& scheduler, VkFo
              d.eyes[0].width, d.eyes[0].height, d.eyes[0].content_extent.width,
              d.eyes[0].content_extent.height, d.eyes[0].content_offset.x,
              d.eyes[0].content_offset.y);
+    d.ReadRefreshRates();
+    if (const float hz = EnvFloat("EDEN_VR_REFRESH_HZ"); hz > 0) {
+        VideoCommon::VR::xr_refresh.request.store(hz);
+    }
     active = true;
     return true;
 #else
@@ -774,9 +820,70 @@ void VrPresenter::Impl::PollEvents() {
         } else if (event.type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) {
             // Holding the Oculus button recentres the runtime; follow it.
             VideoCommon::VR::vr_tuning.recenter.fetch_add(1);
+        } else if (event.type == XR_TYPE_EVENT_DATA_DISPLAY_REFRESH_RATE_CHANGED_FB) {
+            const auto* changed =
+                reinterpret_cast<const XrEventDataDisplayRefreshRateChangedFB*>(&event);
+            LOG_INFO(Render_Vulkan, "VR: display refresh rate changed from {} to {} Hz",
+                     changed->fromDisplayRefreshRate, changed->toDisplayRefreshRate);
+            VideoCommon::VR::xr_refresh.current.store(changed->toDisplayRefreshRate);
         }
         event = {XR_TYPE_EVENT_DATA_BUFFER};
     }
+    d.ApplyRefreshRequest();
+}
+
+void VrPresenter::Impl::ReadRefreshRates() {
+    auto& refresh = VideoCommon::VR::xr_refresh;
+    const bool supported = EnumerateRefreshRates != nullptr && GetRefreshRate != nullptr &&
+                           RequestRefreshRate != nullptr && session != XR_NULL_HANDLE;
+    refresh.supported.store(supported);
+    refresh.offered_count.store(0);
+    if (!supported) {
+        LOG_INFO(Render_Vulkan, "VR: the runtime does not offer display refresh rates");
+        return;
+    }
+    uint32_t count = 0;
+    std::vector<float> rates;
+    if (XR_SUCCEEDED(EnumerateRefreshRates(session, 0, &count, nullptr)) && count != 0) {
+        rates.resize(count);
+        if (XR_FAILED(EnumerateRefreshRates(session, count, &count, rates.data()))) {
+            count = 0;
+        }
+        rates.resize(count);
+    }
+    std::string joined;
+    const size_t kept = std::min<size_t>(rates.size(), VideoCommon::VR::XrRefresh::MAX_RATES);
+    for (size_t i = 0; i < kept; ++i) {
+        refresh.offered[i].store(rates[i]);
+        joined += fmt::format(" {:g}", rates[i]);
+    }
+    refresh.offered_count.store(static_cast<int>(kept));
+    float current = 0;
+    if (XR_SUCCEEDED(GetRefreshRate(session, &current))) {
+        refresh.current.store(current);
+    }
+    LOG_INFO(Render_Vulkan, "VR: display refresh rate {:g} Hz; the headset offers{}", current,
+             joined.empty() ? " none" : joined);
+}
+
+void VrPresenter::Impl::ApplyRefreshRequest() {
+    auto& refresh = VideoCommon::VR::xr_refresh;
+    if (refresh.request.load(std::memory_order_relaxed) <= 0) {
+        return;
+    }
+    const float wanted = refresh.request.exchange(0);
+    if (wanted <= 0 || RequestRefreshRate == nullptr || session == XR_NULL_HANDLE) {
+        return;
+    }
+    const XrResult result = RequestRefreshRate(session, wanted);
+    refresh.requested.store(wanted);
+    refresh.result.store(static_cast<int>(result));
+    float current = 0;
+    if (GetRefreshRate != nullptr && XR_SUCCEEDED(GetRefreshRate(session, &current))) {
+        refresh.current.store(current);
+    }
+    LOG_INFO(Render_Vulkan, "VR: display refresh rate {:g} Hz requested: result {}, now {:g} Hz",
+             wanted, static_cast<int>(result), current);
 }
 
 void VrPresenter::Impl::FrameLoop(std::stop_token stop) {
@@ -896,9 +1003,10 @@ void VrPresenter::Impl::FrameLoop(std::stop_token stop) {
         if (d.xr_frames == 1 || d.xr_frames % 600 == 0 || XR_FAILED(end_result)) {
             LOG_INFO(Render_Vulkan,
                      "VR: {} headset frames submitted, {} of them new eye pairs (last xrEndFrame "
-                     "{}, showing {})",
+                     "{}, showing {}, display period {:.2f} ms)",
                      d.xr_frames, d.pairs_shown, static_cast<int>(end_result),
-                     !show ? "nothing" : d.shown.pair ? "a pair" : "a panel");
+                     !show ? "nothing" : d.shown.pair ? "a pair" : "a panel",
+                     static_cast<double>(d.display_period) / 1e6);
         }
     }
 }
@@ -1464,14 +1572,14 @@ bool VrRuntime::CreateVulkanInstance(u32 api_version, const std::vector<const ch
             return false;
         }
         // The runtime creates the instance and device itself, which is XR_KHR_vulkan_enable2.
-        const char* enabled[] = {"XR_KHR_vulkan_enable2"};
+        const std::vector<const char*> enabled = InstanceExtensions("XR_KHR_vulkan_enable2");
         XrInstanceCreateInfo info{XR_TYPE_INSTANCE_CREATE_INFO};
         std::snprintf(info.applicationInfo.applicationName, XR_MAX_APPLICATION_NAME_SIZE,
                       "Eglantine");
         info.applicationInfo.applicationVersion = 1;
         info.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 0);
-        info.enabledExtensionCount = 1;
-        info.enabledExtensionNames = enabled;
+        info.enabledExtensionCount = static_cast<uint32_t>(enabled.size());
+        info.enabledExtensionNames = enabled.data();
         const XrResult created = state.create_instance(&info, &state.instance);
         if (XR_FAILED(created)) {
             LOG_ERROR(Render_Vulkan, "VR: xrCreateInstance failed ({}); is the Link runtime up?",
