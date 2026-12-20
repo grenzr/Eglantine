@@ -47,6 +47,65 @@ pressure, once a stereo render target has been idle for 60 presents and its twin
 owner image is demoted like a superseded target if the shared storage cache is still over its
 target. Active targets stay because every use refreshes both timestamps.
 
+## Headset session 8: a queue of its own for the runtime (20 December 2026, builds 250-253)
+
+**Cause found for the headset's slow frame loop.** The Oculus runtime is given a Vulkan queue
+when the session is created and waits, in `xrEndFrame`, for everything submitted to that queue
+to finish (`ovr_SetSynchronizationQueueVk` in the LibOVR headers describes the same rule). The
+session had the replay's own queue, so each headset frame waited for the whole backlog of game
+frames, and the replay could not submit meanwhile: both mutexes were held across the call. In
+session 7 the presenter's loop ran at 24-29 frames a second instead of 72.
+
+**Detached hand-over (`EDEN_VR_XR_QUEUE=1`, build 252).** The device is created with a second
+queue of the graphics family and the session is bound to it. The replay writes each picture
+into one of three slots (images of the presenter) and never calls the runtime. The presenter's
+thread copies the newest slot the GPU has finished into the runtime's images on the second
+queue, waits for that copy only, and ends the frame. `vr_xr` reports `handover_*` counters;
+`vr_handover_dump` writes the next picture as the runtime's image holds it to `C:/Work/vr-dump`.
+`EDEN_VR_NULL_RUNTIME=1` runs the same path with no session (stand-in images, 72 hand-overs a
+second) for offline timing.
+
+Results:
+
+- Offline, null runtime, Mario Bros. Circuit: 60.0 pairs per second submitted, 59.7 handed
+  over, copy 0.45-0.50 ms, no present without a slot, both eyes' pictures intact.
+- Headset session 8 (Quest 2 over Link, 72 Hz, one Grand Prix race, about 2,000 draws a pair):
+  50-55 pairs per second against 26-35 in session 7's first three minutes. `xrEndFrame`
+  0.4-0.5 ms. The presenter's loop held 67-71 frames a second in the good segments and fell to
+  46-58 in others; a 12 s sample of its thread has 90% of the time inside `xrWaitFrame`, so
+  those dips are the runtime's own pacing, not the hand-over. Copy 0.5-2.7 ms mean, 25-92 ms at
+  worst. Driver: "definitely an improvement", with remaining occasional flicker between the
+  eyes, texture quality issues and frame-rate drops in traffic.
+- `vr_sparse 1 64` against `0 8` in alternating 20 s segments on the headset: 52.8 against 45.9
+  pairs per second (three segments each). Blocking binds waited 54-578 ms per segment (longest
+  41.7 ms); the default hands them to the GPU and waited for none, with no starved tiles.
+- `stereo_fence 4 1` on the headset: one 12 s segment each before the race ended, 34.4 against
+  44.1. Not a comparison yet; it stays off.
+- In that race the replay thread was idle for 29% of a 12 s sample, and its core's other
+  logical processor was 4% busy: the shared-core explanation of the slower replay does not
+  hold on the headset, and the replay is no longer the limit there. GPU 74-92% busy, 11.0-11.1
+  of 12 GB in use, the Link encoder 20-42% busy.
+- One-off command buffers waited for at once (`ImmediateSubmit`): 26-90 per segment, 47-773 ms
+  in total, longest 561 ms. In the sample all of them come from `EnsureBacking` ->
+  `UploadWholePools` -> `UploadPoolRanges`.
+
+Not valid: the null runtime's numbers for the drive between courses (1.5-32 pairs per second,
+copy 17 ms). The driver had put the headset on while the offline build was running, so Link
+was sharing the card (GPU 99%, 11.4 of 12 GB).
+
+**Exit crash fixed (build 253).** Closing the emulator after a headset session faulted in
+`~VrState`: the headset-sized scratch images were destroyed after the allocator they came
+from. They are released before it now.
+
+**Refresh rate (`vr_refresh`, build 250).** The headset offered 72 Hz only. The game makes 60
+frames a second, so at 72 Hz every sixth headset frame repeats a game frame. A higher rate has
+to be chosen in the Link application before the runtime offers it; `vr_refresh <Hz>` or
+`EDEN_VR_REFRESH_HZ` then asks for it. Not exercised.
+
+The build needed four attempts: the compiler crashed once (C1001) and left a damaged
+`vk_rasterizer.cpp.obj` that made every later link fail. `libcheck.py` found it by running
+`lib.exe` over each object.
+
 ## Headset session 7 and GPU waits (20 December 2026, builds 241-245)
 
 Builds 230-240 are committed. Builds 241-245 were tested offline only; the default change of
