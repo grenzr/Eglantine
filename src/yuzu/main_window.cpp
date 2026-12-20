@@ -2646,8 +2646,11 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     const int vr_anisotropy = qEnvironmentVariableIntValue("EDEN_VR_ANISOTROPY");
     const bool vr_anisotropy_set = vr_anisotropy == 2 || vr_anisotropy == 4 ||
                                    vr_anisotropy == 8 || vr_anisotropy == 16;
+    // EDEN_VR_HANDHELD=1: the console out of its dock. Docked, the game draws 2560x1440 for each
+    // eye, which is 26 pixels a degree across a Quest 2 lens whose panel shows 20.
+    const bool vr_handheld = qEnvironmentVariableIntValue("EDEN_VR_HANDHELD") == 1;
     if (title_id == Settings::MarioKartWorldProgramId &&
-        (vr_fast || vr_native_resolution || vr_max_clock || vr_anisotropy_set)) {
+        (vr_fast || vr_native_resolution || vr_max_clock || vr_anisotropy_set || vr_handheld)) {
         if (vr_fast) {
             Settings::values.gpu_accuracy.SetGlobal(false);
             Settings::values.gpu_accuracy.SetValue(Settings::GpuAccuracy::Low);
@@ -2668,12 +2671,16 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
                 : vr_anisotropy == 8 ? Settings::AnisotropyMode::X8
                                      : Settings::AnisotropyMode::X16);
         }
+        if (vr_handheld) {
+            Settings::values.use_docked_mode.SetValue(Settings::ConsoleMode::Handheld);
+        }
         QtCommon::system->ApplySettings();
         Settings::UpdateGPUAccuracy();
         LOG_INFO(Config,
-                 "VR test launch: Fast={}, 1x={}, max clock={}, anisotropy={} (session overrides)",
+                 "VR test launch: Fast={}, 1x={}, max clock={}, anisotropy={}, handheld={} "
+                 "(session overrides)",
                  vr_fast, vr_native_resolution, vr_max_clock,
-                 vr_anisotropy_set ? vr_anisotropy : 0);
+                 vr_anisotropy_set ? vr_anisotropy : 0, vr_handheld);
     }
 
     Settings::LogSettings();
