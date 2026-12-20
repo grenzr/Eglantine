@@ -106,6 +106,52 @@ The build needed four attempts: the compiler crashed once (C1001) and left a dam
 `vk_rasterizer.cpp.obj` that made every later link fail. `libcheck.py` found it by running
 `lib.exe` over each object.
 
+## After session 8: pool uploads, paths, leads (20 December 2026, builds 254-255)
+
+**Pool content uploads are not waited for (build 254, `vr_upload`).** `UploadPoolRanges`
+submitted its copy and waited for the fence, which is behind everything the replay has
+submitted. These were all of session 8's one-off waits (longest 561 ms). The last submit of an
+upload is now left to the GPU and its staging buffer is retired after the next submission
+completes; `vr_upload 0` restores the wait, and more than 256 MiB of staging held that way
+makes an upload wait again. Offline: 458 uploads not waited for in one race, 2 waits left,
+60.0 pairs per second, picture intact, no difference between the two settings with the card
+to itself. Not run on the headset; `hmd_diag.py` alternates it in the next session.
+
+**Machine paths removed (build 255).** The Qt folder is `-DEGLANTINE_LOCAL_QT_DIR`,
+diagnostics write under `EDEN_VR_DUMP_DIR` (default: `vr-dump` in the emulator's dump
+directory), and `start-debug-run.ps1` reads one machine's values from an untracked
+`start-debug-run.local.ps1`.
+
+**The branch against upstream.** At `origin/nx2` (14aa381b, 18 December) and
+`origin/nx2-experimental` (2468df81): nothing upstream is missing.
+
+Leads for what the driver still sees, none confirmed:
+
+- *Flicker between the eyes.* `RecordHeadset` hands the picture over flat whenever the
+  presented image has no current right-eye twin, which is the case after any write of that
+  image alone. `stereo_nvn` counts these as `race_flat_presents`; `stereo_flatwatch <n>` logs
+  the next n with a pass-by-pass trace of the frame after. In session 8's race the pair rate
+  equalled the chase-camera present rate in every 30 s window, so such frames were at most one
+  or two a window. Offline (build 256) a race's start has three, the three presents without a
+  world.
+- *Texture quality.* The profile recompresses ASTC textures to BC3 (BC1/BC4/BC5 where the
+  channels allow). `startline.sh` captures the same view from the grid for each setting:
+  `EDEN_NX2_NVN_BC_REFINE=1` and `EDEN_NX2_NVN_ASTC_STANDIN=bc7` show no visible difference
+  from the default in full-resolution crops of the sign, the road and the ticket booth (mean
+  absolute difference 0.1-2.4 of 255, most of it animated figures), BC7 holds about 350 MiB
+  more in the storage cache, and all three run at 60.0 pairs per second. The stand-in format is
+  not what looks wrong. What the crops do show is a road blurred a few metres ahead: the
+  profile's anisotropic filtering is "Automatic", which at 1x resolution is the game's own,
+  made for a camera above and behind the kart. `EDEN_VR_ANISOTROPY=<2|4|8|16>` (build 256)
+  raises it for the session. At 16 the road 10-30 m ahead holds about 10% more detail (mean
+  gradient 7.12 against 6.49 in the same crop), the road under the kart is unchanged, and the
+  rate stays 60.0 pairs per second offline. A small gain; off unless asked for. The rest of the
+  softness is the picture's size: 1920x1080 over the lens's 97 by 64.5 degrees is 20 by 17
+  pixels a degree, against the panel's 20.
+- *Frame rate in traffic.* On the headset the replay thread was idle 29% of the time and the
+  GPU 74-92% busy with Link's compositor and encoder on it: the card is the limit there, not
+  the replay. `EDEN_NX2_NVN_GPU_PROFILE` has not been run on a stereo race yet.
+
 ## Headset session 7 and GPU waits (20 December 2026, builds 241-245)
 
 Builds 230-240 are committed. Builds 241-245 were tested offline only; the default change of
