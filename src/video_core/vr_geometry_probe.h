@@ -212,6 +212,11 @@ struct NvnStereoControl {
     std::array<Reject, 12> rejects{};
     /// Frames drawn in stereo for which no main camera was found.
     std::atomic<std::uint64_t> race_blank_presents{};
+    /// Pictures handed to the headset flat while stereo was on: the presented image had no
+    /// current right-eye twin. flat_trace (stereo_flatwatch): how many of them are still to be
+    /// explained in the log, each with a pass-by-pass trace of the frame after it.
+    std::atomic<std::uint64_t> race_flat_presents{};
+    std::atomic<int> flat_trace{0};
     /// Diagnostic: graphics draw binding states compared with the previous draw of the pass.
     std::atomic<std::uint64_t> dbg_draws{}, dbg_same_pipe{}, dbg_same_tex{}, dbg_same_uni{},
         dbg_same_all{};

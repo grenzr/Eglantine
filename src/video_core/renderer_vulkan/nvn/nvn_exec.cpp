@@ -2536,6 +2536,7 @@ void Recorder::NoteGpuWrite(Storage& s) {
         // Only this image received the write: the right eye's version is behind until a stereo
         // pass or copy writes both again (DrawContext::EndPass sets it after this).
         s.eye_valid = false;
+        s.eye_lost_present = impl.presents_recorded;
         VideoCommon::VR::nvn_stereo.invalidations.fetch_add(1, std::memory_order_relaxed);
     }
     const bool linear_wb = ShouldWriteBackLinear(impl, s);
@@ -7833,6 +7834,22 @@ void Recorder::RecordHeadset(Storage& guest, Storage& left, const PixelRect& lef
     Storage* const twin = guest.eye.get();
     const bool pair = impl.vr.active && &left == &guest && twin != nullptr && guest.eye_valid &&
                       twin->image;
+    if (impl.vr.active && !pair) [[unlikely]] {
+        auto& stereo = VideoCommon::VR::nvn_stereo;
+        stereo.race_flat_presents.fetch_add(1, std::memory_order_relaxed);
+        if (stereo.flat_trace.load(std::memory_order_relaxed) > 0) {
+            stereo.flat_trace.fetch_sub(1, std::memory_order_relaxed);
+            // (RecordPresent has counted this present already.)
+            LOG_INFO(Render_Vulkan,
+                     "[nvn] vr: flat picture while stereo is on, present {}: the game's own image "
+                     "{}, twin {}, twin image {}, twin current {} (lost in present {}), {}x{} "
+                     "f{:#x}; the next frame is traced",
+                     impl.presents_recorded - 1, &left == &guest, twin != nullptr,
+                     twin != nullptr && twin->image, guest.eye_valid, guest.eye_lost_present,
+                     guest.extent.width, guest.extent.height, guest.desc.format);
+            stereo.trace.store(1, std::memory_order_relaxed);
+        }
+    }
     if (left_crop.width == 0 || left_crop.height == 0 ||
         !impl.VrAcquireHeadset(pair, {guest_crop.width, guest_crop.height})) {
         return;

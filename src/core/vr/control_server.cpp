@@ -841,6 +841,14 @@ std::string ControlServer::Handle(const std::string& line) {
         VideoCommon::VR::nvn_stereo.trace.store(1);
         return "OK the next stereo frame is logged pass by pass";
     }
+    if (command == "stereo_flatwatch") {
+        int count{};
+        if (!(stream >> count) || count < 0 || count > 64) {
+            return "ERR stereo_flatwatch <flat pictures in a race to explain in the log 0..64>";
+        }
+        VideoCommon::VR::nvn_stereo.flat_trace.store(count);
+        return "OK";
+    }
     if (command == "stereo_raceonly") {
         int mode{};
         if (!(stream >> mode) || mode < 0 || mode > 1) {
@@ -888,6 +896,7 @@ std::string ControlServer::Handle(const std::string& line) {
             << " other_presents=" << s.other_presents.load()
             << " blank_presents=" << s.blank_presents.load()
             << " race_blank_presents=" << s.race_blank_presents.load()
+            << " race_flat_presents=" << s.race_flat_presents.load()
             << " present_eye=" << s.present_eye.load()
             << " dbg_draws=" << s.dbg_draws.load() << " dbg_same_pipe=" << s.dbg_same_pipe.load()
             << " dbg_same_tex=" << s.dbg_same_tex.load() << " dbg_same_uni=" << s.dbg_same_uni.load()

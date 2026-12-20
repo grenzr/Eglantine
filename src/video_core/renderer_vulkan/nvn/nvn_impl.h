@@ -328,6 +328,8 @@ struct Storage : std::enable_shared_from_this<Storage> {
     bool bindless_layout_queued{false};
     bool eye_valid{false};
     bool eye_flagged{false};
+    /// Diagnostic: the present count when a write of this image alone last cleared eye_valid.
+    u64 eye_lost_present{};
     bool dynamic{false};
     bool watch_valid{false};
     bool force_check{false};
