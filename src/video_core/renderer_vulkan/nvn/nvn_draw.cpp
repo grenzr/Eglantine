@@ -1580,6 +1580,10 @@ void DrawContext::EndPass(BreakCause cause) {
         pass_trace_twins.clear();
         pass_trace_census.clear();
         if (eye_pass_open) [[unlikely]] {
+            if (pass_has_color && pass_has_depth && pass_trace_camera > impl.vr.scene_camera_draws) {
+                impl.vr.scene_camera_draws = pass_trace_camera;
+                impl.vr.scene_viewport = last_scene_viewport;
+            }
             FinishEyePass();
         } else if (pass_storage_count != 0) [[unlikely]] {
             VideoCommon::VR::nvn_stereo.mono_passes.fetch_add(1, std::memory_order_relaxed);
@@ -3023,6 +3027,10 @@ void DrawContext::ApplyDynamicState(const GraphicsPipeline& active) {
             if (const Rescale::Factor factor = PassFactor(); factor.Active()) {
                 vp[i] = Rescale::ScaleViewport(factor, vp[i]);
             }
+        }
+        if (eye_pass_open && count != 0) {
+            last_scene_viewport = {static_cast<u32>(std::lround(std::abs(vp[0].width))),
+                                   static_cast<u32>(std::lround(std::abs(vp[0].height)))};
         }
         cmd.SetViewport(0, std::span{vp.data(), count});
     }

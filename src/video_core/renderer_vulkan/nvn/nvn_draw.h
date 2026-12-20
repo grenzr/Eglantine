@@ -941,6 +941,7 @@ private:
     /// Trace counts of the open pass: draws, draws with an eye camera, draws reading an eye twin.
     u32 pass_trace_draws{0};
     u32 pass_trace_camera{0};
+    VkExtent2D last_scene_viewport{};
     u32 pass_trace_texture{0};
     /// Trace: the camera-capable bindings of the plan being built ({stage, slot, overridden}) and
     /// the open pass's draws by what they bind.

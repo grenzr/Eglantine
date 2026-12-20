@@ -277,7 +277,9 @@ struct VrPresenter::Impl {
     uint32_t seen_recenter{};
     XrPosef last_eye_pose[2]{{{0, 0, 0, 1}, {-0.032f, 0, 0}}, {{0, 0, 0, 1}, {0.032f, 0, 0}}};
 
-    XrPosef LocateEye(int eye);
+    using Frustums = std::array<VideoCommon::VR::EyeFrustum, 2>;
+    Frustums located_frustums{};
+    bool LocateEyes(const VideoCommon::VR::VrTuning::Snapshot& tuning, Frustums& frustums);
     void Dump(VkImage image, VkExtent2D extent, const char* kind, uint64_t serial, int eye,
               const XrPosef& pose, const XrFovf& fov);
     void LatchNext();
@@ -307,7 +309,8 @@ struct VrPresenter::Impl {
     // runtime.
     bool detached{};
     bool null_runtime{};
-    bool handover_broken{};
+    std::atomic<bool> handover_broken{};
+    std::mutex completion_mutex;
     struct Slot {
         enum class State {
             Free,
@@ -812,11 +815,11 @@ VideoCommon::VR::Matrix PoseMatrix(const XrQuaternionf& q, const XrVector3f& t) 
 
 } // namespace
 
-XrPosef VrPresenter::Impl::LocateEye(int eye) {
+bool VrPresenter::Impl::LocateEyes(const VideoCommon::VR::VrTuning::Snapshot& tuning,
+                                  Frustums& frustums) {
     auto& d = *this;
-    const auto tuning = VideoCommon::VR::vr_tuning.Get();
     if (d.last_display_time == 0) {
-        return d.last_eye_pose[eye];
+        return false;
     }
     std::array<XrView, 2> views{XrView{XR_TYPE_VIEW}, XrView{XR_TYPE_VIEW}};
     XrViewState state{XR_TYPE_VIEW_STATE};
@@ -828,21 +831,19 @@ XrPosef VrPresenter::Impl::LocateEye(int eye) {
     uint32_t located = 0;
     if (XR_FAILED(d.LocateViews(d.session, &locate, &state, 2, &located, views.data())) ||
         located != 2 || (state.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) == 0) {
-        return d.last_eye_pose[eye];
+        return false;
     }
-    std::array<VideoCommon::VR::EyeFrustum, 2> frustums{};
     for (size_t e = 0; e < 2; ++e) {
         const XrFovf& f = views[e].fov;
         frustums[e] = {{std::tan(f.angleLeft), std::tan(f.angleRight), std::tan(f.angleUp),
                         std::tan(f.angleDown)},
                        true};
     }
-    VideoCommon::VR::geometry_probe.SetHeadsetFrustums(frustums);
-
     const XrQuaternionf head = views[0].pose.orientation;
     XrVector3f centre = Scale(Add(views[0].pose.position, views[1].pose.position), 0.5f);
-    if ((state.viewStateFlags & XR_VIEW_STATE_POSITION_VALID_BIT) == 0) {
-        centre = d.reference.position;
+    const bool valid_position = (state.viewStateFlags & XR_VIEW_STATE_POSITION_VALID_BIT) != 0;
+    if (!valid_position) {
+        centre = Scale(Add(d.last_eye_pose[0].position, d.last_eye_pose[1].position), 0.5f);
     }
 
     const uint32_t recenter = VideoCommon::VR::vr_tuning.recenter.load();
@@ -854,30 +855,38 @@ XrPosef VrPresenter::Impl::LocateEye(int eye) {
     }
 
     // Eye offset from the head centre in head space, so IPD can be scaled on its own.
-    const XrVector3f eye_local =
-        Scale(QRot(QConj(head), Sub(views[eye].pose.position, centre)), tuning.ipd_scale);
     const XrQuaternionf orientation = tuning.rotation ? head : d.reference.orientation;
     const XrVector3f position = tuning.position ? centre : d.reference.position;
-    const XrPosef pose{orientation, Add(position, QRot(orientation, eye_local))};
-    d.last_eye_pose[eye] = pose;
-    return pose;
+    for (size_t eye = 0; eye < views.size(); ++eye) {
+        const auto& previous = d.last_eye_pose[eye];
+        const XrVector3f eye_local = valid_position
+            ? Scale(QRot(QConj(head), Sub(views[eye].pose.position, centre)), tuning.ipd_scale)
+            : QRot(QConj(previous.orientation), Sub(previous.position, centre));
+        d.last_eye_pose[eye] = {orientation, Add(position, QRot(orientation, eye_local))};
+    }
+    return true;
 }
 
 void VrPresenter::Impl::LatchNext() {
     auto& d = *this;
     const auto tuning = VideoCommon::VR::vr_tuning.Get();
+    Frustums located{};
+    if (!d.null_runtime && !d.LocateEyes(tuning, located)) {
+        return;
+    }
     // The next frame to start must show the other eye than the frame being drawn now.
     const uint64_t drawing = VideoCommon::VR::camera_override.ActiveSerial();
     const auto& drawing_latch = d.latches[drawing % d.latches.size()];
     const int eye = drawing != 0 && drawing_latch.serial == drawing ? (drawing_latch.eye ^ 1)
                                                                     : d.next_eye;
     d.next_eye = eye ^ 1;
-    XrPosef pose = d.LocateEye(eye);
+    XrPosef pose = d.last_eye_pose[eye];
     const bool live = VideoCommon::VR::geometry_probe.Snapshot().continuous;
-    const XrPosef other = live ? d.LocateEye(eye ^ 1) : XrPosef{};
     std::scoped_lock sample{VideoCommon::VR::headset_sample_mutex};
+    d.located_frustums = located;
+    VideoCommon::VR::geometry_probe.SetHeadsetFrustums(located);
     if (live) {
-        pose.position = Scale(Add(pose.position, other.position), 0.5f);
+        pose.position = Scale(Add(pose.position, d.last_eye_pose[eye ^ 1].position), 0.5f);
         std::array<VideoCommon::VR::GeometryEyePose, 2> poses{};
         for (size_t e = 0; e < 2; ++e) {
             const auto& p = d.last_eye_pose[e];
@@ -932,6 +941,7 @@ void VrPresenter::Impl::PollEvents() {
             } else if (changed->state == XR_SESSION_STATE_STOPPING) {
                 d.EndSession(d.session);
                 d.running = false;
+                std::scoped_lock sample{VideoCommon::VR::headset_sample_mutex};
                 VideoCommon::VR::camera_override.Set(false);
                 VideoCommon::VR::geometry_probe.SetHeadsetFrustums({});
                 stereo_present.ready = false;
@@ -939,6 +949,7 @@ void VrPresenter::Impl::PollEvents() {
                        changed->state == XR_SESSION_STATE_EXITING) {
                 d.running = false;
                 d.restart_session = true;
+                std::scoped_lock sample{VideoCommon::VR::headset_sample_mutex};
                 VideoCommon::VR::camera_override.Set(false);
                 VideoCommon::VR::geometry_probe.SetHeadsetFrustums({});
                 stereo_present.ready = false;
@@ -1160,12 +1171,26 @@ bool VrPresenter::Impl::CopySlot(const Slot& slot, const std::array<VkImage, 2>&
     if (cmd.TryEnd() != VK_SUCCESS || d.xr_fence.TryReset() != VK_SUCCESS) {
         return false;
     }
+    std::scoped_lock completion{d.completion_mutex};
+    if (!slot.semaphore && slot.value != 0 && !d.null_runtime) {
+        return false;
+    }
+    const bool wait_source = slot.semaphore != VK_NULL_HANDLE;
+    const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    const VkTimelineSemaphoreSubmitInfo timeline{
+        .sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
+        .pNext = nullptr,
+        .waitSemaphoreValueCount = 1,
+        .pWaitSemaphoreValues = &slot.value,
+        .signalSemaphoreValueCount = 0,
+        .pSignalSemaphoreValues = nullptr,
+    };
     const VkSubmitInfo submit{
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-        .pNext = nullptr,
-        .waitSemaphoreCount = 0,
-        .pWaitSemaphores = nullptr,
-        .pWaitDstStageMask = nullptr,
+        .pNext = wait_source ? &timeline : nullptr,
+        .waitSemaphoreCount = wait_source ? 1u : 0u,
+        .pWaitSemaphores = wait_source ? &slot.semaphore : nullptr,
+        .pWaitDstStageMask = wait_source ? &wait_stage : nullptr,
         .commandBufferCount = 1,
         .pCommandBuffers = &handle,
         .signalSemaphoreCount = 0,
@@ -1176,8 +1201,13 @@ bool VrPresenter::Impl::CopySlot(const Slot& slot, const std::array<VkImage, 2>&
     }
     // Only this copy is ever on the queue. It is waited for so that the command buffer can be
     // used again; the runtime would wait for it in xrEndFrame anyway.
-    if (d.xr_fence.Wait(2'000'000'000) != VK_SUCCESS) {
-        LOG_ERROR(Render_Vulkan, "VR: the hand-over copy did not finish; hand-over stopped");
+    const VkResult wait = d.xr_fence.Wait(2'000'000'000);
+    if (wait != VK_SUCCESS) {
+        LOG_ERROR(Render_Vulkan, "VR: the hand-over copy did not finish ({}, slot semaphore {}, pending {}/copying {}/free {}); hand-over stopped",
+                  static_cast<int>(wait), slot.semaphore != VK_NULL_HANDLE,
+                  std::count_if(d.slots.begin(), d.slots.end(), [](const Slot& s) { return s.state == Slot::State::Pending; }),
+                  std::count_if(d.slots.begin(), d.slots.end(), [](const Slot& s) { return s.state == Slot::State::Copying; }),
+                  std::count_if(d.slots.begin(), d.slots.end(), [](const Slot& s) { return s.state == Slot::State::Free; }));
         d.handover_broken = true;
         return false;
     }
@@ -1291,10 +1321,13 @@ void VrPresenter::Impl::PublishFinished() {
             if (slot.state != Slot::State::Pending) {
                 continue;
             }
+            if (!d.SlotFinished(slot)) {
+                continue;
+            }
             if (slot.order < d.published_order) {
                 slot.state = Slot::State::Free;
                 timing.handover_superseded.fetch_add(1, std::memory_order_relaxed);
-            } else if (d.SlotFinished(slot)) {
+            } else {
                 if (chosen != nullptr) {
                     Slot& older = slot.order < chosen->order ? slot : *chosen;
                     older.state = Slot::State::Free;
@@ -1449,8 +1482,12 @@ void VrPresenter::Impl::FrameLoop(std::stop_token stop) {
         if (VideoCommon::VR::geometry_probe.Snapshot().continuous) {
             d.LatchNext();
         } else {
-            d.LocateEye(0);
-            d.LocateEye(1);
+            Frustums located{};
+            if (d.null_runtime || d.LocateEyes(VideoCommon::VR::vr_tuning.Get(), located)) {
+                std::scoped_lock sample{VideoCommon::VR::headset_sample_mutex};
+                d.located_frustums = located;
+                VideoCommon::VR::geometry_probe.SetHeadsetFrustums(located);
+            }
         }
         if (d.detached) {
             d.PublishFinished();
@@ -1789,10 +1826,12 @@ bool VrPresenter::AcquireExternal(bool pair, ExternalImages& out) {
 void VrPresenter::ForgetExternal() {
 #ifdef EGLANTINE_HAS_OPENXR
     auto& d = *impl;
-    std::scoped_lock link{d.link_mutex};
+    std::scoped_lock link{d.link_mutex, d.completion_mutex};
     for (Impl::Slot& slot : d.slots) {
         if (slot.state == Impl::Slot::State::Pending) {
             slot.state = Impl::Slot::State::Free;
+            slot.semaphore = VK_NULL_HANDLE;
+        } else if (slot.state == Impl::Slot::State::Copying) {
             slot.semaphore = VK_NULL_HANDLE;
         }
     }

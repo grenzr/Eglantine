@@ -217,6 +217,28 @@ struct NvnStereoControl {
     /// explained in the log, each with a pass-by-pass trace of the frame after it.
     std::atomic<std::uint64_t> race_flat_presents{};
     std::atomic<int> flat_trace{0};
+    struct PictureSize {
+        std::uint32_t width{}, height{}, low{}, high{};
+        std::uint64_t changes{}, height_sum{}, samples{}, missing{};
+
+        void Observe(std::uint32_t w, std::uint32_t h) {
+            if (!w || !h) {
+                ++missing;
+                return;
+            }
+            if (samples && (w != width || h != height)) {
+                ++changes;
+            }
+            width = w;
+            height = h;
+            low = low ? (std::min)(low, h) : h;
+            high = (std::max)(high, h);
+            height_sum += h;
+            ++samples;
+        }
+    };
+    std::mutex picture_mutex;
+    PictureSize crop_size, scene_size;
     /// stereo_flatwatch also: frames without a main camera while stereo was on that are still
     /// to be described in the log (what they drew and presented, next to the frame before).
     std::atomic<int> blank_trace{0};

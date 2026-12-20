@@ -7836,6 +7836,12 @@ void Recorder::RecordHeadset(Storage& guest, Storage& left, const PixelRect& lef
                       twin->image;
     impl.vr.presented_image = reinterpret_cast<u64>(&guest);
     impl.vr.presented_pair = pair;
+    if (pair) {
+        auto& stereo = VideoCommon::VR::nvn_stereo;
+        std::scoped_lock lock{stereo.picture_mutex};
+        stereo.crop_size.Observe(guest_crop.width, guest_crop.height);
+        stereo.scene_size.Observe(impl.vr.scene_viewport.width, impl.vr.scene_viewport.height);
+    }
     if (impl.vr.active && !pair) [[unlikely]] {
         auto& stereo = VideoCommon::VR::nvn_stereo;
         stereo.race_flat_presents.fetch_add(1, std::memory_order_relaxed);

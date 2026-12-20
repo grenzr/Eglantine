@@ -374,6 +374,33 @@ std::string ControlServer::Handle(const std::string& line) {
         return "OK pool_upload_async=" + std::to_string(control.pool_upload_async.load()) +
                " pending_mib=" + std::to_string(control.pool_upload_pending_mib.load());
     }
+    if (command == "vr_drs") {
+        std::string action, extra;
+        if ((stream >> action) && (action != "reset" || (stream >> extra))) {
+            return "ERR vr_drs [reset]";
+        }
+        auto& stereo = VideoCommon::VR::nvn_stereo;
+        using Size = VideoCommon::VR::NvnStereoControl::PictureSize;
+        Size crop, scene;
+        {
+            std::scoped_lock lock{stereo.picture_mutex};
+            if (action == "reset") {
+                stereo.crop_size = {};
+                stereo.scene_size = {};
+            }
+            crop = stereo.crop_size;
+            scene = stereo.scene_size;
+        }
+        std::ostringstream out;
+        out << "OK crop=" << crop.width << "x" << crop.height << " height_min=" << crop.low
+            << " height_max=" << crop.high << " changes=" << crop.changes
+            << " height_sum=" << crop.height_sum << " pictures=" << crop.samples
+            << " scene=" << scene.width << "x" << scene.height << " scene_min=" << scene.low
+            << " scene_max=" << scene.high << " scene_changes=" << scene.changes
+            << " scene_sum=" << scene.height_sum << " scene_samples=" << scene.samples
+            << " scene_missing=" << scene.missing;
+        return out.str();
+    }
     if (command == "vr_pressure") {
         unsigned reserve{}, idle{};
         if (!(stream >> reserve >> idle) || reserve < 1 || reserve > 40 || idle < 16 ||
