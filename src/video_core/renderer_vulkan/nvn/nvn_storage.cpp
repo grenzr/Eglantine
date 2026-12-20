@@ -241,7 +241,7 @@ void Context::Impl::ArmPoolMirrorPages(Pool& pool, u64 first_page, u64 last_page
 }
 
 bool Context::Impl::PoolWrittenSince(const Pool& pool, u64 offset, u64 size, u32 gen) {
-    if (size == 0) {
+    if (size == 0 || pool.cpu_write_gen <= gen) {
         return false;
     }
     const u64 first = offset / Pool::MIRROR_PAGE;

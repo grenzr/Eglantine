@@ -727,7 +727,7 @@ private:
     };
     [[nodiscard]] const TextureSlot& LookupTexture(u32 id) const;
     [[nodiscard]] const std::shared_ptr<Texture>& TextureOfId(u32 id) const;
-    mutable std::array<TextureSlot, 4096> texture_slots{};
+    mutable std::array<TextureSlot, 16384> texture_slots{};
     u64 texture_slots_cleaned_epoch{0};
     [[nodiscard]] u64 SamplerSerialOfId(u32 id) const;
     void NoteFallback(bool graphics, DescReason reason, const std::string& detail = {});
