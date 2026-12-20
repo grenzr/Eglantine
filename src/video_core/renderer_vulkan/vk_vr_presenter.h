@@ -93,11 +93,21 @@ public:
     /// Acquires the images of this present: both eyes' for a pair, the left one for a flat
     /// picture (shown as a panel in front of the head). False: there is nothing to write.
     bool AcquireExternal(bool pair, ExternalImages& out);
+    /// When the GPU has finished the commands that wrote the images of a present: `value` of
+    /// the timeline semaphore `semaphore` (null: at once).
+    struct ExternalCompletion {
+        VkSemaphore semaphore{VK_NULL_HANDLE};
+        uint64_t value{};
+    };
     /// Releases them. `submitted`: the commands that wrote them have been submitted to the
-    /// queue; the pair is shown with the poses and frustums it was rendered with.
+    /// queue; the pair is shown with the poses and frustums it was rendered with. The detached
+    /// hand-over (EDEN_VR_XR_QUEUE) shows it once `completion` is reached.
     void ReleaseExternal(bool pair, bool submitted,
                          const std::array<VideoCommon::VR::GeometryEyePose, 2>& poses,
-                         const std::array<VideoCommon::VR::EyeFrustum, 2>& frustums);
+                         const std::array<VideoCommon::VR::EyeFrustum, 2>& frustums,
+                         ExternalCompletion completion = {});
+    /// Drops the pictures still waiting for the GPU: their semaphore is about to be destroyed.
+    void ForgetExternal();
 
     void Shutdown();
 

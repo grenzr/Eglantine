@@ -36,6 +36,7 @@
 #include "video_core/renderer_vulkan/nvn/nvn_impl.h"
 #include "video_core/renderer_vulkan/vk_present_manager.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
+#include "video_core/renderer_vulkan/vk_vr_presenter.h"
 #include "video_core/renderer_vulkan/nvn/nvn_sparse.h"
 #ifdef _WIN32
 #include "common/windows/cpu_layout.h"
@@ -634,6 +635,10 @@ Context::Impl::~Impl() {
     work_cv.notify_all();
     if (replay_thread.joinable()) {
         replay_thread.join();
+    }
+    if (VrPresenter* const presenter = vr_presenter.load(std::memory_order_acquire)) {
+        // (It polls the queues' timeline semaphores for the pictures it has not shown yet.)
+        presenter->ForgetExternal();
     }
     try {
         streams.Clear();

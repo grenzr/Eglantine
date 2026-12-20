@@ -9574,7 +9574,7 @@ void Context::Impl::ExecutePresent(const VC::PresentRequest& request, InFlight& 
         FlushSubmitBatch();
         work_submitted = true;
         const bool headset_only = !frame && vr.headset.acquired;
-        VrReleaseHeadset(true);
+        VrReleaseHeadset(true, flight.semaphore, flight.value);
         replay_stage.store("present: hand over", std::memory_order_relaxed);
         if (frame) {
             const Common::FrameStats::Scope hand_over{Common::FrameStats::Cause::PresentHandOver};
@@ -9611,7 +9611,7 @@ void Context::Impl::ExecutePresent(const VC::PresentRequest& request, InFlight& 
                 present_target->ReleaseFrame(extra);
             }
         }
-        VrReleaseHeadset(work_submitted);
+        VrReleaseHeadset(work_submitted, flight.semaphore, flight.value);
         stats.ops_failed.fetch_add(1, std::memory_order_relaxed);
         LOG_ERROR(Render_Vulkan, "[nvn] present {} failed: {}", request.seq, exception.what());
         NoteIfDeviceLost("a present");

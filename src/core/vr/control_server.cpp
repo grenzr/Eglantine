@@ -330,6 +330,14 @@ std::string ControlServer::Handle(const std::string& line) {
             << " segment_waits=" << t.segment_waits.load()
             << " segment_wait_us=" << t.segment_wait_us.load()
             << " segment_wait_max_us=" << t.segment_wait_max_us.exchange(0)
+            << " handovers=" << t.handovers.load() << " handover_us=" << t.handover_us.load()
+            << " handover_max_us=" << t.handover_max_us.exchange(0)
+            << " handover_copy_us=" << t.handover_copy_us.load()
+            << " handover_copy_max_us=" << t.handover_copy_max_us.exchange(0)
+            << " handover_age_us=" << t.handover_age_us.load()
+            << " handover_age_max_us=" << t.handover_age_max_us.exchange(0)
+            << " handover_superseded=" << t.handover_superseded.load()
+            << " handover_no_slot=" << t.handover_no_slot.load()
             << " immediate_waits=" << t.immediate_waits.load()
             << " immediate_wait_us=" << t.immediate_wait_us.load()
             << " immediate_wait_max_us=" << t.immediate_wait_max_us.exchange(0);
@@ -359,6 +367,10 @@ std::string ControlServer::Handle(const std::string& line) {
         VideoCommon::VR::nvn_stereo.pressure_reserve_pct.store(reserve);
         VideoCommon::VR::nvn_stereo.pressure_idle_presents.store(idle);
         return "OK";
+    }
+    if (command == "vr_handover_dump") {
+        VideoCommon::VR::handover_dump_request.store(1);
+        return "OK the next handed-over picture goes to C:/Work/vr-dump (detached hand-over only)";
     }
     if (command == "vr_refresh") {
         auto& refresh = VideoCommon::VR::xr_refresh;

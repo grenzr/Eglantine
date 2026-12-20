@@ -1596,7 +1596,7 @@ struct Context::Impl {
     /// Acquires the headset's images for the present being recorded (`vr.headset`).
     [[nodiscard]] bool VrAcquireHeadset(bool pair, VkExtent2D source_extent);
     /// Releases them once the present's commands are with the queue (`submitted`) or lost.
-    void VrReleaseHeadset(bool submitted);
+    void VrReleaseHeadset(bool submitted, VkSemaphore semaphore = VK_NULL_HANDLE, u64 value = 0);
     /// The twin texture object of `texture` (a Texture over the twin storage, same description:
     /// guest sizes); null when its storage has no twin.
     [[nodiscard]] std::shared_ptr<Texture> ScaledTextureOf(Texture& texture);

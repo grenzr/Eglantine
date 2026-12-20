@@ -64,6 +64,36 @@ float EnvFloat(const char* name, float fallback = 0.0f) {
 
 #ifdef EGLANTINE_HAS_OPENXR
 
+/// EDEN_VR_NULL_RUNTIME: no OpenXR session at all. Images of the presenter stand in for the
+/// runtime's and are "shown" 72 times a second, so the detached hand-over runs without a
+/// headset (timing and plumbing only; nothing is displayed).
+bool NullRuntime() {
+    static const bool null_runtime = std::getenv("EDEN_VR_NULL_RUNTIME") != nullptr;
+    return null_runtime;
+}
+
+/// An image the size of an eye, in the format of the runtime's.
+VkImageCreateInfo EyeImageInfo(VkExtent2D extent) {
+    return {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+        .pNext = nullptr,
+        .flags = 0,
+        .imageType = VK_IMAGE_TYPE_2D,
+        .format = VK_FORMAT_R8G8B8A8_SRGB,
+        .extent = {extent.width, extent.height, 1},
+        .mipLevels = 1,
+        .arrayLayers = 1,
+        .samples = VK_SAMPLE_COUNT_1_BIT,
+        .tiling = VK_IMAGE_TILING_OPTIMAL,
+        .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+        .queueFamilyIndexCount = 0,
+        .pQueueFamilyIndices = nullptr,
+        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+    };
+}
+
 void* OpenXrModule() {
 #ifdef _WIN32
     static HMODULE module = LoadLibraryA("openxr_loader.dll");
@@ -266,6 +296,60 @@ struct VrPresenter::Impl {
     uint64_t shown_submitted{};
     uint64_t pairs_shown{};
     bool acquired[2]{};
+
+    // The detached hand-over (EDEN_VR_XR_QUEUE). In xrEndFrame the runtime waits for the queue
+    // it was given to finish everything submitted to it. On the renderer's queue that is the
+    // whole backlog of the game's frames, and the renderer cannot submit meanwhile. Detached,
+    // the runtime has a queue of its own: the presenting thread writes each picture into a
+    // slot (images of the presenter) and never calls the runtime or waits for it, and
+    // FrameLoop copies a slot into the runtime's images on that queue once the GPU has
+    // finished it. link_mutex guards the slots' states and is never held across a call to the
+    // runtime.
+    bool detached{};
+    bool null_runtime{};
+    bool handover_broken{};
+    struct Slot {
+        enum class State {
+            Free,
+            Writing, ///< handed to the presenting thread
+            Pending, ///< its commands are submitted; `value` of `semaphore` says finished
+            Copying, ///< FrameLoop is copying it to the runtime
+        };
+        State state{State::Free};
+        std::array<vk::Image, 2> image;
+        bool pair{};
+        XrPosef pose[2]{};
+        XrFovf fov[2]{};
+        VkSemaphore semaphore{VK_NULL_HANDLE};
+        uint64_t value{};
+        uint64_t order{};
+        std::chrono::steady_clock::time_point released{};
+    };
+    std::array<Slot, 3> slots;
+    int writing_slot{-1};
+    uint64_t slot_order{};
+    uint64_t published_order{};
+    bool withdraw{};
+    vk::Queue xr_queue;
+    vk::CommandPool xr_pool;
+    vk::CommandBuffers xr_cmds;
+    vk::Fence xr_fence;
+    /// The null runtime's stand-ins for the runtime's swapchain images.
+    std::array<std::vector<vk::Image>, 2> null_images;
+    std::array<uint32_t, 2> null_index{};
+
+    /// The renderer's queue, which the runtime uses too unless it has one of its own.
+    std::unique_lock<std::mutex> LockQueue() {
+        return detached ? std::unique_lock<std::mutex>{} : std::unique_lock<std::mutex>{*queue_mutex};
+    }
+    void FitContent(Eye& eye) const;
+    bool CreateDetached();
+    void DestroyDetached();
+    bool SlotFinished(const Slot& slot) const;
+    void PublishFinished();
+    bool CopySlot(const Slot& slot, const std::array<VkImage, 2>& target, size_t count);
+    void NoteFrame(bool ended, bool show, int end_result);
+    void DumpHandover(const std::array<VkImage, 2>& target, size_t count, bool pair);
     void PollEvents();
     void FrameLoop(std::stop_token stop);
     void ReadRefreshRates();
@@ -289,7 +373,8 @@ void LogXr(const char* what, XrResult result) {
 #endif // EGLANTINE_HAS_OPENXR
 
 bool VrPresenter::Requested() {
-    static const bool requested = std::getenv("EDEN_VR_STEREO") != nullptr;
+    static const bool requested = std::getenv("EDEN_VR_STEREO") != nullptr ||
+                                  std::getenv("EDEN_VR_NULL_RUNTIME") != nullptr;
     return requested;
 }
 
@@ -309,7 +394,8 @@ void VrPresenter::Shutdown() {
         impl->frame_thread.request_stop();
         impl->frame_thread.join();
     }
-    if (impl->session != XR_NULL_HANDLE && impl->external && impl->queue_mutex != nullptr) {
+    if ((impl->session != XR_NULL_HANDLE || impl->null_runtime) && impl->external &&
+        impl->queue_mutex != nullptr && impl->device != nullptr) {
         // The presenting thread's commands over the runtime's images have been submitted.
         std::scoped_lock lock{*impl->queue_mutex};
         void(impl->device->GetLogical().WaitIdle());
@@ -318,6 +404,7 @@ void VrPresenter::Shutdown() {
     }
     impl->shown = {};
     impl->acquired[0] = impl->acquired[1] = false;
+    impl->DestroyDetached();
     for (auto& eye : impl->eyes) {
         if (eye.swapchain != XR_NULL_HANDLE) {
             impl->DestroySwapchain(eye.swapchain);
@@ -382,6 +469,49 @@ bool VrPresenter::EnsureStarted(const Device& device, Scheduler& scheduler, VkFo
     }
 
     auto& d = *impl;
+    d.null_runtime = NullRuntime();
+    d.detached = d.external && device.HasAuxGraphicsQueue() && d.allocator != nullptr;
+    d.handover_broken = false;
+    if (d.null_runtime) {
+        if (!d.detached) {
+            LOG_ERROR(Render_Vulkan, "VR: the null runtime needs EDEN_VR_XR_QUEUE and a renderer "
+                                     "that presents on its own thread");
+            disabled = true;
+            return false;
+        }
+        try {
+            for (size_t e = 0; e < d.eyes.size(); ++e) {
+                // A Quest 2's eye image.
+                d.eyes[e].width = 2080;
+                d.eyes[e].height = 2096;
+                d.FitContent(d.eyes[e]);
+                d.eyes[e].images.clear();
+                for (int i = 0; i < 3; ++i) {
+                    d.null_images[e].push_back(d.allocator->CreateImage(EyeImageInfo(
+                        {static_cast<uint32_t>(d.eyes[e].width),
+                         static_cast<uint32_t>(d.eyes[e].height)})));
+                    XrSwapchainImageVulkanKHR image{XR_TYPE_SWAPCHAIN_IMAGE_VULKAN_KHR};
+                    image.image = *d.null_images[e].back();
+                    d.eyes[e].images.push_back(image);
+                }
+            }
+        } catch (const vk::Exception& exception) {
+            LOG_ERROR(Render_Vulkan, "VR: null runtime images: {}", exception.what());
+            Shutdown();
+            disabled = true;
+            return false;
+        }
+        if (!d.CreateDetached()) {
+            Shutdown();
+            disabled = true;
+            return false;
+        }
+        LOG_INFO(Render_Vulkan, "VR: null runtime: no session; pictures are handed to stand-in "
+                                "images 72 times a second");
+        d.running = true;
+        active = true;
+        return true;
+    }
     d.CreateInstance = LoadXr<decltype(&xrCreateInstance)>("xrCreateInstance");
     d.DestroyInstance = LoadXr<decltype(&xrDestroyInstance)>("xrDestroyInstance");
     d.GetSystem = LoadXr<decltype(&xrGetSystem)>("xrGetSystem");
@@ -532,7 +662,7 @@ bool VrPresenter::EnsureStarted(const Device& device, Scheduler& scheduler, VkFo
     binding.physicalDevice = static_cast<VkPhysicalDevice>(device.GetPhysical());
     binding.device = *device.GetLogical();
     binding.queueFamilyIndex = device.GetGraphicsFamily();
-    binding.queueIndex = 0;
+    binding.queueIndex = d.detached ? 1 : 0;
     XrSessionCreateInfo session_info{XR_TYPE_SESSION_CREATE_INFO};
     session_info.next = &binding;
     session_info.systemId = d.system;
@@ -595,21 +725,12 @@ bool VrPresenter::EnsureStarted(const Device& device, Scheduler& scheduler, VkFo
         d.EnumerateSwapchainImages(eye.swapchain, image_count, &image_count,
                                    reinterpret_cast<XrSwapchainImageBaseHeader*>(eye.images.data()));
 
-        // Fit the game's aspect inside the eye image instead of stretching it.
-        const float game_aspect = static_cast<float>(source_extent.width) /
-                                  static_cast<float>(std::max(source_extent.height, 1u));
-        eye.content_extent.width = static_cast<uint32_t>(eye.width);
-        eye.content_extent.height = static_cast<uint32_t>(eye.height);
-        if (eye.content_extent.width / static_cast<float>(eye.content_extent.height) >
-            game_aspect) {
-            eye.content_extent.width = static_cast<uint32_t>(
-                static_cast<float>(eye.content_extent.height) * game_aspect);
-        } else {
-            eye.content_extent.height = static_cast<uint32_t>(
-                static_cast<float>(eye.content_extent.width) / game_aspect);
-        }
-        eye.content_offset.x = static_cast<int32_t>((eye.width - eye.content_extent.width) / 2);
-        eye.content_offset.y = static_cast<int32_t>((eye.height - eye.content_extent.height) / 2);
+        d.FitContent(eye);
+    }
+    if (d.detached && !d.CreateDetached()) {
+        Shutdown();
+        disabled = true;
+        return false;
     }
 
     LOG_INFO(Render_Vulkan,
@@ -617,6 +738,11 @@ bool VrPresenter::EnsureStarted(const Device& device, Scheduler& scheduler, VkFo
              d.eyes[0].width, d.eyes[0].height, d.eyes[0].content_extent.width,
              d.eyes[0].content_extent.height, d.eyes[0].content_offset.x,
              d.eyes[0].content_offset.y);
+    if (d.detached) {
+        LOG_INFO(Render_Vulkan, "VR: detached hand-over: the runtime has a queue of its own; "
+                                "finished pictures are copied to it from {} slots",
+                 d.slots.size());
+    }
     d.ReadRefreshRates();
     if (const float hz = EnvFloat("EDEN_VR_REFRESH_HZ"); hz > 0) {
         VideoCommon::VR::xr_refresh.request.store(hz);
@@ -886,9 +1012,411 @@ void VrPresenter::Impl::ApplyRefreshRequest() {
              wanted, static_cast<int>(result), current);
 }
 
+void VrPresenter::Impl::FitContent(Eye& eye) const {
+    // Fit the game's aspect inside the eye image instead of stretching it.
+    const float game_aspect = static_cast<float>(source_extent.width) /
+                              static_cast<float>(std::max(source_extent.height, 1u));
+    eye.content_extent.width = static_cast<uint32_t>(eye.width);
+    eye.content_extent.height = static_cast<uint32_t>(eye.height);
+    if (eye.content_extent.width / static_cast<float>(eye.content_extent.height) > game_aspect) {
+        eye.content_extent.width =
+            static_cast<uint32_t>(static_cast<float>(eye.content_extent.height) * game_aspect);
+    } else {
+        eye.content_extent.height =
+            static_cast<uint32_t>(static_cast<float>(eye.content_extent.width) / game_aspect);
+    }
+    eye.content_offset.x = static_cast<int32_t>((eye.width - eye.content_extent.width) / 2);
+    eye.content_offset.y = static_cast<int32_t>((eye.height - eye.content_extent.height) / 2);
+}
+
+bool VrPresenter::Impl::CreateDetached() {
+    auto& d = *this;
+    try {
+        d.xr_queue = d.device->GetAuxGraphicsQueue();
+        d.xr_pool = d.device->GetLogical().CreateCommandPool({
+            .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+            .pNext = nullptr,
+            .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+            .queueFamilyIndex = d.device->GetGraphicsFamily(),
+        });
+        d.xr_cmds = d.xr_pool.Allocate(1);
+        d.xr_fence = d.device->GetLogical().CreateFence({
+            .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
+            .pNext = nullptr,
+            .flags = 0,
+        });
+        const VkExtent2D extent{static_cast<uint32_t>(d.eyes[0].width),
+                                static_cast<uint32_t>(d.eyes[0].height)};
+        for (Slot& slot : d.slots) {
+            slot = Slot{};
+            for (vk::Image& image : slot.image) {
+                image = d.allocator->CreateImage(EyeImageInfo(extent));
+            }
+        }
+    } catch (const vk::Exception& exception) {
+        LOG_ERROR(Render_Vulkan, "VR: detached hand-over: {}", exception.what());
+        d.DestroyDetached();
+        return false;
+    }
+    d.writing_slot = -1;
+    d.withdraw = false;
+    return true;
+}
+
+void VrPresenter::Impl::DestroyDetached() {
+    auto& d = *this;
+    std::scoped_lock link{d.link_mutex};
+    for (Slot& slot : d.slots) {
+        slot = Slot{};
+    }
+    d.writing_slot = -1;
+    d.xr_cmds = vk::CommandBuffers{};
+    d.xr_pool = vk::CommandPool{};
+    d.xr_fence = vk::Fence{};
+    for (size_t e = 0; e < d.null_images.size(); ++e) {
+        if (!d.null_images[e].empty()) {
+            d.null_images[e].clear();
+            d.eyes[e].images.clear();
+        }
+    }
+}
+
+bool VrPresenter::Impl::SlotFinished(const Slot& slot) const {
+    if (slot.semaphore == VK_NULL_HANDLE) {
+        return true;
+    }
+    uint64_t value = 0;
+    return device->GetDispatchLoader().vkGetSemaphoreCounterValue(
+               *device->GetLogical(), slot.semaphore, &value) == VK_SUCCESS &&
+           value >= slot.value;
+}
+
+bool VrPresenter::Impl::CopySlot(const Slot& slot, const std::array<VkImage, 2>& target,
+                                 size_t count) {
+    auto& d = *this;
+    const VkCommandBuffer handle = d.xr_cmds[0];
+    const vk::CommandBuffer cmd{handle, d.device->GetDispatchLoader()};
+    if (cmd.TryBegin({
+            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+            .pNext = nullptr,
+            .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+            .pInheritanceInfo = nullptr,
+        }) != VK_SUCCESS) {
+        return false;
+    }
+    // A pair fills each eye's image; a flat picture is in the content rectangle of the left.
+    const VkRect2D rect =
+        slot.pair ? VkRect2D{{0, 0},
+                             {static_cast<uint32_t>(d.eyes[0].width),
+                              static_cast<uint32_t>(d.eyes[0].height)}}
+                  : VkRect2D{d.eyes[0].content_offset, d.eyes[0].content_extent};
+    const VkImageSubresourceLayers layers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    for (size_t e = 0; e < count; ++e) {
+        // The presenting thread left the slot's image as it leaves the runtime's.
+        VkImageMemoryBarrier source{
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .pNext = nullptr,
+            .srcAccessMask = 0,
+            .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+            .oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = *slot.image[e],
+            .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
+        };
+        VkImageMemoryBarrier destination = source;
+        destination.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        destination.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        destination.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        destination.image = target[e];
+        cmd.PipelineBarrier(VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                            source);
+        cmd.PipelineBarrier(VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                            destination);
+        const VkImageCopy copy{
+            .srcSubresource = layers,
+            .srcOffset = {rect.offset.x, rect.offset.y, 0},
+            .dstSubresource = layers,
+            .dstOffset = {rect.offset.x, rect.offset.y, 0},
+            .extent = {rect.extent.width, rect.extent.height, 1},
+        };
+        cmd.CopyImage(*slot.image[e], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target[e],
+                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, copy);
+        source.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        source.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        source.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        source.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        // The runtime takes its images back in the layout it handed them out in.
+        destination.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        destination.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        destination.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        destination.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        cmd.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
+                            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, source);
+        cmd.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
+                            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, destination);
+    }
+    if (cmd.TryEnd() != VK_SUCCESS || d.xr_fence.TryReset() != VK_SUCCESS) {
+        return false;
+    }
+    const VkSubmitInfo submit{
+        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        .pNext = nullptr,
+        .waitSemaphoreCount = 0,
+        .pWaitSemaphores = nullptr,
+        .pWaitDstStageMask = nullptr,
+        .commandBufferCount = 1,
+        .pCommandBuffers = &handle,
+        .signalSemaphoreCount = 0,
+        .pSignalSemaphores = nullptr,
+    };
+    if (d.xr_queue.Submit(submit, *d.xr_fence) != VK_SUCCESS) {
+        return false;
+    }
+    // Only this copy is ever on the queue. It is waited for so that the command buffer can be
+    // used again; the runtime would wait for it in xrEndFrame anyway.
+    if (d.xr_fence.Wait(2'000'000'000) != VK_SUCCESS) {
+        LOG_ERROR(Render_Vulkan, "VR: the hand-over copy did not finish; hand-over stopped");
+        d.handover_broken = true;
+        return false;
+    }
+    return true;
+}
+
+void VrPresenter::Impl::DumpHandover(const std::array<VkImage, 2>& target, size_t count,
+                                     bool pair) {
+    auto& d = *this;
+    const VkExtent2D extent{static_cast<uint32_t>(d.eyes[0].width),
+                            static_cast<uint32_t>(d.eyes[0].height)};
+    const VkDeviceSize size = VkDeviceSize{extent.width} * extent.height * 4;
+    std::error_code ec;
+    std::filesystem::create_directories("C:/Work/vr-dump", ec);
+    const uint64_t index = d.dump_index++;
+    for (size_t e = 0; e < count; ++e) {
+        try {
+            const VkBufferCreateInfo ci{
+                .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                .size = size,
+                .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+            };
+            vk::Buffer buffer = d.allocator->CreateBuffer(ci, MemoryUsage::Download);
+            const VkCommandBuffer handle = d.xr_cmds[0];
+            const vk::CommandBuffer cmd{handle, d.device->GetDispatchLoader()};
+            cmd.Begin({
+                .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+                .pNext = nullptr,
+                .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+                .pInheritanceInfo = nullptr,
+            });
+            VkImageMemoryBarrier barrier{
+                .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                .pNext = nullptr,
+                .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+                .oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .image = target[e],
+                .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
+            };
+            cmd.PipelineBarrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                0, barrier);
+            VkBufferImageCopy copy{};
+            copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            copy.imageExtent = {extent.width, extent.height, 1};
+            cmd.CopyImageToBuffer(target[e], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, *buffer,
+                                  vk::Span(&copy, 1));
+            std::swap(barrier.srcAccessMask, barrier.dstAccessMask);
+            std::swap(barrier.oldLayout, barrier.newLayout);
+            cmd.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                                0, barrier);
+            cmd.End();
+            d.xr_fence.Reset();
+            const VkSubmitInfo submit{
+                .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+                .pNext = nullptr,
+                .waitSemaphoreCount = 0,
+                .pWaitSemaphores = nullptr,
+                .pWaitDstStageMask = nullptr,
+                .commandBufferCount = 1,
+                .pCommandBuffers = &handle,
+                .signalSemaphoreCount = 0,
+                .pSignalSemaphores = nullptr,
+            };
+            if (d.xr_queue.Submit(submit, *d.xr_fence) != VK_SUCCESS ||
+                d.xr_fence.Wait(2'000'000'000) != VK_SUCCESS) {
+                d.handover_broken = true;
+                return;
+            }
+            buffer.Invalidate();
+            const std::string stem =
+                fmt::format("C:/Work/vr-dump/handover_{:03}_eye{}", index, e);
+            {
+                std::ofstream raw(stem + ".rgba", std::ios::binary);
+                const auto bytes = buffer.Mapped();
+                raw.write(reinterpret_cast<const char*>(bytes.data()),
+                          static_cast<std::streamsize>(std::min<size_t>(bytes.size(), size)));
+            }
+            std::ofstream meta(stem + ".txt");
+            meta << fmt::format("width {} height {} pair {} content {} {} {} {}\n", extent.width,
+                                extent.height, pair ? 1 : 0, d.eyes[0].content_offset.x,
+                                d.eyes[0].content_offset.y, d.eyes[0].content_extent.width,
+                                d.eyes[0].content_extent.height);
+            LOG_INFO(Render_Vulkan, "VR: handed-over picture written to {}.rgba", stem);
+        } catch (const vk::Exception& exception) {
+            LOG_ERROR(Render_Vulkan, "VR: hand-over dump: {}", exception.what());
+            return;
+        }
+    }
+}
+
+void VrPresenter::Impl::PublishFinished() {
+    auto& d = *this;
+    auto& timing = VideoCommon::VR::xr_timing;
+    using Timing = VideoCommon::VR::XrTiming;
+    Slot* chosen = nullptr;
+    {
+        std::scoped_lock link{d.link_mutex};
+        if (std::exchange(d.withdraw, false)) {
+            d.shown.valid = false;
+        }
+        if (d.handover_broken) {
+            return;
+        }
+        // The newest finished picture; finished older ones are skipped, and so is one that
+        // finishes after a newer picture was shown.
+        for (Slot& slot : d.slots) {
+            if (slot.state != Slot::State::Pending) {
+                continue;
+            }
+            if (slot.order < d.published_order) {
+                slot.state = Slot::State::Free;
+                timing.handover_superseded.fetch_add(1, std::memory_order_relaxed);
+            } else if (d.SlotFinished(slot)) {
+                if (chosen != nullptr) {
+                    Slot& older = slot.order < chosen->order ? slot : *chosen;
+                    older.state = Slot::State::Free;
+                    timing.handover_superseded.fetch_add(1, std::memory_order_relaxed);
+                }
+                if (chosen == nullptr || slot.order > chosen->order) {
+                    chosen = &slot;
+                }
+            }
+        }
+        if (chosen == nullptr) {
+            return;
+        }
+        d.published_order = chosen->order;
+        chosen->state = Slot::State::Copying;
+    }
+    // (Only this thread touches a slot that is being copied.)
+    const auto begin = std::chrono::steady_clock::now();
+    const size_t count = chosen->pair ? 2 : 1;
+    std::array<VkImage, 2> target{};
+    size_t acquired_count = 0;
+    bool ok = true;
+    for (size_t e = 0; e < count && ok; ++e) {
+        uint32_t index = 0;
+        if (d.null_runtime) {
+            index = d.null_index[e];
+            d.null_index[e] = (index + 1) % static_cast<uint32_t>(d.eyes[e].images.size());
+        } else {
+            XrSwapchainImageAcquireInfo acquire{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+            ok = XR_SUCCEEDED(d.AcquireSwapchainImage(d.eyes[e].swapchain, &acquire, &index));
+            if (!ok) {
+                break;
+            }
+            ++acquired_count;
+            XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+            wait.timeout = XR_INFINITE_DURATION;
+            ok = d.WaitSwapchainImage(d.eyes[e].swapchain, &wait) == XR_SUCCESS;
+        }
+        target[e] = d.eyes[e].images[index].image;
+    }
+    std::uint64_t copy_us = 0;
+    if (ok) {
+        const auto copy_begin = std::chrono::steady_clock::now();
+        ok = d.CopySlot(*chosen, target, count);
+        copy_us = Timing::Since(copy_begin);
+    }
+    if (ok && VideoCommon::VR::handover_dump_request.exchange(0) != 0) {
+        d.DumpHandover(target, count, chosen->pair);
+    }
+    bool released = true;
+    for (size_t e = 0; e < acquired_count; ++e) {
+        XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        released &= XR_SUCCEEDED(d.ReleaseSwapchainImage(d.eyes[e].swapchain, &release));
+    }
+    d.shown.valid = ok && released;
+    d.shown.pair = chosen->pair;
+    if (d.shown.valid) {
+        ++d.shown.serial;
+        for (size_t e = 0; e < 2; ++e) {
+            d.shown.pose[e] = chosen->pose[e];
+            d.shown.fov[e] = chosen->fov[e];
+        }
+    }
+    const std::uint64_t age = Timing::Since(chosen->released);
+    {
+        std::scoped_lock link{d.link_mutex};
+        chosen->state = Slot::State::Free;
+    }
+    const std::uint64_t spent = Timing::Since(begin);
+    timing.handovers.fetch_add(1, std::memory_order_relaxed);
+    timing.handover_us.fetch_add(spent, std::memory_order_relaxed);
+    Timing::Max(timing.handover_max_us, spent);
+    timing.handover_copy_us.fetch_add(copy_us, std::memory_order_relaxed);
+    Timing::Max(timing.handover_copy_max_us, copy_us);
+    timing.handover_age_us.fetch_add(age, std::memory_order_relaxed);
+    Timing::Max(timing.handover_age_max_us, age);
+}
+
+void VrPresenter::Impl::NoteFrame(bool ended, bool show, int end_result) {
+    auto& d = *this;
+    if (ended && show) {
+        if (!d.shown.pair) {
+            VideoCommon::VR::vr_tuning.panels.fetch_add(1);
+        } else if (d.shown.serial != d.shown_submitted) {
+            // A pair the headset had not been given before.
+            ++d.pairs_shown;
+            VideoCommon::VR::geometry_probe.live_submitted.fetch_add(1);
+        }
+        d.shown_submitted = d.shown.serial;
+    }
+    ++d.xr_frames;
+    VideoCommon::VR::vr_tuning.pairs.fetch_add(1);
+    if (d.xr_frames == 1 || d.xr_frames % 600 == 0 || !ended) {
+        LOG_INFO(Render_Vulkan,
+                 "VR: {} headset frames submitted, {} of them new eye pairs (last xrEndFrame "
+                 "{}, showing {}, display period {:.2f} ms)",
+                 d.xr_frames, d.pairs_shown, end_result,
+                 !show ? "nothing" : d.shown.pair ? "a pair" : "a panel",
+                 static_cast<double>(d.display_period) / 1e6);
+    }
+}
+
 void VrPresenter::Impl::FrameLoop(std::stop_token stop) {
     Common::SetCurrentThreadName("VrFrames");
     auto& d = *this;
+    auto& timing = VideoCommon::VR::xr_timing;
+    using Timing = VideoCommon::VR::XrTiming;
+    if (d.null_runtime) {
+        // No runtime: finished pictures are handed over at a Quest 2's default rate.
+        constexpr std::chrono::microseconds period{13889};
+        d.display_period = std::chrono::duration_cast<std::chrono::nanoseconds>(period).count();
+        auto next = std::chrono::steady_clock::now();
+        while (!stop.stop_requested()) {
+            next += period;
+            std::this_thread::sleep_until(next);
+            d.PublishFinished();
+            timing.frames.fetch_add(1, std::memory_order_relaxed);
+            d.NoteFrame(true, d.shown.valid, 0);
+        }
+        return;
+    }
     while (!stop.stop_requested()) {
         d.PollEvents();
         if (!d.running) {
@@ -896,8 +1424,6 @@ void VrPresenter::Impl::FrameLoop(std::stop_token stop) {
             continue;
         }
         XrFrameState frame{XR_TYPE_FRAME_STATE};
-        auto& timing = VideoCommon::VR::xr_timing;
-        using Timing = VideoCommon::VR::XrTiming;
         const auto wait_begin = std::chrono::steady_clock::now();
         if (XR_FAILED(d.WaitFrame(d.session, nullptr, &frame))) {
             std::this_thread::sleep_for(std::chrono::milliseconds{5});
@@ -906,7 +1432,7 @@ void VrPresenter::Impl::FrameLoop(std::stop_token stop) {
         timing.wait_frame_us.fetch_add(Timing::Since(wait_begin), std::memory_order_relaxed);
         {
             const auto lock_begin = std::chrono::steady_clock::now();
-            std::scoped_lock queue{*d.queue_mutex};
+            const std::unique_lock<std::mutex> queue = d.LockQueue();
             const auto locked = std::chrono::steady_clock::now();
             timing.begin_lock_us.fetch_add(Timing::Between(lock_begin, locked),
                                            std::memory_order_relaxed);
@@ -927,6 +1453,9 @@ void VrPresenter::Impl::FrameLoop(std::stop_token stop) {
             d.LocateEye(0);
             d.LocateEye(1);
         }
+        if (d.detached) {
+            d.PublishFinished();
+        }
 
         XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};
         end.displayTime = frame.predictedDisplayTime;
@@ -935,7 +1464,11 @@ void VrPresenter::Impl::FrameLoop(std::stop_token stop) {
         XrCompositionLayerProjection projection{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
         XrCompositionLayerQuad panel{XR_TYPE_COMPOSITION_LAYER_QUAD};
         const XrCompositionLayerBaseHeader* layers[1]{};
-        std::scoped_lock link{d.link_mutex};
+        // Detached, only this thread writes what is shown.
+        std::unique_lock<std::mutex> link;
+        if (!d.detached) {
+            link = std::unique_lock<std::mutex>{d.link_mutex};
+        }
         const bool show = frame.shouldRender != XR_FALSE && d.shown.valid;
         if (show && d.shown.pair) {
             for (size_t e = 0; e < 2; ++e) {
@@ -978,7 +1511,7 @@ void VrPresenter::Impl::FrameLoop(std::stop_token stop) {
         XrResult end_result{};
         {
             const auto lock_begin = std::chrono::steady_clock::now();
-            std::scoped_lock queue{*d.queue_mutex};
+            const std::unique_lock<std::mutex> queue = d.LockQueue();
             const auto locked = std::chrono::steady_clock::now();
             timing.end_lock_us.fetch_add(Timing::Between(lock_begin, locked),
                                          std::memory_order_relaxed);
@@ -988,26 +1521,7 @@ void VrPresenter::Impl::FrameLoop(std::stop_token stop) {
             Timing::Max(timing.end_max_us, spent);
             timing.frames.fetch_add(1, std::memory_order_relaxed);
         }
-        if (XR_SUCCEEDED(end_result) && show) {
-            if (!d.shown.pair) {
-                VideoCommon::VR::vr_tuning.panels.fetch_add(1);
-            } else if (d.shown.serial != d.shown_submitted) {
-                // A pair the headset had not been given before.
-                ++d.pairs_shown;
-                VideoCommon::VR::geometry_probe.live_submitted.fetch_add(1);
-            }
-            d.shown_submitted = d.shown.serial;
-        }
-        ++d.xr_frames;
-        VideoCommon::VR::vr_tuning.pairs.fetch_add(1);
-        if (d.xr_frames == 1 || d.xr_frames % 600 == 0 || XR_FAILED(end_result)) {
-            LOG_INFO(Render_Vulkan,
-                     "VR: {} headset frames submitted, {} of them new eye pairs (last xrEndFrame "
-                     "{}, showing {}, display period {:.2f} ms)",
-                     d.xr_frames, d.pairs_shown, static_cast<int>(end_result),
-                     !show ? "nothing" : d.shown.pair ? "a pair" : "a panel",
-                     static_cast<double>(d.display_period) / 1e6);
-        }
+        d.NoteFrame(XR_SUCCEEDED(end_result), show, static_cast<int>(end_result));
     }
 }
 
@@ -1190,8 +1704,45 @@ bool VrPresenter::EnsureStartedExternal(const Device& device, Scheduler& schedul
 bool VrPresenter::AcquireExternal(bool pair, ExternalImages& out) {
 #ifdef EGLANTINE_HAS_OPENXR
     auto& d = *impl;
-    if (!active || !d.running || d.session == XR_NULL_HANDLE || d.restart_session) {
+    if (!active || !d.running || (d.session == XR_NULL_HANDLE && !d.null_runtime) ||
+        d.restart_session) {
         return false;
+    }
+    if (d.detached) {
+        // A slot of the presenter's own: the runtime is not called from this thread.
+        std::scoped_lock link{d.link_mutex};
+        Impl::Slot* chosen = nullptr;
+        for (Impl::Slot& slot : d.slots) {
+            if (slot.state == Impl::Slot::State::Free) {
+                chosen = &slot;
+                break;
+            }
+        }
+        if (chosen == nullptr) {
+            // The oldest finished picture that was not shown yet makes room. One the GPU has
+            // not finished is left alone, or with the GPU far behind none would ever be shown.
+            for (Impl::Slot& slot : d.slots) {
+                if (slot.state == Impl::Slot::State::Pending && d.SlotFinished(slot) &&
+                    (chosen == nullptr || slot.order < chosen->order)) {
+                    chosen = &slot;
+                }
+            }
+            if (chosen != nullptr) {
+                VideoCommon::VR::xr_timing.handover_superseded.fetch_add(
+                    1, std::memory_order_relaxed);
+            }
+        }
+        if (chosen == nullptr || d.handover_broken) {
+            VideoCommon::VR::xr_timing.handover_no_slot.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+        chosen->state = Impl::Slot::State::Writing;
+        d.writing_slot = static_cast<int>(chosen - d.slots.data());
+        out.image = {*chosen->image[0], *chosen->image[1]};
+        out.extent = {static_cast<uint32_t>(d.eyes[0].width),
+                      static_cast<uint32_t>(d.eyes[0].height)};
+        out.content = {d.eyes[0].content_offset, d.eyes[0].content_extent};
+        return true;
     }
     const size_t count = pair ? 2 : 1;
     bool ok = true;
@@ -1238,13 +1789,54 @@ bool VrPresenter::AcquireExternal(bool pair, ExternalImages& out) {
 #endif
 }
 
+void VrPresenter::ForgetExternal() {
+#ifdef EGLANTINE_HAS_OPENXR
+    auto& d = *impl;
+    std::scoped_lock link{d.link_mutex};
+    for (Impl::Slot& slot : d.slots) {
+        if (slot.state == Impl::Slot::State::Pending) {
+            slot.state = Impl::Slot::State::Free;
+            slot.semaphore = VK_NULL_HANDLE;
+        }
+    }
+#endif
+}
+
 void VrPresenter::ReleaseExternal(bool pair, bool submitted,
                                   const std::array<VideoCommon::VR::GeometryEyePose, 2>& poses,
-                                  const std::array<VideoCommon::VR::EyeFrustum, 2>& frustums) {
+                                  const std::array<VideoCommon::VR::EyeFrustum, 2>& frustums,
+                                  ExternalCompletion completion) {
 #ifdef EGLANTINE_HAS_OPENXR
     auto& d = *impl;
     auto& timing = VideoCommon::VR::xr_timing;
     using Timing = VideoCommon::VR::XrTiming;
+    if (d.detached) {
+        std::scoped_lock link{d.link_mutex};
+        if (d.writing_slot < 0) {
+            return;
+        }
+        Impl::Slot& slot = d.slots[static_cast<size_t>(std::exchange(d.writing_slot, -1))];
+        if (!submitted) {
+            // Nothing was written: what the headset was shown last is withdrawn.
+            slot.state = Impl::Slot::State::Free;
+            d.withdraw = true;
+            return;
+        }
+        slot.pair = pair;
+        for (size_t e = 0; e < 2; ++e) {
+            const auto& p = poses[e];
+            const auto& t = frustums[e].tangent;
+            slot.pose[e] = {{p.orientation[0], p.orientation[1], p.orientation[2], p.orientation[3]},
+                            {p.position[0], p.position[1], p.position[2]}};
+            slot.fov[e] = {std::atan(t[0]), std::atan(t[1]), std::atan(t[2]), std::atan(t[3])};
+        }
+        slot.semaphore = completion.semaphore;
+        slot.value = completion.value;
+        slot.order = ++d.slot_order;
+        slot.released = std::chrono::steady_clock::now();
+        slot.state = Impl::Slot::State::Pending;
+        return;
+    }
     auto lock_begin = std::chrono::steady_clock::now();
     std::scoped_lock link{d.link_mutex};
     bool released = true;
@@ -1282,6 +1874,7 @@ void VrPresenter::ReleaseExternal(bool pair, bool submitted,
     (void)submitted;
     (void)poses;
     (void)frustums;
+    (void)completion;
 #endif
 }
 

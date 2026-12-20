@@ -228,6 +228,7 @@ try
                 nvn_context->SetScreenshotRequests(renderer_settings);
                 if (VrPresenter::Requested()) {
                     // The replay presents to the headset itself; Composite leaves it alone.
+                    vr_presenter.SetAllocator(&memory_allocator);
                     nvn_context->SetVrPresenter(&vr_presenter, scheduler);
                 }
                 LOG_INFO(Render_Vulkan, "[nvn] Vulkan replay context created");

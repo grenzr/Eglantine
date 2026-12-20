@@ -245,13 +245,15 @@ bool Context::Impl::VrAcquireHeadset(bool pair, VkExtent2D source_extent) {
     return true;
 }
 
-void Context::Impl::VrReleaseHeadset(bool submitted) {
+void Context::Impl::VrReleaseHeadset(bool submitted, VkSemaphore semaphore, u64 value) {
     if (!std::exchange(vr.headset.acquired, false)) {
         return;
     }
     if (VrPresenter* const presenter = vr_presenter.load(std::memory_order_acquire)) {
         // (The cameras of the frame presented: VrBeginFrame reads the next frame's after this.)
-        presenter->ReleaseExternal(vr.headset.pair, submitted, vr.poses, vr.frustum);
+        // (And when the GPU will have finished the commands that wrote the images.)
+        presenter->ReleaseExternal(vr.headset.pair, submitted, vr.poses, vr.frustum,
+                                   {semaphore, value});
     }
     if (submitted && vr.headset.pair) {
         VideoCommon::VR::nvn_stereo.pairs.fetch_add(1, std::memory_order_relaxed);

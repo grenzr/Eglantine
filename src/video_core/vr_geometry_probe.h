@@ -278,6 +278,14 @@ struct XrTiming {
     /// one-off command buffers submitted and waited for at once.
     std::atomic<std::uint64_t> segment_waits{}, segment_wait_us{}, segment_wait_max_us{},
         immediate_waits{}, immediate_wait_us{}, immediate_wait_max_us{};
+    /// The detached hand-over (EDEN_VR_XR_QUEUE): pictures copied into the runtime's images on
+    /// the runtime's own queue. handover_us: the whole hand-over (acquire, copy, release);
+    /// copy: the copy's submit until the GPU finished it; age: from the replay's release of a
+    /// picture to its hand-over; superseded: finished pictures skipped for a newer one;
+    /// no_slot: presents that found no free picture slot (not shown).
+    std::atomic<std::uint64_t> handovers{}, handover_us{}, handover_max_us{}, handover_copy_us{},
+        handover_copy_max_us{}, handover_age_us{}, handover_age_max_us{}, handover_superseded{},
+        handover_no_slot{};
 
     static std::uint64_t Since(std::chrono::steady_clock::time_point from) {
         return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
@@ -296,6 +304,10 @@ struct XrTiming {
     }
 };
 inline XrTiming xr_timing;
+
+/// Diagnostic (vr_handover_dump): the detached hand-over writes the next picture it gives the
+/// runtime, as the runtime's image holds it, to C:/Work/vr-dump.
+inline std::atomic<int> handover_dump_request{0};
 
 /// The headset's display refresh rate (vr_refresh, XR_FB_display_refresh_rate). The game makes
 /// 60 frames a second: at 72 Hz every sixth headset frame repeats a game frame, at 120 Hz each
