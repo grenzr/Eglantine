@@ -174,6 +174,8 @@ struct NvnStereoControl {
     std::atomic<std::uint64_t> eye_dispatches{}, eye_copies{};
     /// Right-eye twins of images nothing used any more, given back by the storage trim.
     std::atomic<std::uint64_t> twins_released{};
+    /// Old stereo render-target owners demoted under device memory pressure once idle.
+    std::atomic<std::uint64_t> stale_targets_released{};
     /// Camera copies that were the 2D interface's or a menu preview's, put onto the panel.
     std::atomic<std::uint64_t> ui_cameras{};
     /// Stereo is rendered only while the game draws with the camera behind the kart; the title

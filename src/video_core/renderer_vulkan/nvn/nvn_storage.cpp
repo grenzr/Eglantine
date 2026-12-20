@@ -2363,6 +2363,8 @@ bool Context::Impl::TrimResidentImages(const StorageTrimPlan& plan, bool at_pres
                 continue;
             }
             demote_storage(storage, Release::Superseded);
+            VideoCommon::VR::nvn_stereo.stale_targets_released.fetch_add(
+                1, std::memory_order_relaxed);
         }
         std::sort(demotable.begin(), demotable.end(), by_age);
         for (size_t i = 0; i < demotable.size(); ++i) {
