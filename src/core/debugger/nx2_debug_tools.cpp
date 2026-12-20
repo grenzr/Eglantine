@@ -37,6 +37,7 @@
 #include "video_core/gpu.h"
 #include "video_core/nvn_draw_probe.h"
 #include "video_core/nx2_debug_control.h"
+#include "video_core/nx2_spikes.h"
 #include "video_core/renderer_base.h"
 
 namespace Core::Nx2Debug {
@@ -445,6 +446,31 @@ json SampleThreads(ToolState& state, const json& params) {
     std::string report = Nx2Sampler::Sample(threads.c_str(), seconds, PathText(path));
     report.resize((std::min)(report.size(), Param<size_t>(params, "max_chars", 60000, 0, 4000000)));
     return {{"file", PathText(path)}, {"report", std::move(report)}};
+}
+
+json GuestThreads(ToolState&, const json& params) {
+    const double seconds = Param<double>(params, "seconds", 5.0, 0.5, 60.0);
+    VideoCommon::Nx2Spikes::Window window;
+    std::this_thread::sleep_for(std::chrono::duration<double>(seconds));
+    const VideoCommon::Nx2Spikes::WindowReport report = window.Finish(64);
+    json threads = json::array();
+    for (const auto& thread : report.guest) {
+        threads.push_back({{"id", thread.id},
+                           {"name", thread.name},
+                           {"core", thread.core},
+                           {"cpu_ms", std::round(thread.cpu_ms * 10) / 10},
+                           {"busy_pct",
+                            std::round(thread.cpu_ms / (report.seconds * 10.0) * 10) / 10}});
+    }
+    json events = json::array();
+    for (const auto& event : report.events) {
+        events.push_back({{"event", event.event},
+                          {"count", event.count},
+                          {"ms", std::round(event.ms * 10) / 10},
+                          {"amount", event.amount}});
+    }
+    return {{"seconds", report.seconds}, {"threads", std::move(threads)},
+            {"events", std::move(events)}};
 }
 
 json ReadMemory(ToolState& state, const json& params) {
@@ -904,6 +930,7 @@ Handlers MakeHandlers(const std::shared_ptr<ToolState>& state) {
         {"reject_shaders", handler(RejectShaders)},
         {"astc_fusion", handler(AstcFusion)},
         {"sample", handler(SampleThreads)},
+        {"guest_threads", handler(GuestThreads)},
         {"read_memory", handler(ReadMemory)},
         {"search_memory", handler(SearchMemory)},
         {"write_memory", handler(WriteMemory)},
