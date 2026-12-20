@@ -133,7 +133,14 @@ Leads for what the driver still sees, none confirmed:
   the next n with a pass-by-pass trace of the frame after. In session 8's race the pair rate
   equalled the chase-camera present rate in every 30 s window, so such frames were at most one
   or two a window. Offline (build 256) a race's start has three, the three presents without a
-  world.
+  world. `stereo_flatwatch` also describes frames without a main camera while stereo is on
+  (build 258: what they drew and which image they presented, next to the frame before). Offline
+  these come in runs from the pause menu (4 both-eyes passes against 59, the three window
+  images in turn, each handed over as a pair) and not from driving: none in 18 s of a race,
+  and none handed over flat in a whole race. So neither explains flicker while driving; the
+  counters stay for the headset, where karts are hit and do tricks. During such a run the
+  pair goes out with the newest head pose although the world in it was drawn earlier, which
+  is wrong for a paused picture but lasts at most 30 frames before the flat panel takes over.
 - *Texture quality.* The profile recompresses ASTC textures to BC3 (BC1/BC4/BC5 where the
   channels allow). `startline.sh` captures the same view from the grid for each setting:
   `EDEN_NX2_NVN_BC_REFINE=1` and `EDEN_NX2_NVN_ASTC_STANDIN=bc7` show no visible difference
