@@ -768,10 +768,14 @@ std::string ControlServer::Handle(const std::string& line) {
     }
     if (command == "stereo_fence") {
         int window{};
-        if (!(stream >> window) || window < 0 || window > 64) {
-            return "ERR stereo_fence <0 = wait for the GPU | submissions the GPU may still owe>";
+        int lag{};
+        if (!(stream >> window) || window < 0 || window > 64 ||
+            (!(stream >> std::ws).eof() && (!(stream >> lag) || (lag != 0 && lag != 1)))) {
+            return "ERR stereo_fence <0 = wait for the GPU | submissions the GPU may still owe> "
+                   "[1 = release one frame earlier (experiment)]";
         }
         VideoCommon::VR::nvn_stereo.early_fence.store(window);
+        VideoCommon::VR::nvn_stereo.early_fence_lag.store(lag);
         return "OK";
     }
     if (command == "profile_dump") {

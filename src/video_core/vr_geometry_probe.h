@@ -217,6 +217,11 @@ struct NvnStereoControl {
     /// outstanding: the previous frame's present is complete.
     std::atomic<int> early_fence{4};
     std::atomic<std::uint64_t> replayed_seq{0}, early_fence_hits{0};
+    /// Experiment (stereo_fence <window> 1): a wait is satisfied once the replay has recorded the
+    /// submission of the wait before it, so the game submits its next frame while the replay
+    /// still records this one. Timestamp reports of the frame are then not yet previewed.
+    std::atomic<int> early_fence_lag{0};
+    std::atomic<std::uint64_t> fence_last{0}, fence_prev{0};
     /// Diagnostic (vr_vram_squeeze <MiB>): taken off the device memory budget the replay sees,
     /// to reproduce offline the budget another program (a headset compositor) leaves it.
     std::atomic<std::uint64_t> vram_squeeze_mib{0};
