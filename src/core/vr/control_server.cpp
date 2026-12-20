@@ -280,6 +280,14 @@ std::string ControlServer::Handle(const std::string& line) {
             << " g_prepared=" << VideoCommon::VR::geometry_probe.prepare_ok.load();
         return out.str();
     }
+    if (command == "vr_turbo") {
+        int enabled{};
+        if (!(stream >> enabled) || (enabled != 0 && enabled != 1)) {
+            return "ERR vr_turbo <0|1>";
+        }
+        VideoCommon::VR::nvn_stereo.turbo_paused.store(enabled ? 0 : 1);
+        return "OK";
+    }
     if (command.starts_with("vr")) {
         auto& tuning = VideoCommon::VR::vr_tuning;
         constexpr float radians = 0.01745329252f;

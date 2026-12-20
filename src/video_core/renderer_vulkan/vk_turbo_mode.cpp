@@ -8,11 +8,15 @@
 #include <adrenotools/driver.h>
 #endif
 
+#include <chrono>
+#include <thread>
+
 #include "common/literals.h"
 #include "video_core/host_shaders/vulkan_turbo_mode_comp_spv.h"
 #include "video_core/renderer_vulkan/renderer_vulkan.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 #include "video_core/renderer_vulkan/vk_turbo_mode.h"
+#include "video_core/vr_geometry_probe.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 
 namespace Vulkan {
@@ -144,6 +148,10 @@ void TurboMode::Run(std::stop_token stop_token) {
 #endif
 
     while (!stop_token.stop_requested()) {
+        if (VideoCommon::VR::nvn_stereo.turbo_paused.load(std::memory_order_relaxed) != 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds{50});
+            continue;
+        }
 #ifdef __ANDROID__
 #ifdef ARCHITECTURE_arm64
         adrenotools_set_turbo(true);

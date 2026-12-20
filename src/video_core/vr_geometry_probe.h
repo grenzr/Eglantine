@@ -207,6 +207,8 @@ struct NvnStereoControl {
         dbg_same_all{};
     std::atomic<std::uint64_t> dbg_pipe_fast{}, dbg_pipe_memo{}, dbg_pipe_new{};
     std::atomic<std::uint64_t> dbg_img_hit{}, dbg_img_build{};
+    /// Diagnostic (vr_turbo 0): pauses the GPU clock-boost load of the force-max-clock setting.
+    std::atomic<int> turbo_paused{0};
     /// Diagnostic: why the replay did or did not hand a piece of a submission to the GPU early.
     std::atomic<std::uint64_t> es_calls{}, es_cond{}, es_inline{}, es_clears{}, es_time{},
         es_pass{}, es_flat{}, es_pieces{}, es_piece_us{}, es_suspends{};
