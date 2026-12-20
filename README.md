@@ -80,10 +80,23 @@ Switches (environment variables, read at start):
 | `EDEN_VR_REFRESH_HZ=<Hz>` | Ask the runtime for a display refresh rate it offers. |
 | `EDEN_VR_FAKE_HEADSET=1`, `EDEN_VR_NULL_RUNTIME=1` | Run the stereo path without a headset, for timing and tests. |
 
+Building and running (Windows, MSVC):
+
+- Build as upstream describes, with two additions. Pass
+  `-DEGLANTINE_OPENXR_INCLUDE_DIR=<OpenXR SDK>/include` to CMake: without the OpenXR headers
+  the presenter is compiled out. Put the SDK's `openxr_loader.dll` beside `eglantine.exe`.
+- `-DEGLANTINE_LOCAL_QT_DIR=<Qt prefix>` uses a Qt already on the machine instead of the
+  bundled download (optional).
+- Start the headset runtime (for a Quest: Link), then the emulator with `EDEN_VR_STEREO=1` and
+  `EDEN_NX2_NVN_HLE=1` set. [`start-debug-run.ps1`](./start-debug-run.ps1) is the launcher used
+  in development: `start-debug-run.ps1 -Nvn -Headset -Game <path>`; one machine's values go in
+  an untracked `start-debug-run.local.ps1`.
+- Diagnostics that write files (`vr_dump`, `vr_handover_dump`) use `EDEN_VR_DUMP_DIR`, or
+  `vr-dump` in the emulator's dump directory.
+
 Known limits: scenery behind the game's own view is not drawn when looking far to the side or
-behind; some diagnostics write to fixed development paths (`C:/Work/vr-dump`);
-`start-debug-run.ps1` is the author's own launcher and its paths need editing; Linux, macOS and
-other headsets, games and GPUs are untested.
+behind; the picture still stutters at times under load; Linux, macOS and other headsets, games
+and GPUs are untested.
 
 The working notes, measurements and build history are in
 [`docs/vr-stage1.md`](./docs/vr-stage1.md).
