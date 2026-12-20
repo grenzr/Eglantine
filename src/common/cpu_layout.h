@@ -27,7 +27,7 @@ inline std::optional<CpuThreadLayout> MakeCpuThreadLayout(u64 allowed,
                                                           std::span<const CpuCacheDomain> caches,
                                                           std::span<const u64> cores) {
     if (caches.size() != 2 || allowed == 0 || caches[0].mask == 0 || caches[1].mask == 0 ||
-        caches[0].bytes == 0 || caches[1].bytes == 0 || caches[0].bytes == caches[1].bytes ||
+        caches[0].bytes == 0 || caches[1].bytes == 0 ||
         (caches[0].mask & caches[1].mask) != 0 || (caches[0].mask | caches[1].mask) != allowed) {
         return std::nullopt;
     }

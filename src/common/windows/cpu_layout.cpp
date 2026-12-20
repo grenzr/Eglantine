@@ -64,6 +64,12 @@ std::optional<CpuThreadLayout> ReadLayout() {
 }
 
 u64 ThreadMask(std::wstring_view name, const CpuThreadLayout& layout) {
+    if (name == L"NvnReplay" && layout.front != 0) {
+        return layout.front;
+    }
+    if (name == L"NvnEncode" && layout.backend != 0) {
+        return layout.backend;
+    }
     if (name == L"GPUBack") {
         return layout.backend;
     }
