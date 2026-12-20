@@ -37,6 +37,9 @@
 #include "video_core/renderer_vulkan/vk_present_manager.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/nvn/nvn_sparse.h"
+#ifdef _WIN32
+#include "common/windows/cpu_layout.h"
+#endif
 #include "video_core/renderer_vulkan/nvn/nvn_write_back.h"
 #include "video_core/vulkan_common/vma.h"
 #ifdef _WIN32
@@ -363,6 +366,9 @@ Context::Impl::Impl(const Device& device_, std::mutex& submit_mutex_,
     draw_resources = std::make_unique<DrawResources>(*this);
     replay_thread = std::thread([this] {
         Common::SetCurrentThreadName("NvnReplay");
+#ifdef _WIN32
+        Common::Windows::StartNx2CpuLayout();
+#endif
         CommandStream stream{dld};
         ReplayMain();
     });
@@ -714,6 +720,7 @@ Context::Impl::~Impl() {
     target_aliases.clear();
     pools_by_address.clear();
     pools.clear();
+    ++pools_epoch;
     if (sparse_pages) {
         ASSERT_MSG(sparse_pages.use_count() == 1, "a sparse backing outlives the context");
         sparse_pages.reset();

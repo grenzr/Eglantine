@@ -14,7 +14,7 @@ namespace Vulkan::Nvn {
 
 MirrorPages::MirrorPages(u64 pool_size)
     : valid((pool_size + PAGE * 64 - 1) / (PAGE * 64), 0), size{pool_size},
-      pages{(pool_size + PAGE - 1) / PAGE} {}
+      pages{(pool_size + PAGE - 1) / PAGE}, invalid_pages{pages} {}
 
 bool MirrorPages::PageSpan(u64 offset, u64 length, u64& first, u64& last) const {
     if (length == 0 || offset >= size) {
@@ -30,6 +30,9 @@ bool MirrorPages::AllValid(u64 offset, u64 length) const {
     u64 last = 0;
     if (!PageSpan(offset, length, first, last)) {
         return false;
+    }
+    if (invalid_pages == 0) {
+        return true;
     }
     for (u64 page = first; page <= last;) {
         const u64 word = page / 64;
@@ -54,6 +57,7 @@ void MirrorPages::Invalidate(u64 offset, u64 length) {
         const u64 bit = page % 64;
         const u64 count = (std::min)(64 - bit, last - page + 1);
         const u64 mask = (count == 64 ? ~u64{0} : ((u64{1} << count) - 1)) << bit;
+        invalid_pages += std::popcount(valid[page / 64] & mask);
         valid[page / 64] &= ~mask;
         page += count;
     }
@@ -61,6 +65,7 @@ void MirrorPages::Invalidate(u64 offset, u64 length) {
 
 void MirrorPages::InvalidateAll() {
     std::ranges::fill(valid, u64{0});
+    invalid_pages = pages;
 }
 
 bool MirrorPages::Set(u64 offset, u64 length) {
@@ -76,6 +81,7 @@ bool MirrorPages::Set(u64 offset, u64 length) {
         const u64 count = (std::min)(64 - bit, last - page + 1);
         const u64 mask = (count == 64 ? ~u64{0} : ((u64{1} << count) - 1)) << bit;
         if ((valid[word] & mask) != mask) {
+            invalid_pages -= std::popcount(mask & ~valid[word]);
             valid[word] |= mask;
             changed = true;
         }
@@ -99,6 +105,7 @@ void MirrorPages::TakeInvalidWithin(MirrorPages& wanted, std::vector<std::pair<u
             continue;
         }
         valid[word] |= invalid;
+        invalid_pages -= std::popcount(invalid);
         if (consume) {
             wanted.valid[word] &= ~invalid;
         }
@@ -122,6 +129,9 @@ void MirrorPages::TakeInvalidWithin(MirrorPages& wanted, std::vector<std::pair<u
 }
 
 void MirrorPages::TakeInvalid(u64 offset, u64 length, std::vector<std::pair<u64, u64>>& out) {
+    if (invalid_pages == 0) {
+        return;
+    }
     u64 first = 0;
     u64 last = 0;
     if (!PageSpan(offset, length, first, last)) {
@@ -159,6 +169,7 @@ void MirrorPages::TakeInvalid(u64 offset, u64 length, std::vector<std::pair<u64,
                 }
             }
         }
+        invalid_pages -= std::popcount(invalid);
         valid[word] |= mask;
         page += count;
     }
@@ -220,7 +231,6 @@ PoolMirror* Context::Impl::VramMirror(Pool& pool, bool create, bool storage) {
         if (storage && !pool.vram_mirror->storage && create) {
             AttachStorageState(pool, *pool.vram_mirror);
             pool_generation.fetch_add(1, std::memory_order_release);
-            ++ro_alias_generation;
             stats.vram_mirrors_promoted.fetch_add(1, std::memory_order_relaxed);
         }
         return pool.vram_mirror.get();
@@ -301,7 +311,7 @@ PoolMirror* Context::Impl::VramMirror(Pool& pool, bool create, bool storage) {
     if (!storage) {
         stats.vram_mirrors_read_only.fetch_add(1, std::memory_order_relaxed);
     }
-    ++ro_alias_generation;
+    pool_generation.fetch_add(1, std::memory_order_release);
     LOG_INFO(Render_Vulkan, "[nvn] pool {:#x} ({:#x} bytes, flags {:#x}) has a {}VRAM mirror ({} MiB "
                             "in {} mirrors)",
              pool.address, pool.size, pool.flags, storage ? "" : "read-only ",
@@ -441,11 +451,12 @@ void Context::Impl::MirrorTakeStaleWanted(Pool& pool, std::vector<std::pair<u64,
 
 void Context::Impl::MirrorArmRuns(Pool& pool, PoolMirror& mirror, VC::GuestMemory* memory,
                                   size_t first_new, const std::vector<std::pair<u64, u64>>& runs) {
+    if (memory != nullptr && first_new < runs.size()) {
+        memory->ArmRuns(mirror.track_id, pool.address,
+                        std::span<const std::pair<u64, u64>>{runs}.subspan(first_new));
+    }
     for (size_t i = first_new; i < runs.size(); ++i) {
         const auto [begin, end] = runs[i];
-        if (memory != nullptr) {
-            memory->Arm(mirror.track_id, pool.address + begin, end - begin);
-        }
         stats.vram_copy_in_runs.fetch_add(1, std::memory_order_relaxed);
         if (mirror.monitor) {
             mirror.monitor->copy_in_bytes.fetch_add(end - begin, std::memory_order_relaxed);
@@ -521,7 +532,7 @@ void Context::Impl::ReleaseVramMirror(Pool& pool) {
             }
         }
     }
-    ++ro_alias_generation;
+    pool_generation.fetch_add(1, std::memory_order_release);
     vram_mirror_bytes -= pool.size;
 }
 

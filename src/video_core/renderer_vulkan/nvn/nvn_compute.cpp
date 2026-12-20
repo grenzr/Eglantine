@@ -539,7 +539,7 @@ void DrawContext::Dispatch(const VC::DispatchPayload& p) {
         return;
     }
     if (last_compute_kept != compute.get()) {
-        host->HostFlight().keepalive.push_back(compute);
+        (*flight_ptr).keepalive.push_back(compute);
         last_compute_kept = compute.get();
     }
     bool probe_skip = false;

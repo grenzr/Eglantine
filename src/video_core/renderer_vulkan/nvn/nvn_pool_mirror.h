@@ -118,6 +118,7 @@ private:
     std::vector<u64> valid;
     u64 size{};
     u64 pages{};
+    u64 invalid_pages{};
 };
 
 struct MirrorMonitor {

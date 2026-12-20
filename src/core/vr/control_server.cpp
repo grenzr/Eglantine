@@ -726,7 +726,21 @@ std::string ControlServer::Handle(const std::string& line) {
             << " other_presents=" << s.other_presents.load()
             << " blank_presents=" << s.blank_presents.load()
             << " race_blank_presents=" << s.race_blank_presents.load()
-            << " present_eye=" << s.present_eye.load();
+            << " present_eye=" << s.present_eye.load()
+            << " dbg_draws=" << s.dbg_draws.load() << " dbg_same_pipe=" << s.dbg_same_pipe.load()
+            << " dbg_same_tex=" << s.dbg_same_tex.load() << " dbg_same_uni=" << s.dbg_same_uni.load()
+            << " dbg_same_all=" << s.dbg_same_all.load()
+            << " dbg_pipe_fast=" << s.dbg_pipe_fast.load()
+            << " dbg_pipe_memo=" << s.dbg_pipe_memo.load()
+            << " dbg_pipe_new=" << s.dbg_pipe_new.load()
+            << " dbg_img_hit=" << s.dbg_img_hit.load()
+            << " dbg_img_build=" << s.dbg_img_build.load()
+            << " es_calls=" << s.es_calls.load() << " es_cond=" << s.es_cond.load()
+            << " es_inline=" << s.es_inline.load() << " es_clears=" << s.es_clears.load()
+            << " es_time=" << s.es_time.load() << " es_pass=" << s.es_pass.load()
+            << " es_flat=" << s.es_flat.load() << " es_pieces=" << s.es_pieces.load()
+            << " es_piece_us=" << s.es_piece_us.load()
+            << " es_suspends=" << s.es_suspends.load();
         return out.str();
     }
     if (command == "stereo_bench") {

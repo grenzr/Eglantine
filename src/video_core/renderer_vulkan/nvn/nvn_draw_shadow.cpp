@@ -314,11 +314,23 @@ void DrawContext::ApplyMirrors(DrawPlan& plan, bool allow_create) {
         if (plan.buffer_writes && host_write_overlaps(use)) {
             continue;
         }
-        PoolMirror* const mirror =
-            impl.VramMirror(*use.pool, allow_create && (impl.pool_mirror_mode >= 2 || use.creates_mirror),
-                            !use.creates_mirror);
+        PoolMirror* mirror = use.pool->vram_mirror.get();
+        const bool mirror_create =
+            allow_create && (impl.pool_mirror_mode >= 2 || use.creates_mirror);
         if (mirror == nullptr) {
-            continue;
+            if (!mirror_create) {
+                continue;
+            }
+            mirror = impl.VramMirror(*use.pool, true, !use.creates_mirror);
+            if (mirror == nullptr) {
+                continue;
+            }
+        } else if (mirror_create && !use.creates_mirror && impl.pool_mirror_mode >= 2 &&
+                   !mirror->storage) {
+            mirror = impl.VramMirror(*use.pool, true, true);
+            if (mirror == nullptr) {
+                continue;
+            }
         }
         if (!mirror->storage && plan.raw_global_writes) {
             impl.stats.vram_bindings_host.fetch_add(1, std::memory_order_relaxed);
@@ -536,7 +548,7 @@ bool DrawContext::ShadowIsAloneIn(const DrawPlan& plan, const DrawPlan::RangeUse
 }
 
 bool DrawContext::AllocShadow(u64 size, u64 begin, VkBuffer& buffer, u64& offset) {
-    InFlight& flight = host->HostFlight();
+    InFlight& flight = (*flight_ptr);
     const u64 skew = begin % SHADOW_ALIGNMENT;
     const auto start_in = [&](const ShadowChunk& chunk) {
         return (chunk.used + SHADOW_ALIGNMENT - 1) / SHADOW_ALIGNMENT * SHADOW_ALIGNMENT + skew;
@@ -725,7 +737,7 @@ void DrawContext::WriteBackMirrorEntries(std::span<const Shadow> entries,
                 add_range(entry.begin, entry.end, false);
                 continue;
             }
-            auto& plan = host->HostFlight().line_merges[mirror.line_guard.get()];
+            auto& plan = (*flight_ptr).line_merges[mirror.line_guard.get()];
             mirror.line_guard->RecordInto(plan, entry.begin, entry.end);
             if (plan.disarm_all) {
                 memory->DisarmAccessTrap(mirror.track_id, entry.pool->address, entry.pool->size);

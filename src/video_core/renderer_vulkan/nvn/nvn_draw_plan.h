@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -54,6 +55,7 @@ struct DrawPlan {
         VkImageViewType dummy_type;
         bool is_image;
         bool scratch;
+        bool view_resolved;
     };
     struct ImageDiagnostic {
         size_t binding;
@@ -84,6 +86,7 @@ struct DrawPlan {
     std::vector<std::shared_ptr<Storage>> retained;
     std::vector<ImageUse> images;
     u64 image_mask{};
+    std::array<u32, 64> image_hint{};
     std::vector<RangeUse> ranges;
     std::vector<ImageBinding> bindings;
     std::vector<ImageDiagnostic> diagnostics;
@@ -107,6 +110,7 @@ struct DrawPlan {
         retained.clear();
         images.clear();
         image_mask = 0;
+        image_hint.fill(0);
         ranges.clear();
         bindings.clear();
         diagnostics.clear();
@@ -129,32 +133,46 @@ struct DrawPlan {
                   bool is_storage_img = false, VkFormat view_fmt = VK_FORMAT_UNDEFINED,
                   bool layout_only = false, bool from_bindless_prime = false) {
         image_writes |= write;
-        const u64 bit = u64{1} << ((reinterpret_cast<uintptr_t>(storage.get()) >> 6) & 63);
-        if (image_mask & bit) {
+        Storage* const raw = storage.get();
+        const u64 bit = u64{1} << ((reinterpret_cast<uintptr_t>(raw) >> 6) & 63);
+        u32 found = ~u32{0};
+        u32& hint = image_hint[(reinterpret_cast<uintptr_t>(raw) >> 7) & (image_hint.size() - 1)];
+        if (hint != 0) {
+            const u32 index = hint - 1;
+            if (index < images.size() && images[index].storage == raw) {
+                found = index;
+            }
+        }
+        if (found == ~u32{0} && (image_mask & bit)) {
             for (u32 i = 0; i < images.size(); ++i) {
-                ImageUse& use = images[i];
-                if (use.storage == storage.get()) {
-                    if (use.layout != layout) {
-                        images_resolved = false;
-                        use.layout = VK_IMAGE_LAYOUT_GENERAL;
-                    }
-                    use.sample_only = use.sample_only && sample_only;
-                    use.write |= write;
-                    use.write_only = use.write_only && write_only_image;
-                    use.is_storage_image |= is_storage_img;
-                    use.layout_only &= layout_only;
-                    use.from_bindless_prime &= from_bindless_prime;
-                    if (view_fmt != VK_FORMAT_UNDEFINED) {
-                        if (use.view_format == VK_FORMAT_UNDEFINED) {
-                            use.view_format = view_fmt;
-                        } else if (view_fmt != use.view_format &&
-                                   !storage->FormatListAllows(view_fmt)) {
-                            use.view_format_needs_unrestricted = true;
-                        }
-                    }
-                    return i;
+                if (images[i].storage == raw) {
+                    found = i;
+                    break;
                 }
             }
+        }
+        if (found != ~u32{0}) {
+            ImageUse& use = images[found];
+            if (use.layout != layout) {
+                images_resolved = false;
+                use.layout = VK_IMAGE_LAYOUT_GENERAL;
+            }
+            use.sample_only = use.sample_only && sample_only;
+            use.write |= write;
+            use.write_only = use.write_only && write_only_image;
+            use.is_storage_image |= is_storage_img;
+            use.layout_only &= layout_only;
+            use.from_bindless_prime &= from_bindless_prime;
+            if (view_fmt != VK_FORMAT_UNDEFINED) {
+                if (use.view_format == VK_FORMAT_UNDEFINED) {
+                    use.view_format = view_fmt;
+                } else if (view_fmt != use.view_format &&
+                           !storage->FormatListAllows(view_fmt)) {
+                    use.view_format_needs_unrestricted = true;
+                }
+            }
+            hint = found + 1;
+            return found;
         }
         image_mask |= bit;
         if (flight) {
@@ -163,7 +181,7 @@ struct DrawPlan {
             retained.push_back(storage);
         }
         images.push_back({
-            .storage = storage.get(),
+            .storage = raw,
             .layout = layout,
             .sample_only = sample_only,
             .write = write,
@@ -173,7 +191,9 @@ struct DrawPlan {
             .layout_only = layout_only,
             .from_bindless_prime = from_bindless_prime,
         });
-        return static_cast<u32>(images.size() - 1);
+        const u32 index = static_cast<u32>(images.size() - 1);
+        hint = index + 1;
+        return index;
     }
     void UseRange(Pool* pool, u64 offset, u64 size, bool write, u32 info_index = RangeUse::NO_INFO,
                   bool shadowable = false, bool creates_mirror = false,

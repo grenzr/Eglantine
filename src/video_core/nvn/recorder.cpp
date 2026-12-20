@@ -541,8 +541,20 @@ u64 Recorder::Impl::AnonymousSamplerSerial(const SamplerDesc& desc) {
 
 ListLookup Recorder::Impl::FindListLocked(u64 handle, u64 presents) {
     if (handle < SYNTHETIC_BASE) {
+        auto& ways = lists_lookup_cache[ListLookupSet(handle)];
+        if (ways[0].handle == handle) {
+            return ways[0].lookup;
+        }
+        if (ways[1].handle == handle) {
+            std::swap(ways[0], ways[1]);
+            return ways[0].lookup;
+        }
         const auto it = lists_by_handle.find(handle);
-        return it == lists_by_handle.end() ? ListLookup{} : it->second;
+        const ListLookup found = it == lists_by_handle.end() ? ListLookup{} : it->second;
+        ways[1] = ways[0];
+        ways[0].handle = handle;
+        ways[0].lookup = found;
+        return found;
     }
     const auto it = lists.find(handle);
     if (it == lists.end()) {
@@ -582,6 +594,13 @@ std::map<u64, ListEntry>::iterator Recorder::Impl::EraseListLocked(
         stats.synthetic_list_bytes.store(synthetic_bytes, std::memory_order_relaxed);
     } else {
         lists_by_handle.erase(it->first);
+        auto& ways = lists_lookup_cache[ListLookupSet(it->first)];
+        if (ways[0].handle == it->first) {
+            ways[0] = {};
+        }
+        if (ways[1].handle == it->first) {
+            ways[1] = {};
+        }
     }
     if (it->second.list) {
         NoteCalleesLocked(*it->second.list, false);
@@ -652,6 +671,10 @@ void Recorder::Impl::InsertList(u64 handle, const std::vector<std::pair<u64, u64
                 lookup.plain = {inserted.words.data(), inserted.index.end};
             }
             lists_by_handle[handle] = lookup;
+            auto& ways = lists_lookup_cache[ListLookupSet(handle)];
+            ways[1] = ways[0];
+            ways[0].handle = handle;
+            ways[0].lookup = lookup;
         }
         entry.end = ranges.front().second;
         entry.bytes = ListBytes(inserted);
@@ -758,8 +781,12 @@ bool Recorder::Impl::ExpandLocked(u64 handle, std::vector<u64>& out, std::vector
     const ListLookup lookup = FindListLocked(handle, presents);
     const List* const list = lookup.list;
     if (uniforms && list) {
-        for (size_t offset : list->index.uniforms) {
-            uniforms->Add(reinterpret_cast<const RecordHeader*>(&list->words[offset]));
+        if (list->uniform_cache) {
+            if (list->uniform_slots != 0) {
+                uniforms->AddSpans(list->uniform_spans, list->uniform_slots);
+            }
+        } else if (!list->index.uniforms.empty()) {
+            uniforms->AddList(list->words.data(), list->index.uniforms);
         }
     }
     if (depth && !lookup.plain.empty() && batch_command_copies.load(std::memory_order_relaxed)) {
@@ -822,12 +849,72 @@ bool Recorder::Impl::ExpandLocked(u64 handle, std::vector<u64>& out, std::vector
         return next;
     };
     if (batch_command_copies.load(std::memory_order_relaxed)) {
-        size_t begin = 0;
-        for (size_t offset : list->index.expand) {
-            copy(begin, offset);
-            begin = expand_record(offset);
+        // Every non-call expand record is a deferred bind. Records between calls are contiguous
+        // in the list, so copy each run in one insert and resolve its deferred records in place
+        // afterwards instead of copying one record at a time.
+        const auto flush_actions = [&](size_t offset) {
+            while (action_index < list->actions.size() &&
+                   list->actions[action_index].word <= offset) {
+                actions.push_back(list->actions[action_index++]);
+            }
+        };
+        const auto resolve_deferred_at = [&](size_t out_index, size_t word_offset) {
+            const auto* header = reinterpret_cast<const RecordHeader*>(&words[word_offset]);
+            const Op op = RecordOp(header);
+            if ((header->flags & RECORD_FLAG_DEFERRED) && IsDeferrableOp(op)) {
+                ResolveDeferred(&out[out_index]);
+                if (uniforms && op == Op::BindUniformBuffers) {
+                    uniforms->Add(reinterpret_cast<const RecordHeader*>(&out[out_index]));
+                }
+            }
+        };
+        const std::vector<size_t>& expand = list->index.expand;
+        size_t copy_from = 0;
+        size_t ei = 0;
+        while (ei < expand.size()) {
+            size_t run_end = ei;
+            while (run_end < expand.size()) {
+                const auto* header =
+                    reinterpret_cast<const RecordHeader*>(&words[expand[run_end]]);
+                if (RecordOp(header) == Op::CallList) {
+                    break;
+                }
+                flush_actions(expand[run_end]);
+                ++run_end;
+            }
+            if (run_end < expand.size()) {
+                const size_t call_offset = expand[run_end];
+                const size_t call_next =
+                    call_offset +
+                    reinterpret_cast<const RecordHeader*>(&words[call_offset])->size / 8;
+                flush_actions(call_offset);
+                copy(copy_from, call_offset);
+                const size_t out_base = out.size() - (call_offset - copy_from);
+                for (size_t k = ei; k < run_end; ++k) {
+                    resolve_deferred_at(out_base + (expand[k] - copy_from), expand[k]);
+                }
+                const auto* header = reinterpret_cast<const RecordHeader*>(&words[call_offset]);
+                const u64 callee = RecordPayload<CallListPayload>(header)->handle;
+                if (depth + 1 > MAX_CALL_DEPTH) {
+                    ++stats.call_depth_exceeded;
+                } else if (!ExpandLocked(callee, out, actions, refs, depth + 1, presents,
+                                         uniforms)) {
+                    NVN_WARN_LIMITED(stats.unknown_call_handle,
+                                     "[nvn] CallList of unknown command handle {:#x}", callee);
+                }
+                copy_from = call_next;
+                ei = run_end + 1;
+            } else {
+                copy(copy_from, list->index.end);
+                const size_t out_base = out.size() - (list->index.end - copy_from);
+                for (size_t k = ei; k < run_end; ++k) {
+                    resolve_deferred_at(out_base + (expand[k] - copy_from), expand[k]);
+                }
+                copy_from = list->index.end;
+                ei = run_end;
+            }
         }
-        copy(begin, list->index.end);
+        copy(copy_from, list->index.end);
     } else {
         for (size_t offset = 0; offset < list->index.end;) {
             offset = expand_record(offset);

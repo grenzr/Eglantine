@@ -275,17 +275,24 @@ bool Context::Impl::ResolveBuffer(u64 address, u64 size, Pool*& pool, u64& offse
     const u64 generation = pool_generation.load(std::memory_order_acquire);
     const u64 key = (address >> 17) * 0x9e3779b97f4a7c15ULL;
     auto& slots = resolve_cache[key >> (64 - ResolveSetBits)];
-    for (const ResolveSlot& slot : slots) {
+    {
+        const ResolveSlot& slot = slots[0];
         const u64 delta = address - slot.begin;
-        if (address >= slot.begin && delta < slot.size && size <= slot.size - delta &&
-            slot.generation == generation && slot.mappings == mkw_mapping_generation) {
+        if (slot.generation == generation && delta < slot.size && size <= slot.size - delta) {
             pool = slot.pool;
             offset = slot.offset + delta;
-            ++mkw_resolve_hits;
             return true;
         }
     }
-    ++mkw_resolve_misses;
+    {
+        const ResolveSlot& slot = slots[1];
+        const u64 delta = address - slot.begin;
+        if (slot.generation == generation && delta < slot.size && size <= slot.size - delta) {
+            pool = slot.pool;
+            offset = slot.offset + delta;
+            return true;
+        }
+    }
     auto it = pools_by_address.upper_bound(address);
     if (it == pools_by_address.begin()) {
         return false;
@@ -315,7 +322,7 @@ bool Context::Impl::ResolveBuffer(u64 address, u64 size, Pool*& pool, u64& offse
         span = (std::min)(span, next->first - base);
     }
     slots[1] = slots[0];
-    slots[0] = {generation, mkw_mapping_generation, base, span, pool, physical_offset};
+    slots[0] = {generation, base, span, pool, physical_offset};
     return true;
 }
 
@@ -326,6 +333,7 @@ void Context::Impl::CreatePoolNow(const VC::PoolDesc& desc) {
     pool->size = desc.size;
     pool->flags = desc.flags;
     pools[desc.serial] = pool;
+    ++pools_epoch;
     ++pool_generation;
     if (desc.size == 0) {
         return;
@@ -545,6 +553,7 @@ void Context::Impl::EnsureBacking(Pool& pool) {
     if (was_upload) {
         Pool* const one[] = {&pool};
         UploadWholePools(one);
+        ++pool_generation;
     }
     if (log && (was_pending || was_upload || deferred_mirror)) {
         LOG_INFO(Render_Vulkan,
@@ -741,6 +750,7 @@ void Context::Impl::BackPoolLocked(Pool& pool_ref) {
         path = "device-local";
         pool->backing = Pool::Backing::DeviceLocal;
         pool->upload_pending = true;
+        ++pool_generation;
     } catch (const vk::Exception& exception) {
         pool->backing = Pool::Backing::None;
         stats.pools_unsupported.fetch_add(1, std::memory_order_relaxed);
@@ -1355,6 +1365,7 @@ void Context::Impl::DestroyNow(u64 serial) {
     if (const auto it = pools.find(serial); it != pools.end()) {
         std::shared_ptr<Pool> pool = std::move(it->second);
         pools.erase(it);
+        ++pools_epoch;
         sparse_users_dirty = true;
         after = (std::max)(after, pool->last_use_seq);
         pool->released.store(true, std::memory_order_relaxed);
@@ -1710,7 +1721,7 @@ const Context::Impl::RawWriteThroughTable& Context::Impl::RawStoreAliasTable() {
     const bool read_only_enabled = Common::DiagRequest::TrySwitchEnabled("TRY_RO_MIRROR_EXACT");
     const bool storage_enabled = Common::DiagRequest::TrySwitchEnabled("TRY_STORAGE_RAW_WRITE_THROUGH");
     const u64 current_split_gen = split_alias_generation.load(std::memory_order_acquire);
-    if (raw_write_through_table.mirror_generation == ro_alias_generation &&
+    if (raw_write_through_table.mirror_generation == pool_generation.load(std::memory_order_acquire) &&
         raw_write_through_table.split_generation == current_split_gen &&
         raw_write_through_table.read_only_enabled == read_only_enabled &&
         raw_write_through_table.storage_enabled == storage_enabled) {
@@ -1776,7 +1787,7 @@ const Context::Impl::RawWriteThroughTable& Context::Impl::RawStoreAliasTable() {
     }
     RawWriteThroughTable table;
     table.generation = ++raw_write_through_table_generation;
-    table.mirror_generation = ro_alias_generation;
+    table.mirror_generation = pool_generation.load(std::memory_order_acquire);
     table.split_generation = current_split_gen;
     table.read_only_enabled = read_only_enabled;
     table.storage_enabled = storage_enabled;

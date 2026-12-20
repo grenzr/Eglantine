@@ -120,7 +120,7 @@ void DrawContext::AppendBindingDump(std::string& text, const PipelineBase& pipe)
                 read_guest();
                 if (host != nullptr) {
                     impl.ApplyPendingInlineWrites(game.address, bytes.data(), bytes.size(),
-                                                  host->HostFlight().seq);
+                                                  (*flight_ptr).seq);
                 }
             }
             const bool inline_updates_pending = InlineUpdatePending(game.address, size);

@@ -105,7 +105,11 @@ DrawContext::~DrawContext() {
 
 void DrawContext::BeginSubmission(DrawHost& host_, const VC::Submission& submission_) {
     host = &host_;
+    flight_ptr = &host_.HostFlight();
     submission = &submission_;
+    // The poll tick also advances through idle time, so refresh it once per submission; within
+    // one submission every storage check may share the same reading.
+    impl.poll_cached_valid = false;
     usnap.Reset(submission_.uniform_snapshot.get(), submission_.seq);
     impl.uniform_snapshots.Activate(usnap);
     pass_open = false;
@@ -153,6 +157,24 @@ void DrawContext::BeginSubmission(DrawHost& host_, const VC::Submission& submiss
 }
 
 void DrawContext::EndSubmission() {
+    if (dbg_draws != 0) {
+        auto& st = VideoCommon::VR::nvn_stereo;
+        st.dbg_draws.fetch_add(dbg_draws, std::memory_order_relaxed);
+        st.dbg_same_pipe.fetch_add(dbg_same_pipe, std::memory_order_relaxed);
+        st.dbg_same_tex.fetch_add(dbg_same_tex, std::memory_order_relaxed);
+        st.dbg_same_uni.fetch_add(dbg_same_uni, std::memory_order_relaxed);
+        st.dbg_same_all.fetch_add(dbg_same_all, std::memory_order_relaxed);
+        st.dbg_pipe_fast.fetch_add(dbg_pipe_fast, std::memory_order_relaxed);
+        st.dbg_pipe_memo.fetch_add(dbg_pipe_memo, std::memory_order_relaxed);
+        st.dbg_pipe_new.fetch_add(dbg_pipe_new, std::memory_order_relaxed);
+        st.dbg_img_hit.fetch_add(dbg_img_hit, std::memory_order_relaxed);
+        st.dbg_img_build.fetch_add(dbg_img_build, std::memory_order_relaxed);
+        dbg_draws = dbg_same_pipe = dbg_same_tex = dbg_same_uni = dbg_same_all = 0;
+        dbg_pipe_fast = dbg_pipe_memo = dbg_pipe_new = 0;
+        dbg_img_hit = dbg_img_build = 0;
+    }
+    dbg_last_pipe = nullptr;
+    image_cache.Invalidate();
     if (eye_pass_open && host != nullptr) {
         host->HostEyeEnd();
     }
@@ -160,6 +182,7 @@ void DrawContext::EndSubmission() {
     eye_secondary = VK_NULL_HANDLE;
     pass_storage_count = 0;
     host = nullptr;
+    flight_ptr = nullptr;
     submission = nullptr;
     impl.uniform_snapshots.Deactivate(usnap);
     usnap.Reset(nullptr);
@@ -172,16 +195,28 @@ void DrawContext::EndSubmission() {
     extra_uses.clear();
     set_pool.reset();
     if (texture_slots_cleaned_epoch != impl.texture_epoch) {
-        for (TextureSlot& slot : texture_slots) {
-            if (slot.texture && !slot.texture->live) {
-                slot = {};
+        const u64 present = impl.stats.presents.load(std::memory_order_relaxed);
+        if (texture_slots_cleaned_present == 0 || present - texture_slots_cleaned_present >= 4) {
+            size_t keep = 0;
+            for (const u32 index : texture_slot_list) {
+                TextureSlot& slot = texture_slots[index];
+                if (!slot.texture || !slot.texture->live) {
+                    slot = {};
+                    texture_slot_listed[index] = 0;
+                    continue;
+                }
+                slot.epoch = impl.texture_epoch;
+                texture_slot_list[keep++] = index;
             }
+            texture_slot_list.resize(keep);
+            texture_slots_cleaned_epoch = impl.texture_epoch;
+            texture_slots_cleaned_present = present;
         }
-        texture_slots_cleaned_epoch = impl.texture_epoch;
     }
 }
 
 void DrawContext::OnSegmentBegin(bool keep_shadows) {
+    image_cache.Invalidate();
     pass_open = false;
     eye_pass_open = false;
     eye_secondary = VK_NULL_HANDLE;
@@ -651,12 +686,15 @@ void DrawContext::BindBuffers(const VC::RecordHeader* header, bool uniform) {
                    table[p->first + i].size != ranges[i].size;
         table[p->first + i] = {ranges[i].address, ranges[i].size};
     }
-    if (uniform) {
-        if (p->stage == STAGE_COMPUTE && (Debug::Get().no_state_elide || changed)) {
-            compute_uniform_gen = ++bank_clock;
+    if (Debug::Get().no_state_elide || changed) {
+        if (uniform) {
+            uniform_gen[p->stage] = ++bank_clock;
+            if (p->stage == STAGE_COMPUTE) {
+                compute_uniform_gen = uniform_gen[p->stage];
+            }
+        } else {
+            storage_gen[p->stage] = ++bank_clock;
         }
-    } else if (Debug::Get().no_state_elide || changed) {
-        storage_gen[p->stage] = ++bank_clock;
     }
 }
 
@@ -699,7 +737,11 @@ void DrawContext::BindHandles(const VC::RecordHeader* header, VC::Op op) {
         }
     }
     if (Debug::Get().no_state_elide || changed) {
-        handle_gen[p->stage] = ++bank_clock;
+        const u64 gen = ++bank_clock;
+        handle_gen[p->stage] = gen;
+        if (op == VC::Op::BindTextures) {
+            combined_gen[p->stage] = gen;
+        }
     }
 }
 
@@ -790,6 +832,7 @@ void DrawContext::SetRenderTargets(const VC::RecordHeader* header) {
         }
     }
     render_target_epoch.OnTargetChange();
+    eye_targets_shaped_valid = false;
     EndPass(BreakCause::SetRenderTargets);
     const auto resolve = [&](const VC::RenderTargetRef& ref) {
         TargetBinding binding;
@@ -798,7 +841,7 @@ void DrawContext::SetRenderTargets(const VC::RecordHeader* header) {
         if (ref.texture.serial != 0) {
             if (const auto it = impl.textures.find(ref.texture.serial); it != impl.textures.end()) {
                 binding.texture = it->second;
-                impl.NoteUse(*it->second, host->HostFlight().seq);
+                impl.NoteUse(*it->second, (*flight_ptr).seq);
                 if (std::shared_ptr<Texture> alias = impl.TargetAlias(*it->second, binding.ref)) {
                     binding.texture = std::move(alias);
                     binding.alias = true;
@@ -1087,6 +1130,7 @@ void DrawContext::RevertTargetScale() {
     }
     targets_scaled = false;
     pass_key_valid = false;
+    eye_targets_shaped_valid = false;
 }
 
 bool DrawContext::BeginPass(bool read_only_depth) {
@@ -1284,7 +1328,7 @@ bool DrawContext::BeginPass(bool read_only_depth) {
             return false;
         }
         if (attachment.storage->scale_owner == nullptr) {
-            impl.NoteUse(*attachment.texture, host->HostFlight().seq);
+            impl.NoteUse(*attachment.texture, (*flight_ptr).seq);
         }
     }
 
@@ -1319,7 +1363,7 @@ bool DrawContext::BeginPass(bool read_only_depth) {
             framebuffer_cache_epoch = fb_epoch;
             last_framebuffer.handle = VK_NULL_HANDLE;
         }
-        const u64 seq = host->HostFlight().seq;
+        const u64 seq = (*flight_ptr).seq;
         VkFramebuffer framebuffer = last_framebuffer.handle;
         if (!framebuffer || last_framebuffer.epoch != fb_epoch ||
             last_framebuffer.retained_seq != seq || last_framebuffer.pass != base_render_pass ||
@@ -1332,7 +1376,7 @@ bool DrawContext::BeginPass(bool read_only_depth) {
                 CachedFramebuffer& cached = it->second;
                 cached.last_used_seq = seq;
                 if (cached.last_retained_seq != seq) {
-                    host->HostFlight().keepalive.push_back(cached.fb);
+                    (*flight_ptr).keepalive.push_back(cached.fb);
                     cached.last_retained_seq = seq;
                 }
                 framebuffer = **cached.fb;
@@ -1359,7 +1403,7 @@ bool DrawContext::BeginPass(bool read_only_depth) {
                         .layers = layers,
                     }));
                 framebuffer = **created;
-                host->HostFlight().keepalive.push_back(created);
+                (*flight_ptr).keepalive.push_back(created);
                 framebuffer_cache.emplace(fb_key, CachedFramebuffer{std::move(created), seq, seq});
             }
             last_framebuffer = {base_render_pass, framebuffer, extent,           layers,
@@ -1385,7 +1429,7 @@ bool DrawContext::BeginPass(bool read_only_depth) {
                 CachedFramebuffer& cached = it->second;
                 cached.last_used_seq = seq;
                 if (cached.last_retained_seq != seq) {
-                    host->HostFlight().keepalive.push_back(cached.fb);
+                    (*flight_ptr).keepalive.push_back(cached.fb);
                     cached.last_retained_seq = seq;
                 }
                 eye_framebuffer = **cached.fb;
@@ -1403,7 +1447,7 @@ bool DrawContext::BeginPass(bool read_only_depth) {
                         .layers = layers,
                     }));
                 eye_framebuffer = **created;
-                host->HostFlight().keepalive.push_back(created);
+                (*flight_ptr).keepalive.push_back(created);
                 if (framebuffer_cache.size() < FRAMEBUFFER_CACHE_MAX) {
                     framebuffer_cache.emplace(eye_key, CachedFramebuffer{std::move(created), seq, seq});
                 }
@@ -1417,7 +1461,7 @@ bool DrawContext::BeginPass(bool read_only_depth) {
             eye_begin.framebuffer = eye_framebuffer;
             eye_begin.pClearValues = clear_mask != 0 ? eye_clear_values.data() : nullptr;
             const VkCommandBuffer secondary = impl.AcquireEyeCommandBuffer();
-            host->HostFlight().eye_command_buffers.push_back(secondary);
+            (*flight_ptr).eye_command_buffers.push_back(secondary);
             eye_secondary = secondary;
             eye_pass_open = true;
             host->HostEyeBegin(secondary, render_pass, eye_framebuffer);
@@ -1429,6 +1473,7 @@ bool DrawContext::BeginPass(bool read_only_depth) {
     pass_storage_count = 0;
     pass_eye_dependent = false;
     pass_eye_shaped = false;
+    dbg_last_pipe = nullptr;
     pass_trace_draws = pass_trace_camera = pass_trace_texture = 0;
     pass_trace_conditional = pass_trace_clears = 0;
     if (impl.vr.active && !targets_scaled) [[unlikely]] {
@@ -1441,6 +1486,8 @@ bool DrawContext::BeginPass(bool read_only_depth) {
                                    16.0f / 9.0f) <= 0.02f;
     }
     pass_open = true;
+    ++pass_serial;
+    image_cache.Invalidate();
     pass_render_pass = render_pass;
     pass_color_attachments = render_pass_color_attachments;
     pass_samples = static_cast<VkSampleCountFlagBits>(key.samples == 0 ? 1 : key.samples);
@@ -1553,6 +1600,8 @@ void DrawContext::EndPass(BreakCause cause) {
         const bool had_depth = pass_has_depth;
         const bool had_shader = pass_shader_writes;
         pass_open = false;
+        ++pass_serial;
+        image_cache.Invalidate();
         pass_render_pass = VK_NULL_HANDLE;
         pass_color_attachments = 0;
         pass_samples = VK_SAMPLE_COUNT_1_BIT;
@@ -1644,10 +1693,16 @@ void DrawContext::FinishEyePass() {
 }
 
 bool DrawContext::EyeTargetsShaped() {
+    if (eye_targets_shaped_valid) {
+        return eye_targets_shaped_value;
+    }
     VkExtent2D extent{};
-    return TargetNativeExtent(extent) && extent.width >= 32 && extent.height != 0 &&
-           std::abs(static_cast<float>(extent.width) / static_cast<float>(extent.height) -
-                    16.0f / 9.0f) <= 0.02f;
+    eye_targets_shaped_value =
+        TargetNativeExtent(extent) && extent.width >= 32 && extent.height != 0 &&
+        std::abs(static_cast<float>(extent.width) / static_cast<float>(extent.height) -
+                 16.0f / 9.0f) <= 0.02f;
+    eye_targets_shaped_valid = true;
+    return eye_targets_shaped_value;
 }
 
 void DrawContext::FlushInlineUpdates() {
@@ -1746,7 +1801,7 @@ void DrawContext::FlushInlineUpdates() {
             if (usnap.Active()) {
                 ++counters.uniform_snapshot_layers;
             }
-            const u64 seq = host->HostFlight().seq;
+            const u64 seq = (*flight_ptr).seq;
             impl.NoteFlushedInlinePoolWrite(update.address, update.data, update.size, seq);
             impl.uniform_snapshots.NoteInlineWrite(update.address, update.data, update.size, seq);
             impl.noting_inline_pool_write = true;
@@ -2442,11 +2497,12 @@ bool DrawContext::QueriesValidFor(const GraphicsPipeline& candidate,
         cached_tex_epoch != impl.texture_change_epoch) {
         return false;
     }
+    const auto& gens = candidate.queries_combined_only ? combined_gen : handle_gen;
     u32 mask = candidate.query_stage_mask;
     while (mask != 0) {
         const u32 stage = static_cast<u32>(std::countr_zero(mask));
         mask &= mask - 1;
-        if (cached_gen[stage] != handle_gen[stage]) {
+        if (cached_gen[stage] != gens[stage]) {
             return false;
         }
     }
@@ -2484,16 +2540,44 @@ std::shared_ptr<GraphicsPipeline> DrawContext::ResolvePipeline(u32 mode, u32 ele
     const auto queries_ok = [&](const GraphicsPipeline& candidate,
                                 std::array<u64, BIND_STAGES>& cached_gen,
                                 const void*& cached_tex_snapshot, u64& cached_tex_epoch) {
-        if (QueriesValidFor(candidate, cached_gen, cached_tex_snapshot, cached_tex_epoch)) {
+        if (candidate.queries.empty()) {
             return true;
         }
-        if (!MatchesTextures(candidate, oracle)) {
+        const bool bank_current = candidate.queries_handle_bank_only && submission != nullptr &&
+                                  cached_tex_snapshot == tex_snapshot &&
+                                  cached_tex_epoch == tex_epoch;
+        const auto& gens = candidate.queries_combined_only ? combined_gen : handle_gen;
+        u32 changed = 0;
+        if (bank_current) {
+            u32 mask = candidate.query_stage_mask;
+            while (mask != 0) {
+                const u32 stage = static_cast<u32>(std::countr_zero(mask));
+                mask &= mask - 1;
+                if (cached_gen[stage] != gens[stage]) {
+                    changed |= 1u << stage;
+                }
+            }
+            if (changed == 0) {
+                return true;
+            }
+        }
+        if (!MatchesTextures(candidate, oracle,
+                             bank_current && candidate.queries_combined_only ? changed : ~u32{0})) {
             return false;
         }
         if (!lookahead) {
-            cached_gen = handle_gen;
-            cached_tex_snapshot = tex_snapshot;
-            cached_tex_epoch = tex_epoch;
+            if (bank_current) {
+                u32 mask = changed;
+                while (mask != 0) {
+                    const u32 stage = static_cast<u32>(std::countr_zero(mask));
+                    mask &= mask - 1;
+                    cached_gen[stage] = gens[stage];
+                }
+            } else {
+                cached_gen = gens;
+                cached_tex_snapshot = tex_snapshot;
+                cached_tex_epoch = tex_epoch;
+            }
         }
         return true;
     };
@@ -2501,6 +2585,7 @@ std::shared_ptr<GraphicsPipeline> DrawContext::ResolvePipeline(u32 mode, u32 ele
         queries_ok(*pipeline, query_cache.handle_gen, query_cache.tex_snapshot,
                    query_cache.tex_epoch)) {
         ++counters.pipeline_state_reuses;
+        ++dbg_pipe_fast;
         return pipeline;
     }
     const bool mesh = mode == MESH_DRAW_MODE;
@@ -2554,10 +2639,8 @@ std::shared_ptr<GraphicsPipeline> DrawContext::ResolvePipeline(u32 mode, u32 ele
         memo_hash = Common::CityHash64WithSeed(reinterpret_cast<const char*>(&targets),
                                                sizeof(targets), memo_hash);
         memo_set = &pipeline_memo[static_cast<size_t>(memo_hash) & (pipeline_memo.size() - 1)];
+        bool stale_victim = false;
         for (size_t i = 0; i < PipelineSet::Ways; ++i) {
-            if (memo_set->used[i] < memo_set->used[victim]) {
-                victim = i;
-            }
             if (memo_set->tags[i] != memo_hash) {
                 continue;
             }
@@ -2569,6 +2652,7 @@ std::shared_ptr<GraphicsPipeline> DrawContext::ResolvePipeline(u32 mode, u32 ele
             if (!queries_ok(*memo.pipeline, memo.query_handle_gen, memo.query_tex_snapshot,
                             memo.query_tex_epoch)) {
                 victim = i;
+                stale_victim = true;
                 break;
             }
             memo_set->used[i] = ++memo_clock;
@@ -2576,7 +2660,15 @@ std::shared_ptr<GraphicsPipeline> DrawContext::ResolvePipeline(u32 mode, u32 ele
             last_mode = mode;
             pipeline_dirty = false;
             query_cache = {memo.query_tex_snapshot, memo.query_tex_epoch, memo.query_handle_gen};
+            ++dbg_pipe_memo;
             return pipeline;
+        }
+        if (!stale_victim) {
+            for (size_t i = 1; i < PipelineSet::Ways; ++i) {
+                if (memo_set->used[i] < memo_set->used[victim]) {
+                    victim = i;
+                }
+            }
         }
     }
     GraphicsRequest request;
@@ -2682,7 +2774,9 @@ std::shared_ptr<GraphicsPipeline> DrawContext::ResolvePipeline(u32 mode, u32 ele
     pipeline = result;
     last_mode = mode;
     pipeline_dirty = false;
-    query_cache = {tex_snapshot, tex_epoch, handle_gen};
+    ++dbg_pipe_new;
+    const auto& resolved_gens = result->queries_combined_only ? combined_gen : handle_gen;
+    query_cache = {tex_snapshot, tex_epoch, resolved_gens};
     if (memoizable && memo_set) {
         memo_set->tags[victim] = memo_hash;
         memo_set->used[victim] = ++memo_clock;
@@ -2691,7 +2785,7 @@ std::shared_ptr<GraphicsPipeline> DrawContext::ResolvePipeline(u32 mode, u32 ele
         memo.state = memo_state;
         memo.targets = targets;
         memo.pipeline = result;
-        memo.query_handle_gen = handle_gen;
+        memo.query_handle_gen = resolved_gens;
         memo.query_tex_snapshot = tex_snapshot;
         memo.query_tex_epoch = tex_epoch;
     }
@@ -2710,6 +2804,7 @@ void DrawContext::PrefetchUpcomingGraphics(u32 current_mode, u64 current_key,
     const auto saved_fixed = fixed;
     const auto saved_stages = stages;
     const auto saved_handles = handle_gen;
+    const auto saved_combined = combined_gen;
     const u64 saved_clock = bank_clock;
     const bool saved_pipeline_dirty = pipeline_dirty;
     const bool saved_layout_dirty = vertex_layout_dirty;
@@ -2717,6 +2812,7 @@ void DrawContext::PrefetchUpcomingGraphics(u32 current_mode, u64 current_key,
         fixed = saved_fixed;
         stages = saved_stages;
         handle_gen = saved_handles;
+        combined_gen = saved_combined;
         bank_clock = saved_clock;
         pipeline_dirty = saved_pipeline_dirty;
         vertex_layout_dirty = saved_layout_dirty;
@@ -2984,7 +3080,7 @@ void DrawContext::ApplyDynamicState(const GraphicsPipeline& active) {
 
 
 BufferRef DrawContext::AllocArena(u64 size, u64 alignment, u8** pointer) {
-    InFlight& flight = host->HostFlight();
+    InFlight& flight = (*flight_ptr);
     alignment = (std::max<u64>)(alignment, 16);
     if (flight.arena.empty() ||
         (flight.arena.back()->used + alignment - 1) / alignment * alignment + size >
@@ -3011,7 +3107,7 @@ BufferRef DrawContext::TryCopyMirrorRangeToArena(Pool& pool, u64 pool_offset, u6
         pool.backing != Pool::Backing::Mirror) {
         return {};
     }
-    const u64 current_seq = host->HostFlight().seq;
+    const u64 current_seq = (*flight_ptr).seq;
     if (InlineUpdatePending(address, size) ||
         HasOverlappingShadow(pool, pool_offset, pool_offset + size) ||
         impl.NeedsGpuFlushForUniform(address, address + size, current_seq) ||
@@ -3091,8 +3187,7 @@ std::optional<u32> DrawContext::ReadUniformWord(u32 stage, u32 slot, u32 byte_of
     const CachedBuffer& cached = uniform_cache[stage][slot];
     if (cached.ref.pool != nullptr && cached.address == binding.address &&
         cached.binding_size == binding.size && byte_offset + sizeof(u32) <= cached.ref.range &&
-        cached.pool_gen == impl.pool_generation.load(std::memory_order_acquire) &&
-        cached.mapping_gen == impl.mkw_mapping_generation) {
+        cached.pool_gen == impl.pool_generation.load(std::memory_order_acquire)) {
         const Pool* const pool = cached.ref.pool;
         if (!pool->pending.load(std::memory_order_acquire) && pool->host != nullptr &&
             cached.ref.pool_offset + byte_offset + sizeof(u32) <= pool->size) {
@@ -3117,7 +3212,7 @@ std::optional<u32> DrawContext::ReadUniformWord(u32 stage, u32 slot, u32 byte_of
     }
     if (host != nullptr) {
         impl.ApplyPendingInlineWrites(address, reinterpret_cast<u8*>(&value), sizeof(value),
-                                      host->HostFlight().seq);
+                                      (*flight_ptr).seq);
     }
     return value;
 }
@@ -3173,7 +3268,7 @@ bool DrawContext::PrepareDraw(u32 mode, u32 element_count, const IndexRange* ind
     out.quad_strip = mode == 8;
     out.line_loop = mode == 2;
     if (last_kept != active.get()) {
-        host->HostFlight().keepalive.push_back(active);
+        (*flight_ptr).keepalive.push_back(active);
         last_kept = active.get();
     }
 
@@ -3233,7 +3328,7 @@ bool DrawContext::PrepareDraw(u32 mode, u32 element_count, const IndexRange* ind
         const u32 s = static_cast<u32>(std::countr_zero(mask));
         const VC::BufferRange& range = vertex_buffers[s];
         bool vertex_arena = false;
-        if (!ResolveBuffer(range.address, range.size, false, vertex[s], ShadowPolicy::Defer)) {
+        if (!ResolveBufferCached(range.address, range.size, vertex[s])) {
             NoteFallback(true, DescReason::VertexUnresolved);
             vertex[s] = {resources.DummyBuffer(), 0, 0, nullptr, 0};
         } else if (try_inpass_mirror_arena(vertex[s], range.address, range.size)) {
@@ -3251,7 +3346,7 @@ bool DrawContext::PrepareDraw(u32 mode, u32 element_count, const IndexRange* ind
     BufferRef index_ref;
     bool inpass_arena_index = false;
     if (index) {
-        if (!ResolveBuffer(index->address, index->bytes, false, index_ref, ShadowPolicy::Defer)) {
+        if (!ResolveBufferCached(index->address, index->bytes, index_ref)) {
             ++counters.draws_skipped;
             host->HostUnsupported(
                 "Draw", fmt::format("index buffer {:#x} is not in a pool", index->address));

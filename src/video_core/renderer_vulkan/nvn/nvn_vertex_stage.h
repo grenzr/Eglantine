@@ -5,11 +5,11 @@
 #pragma once
 
 #include <algorithm>
+#include <bit>
 #include <span>
 #include <vector>
 
 #include "common/common_types.h"
-#include "common/container/unordered_map.h"
 #include "video_core/nvn/record.h"
 
 namespace Vulkan::Nvn {
@@ -33,16 +33,33 @@ inline constexpr VertexStageLimits VERTEX_STAGE_LIMITS{
 inline constexpr u64 VTX_MIRROR_COPY_BYTES = u64{4} << 20;
 
 struct VertexStageScan {
+    struct IndexEntry {
+        u64 address{};
+        size_t index{};
+        u32 stamp{};
+        u32 pad{};
+    };
     std::vector<VideoCommon::Nvn::BufferRange> ranges;
     u32 draws{};
     u64 bytes{};
     bool capped{};
     const u64* end{};
-    Common::unordered_map<u64, size_t> index;
+    std::vector<IndexEntry> index;
+    u32 index_stamp{};
+    u32 index_shift{56};
 
     void Clear() {
         ranges.clear();
-        index.clear();
+        if (index.empty()) {
+            index.resize(256);
+            index_shift = static_cast<u32>(64 - std::countr_zero(index.size()));
+        }
+        if (++index_stamp == 0) {
+            for (IndexEntry& entry : index) {
+                entry.stamp = 0;
+            }
+            index_stamp = 1;
+        }
         draws = 0;
         bytes = 0;
         capped = false;
@@ -94,30 +111,65 @@ void ScanPassVertexRanges(std::span<const u64> records,
                           KeepsPass&& keeps_pass, VertexStageScan& out) {
     namespace VC = VideoCommon::Nvn;
     out.Clear();
+    const auto probe = [&](u64 address) {
+        const u64 hash = address * 0x9e3779b97f4a7c15ULL;
+        return static_cast<size_t>(hash >> out.index_shift) & (out.index.size() - 1);
+    };
+    const auto grow = [&]() {
+        std::vector<VertexStageScan::IndexEntry> grown(out.index.size() * 2);
+        const u64 mask = grown.size() - 1;
+        const u32 shift = 64 - std::countr_zero(grown.size());
+        for (const VertexStageScan::IndexEntry& entry : out.index) {
+            if (entry.stamp != out.index_stamp) {
+                continue;
+            }
+            const u64 hash = entry.address * 0x9e3779b97f4a7c15ULL;
+            size_t at = static_cast<size_t>(hash >> shift) & mask;
+            while (grown[at].stamp == out.index_stamp) {
+                at = (at + 1) & mask;
+            }
+            grown[at] = entry;
+        }
+        out.index_shift = shift;
+        out.index = std::move(grown);
+    };
     const auto add = [&](const VC::BufferRange& range) {
         if (range.address == 0 || range.size == 0 || range.size > limits.max_range_bytes) {
             return;
         }
-        const auto [it, inserted] = out.index.try_emplace(range.address, out.ranges.size());
-        if (inserted) {
-            if (out.bytes + range.size > limits.max_total_bytes) {
-                out.index.erase(it);
-                out.capped = true;
+        const size_t mask = out.index.size() - 1;
+        const u32 stamp = out.index_stamp;
+        size_t at = probe(range.address);
+        while (out.index[at].stamp == stamp) {
+            if (out.index[at].address == range.address) {
+                VC::BufferRange& known = out.ranges[out.index[at].index];
+                if (range.size > known.size) {
+                    if (out.bytes + (range.size - known.size) <= limits.max_total_bytes) {
+                        out.bytes += range.size - known.size;
+                        known.size = range.size;
+                    } else {
+                        out.capped = true;
+                    }
+                }
                 return;
             }
-            out.ranges.push_back(range);
-            out.bytes += range.size;
+            at = (at + 1) & mask;
+        }
+        if (out.bytes + range.size > limits.max_total_bytes) {
+            out.capped = true;
             return;
         }
-        VC::BufferRange& known = out.ranges[it->second];
-        if (range.size > known.size) {
-            if (out.bytes + (range.size - known.size) <= limits.max_total_bytes) {
-                out.bytes += range.size - known.size;
-                known.size = range.size;
-            } else {
-                out.capped = true;
+        if ((out.ranges.size() + 1) * 2 > out.index.size()) {
+            grow();
+            const size_t grown_mask = out.index.size() - 1;
+            at = probe(range.address);
+            while (out.index[at].stamp == stamp) {
+                at = (at + 1) & grown_mask;
             }
         }
+        out.index[at] = {range.address, out.ranges.size(), stamp, 0};
+        out.ranges.push_back(range);
+        out.bytes += range.size;
     };
     for (const VC::BufferRange& range : bound) {
         add(range);

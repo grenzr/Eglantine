@@ -519,19 +519,29 @@ inline size_t TransformInverseCameraBlocks(std::span<std::uint8_t> bytes,
                                            const CameraOffset& offset,
                                            const EyeFrustum* frustum = nullptr) {
     size_t count = 0;
+    const auto load = [&](size_t offset) {
+        float value;
+        std::memcpy(&value, bytes.data() + offset, sizeof(value));
+        return value;
+    };
     for (size_t at = 0; at + 0x70 <= bytes.size();) {
+        // A perspective inverse has nine structural zeros and row 2 ending in -1. Reject the
+        // many unrelated aligned blocks before copying or attempting a general inverse.
+        bool inverse_shape =
+            load(at) > 0 && load(at + 5 * 4) > 0 && std::abs(load(at + 11 * 4) + 1) < 1e-5f;
+        if (inverse_shape) {
+            for (size_t i : {1u, 2u, 4u, 6u, 8u, 9u, 10u, 12u, 13u}) {
+                inverse_shape = inverse_shape && std::abs(load(at + i * 4)) < 1e-6f;
+            }
+        }
+        if (!inverse_shape) {
+            at += 16;
+            continue;
+        }
         Matrix inverse_projection, projection, camera = Identity();
         std::memcpy(inverse_projection.data(), bytes.data() + at, 64);
         std::memcpy(camera.data(), bytes.data() + at + 0x40, 48);
-        // A perspective inverse has nine structural zeros and row 2 ending in -1. Reject the
-        // many unrelated aligned blocks before attempting a general inverse.
-        bool inverse_shape = inverse_projection[0] > 0 && inverse_projection[5] > 0 &&
-            std::abs(inverse_projection[11] + 1) < 1e-5f;
-        for (size_t i : {1u, 2u, 4u, 6u, 8u, 9u, 10u, 12u, 13u}) {
-            inverse_shape = inverse_shape && std::isfinite(inverse_projection[i]) &&
-                            std::abs(inverse_projection[i]) < 1e-6f;
-        }
-        if (!inverse_shape || !InvertMatrix4(inverse_projection, projection) ||
+        if (!InvertMatrix4(inverse_projection, projection) ||
             !IsMainCameraProjection(projection) || !IsRigidView(camera)) {
             at += 16;
             continue;
@@ -1467,10 +1477,6 @@ public:
                 instance_table_matches.fetch_add(records, std::memory_order_relaxed);
                 return records != 0;
             }
-            if (probe_eye->canonical) {
-                std::scoped_lock lock{mutex};
-                Detect(bytes, bank, geometry_stage);
-            }
             if (compute && bank == 3 && bytes.size() == 0x90) {
                 const bool matched = probe_eye->retarget_lens && probe_eye->retarget_sky &&
                     compact_depth_camera.load(std::memory_order_relaxed) &&
@@ -1480,6 +1486,14 @@ public:
                 probe_eye->camera_form_matches += matched ? 1 : 0;
                 compact_depth_camera_matches.fetch_add(matched ? 1 : 0, std::memory_order_relaxed);
                 return matched;
+            }
+            CameraReference original_camera;
+            Matrix original_projection{};
+            if (bank == 4 && bytes.size() >= 0xb0) {
+                std::memcpy(original_camera.view.data(), bytes.data(), 48);
+                std::memcpy(original_camera.projection.data(), bytes.data() + 0x70, 64);
+                std::memcpy(original_projection.data(), bytes.data() + 0x70, 64);
+                original_camera.valid = true;
             }
             if (compute && bank == 3 && bytes.size() > 4096) {
                 const bool matched = probe_eye->retarget_lens && probe_eye->retarget_sky &&
@@ -1504,6 +1518,9 @@ public:
                 ++probe_eye->matches;
                 ++probe_eye->geometry_matches;
                 ++probe_eye->bank_matches[bank];
+                if (probe_eye->canonical && original_camera.valid) {
+                    NoteReference(original_camera);
+                }
                 detected.fetch_add(1, std::memory_order_relaxed);
                 return true;
             }
@@ -1514,10 +1531,6 @@ public:
                                             probe_eye->frustum);
                 probe_eye->screen_lens_matches += matched ? 1 : 0;
                 return matched;
-            }
-            Matrix original_projection{};
-            if (bank == 4 && bytes.size() >= 0xb0) {
-                std::memcpy(original_projection.data(), bytes.data() + 0x70, 64);
             }
             const bool history = probe_eye->history_valid;
             const bool matched = bank == 3
@@ -1565,8 +1578,16 @@ public:
             if (matched && bank < probe_eye->bank_matches.size()) {
                 ++probe_eye->bank_matches[bank];
             }
-            if (matched && !probe_eye->canonical) {
+            if (matched) {
                 detected.fetch_add(1, std::memory_order_relaxed);
+                if (probe_eye->canonical) {
+                    if (geometry_stage) {
+                        detected_geometry.fetch_add(1, std::memory_order_relaxed);
+                    }
+                    if (original_camera.valid) {
+                        NoteReference(original_camera);
+                    }
+                }
             }
             return matched;
         }
@@ -1824,7 +1845,11 @@ private:
     // Caller holds `mutex`. Counts and records the original camera without changing `bytes`.
     void Detect(std::span<const std::uint8_t> bytes, unsigned bank, bool geometry_stage) {
         detect_calls.fetch_add(1, std::memory_order_relaxed);
-        std::array<std::uint8_t, 4096> copy{};
+        if (!((bank == 3 && bytes.size() >= 0x260) ||
+              (bank == 4 && bytes.size() >= 0xb0) || (bank == 8 && bytes.size() >= 0xc0))) {
+            return;
+        }
+        std::array<std::uint8_t, 4096> copy;
         const std::size_t size = std::min(bytes.size(), copy.size());
         std::memcpy(copy.data(), bytes.data(), size);
         const bool matched = bank == 3 ?

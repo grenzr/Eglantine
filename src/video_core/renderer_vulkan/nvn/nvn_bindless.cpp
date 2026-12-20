@@ -295,7 +295,7 @@ void DrawContext::BindlessAttachEntry(BindlessState& state, u32 id, u64 serial,
 
 void DrawContext::BindlessSync(bool force, DrawPlan* plan) {
     BindlessState& state = bindless;
-    const u64 seq = host->HostFlight().seq;
+    const u64 seq = (*flight_ptr).seq;
     const std::vector<u64>& texture_ids = submission->texture_pool_snapshot.Values();
     const std::vector<u64>& sampler_ids = submission->sampler_pool_snapshot.Values();
     const bool textures_same = !state.entries.empty() && state.synced_textures == texture_ids.data() &&
@@ -682,7 +682,7 @@ void DrawContext::BindlessPrime(DrawPlan& plan) {
         return (text ? std::strtoull(text, nullptr, 10) : 128ull) << 20;
     }();
     constexpr u32 BUDGET_COUNT = 256;
-    const u64 seq = host->HostFlight().seq;
+    const u64 seq = (*flight_ptr).seq;
     if (state.prime_seq != seq) {
         state.prime_seq = seq;
         state.prime_bytes = 0;

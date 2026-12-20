@@ -1389,6 +1389,24 @@ PageTracker& Memory::PageTracker() {
     return impl->page_tracker;
 }
 
+namespace {
+
+std::unique_lock<std::mutex> LockPageTrackerMutex(std::mutex& mutex) {
+    std::unique_lock lock{mutex, std::try_to_lock};
+    if (!lock.owns_lock()) {
+        for (int spin = 0; spin < 1024; ++spin) {
+            Common::CpuRelax();
+            if (lock.try_lock()) {
+                return lock;
+            }
+        }
+        lock.lock();
+    }
+    return lock;
+}
+
+}
+
 u64 PageTracker::Register(u64 va, u64 size, bool armed) {
     va &= 0xffffffffffffULL;
     if (size == 0 || !impl.page_tracker_enabled.load(std::memory_order_relaxed) ||
@@ -1396,13 +1414,13 @@ u64 PageTracker::Register(u64 va, u64 size, bool armed) {
         !AddressSpaceContains(*impl.current_page_table, va, size)) {
         return 0;
     }
-    std::scoped_lock lk{impl.read_trap_mutex};
+    auto lk = LockPageTrackerMutex(impl.read_trap_mutex);
     return impl.page_tracker_state.Register(va >> YUZU_PAGEBITS,
                                             ((va + size - 1) >> YUZU_PAGEBITS) + 1, armed);
 }
 
 void PageTracker::Unregister(u64 id) {
-    std::scoped_lock lk{impl.read_trap_mutex};
+    auto lk = LockPageTrackerMutex(impl.read_trap_mutex);
     impl.page_tracker_state.Unregister(id);
 }
 
@@ -1411,8 +1429,24 @@ void PageTracker::Arm(u64 id, u64 va, u64 size) {
         return;
     }
     va &= 0xffffffffffffULL;
-    std::scoped_lock lk{impl.read_trap_mutex};
+    auto lk = LockPageTrackerMutex(impl.read_trap_mutex);
     impl.page_tracker_state.Arm(id, va >> YUZU_PAGEBITS, ((va + size - 1) >> YUZU_PAGEBITS) + 1);
+}
+
+void PageTracker::ArmRuns(u64 id, u64 base, std::span<const std::pair<u64, u64>> runs) {
+    if (runs.empty()) {
+        return;
+    }
+    auto lk = LockPageTrackerMutex(impl.read_trap_mutex);
+    for (const auto& [begin, end] : runs) {
+        if (end <= begin) {
+            continue;
+        }
+        const u64 va = (base + begin) & 0xffffffffffffULL;
+        const u64 size = end - begin;
+        impl.page_tracker_state.Arm(id, va >> YUZU_PAGEBITS,
+                                    ((va + size - 1) >> YUZU_PAGEBITS) + 1);
+    }
 }
 
 namespace {
@@ -1426,7 +1460,7 @@ void CollectPageRuns(u64 va, u64 size, std::mutex& mutex,
     va &= 0xffffffffffffULL;
     const size_t first = runs.size();
     {
-        std::scoped_lock lk{mutex};
+        auto lk = LockPageTrackerMutex(mutex);
         fn(va >> YUZU_PAGEBITS, ((va + size - 1) >> YUZU_PAGEBITS) + 1);
     }
     for (size_t i = first; i < runs.size(); ++i) {
@@ -1461,23 +1495,23 @@ bool PageTracker::AnyDirty(u64 id, u64 va, u64 size) {
         return false;
     }
     va &= 0xffffffffffffULL;
-    std::scoped_lock lk{impl.read_trap_mutex};
+    auto lk = LockPageTrackerMutex(impl.read_trap_mutex);
     return impl.page_tracker_state.AnyDirty(id, va >> YUZU_PAGEBITS,
                                             ((va + size - 1) >> YUZU_PAGEBITS) + 1);
 }
 
 std::shared_ptr<const std::atomic<u64>> PageTracker::WriteEpoch(u64 id) {
-    std::scoped_lock lk{impl.read_trap_mutex};
+    auto lk = LockPageTrackerMutex(impl.read_trap_mutex);
     return impl.page_tracker_state.WriteEpoch(id);
 }
 
 bool PageTracker::WatchWriteMask(u64 id, std::shared_ptr<std::atomic<u64>> mask, u64 bit) {
-    std::scoped_lock lk{impl.read_trap_mutex};
+    auto lk = LockPageTrackerMutex(impl.read_trap_mutex);
     return impl.page_tracker_state.WatchWriteMask(id, std::move(mask), bit);
 }
 
 void PageTracker::SetAccessCallback(u64 id, AccessCallback callback) {
-    std::scoped_lock lk{impl.read_trap_mutex};
+    auto lk = LockPageTrackerMutex(impl.read_trap_mutex);
     impl.page_tracker_state.SetAccessCallback(id, std::move(callback));
 }
 
@@ -1486,7 +1520,7 @@ void PageTracker::ArmAccessTrap(u64 id, u64 va, u64 size) {
         return;
     }
     va &= 0xffffffffffffULL;
-    std::scoped_lock lk{impl.read_trap_mutex};
+    auto lk = LockPageTrackerMutex(impl.read_trap_mutex);
     impl.page_tracker_state.ArmAccess(id, va >> YUZU_PAGEBITS,
                                       ((va + size - 1) >> YUZU_PAGEBITS) + 1);
 }
@@ -1496,7 +1530,7 @@ void PageTracker::DisarmAccessTrap(u64 id, u64 va, u64 size) {
         return;
     }
     va &= 0xffffffffffffULL;
-    std::scoped_lock lk{impl.read_trap_mutex};
+    auto lk = LockPageTrackerMutex(impl.read_trap_mutex);
     impl.page_tracker_state.DisarmAccess(id, va >> YUZU_PAGEBITS,
                                          ((va + size - 1) >> YUZU_PAGEBITS) + 1);
 }

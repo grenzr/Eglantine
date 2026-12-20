@@ -229,6 +229,8 @@ struct Pool {
     std::shared_ptr<const std::atomic<u64>> mirror_write_epoch;
     u64 mirror_epoch_clean{};
     std::vector<u32> page_write_gen;
+    std::vector<u32> page_write_block_gen;
+    std::vector<u32> page_write_super_gen;
     u32 cpu_write_gen{1};
     u32 raw_write_gen{0};
     std::unique_ptr<PoolMirror> vram_mirror;
@@ -315,90 +317,88 @@ inline constexpr u64 DEFAULT_STORAGE_TRIM_AGE_PRESENTS = 0;
 }
 
 struct Storage : std::enable_shared_from_this<Storage> {
-    vk::Image image;
-    u32 image_gen{0};
-    std::weak_ptr<TextureViews> views;
-    u64 view_epoch{1};
+    // Hot fields first: one cache line holds the state touched by descriptor building, view
+    // lookup and render target setup.
+    bool image_failed{false};
+    bool contents_valid{false};
+    bool device_local{true};
+    bool force_upload{false};
+    bool can_upgrade_storage{false};
+    bool pending_unrestricted_formats{false};
+    bool bindless_layout_queued{false};
+    bool eye_valid{false};
+    bool eye_flagged{false};
+    bool dynamic{false};
+    bool watch_valid{false};
+    bool force_check{false};
+    bool coherency_unhashed{false};
+    bool gpu_guest_sig_valid{false};
+    bool gpu_takeover_armed{false};
+    u8 hot_pad{};
     HostFormat host;
-    VkImageType type{VK_IMAGE_TYPE_2D};
     VkExtent3D extent{};
+    VkImageType type{VK_IMAGE_TYPE_2D};
     VkSampleCountFlagBits samples{VK_SAMPLE_COUNT_1_BIT};
     VkImageAspectFlags aspect{VK_IMAGE_ASPECT_COLOR_BIT};
     u32 levels{1};
     u32 layers{1};
+    vk::Image image;
+    VkImageLayout current_layout{VK_IMAGE_LAYOUT_UNDEFINED};
+    u32 image_gen{0};
     u64 pool_serial{};
     u64 pool_offset{};
-    VkImageLayout current_layout{VK_IMAGE_LAYOUT_UNDEFINED};
-    std::shared_ptr<VkImageLayout> flip_layout;
-    bool contents_valid{false};
-    u32 bindless_tracked_count{0};
-    u32 bindless_active_count{0};
-    bool bindless_layout_queued{false};
-
-    VkImageCreateFlags create_flags{};
     VkImageUsageFlags usage{};
-    bool can_upgrade_storage{false};
-    bool pending_unrestricted_formats{false};
+    VkImageCreateFlags create_flags{};
     std::array<VkFormat, 2> view_formats{};
     u32 view_format_count{0};
     [[nodiscard]] bool FormatListAllows(VkFormat fmt) const noexcept {
         return view_format_count == 0 || fmt == view_formats[0] ||
                (view_format_count > 1 && fmt == view_formats[1]);
     }
-    bool image_failed{false};
-    bool device_local{true};
-    bool force_upload{false};
+    Storage* scale_owner{};
+    std::shared_ptr<Storage> eye;
+    Storage* eye_owner{};
+    Rescale::State scale_state{Rescale::State::Native};
+    u64 view_epoch{1};
     u64 last_used_seq{0};
     u64 last_used_present{0};
-    u64 last_demoted_present{~u64{0}};
+    u64 touched_seq{~u64{0}};
     u64 checked_seq{~u64{0}};
     u64 pool_gen_seen{~u64{0}};
     const void* pool_index{};
     u64 pool_index_epoch{0};
+    Pool* pool_cache{};
+    u64 pool_cache_epoch{0};
     u64 linear_writeback_seq{0};
-    std::shared_ptr<SparseBacking> sparse;
-    std::shared_ptr<Storage> scaled;
-    Storage* scale_owner{};
-    /// Stereo rendering (nvn_vr.h). A render target that eye-dependent draws reach
-    /// (`eye_flagged`) owns a host-only twin for the right eye (`eye`, same size and format;
-    /// `eye_owner` on the twin). `eye_valid`: the twin holds the right eye's version of what this
-    /// image holds; cleared by every write that only this image received. The twin's layout follows
-    /// this image's (Recorder::PrepareImagesSpan).
-    std::shared_ptr<Storage> eye;
-    Storage* eye_owner{};
-    bool eye_valid{false};
-    bool eye_flagged{false};
-    Rescale::State scale_state{Rescale::State::Native};
 
     [[nodiscard]] bool HasNewerTwin() const {
         return Rescale::NativeIsStale(scale_state) && scaled && scaled->image;
     }
 
+    std::weak_ptr<TextureViews> views;
+    std::shared_ptr<VkImageLayout> flip_layout;
+    u32 bindless_tracked_count{0};
+    u32 bindless_active_count{0};
+    u64 last_demoted_present{~u64{0}};
+    std::shared_ptr<SparseBacking> sparse;
+    std::shared_ptr<Storage> scaled;
     TextureLayoutDesc desc;
     TextureLayout layout;
     u64 vram_bytes{};
-
     StorageOrigin origin{StorageOrigin::None};
     u64 gpu_write_gen{0};
     u64 sync_gen{0};
     u64 feedback_epoch{0};
-    u64 touched_seq{~u64{0}};
 
     [[nodiscard]] bool InUseAfter(u64 completed) const {
         return last_used_seq > completed || (touched_seq != ~u64{0} && touched_seq > completed);
     }
     u64 guest_hash{0};
     u64 sample_hash{0};
-    bool coherency_unhashed{false};
     u64 gpu_guest_sig{0};
-    bool gpu_guest_sig_valid{false};
-    bool gpu_takeover_armed{false};
     u32 unchanged_checks{0};
     u64 next_check_tick{0};
     u64 next_full_tick{0};
-    bool force_check{false};
-    bool watch_valid{false};
-    bool dynamic{false};
     u64 cpu_trusted_pool{0};
     u32 cpu_trusted_gen{0};
     u64 cpu_probe_epoch{0};
@@ -412,13 +412,13 @@ struct Storage : std::enable_shared_from_this<Storage> {
     const u8* guest_pointer{};
     bool guest_pointer_resolved{false};
     bool cached{false};
-    size_t cache_slot{};
     bool astc_gpu{false};
     bool smart_standin{false};
     bool standin_pinned{false};
     bool standin_empty{false};
     bool standin_fresh{false};
     bool standin_srgb_view{false};
+    size_t cache_slot{};
     std::optional<AstcStandin> pending_standin;
     Tegra::Texture::ASTC::Channels standin_class{Tegra::Texture::ASTC::Channels::Rgba};
 };
@@ -456,10 +456,10 @@ struct DescriptorView {
 struct Texture {
     u64 serial{};
     std::shared_ptr<Storage> storage;
-    mutable std::shared_ptr<TextureViews> views;
-    u64 last_use_seq{0};
     bool live{true};
     DescriptorView descriptor;
+    u64 last_use_seq{0};
+    mutable std::shared_ptr<TextureViews> views;
     std::shared_ptr<Texture> scaled;
     /// The eye twin of this texture object (Impl::EyeTextureOf), for views of `storage->eye`.
     std::shared_ptr<Texture> eye;
@@ -997,6 +997,8 @@ struct Context::Impl {
     std::map<u64, std::shared_ptr<Pool>> pools_by_address;
     std::atomic<u64> pool_generation{0};
     std::atomic<u64> split_alias_generation{0};
+    u64 texture_epoch{1};
+    u64 texture_change_epoch{1};
 
     struct RawGlobalTable {
         u64 generation{~u64{0}};
@@ -1019,7 +1021,6 @@ struct Context::Impl {
         std::vector<u64> pool_serials;
         std::vector<Pool*> pools;
     } raw_write_through_table;
-    u64 ro_alias_generation{0};
     u64 raw_write_through_table_generation{0};
     [[nodiscard]] const RawWriteThroughTable& RawStoreAliasTable();
     [[nodiscard]] std::shared_ptr<RawTableBuffer> UploadRawTable(
@@ -1087,8 +1088,6 @@ struct Context::Impl {
         return std::nullopt;
     }};
     std::unordered_map<u64, u64> last_use;
-    u64 texture_epoch{1};
-    u64 texture_change_epoch{1};
     std::array<u64, 4096> texture_erased{};
     u64 storage_index_epoch{1};
     struct UseSlot {
@@ -1098,7 +1097,6 @@ struct Context::Impl {
     std::array<UseSlot, 4096> use_cache{};
     struct ResolveSlot {
         u64 generation{};
-        u64 mappings{};
         u64 begin{};
         u64 size{};
         Pool* pool{};
@@ -1106,9 +1104,6 @@ struct Context::Impl {
     };
     static constexpr unsigned ResolveSetBits = 11;
     mutable std::array<std::array<ResolveSlot, 2>, 1U << ResolveSetBits> resolve_cache{};
-    u64 mkw_mapping_generation{};
-    mutable u64 mkw_resolve_hits{};
-    mutable u64 mkw_resolve_misses{};
     std::vector<Retired> retired;
     u64 retired_checked_seq{};
     size_t retired_checked_count{};
@@ -1233,6 +1228,9 @@ struct Context::Impl {
     u64 poll_tick_at_change{0};
     std::chrono::steady_clock::time_point poll_last_change{};
     u64 poll_frame_ticks_x8{0};
+    u64 poll_cached_presents{0};
+    bool poll_cached_valid{false};
+    u64 pools_epoch{1};
     u64 full_hash_tick{~u64{0}};
     u64 full_hash_bytes{0};
     [[nodiscard]] u64 PollTick();

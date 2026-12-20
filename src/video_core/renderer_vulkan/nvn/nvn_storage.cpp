@@ -47,8 +47,11 @@ u32 Mip(u32 size, u32 level) {
 
 u64 Context::Impl::PollTick() {
     constexpr u64 IDLE_FRAME_TICKS = 4;
-    const auto now = std::chrono::steady_clock::now();
     const u64 presents = stats.presents.load(std::memory_order_relaxed);
+    if (poll_cached_valid && presents == poll_cached_presents) {
+        return poll_tick;
+    }
+    const auto now = std::chrono::steady_clock::now();
     if (poll_last_change == std::chrono::steady_clock::time_point{}) {
         poll_presents_seen = presents;
         poll_last_change = now;
@@ -72,6 +75,8 @@ u64 Context::Impl::PollTick() {
                              .count()) /
         16;
     poll_tick = (std::max)(poll_tick, poll_tick_at_change + idle);
+    poll_cached_valid = true;
+    poll_cached_presents = presents;
     return poll_tick;
 }
 
@@ -112,6 +117,12 @@ bool Context::Impl::TakePoolCpuWrites(Pool& pool) {
                     const size_t index = static_cast<size_t>(page);
                     if (index < pool.page_write_gen.size()) {
                         pool.page_write_gen[index] = pool.cpu_write_gen;
+                        if ((index >> 3) < pool.page_write_block_gen.size()) {
+                            pool.page_write_block_gen[index >> 3] = pool.cpu_write_gen;
+                        }
+                        if ((index >> 9) < pool.page_write_super_gen.size()) {
+                            pool.page_write_super_gen[index >> 9] = pool.cpu_write_gen;
+                        }
                     }
                 }
             }
@@ -129,6 +140,8 @@ bool Context::Impl::TakePoolCpuWrites(Pool& pool) {
         const size_t page_count =
             static_cast<size_t>((pool.size + Pool::MIRROR_PAGE - 1) / Pool::MIRROR_PAGE);
         pool.page_write_gen.assign(page_count, 0);
+        pool.page_write_block_gen.assign((page_count + 63) / 8, 0);
+        pool.page_write_super_gen.assign((page_count + 511) / 512, 0);
         pool.mirror_armed_bits.assign((page_count + 63) / 64, 0);
         pool.mirror_write_epoch = memory->WriteEpoch(pool.mirror_track);
         pool.mirror_epoch_clean = pool.mirror_write_epoch
@@ -167,6 +180,12 @@ bool Context::Impl::TakePoolCpuWrites(Pool& pool) {
             }
             if (index < pool.page_write_gen.size()) {
                 pool.page_write_gen[index] = pool.cpu_write_gen;
+                if ((index >> 3) < pool.page_write_block_gen.size()) {
+                    pool.page_write_block_gen[index >> 3] = pool.cpu_write_gen;
+                }
+                if ((index >> 9) < pool.page_write_super_gen.size()) {
+                    pool.page_write_super_gen[index >> 9] = pool.cpu_write_gen;
+                }
             }
         }
     }
@@ -249,12 +268,58 @@ bool Context::Impl::PoolWrittenSince(const Pool& pool, u64 offset, u64 size, u32
     if (last >= pool.page_write_gen.size()) {
         return true;
     }
-    for (u64 page = first; page <= last; ++page) {
-        if (pool.page_write_gen[static_cast<size_t>(page)] > gen) {
+    const auto any_written = [&](u64 begin, u64 end) {
+        for (u64 page = begin; page <= end; ++page) {
+            if (pool.page_write_gen[static_cast<size_t>(page)] > gen) {
+                return true;
+            }
+        }
+        return false;
+    };
+    const size_t blocks = pool.page_write_block_gen.size();
+    if (blocks * 8 < pool.page_write_gen.size()) {
+        return any_written(first, last);
+    }
+    const u64 first_block = first >> 3;
+    const u64 last_block = last >> 3;
+    if (first_block == last_block) {
+        return any_written(first, last);
+    }
+    if (pool.page_write_block_gen[static_cast<size_t>(first_block)] > gen &&
+        any_written(first, ((first_block + 1) << 3) - 1)) {
+        return true;
+    }
+    u64 block = first_block + 1;
+    const u64 super_count = pool.page_write_super_gen.size();
+    if (super_count * 64 >= blocks * 8) {
+        while (block < last_block && (block & 63) != 0) {
+            if (pool.page_write_block_gen[static_cast<size_t>(block)] > gen &&
+                any_written(block << 3, ((block + 1) << 3) - 1)) {
+                return true;
+            }
+            ++block;
+        }
+        while (block + 64 <= last_block) {
+            if (pool.page_write_super_gen[static_cast<size_t>(block >> 6)] > gen) {
+                for (u64 k = 0; k < 64; ++k) {
+                    const u64 inner = block + k;
+                    if (pool.page_write_block_gen[static_cast<size_t>(inner)] > gen &&
+                        any_written(inner << 3, ((inner + 1) << 3) - 1)) {
+                        return true;
+                    }
+                }
+            }
+            block += 64;
+        }
+    }
+    for (; block < last_block; ++block) {
+        if (pool.page_write_block_gen[static_cast<size_t>(block)] > gen &&
+            any_written(block << 3, ((block + 1) << 3) - 1)) {
             return true;
         }
     }
-    return false;
+    return pool.page_write_block_gen[static_cast<size_t>(last_block)] > gen &&
+           any_written(last_block << 3, last);
 }
 
 bool Context::Impl::SettleLinearWriteback(Storage& s) {
@@ -310,11 +375,16 @@ void Context::Impl::DetectGuestChange(Storage& s, u64 seq) {
     }
     s.checked_seq = seq;
     const u64 tick = PollTick();
-    const auto pool_it = pools.find(s.pool_serial);
-    if (pool_it == pools.end() || s.pool_offset >= pool_it->second->size) {
+    if (s.pool_cache_epoch != pools_epoch) {
+        const auto it = pools.find(s.pool_serial);
+        s.pool_cache = it != pools.end() ? it->second.get() : nullptr;
+        s.pool_cache_epoch = pools_epoch;
+    }
+    Pool* const pool_ptr = s.pool_cache;
+    if (pool_ptr == nullptr || s.pool_offset >= pool_ptr->size) {
         return;
     }
-    Pool& pool = *pool_it->second;
+    Pool& pool = *pool_ptr;
     const bool watching = s.origin == StorageOrigin::Gpu;
     if (watching && ((pool.flags & PoolFlag::CpuNoAccess) != 0 || pool.IsVirtual())) {
         return;
@@ -1104,7 +1174,7 @@ void Context::Impl::MapVirtualNow(u64 pool_serial, const std::vector<VC::Virtual
     }
     Pool& pool = *found->second;
     if (!mappings.empty()) {
-        ++mkw_mapping_generation;
+        ++pool_generation;
     }
     PoolIndex* const index = [&]() -> PoolIndex* {
         const auto it = storage_index.find(pool_serial);

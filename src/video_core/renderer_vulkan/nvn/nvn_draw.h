@@ -335,6 +335,7 @@ public:
     enum class ShadowPolicy { Flush, Defer, Ignore };
     bool ResolveBuffer(u64 address, u64 size, bool write, BufferRef& out,
                        ShadowPolicy policy = ShadowPolicy::Flush);
+    bool ResolveBufferCached(u64 address, u64 size, BufferRef& out);
 
     void FlushShadows();
     void FlushShadowsOverlapping(const Pool& pool, u64 offset, u64 size);
@@ -724,8 +725,59 @@ private:
         TextureInfo info{};
         u64 serial{};
         std::shared_ptr<Texture> texture;
+        Storage* storage{};
+        u64 epoch{};
     };
-    [[nodiscard]] const TextureSlot& LookupTexture(u32 id) const;
+    // True when the cached slot still names a live texture. Rather than dereferencing the
+    // Texture object after every erase elsewhere (random cache line), check the recent erase
+    // ring when only a few textures were erased since the slot was last verified.
+    [[nodiscard]] bool TextureSlotLive(TextureSlot& slot) const {
+        const u64 epoch = impl.texture_epoch;
+        if (slot.epoch == epoch) {
+            return true;
+        }
+        const u64 delta = epoch - slot.epoch;
+        bool live = false;
+        if (delta != 0 && delta <= 128 && delta <= impl.texture_erased.size()) {
+            const size_t count = impl.texture_erased.size();
+            size_t index = static_cast<size_t>((slot.epoch - 1) % count);
+            live = true;
+            for (u64 k = 0; k < delta; ++k) {
+                if (impl.texture_erased[index] == slot.serial) {
+                    live = false;
+                    break;
+                }
+                if (++index == count) {
+                    index = 0;
+                }
+            }
+        } else {
+            live = slot.texture && slot.texture->live;
+        }
+        if (live) {
+            slot.epoch = epoch;
+        }
+        return live;
+    }
+    mutable std::array<u8, 16384> texture_slot_listed{};
+    mutable std::vector<u32> texture_slot_list;
+    u64 texture_slots_cleaned_present{~u64{0}};
+    [[nodiscard]] const TextureSlot& LookupTextureSlow(u32 id, u64 serial) const;
+    [[nodiscard]] const TextureSlot& LookupTexture(u32 id) const {
+        static const TextureSlot none;
+        if (!submission || id == 0 || id >= submission->texture_pool_snapshot.size()) {
+            return none;
+        }
+        const u64 serial = submission->texture_pool_snapshot[id];
+        if (serial == 0) {
+            return none;
+        }
+        TextureSlot& slot = texture_slots[id & (texture_slots.size() - 1)];
+        if (slot.id == id && slot.serial == serial && slot.texture && TextureSlotLive(slot)) {
+            return slot;
+        }
+        return LookupTextureSlow(id, serial);
+    }
     [[nodiscard]] const std::shared_ptr<Texture>& TextureOfId(u32 id) const;
     mutable std::array<TextureSlot, 16384> texture_slots{};
     u64 texture_slots_cleaned_epoch{0};
@@ -744,6 +796,7 @@ private:
     DrawResources& resources;
     u32 queue;
     DrawHost* host{};
+    InFlight* flight_ptr{};
     const VC::Submission* submission{};
 
     std::array<TargetBinding, MAX_COLOR_TARGETS> color_targets{};
@@ -758,8 +811,6 @@ private:
     struct CachedBuffer {
         BufferRef ref;
         u64 pool_gen{~u64{0}};
-        u64 mapping_gen{~u64{0}};
-        u64 alias_gen{~u64{0}};
         u64 address{};
         u64 binding_size{};
         size_t snapshot_index{UniformSnapshotView::npos};
@@ -773,6 +824,17 @@ private:
     std::set<u64> placeholder_logged;
     GraphicsFixedState fixed{};
     std::array<VC::BufferRange, MAX_VERTEX_STREAMS> vertex_buffers{};
+    struct alignas(64) ResolvedRangeCache {
+        u64 address{};
+        u64 pool_gen{};
+        BufferRef ref{};
+    };
+    struct ResolvedRangeSet {
+        ResolvedRangeCache ways[2];
+    };
+    std::array<ResolvedRangeSet, 2048> range_cache{};
+    // Most consecutive draws bind the same index or vertex buffer again; keep the last
+    // resolution in the context itself so the common repeat hits L1 instead of the big table.
     struct StencilFace {
         u32 value_mask{0xFF};
         u32 write_mask{0xFF};
@@ -906,6 +968,8 @@ private:
     std::vector<std::byte> eye_template_data;
     /// The bound targets have the screen's aspect ratio.
     [[nodiscard]] bool EyeTargetsShaped();
+    bool eye_targets_shaped_valid{};
+    bool eye_targets_shaped_value{};
     /// A uniform slot that carries a camera: pushes the left eye's private copy to scratch_buffers,
     /// notes the right eye's as an override and returns true. False: not a camera (nothing pushed).
     bool EyeCameraBank(u32 stage, u32 slot, bool graphics);
@@ -919,7 +983,8 @@ private:
     bool EyeInstanceTable(const BufferBinding& binding, u32 stage);
     /// What both do once the buffer is one that may hold cameras: `bank` is what the camera
     /// override is asked with.
-    bool EyeBankCopies(const BufferBinding& binding, u32 bank, u32 stage, bool graphics);
+    bool EyeBankCopies(const BufferBinding& binding, u32 bank, u32 stage, bool graphics,
+                       u32 slot = ~u32{0});
     /// Ends the right-eye recording of the pass that just ended and runs it over the eye twins.
     void FinishEyePass();
     /// scratch_writes with the overrides applied, in eye_writes / eye_buffers / eye_images.
@@ -1042,8 +1107,20 @@ private:
         u64 tex_epoch{~u64{0}};
         std::array<u64, BIND_STAGES> handle_gen{};
     } query_cache;
+    struct CombinedInfoCache {
+        const void* snapshot{};
+        u64 epoch{};
+        u32 id{~0u};
+        u32 pad{};
+        TextureInfo info{};
+    };
+    // Texture info depends only on the texture id (word low bits) and the pool snapshot, so a
+    // smaller two-way table keyed by id stays cache-resident while sharing entries across slots.
+    static constexpr size_t CombinedInfoSets = 512;
+    mutable std::array<std::array<CombinedInfoCache, 2>, CombinedInfoSets> combined_info_cache{};
     [[nodiscard]] bool MatchesTextures(const GraphicsPipeline& candidate,
-                                       const TextureOracle& oracle) const;
+                                       const TextureOracle& oracle,
+                                       u32 stage_mask = ~u32{0}) const;
     [[nodiscard]] bool QueriesValidFor(const GraphicsPipeline& candidate,
                                        const std::array<u64, BIND_STAGES>& cached_gen,
                                        const void* cached_tex_snapshot,
@@ -1058,8 +1135,67 @@ private:
     u64 bank_clock{0};
     u64 compute_uniform_gen{0};
     std::array<u64, BIND_STAGES> storage_gen{};
+    std::array<u64, BIND_STAGES> uniform_gen{};
     std::array<u64, BIND_STAGES> handle_gen{};
+    std::array<u64, BIND_STAGES> combined_gen{};
     std::array<u64, 2> push_gen{};
+    // Diagnostic: how often consecutive draws of a pass repeat the previous draw's binding state.
+    const void* dbg_last_pipe{};
+    std::array<u64, BIND_STAGES> dbg_last_combined{}, dbg_last_handle{}, dbg_last_uniform{},
+        dbg_last_storage{};
+    u64 dbg_draws{}, dbg_same_pipe{}, dbg_same_tex{}, dbg_same_uni{}, dbg_same_all{};
+    u64 dbg_pipe_fast{}, dbg_pipe_memo{}, dbg_pipe_new{};
+    u64 dbg_img_hit{}, dbg_img_build{};
+    // Descriptor image binding results for the last draw of the open pass, reused when the next
+    // draw binds the same pipeline and texture/sampler handles and the images' states still match.
+    struct ImageSectionCache {
+        bool valid{false};
+        const void* pipe{};
+        std::array<u64, BIND_STAGES> combined{}, handle{};
+        u64 tex_epoch{};
+        const void* snapshot{};
+        bool vr_active{};
+        u64 pass_serial{};
+        const void* flight{};
+        u64 flight_seq{};
+        u64 image_mask{};
+        bool image_writes{};
+        bool read_only_depth{};
+        bool depth_relevant{};
+        bool depth_readable{};
+        std::vector<DrawPlan::ImageUse> uses;
+        std::vector<DrawPlan::ImageBinding> bindings;
+        std::vector<VkDescriptorImageInfo> images;
+        struct StorageCheck {
+            Storage* storage{};
+            u64 view_epoch{};
+            u32 image_gen{};
+            VkImageLayout layout{};
+            VkFormat format{};
+            VkFormat storage_view{};
+            VkImageUsageFlags usage{};
+            bool storage_alias{};
+            bool bc_standin{};
+            bool pending_unrestricted{};
+            bool eye_active{};
+            bool depth{};
+            bool stencil{};
+        };
+        std::vector<StorageCheck> storages;
+        void Invalidate() {
+            valid = false;
+            storages.clear();
+            uses.clear();
+            bindings.clear();
+            images.clear();
+        }
+    };
+    ImageSectionCache image_cache;
+    u64 pass_serial{};
+    bool image_cacheable{};
+    bool image_depth_relevant{};
+    bool image_depth_readable{};
+    bool image_cache_hit{};
     std::array<u32, 3> mesh_dims{};
     u32 mesh_first{};
     u64 mesh_draw_gen{};
@@ -1236,7 +1372,7 @@ private:
     } dbg_call;
 
     [[nodiscard]] GpuProf::Flight* ProfFlight() const {
-        return impl.gpu_profiler ? host->HostFlight().gpu_prof.get() : nullptr;
+        return impl.gpu_profiler ? flight_ptr->gpu_prof.get() : nullptr;
     }
     struct ProfPass {
         u32 begin{GpuProf::NONE};
@@ -1300,6 +1436,43 @@ private:
         return CostSplit::VertexCount(cs_draw_mode, count);
     }
 };
+
+inline bool DrawContext::ResolveBufferCached(u64 address, u64 size, BufferRef& out) {
+    const u64 gen = impl.pool_generation.load(std::memory_order_acquire);
+    if (address != 0) {
+        const u64 slot = ((address * 0x9e3779b97f4a7c15ULL) >> 53) &
+                         (range_cache.size() - 1);
+        ResolvedRangeSet& set = range_cache[slot];
+        for (u32 way = 0; way < 2; ++way) {
+            ResolvedRangeCache& cached = set.ways[way];
+            if (cached.address == address && cached.ref.range >= size &&
+                cached.pool_gen == gen && cached.ref.pool != nullptr &&
+                cached.ref.buffer != VK_NULL_HANDLE) {
+                out = cached.ref;
+                out.range = size;
+                impl.NoteUse(*out.pool, flight_ptr->seq);
+                return true;
+            }
+        }
+    }
+    if (!ResolveBuffer(address, size, false, out, ShadowPolicy::Defer)) {
+        return false;
+    }
+    if (out.pool != nullptr && address != 0 &&
+        !out.pool->pending.load(std::memory_order_acquire) && !out.pool->upload_pending) {
+        const u64 slot = ((address * 0x9e3779b97f4a7c15ULL) >> 53) &
+                         (range_cache.size() - 1);
+        ResolvedRangeSet& set = range_cache[slot];
+        ResolvedRangeCache* dst = &set.ways[0];
+        if (dst->address != 0 && dst->pool_gen == gen) {
+            dst = &set.ways[1];
+        }
+        dst->address = address;
+        dst->pool_gen = gen;
+        dst->ref = out;
+    }
+    return true;
+}
 
 class DrawOracle final : public TextureOracle, public InputsProvider {
 public:

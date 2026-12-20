@@ -414,7 +414,7 @@ bool DrawContext::EvaluateDlss(const UpscaleJob& job, bool dlaa,
         }
     }
     const std::shared_ptr<Context::Impl::GameDlssTarget> target = impl.game_dlss[job.viewport].target;
-    host->HostFlight().keepalive.push_back(target);
+    (*flight_ptr).keepalive.push_back(target);
 
     const auto target_barrier = [&](VkAccessFlags src_access, VkAccessFlags dst_access,
                                     VkImageLayout old_layout) {
@@ -610,7 +610,7 @@ bool DrawContext::EvaluateFsr3(const UpscaleJob& job,
     VkImage output_image = VK_NULL_HANDLE;
     try {
         output_image = impl.fsr3_gpu->Record(cmd, profile, state, inputs,
-                                             host->HostFlight().keepalive);
+                                             (*flight_ptr).keepalive);
     } catch (const vk::Exception& exception) {
         LOG_ERROR(Render_Vulkan, "[nvn] FSR 3.1 evaluation failed ({}); falling back",
                   exception.what());
@@ -795,8 +795,8 @@ bool DrawContext::UpscaleDecodeSrgb(const UpscaleJob& job, VkImageView source_vi
     cmd.PushConstants(layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(push), &push);
     cmd.Draw(3, 1, 0, 0);
     cmd.EndRenderPass();
-    host->HostFlight().keepalive.push_back(std::move(descriptors));
-    host->HostFlight().keepalive.push_back(std::move(framebuffer));
+    (*flight_ptr).keepalive.push_back(std::move(descriptors));
+    (*flight_ptr).keepalive.push_back(std::move(framebuffer));
     host->HostMarkWritten();
     host->HostTransition(storage, VK_IMAGE_LAYOUT_GENERAL);
     host->HostNoteTouched(job.output.texture->storage);
@@ -845,7 +845,7 @@ bool DrawContext::UpscaleWithoutDlss(const UpscaleJob& job, bool use_fsr) {
                 std::make_shared<::Vulkan::FSR>(impl.device, *impl.allocator, 1, extent);
             impl.upscaler_fsr_extent = extent;
         }
-        host->HostFlight().keepalive.push_back(impl.upscaler_fsr);
+        (*flight_ptr).keepalive.push_back(impl.upscaler_fsr);
         const VkImageView input_view = input_view_of();
         if (!input_view) {
             return false;
@@ -863,7 +863,7 @@ bool DrawContext::UpscaleWithoutDlss(const UpscaleJob& job, bool use_fsr) {
         const VkImageView result_view = impl.upscaler_fsr->Record(
             impl.device, host->HostCmd(), 0, *input.storage->image, input_view,
             {input_width, input_height}, crop);
-        host->HostFlight().keepalive.push_back(impl.upscaler_fsr->TakeRecordResources());
+        (*flight_ptr).keepalive.push_back(impl.upscaler_fsr->TakeRecordResources());
         if (job.decode_srgb &&
             UpscaleDecodeSrgb(job, result_view,
                               {0, 0, output_rect.width, output_rect.height}, extent)) {
@@ -1186,7 +1186,7 @@ bool DrawContext::UpscaleNetwork(const VideoCore::Upscaler::Rect& input_rect,
         (depth && !host->HostEnsureContents(*depth->storage, false))) {
         return false;
     }
-    const u64 seq = host->HostFlight().seq;
+    const u64 seq = (*flight_ptr).seq;
     impl.NoteUse(*colour, seq);
     impl.NoteUse(*output, seq);
     if (depth) {
@@ -1265,7 +1265,7 @@ bool DrawContext::UpscaleMovieNetwork(Texture& input, Texture& output) {
         !host->HostEnsureContents(*output.storage, covers_output)) {
         return false;
     }
-    const u64 seq = host->HostFlight().seq;
+    const u64 seq = (*flight_ptr).seq;
     impl.NoteUse(input, seq);
     impl.NoteUse(output, seq);
 
@@ -1306,7 +1306,7 @@ void DrawContext::EvaluateDlssOp(const VC::EvaluateDlssPayload& p) {
         if (it == impl.textures.end() || !it->second || !it->second->storage) {
             return false;
         }
-        impl.NoteUse(*it->second, host->HostFlight().seq);
+        impl.NoteUse(*it->second, (*flight_ptr).seq);
         held[slot] = it->second;
         image.texture = it->second.get();
         image.level = ref.texture.level;

@@ -202,6 +202,14 @@ struct NvnStereoControl {
     std::array<Reject, 12> rejects{};
     /// Frames drawn in stereo for which no main camera was found.
     std::atomic<std::uint64_t> race_blank_presents{};
+    /// Diagnostic: graphics draw binding states compared with the previous draw of the pass.
+    std::atomic<std::uint64_t> dbg_draws{}, dbg_same_pipe{}, dbg_same_tex{}, dbg_same_uni{},
+        dbg_same_all{};
+    std::atomic<std::uint64_t> dbg_pipe_fast{}, dbg_pipe_memo{}, dbg_pipe_new{};
+    std::atomic<std::uint64_t> dbg_img_hit{}, dbg_img_build{};
+    /// Diagnostic: why the replay did or did not hand a piece of a submission to the GPU early.
+    std::atomic<std::uint64_t> es_calls{}, es_cond{}, es_inline{}, es_clears{}, es_time{},
+        es_pass{}, es_flat{}, es_pieces{}, es_piece_us{}, es_suspends{};
 };
 /// Held while the head's eye poses and the camera offset made from them are written (the
 /// presenter, once a headset frame) or read (the replay, at a frame's start), so the cameras a

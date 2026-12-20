@@ -2152,7 +2152,10 @@ bool Recorder::ResolvePoolRange(u64 address, u64 size, Pool*& pool, u64& offset,
         Failed(op, reason);
         return false;
     }
-    impl.EnsureBacking(*pool);
+    if (pool->pending.load(std::memory_order_acquire) || pool->upload_pending ||
+        (pool->backing == Pool::Backing::Mirror && !pool->buffer && pool->size > 0)) {
+        impl.EnsureBacking(*pool);
+    }
     if (pool->backing == Pool::Backing::None) {
         Unsupported(op, fmt::format("pool {:#x} has no backing", pool->address));
         return false;
@@ -6738,6 +6741,7 @@ void Recorder::Suspend() {
         return;
     }
     SubmitPiece();
+    VideoCommon::VR::nvn_stereo.es_suspends.fetch_add(1, std::memory_order_relaxed);
     if (Debug::Timeline()) {
         Debug::TimelineEvent("event_wait", flight.seq);
     }
@@ -9011,8 +9015,12 @@ void Recorder::WaitForSegment(u64 value) {
 
 void Recorder::MaybeSubmitEarly() {
     const Debug::Config& config = Debug::Get();
+    auto& es = VideoCommon::VR::nvn_stereo;
+    es.es_calls.fetch_add(1, std::memory_order_relaxed);
     if (config.early_interval_us == 0 || !impl.options.early_submit || finished || condition_open ||
         (!draw.PassOpen() && (draw.HasInlineUpdates() || draw.HasPendingClears()))) {
+        (condition_open ? es.es_cond : draw.HasInlineUpdates() ? es.es_inline : es.es_clears)
+            .fetch_add(1, std::memory_order_relaxed);
         return;
     }
     const auto now = std::chrono::steady_clock::now();
@@ -9029,9 +9037,11 @@ void Recorder::MaybeSubmitEarly() {
             VideoCommon::VR::nvn_stereo.submit_pass_us.load(std::memory_order_relaxed));
         if (elapsed < (early_pieces == 0 ? (std::min<u64>)(config.early_first_us, stereo_us)
                                          : stereo_us)) {
+            es.es_time.fetch_add(1, std::memory_order_relaxed);
             return;
         }
         if (draw.PassOpen() && (pass_us == 0 || elapsed < pass_us)) {
+            es.es_pass.fetch_add(1, std::memory_order_relaxed);
             return;
         }
     } else if (impl.mkw_coalesce_early_submit) {
@@ -9039,10 +9049,12 @@ void Recorder::MaybeSubmitEarly() {
         const u64 busy_until = impl.gpu_submitted_seq.load(std::memory_order_relaxed);
         const u64 busy_wait_us = impl.mario_kart_world ? 8000 : 4000;
         if (done < busy_until && busy_until < flight.seq && elapsed < busy_wait_us) {
+            es.es_flat.fetch_add(1, std::memory_order_relaxed);
             return;
         }
         if (!CoalescedEarlySubmitDue(early_pieces, elapsed, normal_us, config.early_pass_us,
                                      draw.PassOpen(), draw.HasShadows())) {
+            es.es_flat.fetch_add(1, std::memory_order_relaxed);
             return;
         }
     } else {
@@ -9057,6 +9069,12 @@ void Recorder::MaybeSubmitEarly() {
     impl.FlushSubmitBatch();
     ++early_pieces;
     impl.stats.early_submits.fetch_add(1, std::memory_order_relaxed);
+    es.es_pieces.fetch_add(1, std::memory_order_relaxed);
+    es.es_piece_us.fetch_add(
+        static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(
+                             std::chrono::steady_clock::now() - now)
+                             .count()),
+        std::memory_order_relaxed);
     if (Debug::Timeline()) {
         Debug::TimelineEvent("piece", flight.seq);
     }

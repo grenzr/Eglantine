@@ -180,7 +180,7 @@ std::string DrawContext::DescribeInputs(const PipelineBase* logged_pipeline, boo
         std::vector<std::pair<u64, u64>> covered;
         if (host != nullptr && !from_snapshot) {
             impl.ApplyPendingInlineWrites(binding.address, bytes.data(), want,
-                                          host->HostFlight().seq, &covered);
+                                          (*flight_ptr).seq, &covered);
         }
         for (const InlineUpdate& update : inline_updates) {
             const u64 lo = (std::max)(update.address, binding.address);

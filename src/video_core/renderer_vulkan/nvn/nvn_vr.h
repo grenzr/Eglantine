@@ -110,6 +110,26 @@ struct VrState {
         std::shared_ptr<const std::atomic<u64>> write_epoch;
     };
     std::vector<CameraWatch> camera_watches;
+    /// Last camera-bank answer for each (stage, uniform slot), valid while the binding and the
+    /// bytes backing it are unchanged. 0 empty, 1 not a camera, 2 a matched camera copy.
+    struct CameraSlotCache {
+        u64 seq{~u64{0}};
+        u64 address{};
+        u32 size{};
+        u8 bank{};
+        u8 flags{};
+        u8 result{};
+        u8 has_snapshot{};
+        u32 snapshot_index{};
+        u64 stable_gen{};
+        const std::atomic<u64>* watch_epoch{};
+        u64 watch_epoch_value{};
+        u64 written_gen{};
+        u8 overlap_free{};
+        u32 copy_slot{};
+        std::array<VkDescriptorBufferInfo, 2> info{};
+    };
+    std::array<std::array<CameraSlotCache, 32>, 8> camera_slot_cache{};
     /// (trace) Camera bank lookups: all, found by snapshot, found by content, new.
     /// Then, of a traced frame's slow lookups: not in the snapshot, no snapshot, under an
     /// inline update, first seen or changed.

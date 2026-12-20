@@ -35,7 +35,8 @@ size_t UniformSnapshotView::Find(u64 address, u64 size) const {
         return npos;
     }
     const auto& ranges = snapshot->ranges;
-    size_t& index = recent[(address >> 8) % recent.size()];
+    const size_t recent_at = static_cast<size_t>((address >> 8) * 0x9e3779b97f4a7c15ULL >> 55);
+    size_t& index = recent[recent_at & (recent.size() - 1)];
     if (index >= ranges.size() || address < ranges[index].begin || address >= ranges[index].end) {
         index = First(address);
         if (index >= ranges.size() || address < ranges[index].begin) {
@@ -323,7 +324,7 @@ std::optional<VkDescriptorBufferInfo> DrawContext::SnapshotUniform(size_t index,
 void DrawContext::OnEventWaitPassed(u64 event_address) {
     impl.uniform_snapshots.OnEventWait(usnap, event_address);
     if (host != nullptr) {
-        impl.InvalidatePendingInlineBytes(host->HostFlight().seq);
+        impl.InvalidatePendingInlineBytes((*flight_ptr).seq);
     }
 }
 

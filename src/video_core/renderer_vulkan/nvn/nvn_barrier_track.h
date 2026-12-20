@@ -5,6 +5,9 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
+#include <bit>
+#include <cstdint>
 #include <span>
 #include <vector>
 
@@ -125,13 +128,13 @@ public:
         if (begin >= end) {
             return;
         }
-        for (Reads& reads : resources) {
-            if (reads.resource == resource) {
-                reads.recent.Join(begin, end);
-                return;
-            }
+        const u32 at = Find(resource);
+        if (at < resources.size()) {
+            resources[at].recent.Join(begin, end);
+            return;
         }
         resources.push_back({resource, {begin, end}, {}});
+        Insert(static_cast<u32>(resources.size() - 1));
     }
 
     void NoteUnknownRead() noexcept {
@@ -162,22 +165,81 @@ public:
         if (unknown_ordered) {
             return true;
         }
-        for (const Reads& reads : resources) {
-            if (reads.resource == resource) {
-                return reads.ordered.begin < end && begin < reads.ordered.end;
-            }
+        const u32 at = Find(resource);
+        if (at < resources.size()) {
+            const Reads& reads = resources[at];
+            return reads.ordered.begin < end && begin < reads.ordered.end;
         }
         return false;
     }
 
     void Clear() noexcept {
         resources.clear();
+        if (++bucket_stamp == 0) {
+            for (Bucket& bucket : buckets) {
+                bucket.stamp = 0;
+            }
+            bucket_stamp = 1;
+        }
+        indexed = 0;
         unknown_recent = false;
         unknown_ordered = false;
         any_ordered = false;
     }
 
 private:
+    static constexpr size_t BUCKETS = 512;
+    struct Bucket {
+        u32 stamp{};
+        u32 index{};
+    };
+    [[nodiscard]] u32 BucketSlot(const void* resource) const noexcept {
+        const u64 hash = reinterpret_cast<std::uintptr_t>(resource) * 0x9e3779b97f4a7c15ULL;
+        return static_cast<u32>(hash >> (64 - std::countr_zero(BUCKETS)));
+    }
+    [[nodiscard]] u32 Find(const void* resource) const noexcept {
+        if (!indexed) {
+            for (u32 i = 0; i < static_cast<u32>(resources.size()); ++i) {
+                if (resources[i].resource == resource) {
+                    return i;
+                }
+            }
+            return static_cast<u32>(resources.size());
+        }
+        u32 at = BucketSlot(resource);
+        while (buckets[at].stamp == bucket_stamp) {
+            const u32 index = buckets[at].index;
+            if (resources[index].resource == resource) {
+                return index;
+            }
+            at = (at + 1) & (BUCKETS - 1);
+        }
+        return static_cast<u32>(resources.size());
+    }
+    void Insert(u32 index) noexcept {
+        if (resources.size() * 2 > BUCKETS) {
+            indexed = 0;
+            return;
+        }
+        if (!indexed) {
+            for (u32 i = 0; i < index; ++i) {
+                InsertRaw(i);
+            }
+            indexed = 1;
+        }
+        InsertRaw(index);
+    }
+    void InsertRaw(u32 index) noexcept {
+        u32 at = BucketSlot(resources[index].resource);
+        while (buckets[at].stamp == bucket_stamp) {
+            at = (at + 1) & (BUCKETS - 1);
+        }
+        buckets[at] = {bucket_stamp, index};
+    }
+
+    std::array<Bucket, BUCKETS> buckets{};
+    u32 bucket_stamp{1};
+    u8 indexed{};
     struct Span {
         u64 begin{};
         u64 end{};

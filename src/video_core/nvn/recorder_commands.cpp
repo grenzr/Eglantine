@@ -380,6 +380,32 @@ u64 Recorder::EndRecording(u64 cmd_va) {
     list->refs.erase(std::unique(list->refs.begin(), list->refs.end()), list->refs.end());
     list->index = std::move(cb->index);
     cb->index = {};
+    if (!list->index.uniforms.empty()) {
+        list->uniform_cache = true;
+        list->uniform_spans.reserve(list->index.uniforms.size() * 2);
+        for (const size_t offset : list->index.uniforms) {
+            const auto* header = reinterpret_cast<const RecordHeader*>(&list->words[offset]);
+            const u32 payload_size = RecordPayloadSize(header);
+            if (payload_size < sizeof(BindBuffersPayload)) {
+                continue;
+            }
+            const auto* payload = RecordPayload<BindBuffersPayload>(header);
+            const u32 available =
+                (payload_size - static_cast<u32>(sizeof(BindBuffersPayload))) /
+                static_cast<u32>(sizeof(BufferRange));
+            const BufferRange* bound = TrailingArray<BufferRange>(payload);
+            const u32 count = (std::min)(payload->count, available);
+            list->uniform_slots += count;
+            for (u32 i = 0; i < count; ++i) {
+                const u64 size = (std::min)(bound[i].size, UNIFORM_SNAPSHOT_MAX_BINDING);
+                const u64 begin = bound[i].address;
+                if (begin == 0 || size == 0) {
+                    continue;
+                }
+                list->uniform_spans.push_back({begin, begin + size});
+            }
+        }
+    }
     if (list->index.has_calls) {
         for (size_t offset : list->index.expand) {
             const auto* header = reinterpret_cast<const RecordHeader*>(&list->words[offset]);

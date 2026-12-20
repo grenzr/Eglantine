@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstddef>
 #include <memory>
+#include <span>
 #include <utility>
 #include <functional>
 #include <vector>
@@ -34,6 +35,13 @@ public:
         static_cast<void>(id);
         static_cast<void>(va);
         static_cast<void>(size);
+    }
+    virtual void ArmRuns(u64 id, u64 base, std::span<const std::pair<u64, u64>> runs) {
+        for (const auto& [begin, end] : runs) {
+            if (end > begin) {
+                Arm(id, base + begin, end - begin);
+            }
+        }
     }
     virtual void TakeWritten(u64 id, u64 va, u64 size, std::vector<std::pair<u64, u64>>& runs) {
         static_cast<void>(id);
