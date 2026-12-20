@@ -22,6 +22,7 @@
 #include "common/container/unordered_map.h"
 #include "video_core/vr_camera_override.h"
 #include "video_core/vr_geometry_probe.h"
+#include "video_core/vr_race_camera.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 
 namespace Vulkan::Nvn {
@@ -60,10 +61,9 @@ struct VrState {
     bool presented_pair{}, presented_pair_before{};
     u32 reject_lines{};
     bool other_seen{};
-    u32 chase_frames{};
-    u32 other_frames{};
-    u32 blank_frames{};
-    bool race{};
+    VideoCommon::VR::RaceCamera race_camera;
+    u32 scene_camera_draws{};
+    VkExtent2D scene_viewport{};
     u64 watch_address{};
     u64 watch_seq{~u64{0}};
     /// This frame's passes and dispatches are logged (stereo_trace).

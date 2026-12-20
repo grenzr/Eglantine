@@ -264,18 +264,17 @@ void Context::Impl::VrBeginFrame() {
     namespace VR = VideoCommon::VR;
     auto& control = VR::geometry_probe;
     const VR::GeometryProbeSettings settings = control.Snapshot();
-    const auto headset = control.HeadsetFrustums();
+    VR::CameraOffset base = settings.mount;
+    std::array<VR::EyeFrustum, 2> headset{};
+    {
+        std::scoped_lock sample{VR::headset_sample_mutex};
+        headset = control.HeadsetFrustums();
+        vr.poses = control.HeadsetPoses();
+        VR::camera_override.ActiveOffset(base);
+    }
     const bool was_active = vr.active;
     const bool live =
         settings.enabled && settings.continuous && VR::LiveFrustumsReady(settings, headset);
-    // Two eyes are for the world seen from the kart. A menu's grid is cut out by scissors meant
-    // for the flat screen, its preview models have cameras of their own, and the seat in the
-    // kart is a place only for the camera that follows the kart: whatever the last frame drew
-    // without that camera, the next is the game's own picture, shown flat. Two frames on end
-    // with it turn stereo on, two with other cameras only turn it off, so that one stray frame
-    // does neither. The game presents some pictures it drew nothing of the world for (while
-    // driving, up to three a second): they say nothing, until there is half a second of them,
-    // which is a screen without a world.
     const bool chase = std::exchange(vr.chase_seen, false);
     const bool other = std::exchange(vr.other_seen, false);
     {
@@ -310,38 +309,32 @@ void Context::Impl::VrBeginFrame() {
         vr.presented_before = std::exchange(vr.presented_image, 0);
         vr.presented_pair_before = std::exchange(vr.presented_pair, false);
     }
-    if (!live) {
-        vr.chase_frames = vr.other_frames = vr.blank_frames = 0;
-        vr.race = false;
-    } else if (chase) {
-        vr.chase_frames = (std::min)(vr.chase_frames + 1, 1000u);
-        vr.other_frames = vr.blank_frames = 0;
-        VR::nvn_stereo.chase_presents.fetch_add(1, std::memory_order_relaxed);
-    } else if (other) {
-        vr.other_frames = (std::min)(vr.other_frames + 1, 1000u);
-        vr.chase_frames = vr.blank_frames = 0;
-        VR::nvn_stereo.other_presents.fetch_add(1, std::memory_order_relaxed);
-    } else {
-        vr.blank_frames = (std::min)(vr.blank_frames + 1, 1000u);
-        VR::nvn_stereo.blank_presents.fetch_add(1, std::memory_order_relaxed);
-        if (was_active) {
-            VR::nvn_stereo.race_blank_presents.fetch_add(1, std::memory_order_relaxed);
+    if (live) {
+        auto& counters = VR::nvn_stereo;
+        if (chase) {
+            counters.chase_presents.fetch_add(1, std::memory_order_relaxed);
+        } else if (other) {
+            counters.other_presents.fetch_add(1, std::memory_order_relaxed);
+        } else {
+            counters.blank_presents.fetch_add(1, std::memory_order_relaxed);
+            if (was_active) {
+                counters.race_blank_presents.fetch_add(1, std::memory_order_relaxed);
+            }
         }
     }
-    if (vr.chase_frames >= 2) {
-        vr.race = true;
-    } else if (vr.other_frames >= 2 || vr.blank_frames >= 30) {
-        vr.race = false;
-    }
-    const bool race = vr.race || !VR::nvn_stereo.race_only.load(std::memory_order_relaxed);
+    const bool race = vr.race_camera.Update(live, chase, other) ||
+                      !VR::nvn_stereo.race_only.load(std::memory_order_relaxed);
     vr.active = live && race;
     vr.watch = live && !race;
     VR::nvn_stereo.race.store(vr.active ? 1 : 0, std::memory_order_relaxed);
     if (vr.active != was_active) {
-        LOG_INFO(Render_Vulkan, "[nvn] vr: stereo rendering {}", vr.active ? "on" : "off");
+        LOG_INFO(Render_Vulkan, "[nvn] vr: stereo rendering {} at present {}",
+                 vr.active ? "on" : "off", presents_recorded);
     }
     vr.trace = false;
     vr.eye_pass_index = 0;
+    vr.scene_camera_draws = 0;
+    vr.scene_viewport = {};
     if (!vr.active) {
         return;
     }
@@ -372,12 +365,6 @@ void Context::Impl::VrBeginFrame() {
     vr.frustum[0] = own ? headset[0] : settings.fov;
     // Headset lenses are mirror images; the bench gives the right eye the mirrored frustum.
     vr.frustum[1] = own ? headset[1] : VR::MirrorFrustum(settings.fov);
-    VR::CameraOffset base = settings.mount;
-    {
-        std::scoped_lock sample{VR::headset_sample_mutex};
-        vr.poses = control.HeadsetPoses();
-        VR::camera_override.ActiveOffset(base);
-    }
     // The real distance between the eyes, for the panel; 64 mm without a headset.
     float eye_distance = 0;
     for (size_t i = 0; i < 3; ++i) {

@@ -6,6 +6,7 @@
 #include <vector>
 #include "video_core/vr_stereo.h"
 #include "video_core/vr_geometry_probe.h"
+#include "video_core/vr_race_camera.h"
 #include "video_core/vr_replay_plan.h"
 #include "video_core/vr_presentation.h"
 
@@ -15,6 +16,50 @@ void Check(bool success, const char* message) {
     if (!success) {
         throw std::runtime_error(message);
     }
+}
+
+void CheckRaceCamera() {
+    RaceCamera camera;
+    const auto run = [&](unsigned count, bool chase, bool other, bool expected) {
+        for (unsigned i = 0; i < count; ++i) {
+            Check(camera.Update(true, chase, other) == expected, "unexpected camera transition");
+        }
+    };
+    const auto enter = [&] {
+        run(RaceCamera::EntryFrames - 1, true, false, false);
+        run(1, true, true, true);
+    };
+    run(70, true, false, false);
+    run(1, false, true, false);
+    run(32, true, false, false);
+    run(1, false, false, false);
+    enter();
+    run(29, false, false, true);
+    run(1, true, false, true);
+    run(29, false, false, true);
+    run(1, false, false, false);
+    run(300, false, false, false);
+    enter();
+    run(1, false, true, true);
+    run(1, false, false, true);
+    run(1, false, true, true);
+    run(1, false, true, false);
+    enter();
+    Check(!camera.Update(false, true, false), "disabling stereo left the camera active");
+    enter();
+}
+
+void CheckPictureSizes() {
+    NvnStereoControl::PictureSize size;
+    size.Observe(2560, 1440);
+    size.Observe(0, 0);
+    size.Observe(2560, 1440);
+    Check(size.changes == 0 && size.missing == 1, "missing viewport changed the size");
+    size.Observe(1920, 1080);
+    size.Observe(1918, 1080);
+    Check(size.samples == 4 && size.low == 1080 && size.high == 1440 &&
+              size.height_sum == 5040 && size.changes == 2,
+          "viewport statistics lost a change");
 }
 
 void CheckIdentity(const Matrix& matrix) {
@@ -1677,6 +1722,8 @@ int main() try {
     const Matrix projection{.882948f,0,0,0,0,1.569685f,-.18f,0,
                              0,0,-1.00002f,-.200002f,0,0,-1,0};
     CheckPresentationBoundary(projection);
+    CheckRaceCamera();
+    CheckPictureSizes();
     CheckEyeFrustumComposition(projection);
     CheckChangingFieldOfView(projection);
     CheckScalarLensReconstruction(projection);
