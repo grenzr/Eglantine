@@ -874,7 +874,8 @@ VkResult Context::Impl::SubmitSparseBind(VkBindSparseInfo info,
                                         std::shared_ptr<const Storage> storage,
                                         std::span<const u32> detached_pages, u32 image_binds,
                                         bool& queued) {
-    constexpr size_t MAX_PENDING_BINDS = 8;
+    const size_t MAX_PENDING_BINDS = std::clamp<size_t>(
+        VideoCommon::VR::nvn_stereo.sparse_pending_cap.load(std::memory_order_relaxed), 1, 512);
     auto& timing = VideoCommon::VR::xr_timing;
     RetireSparseBinds();
     queued = false;

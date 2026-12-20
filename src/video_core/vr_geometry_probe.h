@@ -228,6 +228,13 @@ struct NvnStereoControl {
     /// statistics (every allocation with its size, usage and kind) to the file named by
     /// EDEN_VR_VMA_DUMP, or vma-dump.json in the working directory.
     std::atomic<int> vma_dump_request{0};
+    /// Sparse texture residency (vr_sparse). same_flight_async: a bind for an image the current
+    /// submission already used is handed to the GPU like any other instead of being waited for.
+    /// Waiting drains everything the replay has submitted: with a headset's compositor sharing
+    /// the GPU that took 20-70 ms a bind, in bursts, wherever a track streams in new ground.
+    /// pending_cap: binds in flight before the replay waits for one (upstream: off and 8).
+    std::atomic<bool> sparse_same_flight_async{true};
+    std::atomic<std::uint32_t> sparse_pending_cap{64};
     /// Diagnostic (vr_turbo 0): pauses the GPU clock-boost load of the force-max-clock setting.
     std::atomic<int> turbo_paused{0};
     /// Diagnostic: why the replay did or did not hand a piece of a submission to the GPU early.

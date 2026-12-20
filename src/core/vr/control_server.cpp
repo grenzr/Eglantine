@@ -335,6 +335,21 @@ std::string ControlServer::Handle(const std::string& line) {
             << " immediate_wait_max_us=" << t.immediate_wait_max_us.exchange(0);
         return out.str();
     }
+    if (command == "vr_sparse") {
+        auto& control = VideoCommon::VR::nvn_stereo;
+        int same_flight{};
+        unsigned cap{control.sparse_pending_cap.load()};
+        if (stream >> same_flight) {
+            if ((same_flight != 0 && same_flight != 1) ||
+                (!(stream >> std::ws).eof() && (!(stream >> cap) || cap < 1 || cap > 512))) {
+                return "ERR vr_sparse [<same-flight binds handed to the GPU 0|1> [pending 1..512]]";
+            }
+            control.sparse_same_flight_async.store(same_flight != 0);
+            control.sparse_pending_cap.store(cap);
+        }
+        return "OK same_flight_async=" + std::to_string(control.sparse_same_flight_async.load()) +
+               " pending_cap=" + std::to_string(control.sparse_pending_cap.load());
+    }
     if (command == "vr_pressure") {
         unsigned reserve{}, idle{};
         if (!(stream >> reserve >> idle) || reserve < 1 || reserve > 40 || idle < 16 ||

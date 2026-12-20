@@ -3134,7 +3134,10 @@ void Recorder::SyncSparse(Storage& s, bool will_overwrite, bool used_in_flight) 
     }
     const Common::FrameStats::Scope stall{Common::FrameStats::Cause::TextureUpload};
     SparseBacking::Uploads uploads;
-    auto retain = used_in_flight ? std::shared_ptr<Storage>{} : s.weak_from_this().lock();
+    const bool wait_for_bind =
+        used_in_flight &&
+        !VideoCommon::VR::nvn_stereo.sparse_same_flight_async.load(std::memory_order_relaxed);
+    auto retain = wait_for_bind ? std::shared_ptr<Storage>{} : s.weak_from_this().lock();
     if (!sparse.Prepare(impl, s, uploads, std::move(retain))) {
         return;
     }
