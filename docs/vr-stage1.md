@@ -85,7 +85,7 @@ Still open from this session:
 
 - In a static scene the replay took 14.6 ms per frame on the headset against 7-10 ms offline
   at the same draw count. Moving the mount offline at 60 Hz did not change the rate, so head
-  motion is not the cause. Not explained.
+  motion is not the cause. See the shared core below for one candidate.
 - One-off submits that wait for their fence (`ImmediateSubmit`, 1.6-3.6 per second while new
   ground streams in) also drain the GPU. Their callers were not separated.
 - The sections between courses are limited by the replay thread without a headset: about
@@ -93,13 +93,33 @@ Still open from this session:
   off the same section ran at 53 frames per second with replay 12.6-13.5 ms, so the second eye
   adds about 2 ms and the rest is the single replay thread. The profile is flat
   (`DrawContext::PrepareDraw` 63% of busy time, `BuildDescriptors` 26%); `NvnEncode` is idle.
-  The frame period there is the replay time plus about 3 ms. Guest threads are not the limit
-  (busiest 47% of a core).
-- Build 246 tried releasing the game's fence wait one frame earlier (once the replay had
-  recorded the submission of the wait before). In alternating 14-second segments of a drive
-  between courses the period stayed at replay time plus 3 ms (18.5-18.6 ms with, 18.2-19.3
-  without, at 15.4-15.7 ms of replay), so the fence is not what the 3 ms is. Reverted, not
-  committed; the patch is `D:\Work\Eglantine-VR-build\fence-lag-experiment.patch`.
+  Guest threads are not saturated (busiest 47% of a core).
+- Frame timeline of that drive (`vr_timeline`, build 248; `tl.py`), medians per frame: the
+  replay records the scene's list for 12.7 ms, then waits 3.0 ms for the next one. The game is
+  ready to wait for its fence 12.4 ms after it submitted, is released when the replay has
+  recorded the frame (the early fence), and needs another 2.3 ms to hand over the next list:
+  1.6 ms of that is `QueueSubmitCommands` flattening about 190,000 command words
+  (`ExpandLocked` 1.1 ms, the uniform snapshot 0.4 ms). So the period is the replay time plus
+  the hand-over while the replay is the slower side, and the game's own 14.7 ms otherwise.
+- `stereo_fence <window> 1` (build 249, off by default) releases a fence wait once the replay
+  has recorded the submission of the wait before it, so the game hands over the next frame
+  while the replay still records this one. Where the game is as slow as the replay (the drive
+  between courses offline) it changes nothing: 18.5-18.6 ms a frame with, 18.2-19.3 without.
+  With the replay slowed as on the headset (next item) it took 54.2 to 59.8 pairs per second
+  while driving (four alternating 12 s segments each; twin releases, stale targets and eye
+  passes per pair unchanged, picture normal). Cost: the game runs up to a frame further ahead
+  of the picture (controller latency; the head pose is applied by the replay and is not
+  affected), and the frame's timestamp reports are not previewed when the game is released.
+  Not run on the headset.
+- The replay thread is pinned to one core (logical processors 28-29). A busy loop on the other
+  processor of that core (`burn.py 29`) slowed the replay from 12.7 to 15.9-16.4 ms and the
+  rate from 60 to 51-53 pairs per second; the same loop on an unrelated processor did not
+  (13.2-13.5 ms). The headset software (`OVRServer_x64`, 538 threads, normal priority, all
+  processors) can land there, which would account for much of the 1.4 times above. Not shown
+  on the headset: `hmd_diag.py` now records the load of every logical processor.
+- One boot of build 248 stopped at the title screen with a null call inside the game
+  (`Drive.nss`, 20 s after launch). The next boot of the same build was normal and no earlier
+  log has it. Log kept as `boot248-guestcrash.log`.
 - A Link session with nobody wearing the headset stays in session state 1 and submits no
   frames, so the hand-over cannot be measured without the driver.
 
@@ -120,8 +140,9 @@ Diagnostics added:
 
 Scripts in `C:\Work\vr-tests`: `hmd_diag.py <out.log>` waits for a stereo race on the headset,
 records `vr_xr`, samples `NvnReplay` and `VrFrames` once and compares `vr_sparse` and
-`stereo_fence` settings in alternating segments; `gpuwaits.py` and `modeab.py` do the same
-offline; `wiggle.py` moves the mount.
+`stereo_fence` settings in alternating segments; `gpuwaits.py`, `modeab.py` and `lagab.py` do
+the same offline; `wiggle.py` moves the mount; `tl.py <seconds>` switches the frame timeline on
+and reports the frame model above; `next_race.sh` drives a Grand Prix to its next race.
 
 ## Early fence and the frame model (20 December 2026, builds 230-240)
 
