@@ -111,6 +111,9 @@ public:
         static const std::vector<u64> empty;
         return table ? *table : empty;
     }
+    [[nodiscard]] const void* Identity() const noexcept {
+        return table.get();
+    }
 
 private:
     std::shared_ptr<const std::vector<u64>> table;

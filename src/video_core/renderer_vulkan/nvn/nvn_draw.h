@@ -1025,7 +1025,7 @@ private:
         RenderPassKey targets{};
         std::shared_ptr<GraphicsPipeline> pipeline;
         std::array<u64, BIND_STAGES> query_handle_gen{};
-        u64 query_sub_seq{~u64{0}};
+        const void* query_tex_snapshot{};
         u64 query_tex_epoch{~u64{0}};
     };
     struct PipelineSet {
@@ -1038,7 +1038,7 @@ private:
     u64 memo_clock{};
     void ResetPipelineCache(u64 generation);
     struct QueryCache {
-        u64 sub_seq{~u64{0}};
+        const void* tex_snapshot{};
         u64 tex_epoch{~u64{0}};
         std::array<u64, BIND_STAGES> handle_gen{};
     } query_cache;
@@ -1046,7 +1046,8 @@ private:
                                        const TextureOracle& oracle) const;
     [[nodiscard]] bool QueriesValidFor(const GraphicsPipeline& candidate,
                                        const std::array<u64, BIND_STAGES>& cached_gen,
-                                       u64 cached_sub_seq, u64 cached_tex_epoch) const noexcept;
+                                       const void* cached_tex_snapshot,
+                                       u64 cached_tex_epoch) const noexcept;
     u64 shader_generation{};
     struct ComputeMemo {
         u64 serial{};

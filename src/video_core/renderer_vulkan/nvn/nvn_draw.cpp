@@ -2430,12 +2430,16 @@ std::optional<RenderPassKey> DrawContext::LookaheadPassKey(const VC::RecordHeade
 
 bool DrawContext::QueriesValidFor(const GraphicsPipeline& candidate,
                                   const std::array<u64, BIND_STAGES>& cached_gen,
-                                  u64 cached_sub_seq, u64 cached_tex_epoch) const noexcept {
+                                  const void* cached_tex_snapshot,
+                                  u64 cached_tex_epoch) const noexcept {
     if (candidate.queries.empty()) {
         return true;
     }
+    // The texture pool snapshot is shared unchanged between submissions, so its identity stands
+    // for the texture-id mapping the cached query results were checked against.
     if (!candidate.queries_handle_bank_only || submission == nullptr ||
-        cached_sub_seq != submission->seq || cached_tex_epoch != impl.texture_change_epoch) {
+        cached_tex_snapshot != submission->texture_pool_snapshot.Identity() ||
+        cached_tex_epoch != impl.texture_change_epoch) {
         return false;
     }
     u32 mask = candidate.query_stage_mask;
@@ -2474,12 +2478,13 @@ std::shared_ptr<GraphicsPipeline> DrawContext::ResolvePipeline(u32 mode, u32 ele
         ResetPipelineCache(generation);
     }
     const DrawOracle oracle{*this, {}, lookahead ? TextureSource::BindingsOnly : TextureSource::Live};
-    const u64 sub_seq = submission != nullptr ? submission->seq : ~u64{0};
+    const void* const tex_snapshot =
+        submission != nullptr ? submission->texture_pool_snapshot.Identity() : nullptr;
     const u64 tex_epoch = impl.texture_change_epoch;
     const auto queries_ok = [&](const GraphicsPipeline& candidate,
-                                std::array<u64, BIND_STAGES>& cached_gen, u64& cached_sub_seq,
-                                u64& cached_tex_epoch) {
-        if (QueriesValidFor(candidate, cached_gen, cached_sub_seq, cached_tex_epoch)) {
+                                std::array<u64, BIND_STAGES>& cached_gen,
+                                const void*& cached_tex_snapshot, u64& cached_tex_epoch) {
+        if (QueriesValidFor(candidate, cached_gen, cached_tex_snapshot, cached_tex_epoch)) {
             return true;
         }
         if (!MatchesTextures(candidate, oracle)) {
@@ -2487,13 +2492,13 @@ std::shared_ptr<GraphicsPipeline> DrawContext::ResolvePipeline(u32 mode, u32 ele
         }
         if (!lookahead) {
             cached_gen = handle_gen;
-            cached_sub_seq = sub_seq;
+            cached_tex_snapshot = tex_snapshot;
             cached_tex_epoch = tex_epoch;
         }
         return true;
     };
     if (!lookahead && !pipeline_dirty && pipeline && mode == last_mode &&
-        queries_ok(*pipeline, query_cache.handle_gen, query_cache.sub_seq,
+        queries_ok(*pipeline, query_cache.handle_gen, query_cache.tex_snapshot,
                    query_cache.tex_epoch)) {
         ++counters.pipeline_state_reuses;
         return pipeline;
@@ -2561,7 +2566,7 @@ std::shared_ptr<GraphicsPipeline> DrawContext::ResolvePipeline(u32 mode, u32 ele
                 std::memcmp(&memo.state, &memo_state, sizeof(memo_state)) != 0) {
                 continue;
             }
-            if (!queries_ok(*memo.pipeline, memo.query_handle_gen, memo.query_sub_seq,
+            if (!queries_ok(*memo.pipeline, memo.query_handle_gen, memo.query_tex_snapshot,
                             memo.query_tex_epoch)) {
                 victim = i;
                 break;
@@ -2570,7 +2575,7 @@ std::shared_ptr<GraphicsPipeline> DrawContext::ResolvePipeline(u32 mode, u32 ele
             pipeline = memo.pipeline;
             last_mode = mode;
             pipeline_dirty = false;
-            query_cache = {memo.query_sub_seq, memo.query_tex_epoch, memo.query_handle_gen};
+            query_cache = {memo.query_tex_snapshot, memo.query_tex_epoch, memo.query_handle_gen};
             return pipeline;
         }
     }
@@ -2677,7 +2682,7 @@ std::shared_ptr<GraphicsPipeline> DrawContext::ResolvePipeline(u32 mode, u32 ele
     pipeline = result;
     last_mode = mode;
     pipeline_dirty = false;
-    query_cache = {sub_seq, tex_epoch, handle_gen};
+    query_cache = {tex_snapshot, tex_epoch, handle_gen};
     if (memoizable && memo_set) {
         memo_set->tags[victim] = memo_hash;
         memo_set->used[victim] = ++memo_clock;
@@ -2687,7 +2692,7 @@ std::shared_ptr<GraphicsPipeline> DrawContext::ResolvePipeline(u32 mode, u32 ele
         memo.targets = targets;
         memo.pipeline = result;
         memo.query_handle_gen = handle_gen;
-        memo.query_sub_seq = sub_seq;
+        memo.query_tex_snapshot = tex_snapshot;
         memo.query_tex_epoch = tex_epoch;
     }
     return result;
