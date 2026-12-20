@@ -223,6 +223,39 @@ bool Context::Impl::OverlapsImportedGuestRange(u64 begin, u64 size) const {
 }
 
 void Context::Impl::ImmediateSubmit(const std::function<void(vk::CommandBuffer)>& record) {
+    vk::Fence fence = device.GetLogical().CreateFence({
+        .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
+        .pNext = nullptr,
+        .flags = 0,
+    });
+    const VkCommandBuffer raw = SubmitOneOff(record, *fence);
+    {
+        const auto begin = std::chrono::steady_clock::now();
+        vk::Check(fence.Wait());
+        auto& timing = VideoCommon::VR::xr_timing;
+        const u64 waited = VideoCommon::VR::XrTiming::Since(begin);
+        timing.immediate_waits.fetch_add(1, std::memory_order_relaxed);
+        timing.immediate_wait_us.fetch_add(waited, std::memory_order_relaxed);
+        VideoCommon::VR::XrTiming::Max(timing.immediate_wait_max_us, waited);
+    }
+    std::scoped_lock lock{free_commands_mutex};
+    free_command_buffers.push_back(raw);
+}
+
+void Context::Impl::DeferredSubmit(const std::function<void(vk::CommandBuffer)>& record,
+                                   std::function<void()> release) {
+    const VkCommandBuffer raw = SubmitOneOff(record, VK_NULL_HANDLE);
+    VideoCommon::VR::xr_timing.deferred_submits.fetch_add(1, std::memory_order_relaxed);
+    retired.push_back({replay_seq.load(std::memory_order_relaxed) + 1,
+                       [this, raw, release = std::move(release)]() mutable {
+                           release();
+                           std::scoped_lock lock{free_commands_mutex};
+                           free_command_buffers.push_back(raw);
+                       }});
+}
+
+VkCommandBuffer Context::Impl::SubmitOneOff(const std::function<void(vk::CommandBuffer)>& record,
+                                            VkFence fence) {
     FlushSubmitBatch();
     const VkCommandBuffer raw = AcquireCommandBuffer();
     const vk::CommandBuffer cmd{raw, dld};
@@ -234,11 +267,6 @@ void Context::Impl::ImmediateSubmit(const std::function<void(vk::CommandBuffer)>
     });
     record(cmd);
     cmd.End();
-    vk::Fence fence = device.GetLogical().CreateFence({
-        .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
-        .pNext = nullptr,
-        .flags = 0,
-    });
     VkSubmitInfo submit_info{
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
         .pNext = nullptr,
@@ -265,19 +293,9 @@ void Context::Impl::ImmediateSubmit(const std::function<void(vk::CommandBuffer)>
             submit_info.pWaitSemaphores = &sparse_wait;
             submit_info.pWaitDstStageMask = &wait_stages;
         }
-        vk::Check(queue.Submit(submit_info, *fence));
+        vk::Check(queue.Submit(submit_info, fence));
     }
-    {
-        const auto begin = std::chrono::steady_clock::now();
-        vk::Check(fence.Wait());
-        auto& timing = VideoCommon::VR::xr_timing;
-        const u64 waited = VideoCommon::VR::XrTiming::Since(begin);
-        timing.immediate_waits.fetch_add(1, std::memory_order_relaxed);
-        timing.immediate_wait_us.fetch_add(waited, std::memory_order_relaxed);
-        VideoCommon::VR::XrTiming::Max(timing.immediate_wait_max_us, waited);
-    }
-    std::scoped_lock lock{free_commands_mutex};
-    free_command_buffers.push_back(raw);
+    return raw;
 }
 
 bool Context::Impl::ResolveBuffer(u64 address, u64 size, Pool*& pool, u64& offset) const {
@@ -812,6 +830,14 @@ bool Context::Impl::UploadPoolRanges(std::span<const PoolUpload> ranges, bool in
             CreateHostBuffer(staging_size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, MemoryUsage::Upload,
                              AllocationKind::Staging);
         u8* const mapped = staging.Mapped().data();
+        const VkBuffer staging_handle = *staging;
+        // The last (as a rule the only) submit may be left to the GPU: the bytes are in the
+        // staging buffer by then, and the copy is ahead of whatever uses the pool on the queue.
+        const auto& upload_control = VideoCommon::VR::nvn_stereo;
+        const bool may_defer =
+            upload_control.pool_upload_async.load(std::memory_order_relaxed) &&
+            deferred_upload_bytes + staging_size <=
+                (u64{upload_control.pool_upload_pending_mib.load(std::memory_order_relaxed)} << 20);
         struct Copy {
             VkBuffer destination;
             u64 destination_offset;
@@ -821,13 +847,13 @@ bool Context::Impl::UploadPoolRanges(std::span<const PoolUpload> ranges, bool in
         };
         std::vector<Copy> copies;
         u64 used = 0;
-        const auto flush = [&] {
+        const auto flush = [&](bool last) {
             if (copies.empty()) {
                 return;
             }
             const auto wait_begin = Clock::now();
             staging.Flush();
-            ImmediateSubmit([&](vk::CommandBuffer cmd) {
+            const auto record = [&](vk::CommandBuffer cmd) {
                 const VkPipelineStageFlags user_stages =
                     vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER |
                     (device.IsExtConditionalRendering()
@@ -846,7 +872,7 @@ bool Context::Impl::UploadPoolRanges(std::span<const PoolUpload> ranges, bool in
                     if (copy.zero) {
                         cmd.FillBuffer(copy.destination, copy.destination_offset, copy.size, 0);
                     } else {
-                        cmd.CopyBuffer(*staging, copy.destination,
+                        cmd.CopyBuffer(staging_handle, copy.destination,
                                        VkBufferCopy{.srcOffset = copy.staging_offset,
                                                     .dstOffset = copy.destination_offset,
                                                     .size = copy.size});
@@ -861,7 +887,17 @@ bool Context::Impl::UploadPoolRanges(std::span<const PoolUpload> ranges, bool in
                 if (in_use) {
                     cmd.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, user_stages, 0, after);
                 }
-            });
+            };
+            if (last && may_defer) {
+                deferred_upload_bytes += staging_size;
+                auto keep = std::make_shared<vk::Buffer>(std::move(staging));
+                DeferredSubmit(record, [this, keep, staging_size]() mutable {
+                    *keep = vk::Buffer{};
+                    deferred_upload_bytes -= staging_size;
+                });
+            } else {
+                ImmediateSubmit(record);
+            }
             wait_ns += static_cast<u64>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - wait_begin)
                     .count());
@@ -880,7 +916,7 @@ bool Context::Impl::UploadPoolRanges(std::span<const PoolUpload> ranges, bool in
                 bool zero = source != nullptr ? IsAllZero(source, count) : memory == nullptr;
                 if (!zero) {
                     if (used + count > staging_size) {
-                        flush();
+                        flush(false);
                     }
                     if (source) {
                         std::memcpy(mapped + used, source, count);
@@ -900,7 +936,7 @@ bool Context::Impl::UploadPoolRanges(std::span<const PoolUpload> ranges, bool in
                 used += (count + 15) / 16 * 16;
             }
         }
-        flush();
+        flush(true);
         if (Debug::Get().upload_log) {
             LOG_INFO(Render_Vulkan,
                      "[nvn] pool contents upload: {} pools, {:.1f} MiB zero, {:.1f} MiB copied, {} "

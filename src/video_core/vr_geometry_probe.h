@@ -245,6 +245,13 @@ struct NvnStereoControl {
     /// pending_cap: binds in flight before the replay waits for one (upstream: off and 8).
     std::atomic<bool> sparse_same_flight_async{true};
     std::atomic<std::uint32_t> sparse_pending_cap{64};
+    /// Pool contents (vr_upload). async: the copy of a pool's bytes into its GPU buffer is
+    /// submitted and not waited for; its staging buffer lives until the GPU has finished the
+    /// next submission. The wait was for everything the replay had submitted before it: 2-9 ms
+    /// a time with a headset's compositor on the GPU, and up to 561 ms. pending_mib: staging
+    /// that may be held that way before an upload waits as upstream does (which is: always).
+    std::atomic<bool> pool_upload_async{true};
+    std::atomic<std::uint32_t> pool_upload_pending_mib{256};
     /// Diagnostic (vr_turbo 0): pauses the GPU clock-boost load of the force-max-clock setting.
     std::atomic<int> turbo_paused{0};
     /// Diagnostic: why the replay did or did not hand a piece of a submission to the GPU early.
@@ -278,6 +285,8 @@ struct XrTiming {
     /// one-off command buffers submitted and waited for at once.
     std::atomic<std::uint64_t> segment_waits{}, segment_wait_us{}, segment_wait_max_us{},
         immediate_waits{}, immediate_wait_us{}, immediate_wait_max_us{};
+    /// One-off command buffers submitted and not waited for (pool contents, vr_upload).
+    std::atomic<std::uint64_t> deferred_submits{};
     /// The detached hand-over (EDEN_VR_XR_QUEUE): pictures copied into the runtime's images on
     /// the runtime's own queue. handover_us: the whole hand-over (acquire, copy, release);
     /// copy: the copy's submit until the GPU finished it; age: from the replay's release of a

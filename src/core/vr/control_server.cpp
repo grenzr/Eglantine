@@ -340,7 +340,8 @@ std::string ControlServer::Handle(const std::string& line) {
             << " handover_no_slot=" << t.handover_no_slot.load()
             << " immediate_waits=" << t.immediate_waits.load()
             << " immediate_wait_us=" << t.immediate_wait_us.load()
-            << " immediate_wait_max_us=" << t.immediate_wait_max_us.exchange(0);
+            << " immediate_wait_max_us=" << t.immediate_wait_max_us.exchange(0)
+            << " deferred_submits=" << t.deferred_submits.load();
         return out.str();
     }
     if (command == "vr_sparse") {
@@ -357,6 +358,21 @@ std::string ControlServer::Handle(const std::string& line) {
         }
         return "OK same_flight_async=" + std::to_string(control.sparse_same_flight_async.load()) +
                " pending_cap=" + std::to_string(control.sparse_pending_cap.load());
+    }
+    if (command == "vr_upload") {
+        auto& control = VideoCommon::VR::nvn_stereo;
+        int async{};
+        unsigned cap{control.pool_upload_pending_mib.load()};
+        if (stream >> async) {
+            if ((async != 0 && async != 1) ||
+                (!(stream >> std::ws).eof() && (!(stream >> cap) || cap < 16 || cap > 1024))) {
+                return "ERR vr_upload [<pool contents handed to the GPU 0|1> [pending MiB 16..1024]]";
+            }
+            control.pool_upload_async.store(async != 0);
+            control.pool_upload_pending_mib.store(cap);
+        }
+        return "OK pool_upload_async=" + std::to_string(control.pool_upload_async.load()) +
+               " pending_mib=" + std::to_string(control.pool_upload_pending_mib.load());
     }
     if (command == "vr_pressure") {
         unsigned reserve{}, idle{};

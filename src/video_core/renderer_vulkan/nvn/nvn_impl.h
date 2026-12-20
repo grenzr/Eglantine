@@ -1514,6 +1514,15 @@ struct Context::Impl {
                                               MemoryUsage usage_hint,
                                               AllocationKind kind = AllocationKind::Other) const;
     void ImmediateSubmit(const std::function<void(vk::CommandBuffer)>& record);
+    /// Submits a one-off command buffer and does not wait for it. `release` runs, and the
+    /// command buffer is reused, once the GPU has finished the submission replayed after the
+    /// current one (whatever is submitted then is behind this on the queue). Replay thread only.
+    void DeferredSubmit(const std::function<void(vk::CommandBuffer)>& record,
+                        std::function<void()> release);
+    VkCommandBuffer SubmitOneOff(const std::function<void(vk::CommandBuffer)>& record,
+                                 VkFence fence);
+    /// Staging of pool uploads the GPU has not finished yet (DeferredSubmit), in bytes.
+    u64 deferred_upload_bytes{};
     [[nodiscard]] const u8* GuestPointer(u64 address, u64 size) const;
     void CountHostRuns(u64 address, u64 size, u64& runs, u64& first_break) const;
     bool ImportSplitRuns(Pool& pool, std::string& error);
