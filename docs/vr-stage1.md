@@ -47,9 +47,78 @@ pressure, once a stereo render target has been idle for 60 presents and its twin
 owner image is demoted like a superseded target if the shared storage cache is still over its
 target. Active targets stay because every use refreshes both timestamps.
 
+## Headset session 7 and GPU waits (20 December 2026, builds 241-245)
+
+Builds 230-240 are committed. Builds 241-245 were tested offline only; the default change of
+build 245 has not been run on the headset.
+
+Headset session 7 (build 240, mirror off, no clock-boost load, Knockout Tour): 26-35 pairs per
+second for about three minutes, then 50-55. The driver reported judder, frame-rate drops and
+map pop-in. What the log shows for the slow stretch:
+
+- The replay waited for sparse residency binds 87 times for 20 ms or more (20-70 ms typical,
+  1,020 ms worst), in bursts every 10-15 seconds. An offline Knockout Tour run logged one.
+- The presenter's frame thread fell from 72 to 24-29 headset frames per second, close to the
+  pair rate, and returned to 72 afterwards.
+- Frame-time causes per 600-frame window: `tex_upload` up to 2,688 ms, `pool_backing` up to
+  780 ms, `guest_syncwait` up to 8,119 ms, `replay_exec` 17-22 ms per frame; 10-12 submissions
+  in flight on the GPU against 4-6 offline.
+- Device budget 8.5-9.0 GB (the headset software holds about 1 GB), usage 7.8-8.5 GB, 8,502
+  pressure evictions, no spills to host memory.
+
+The memory limit alone does not reproduce it: `vr_vram_squeeze 1300` in an offline Knockout Tour
+race kept 59.9 pairs per second with 973 pressure evictions.
+
+A sparse bind for an image the current submission has already used was waited for with a fence.
+That bind is ordered after everything the replay has submitted, so the wait drains the GPU.
+Offline it costs 0.3-1 ms; with the headset compositor and encoder sharing the GPU it cost
+20-70 ms. Offline, about half of all sparse binds took this path (119 of 247 in one boot and
+race) and none was waited for because too many were pending. Build 245 hands these binds to the
+GPU like first-use binds and allows 64 pending (`vr_sparse <0|1> [pending]`; upstream behaviour
+is `vr_sparse 0 8`). Upstream keeps the wait deliberately ("preserve same-flight fence
+fallback") without stating a reason. The order on the GPU is the same either way; released
+pages are returned when the bind completes instead of at once. Two Grand Prix races between
+courses with the switch on: 1,125 binds handed over, no starved tiles, no errors, picture
+normal. Not compared on the headset.
+
+Still open from this session:
+
+- In a static scene the replay took 14.6 ms per frame on the headset against 7-10 ms offline
+  at the same draw count. Moving the mount offline at 60 Hz did not change the rate, so head
+  motion is not the cause. Not explained.
+- One-off submits that wait for their fence (`ImmediateSubmit`, 1.6-3.6 per second while new
+  ground streams in) also drain the GPU. Their callers were not separated.
+- The sections between courses are limited by the replay thread without a headset: about
+  2,000-2,800 draws per frame, replay 14.5-17.7 ms, 47-58 pairs per second offline. With stereo
+  off the same section ran at 53 frames per second with replay 12.6-13.5 ms, so the second eye
+  adds about 2 ms and the rest is the single replay thread. The profile is flat
+  (`DrawContext::PrepareDraw` 63% of busy time, `BuildDescriptors` 26%); `NvnEncode` is idle.
+- A Link session with nobody wearing the headset stays in session state 1 and submits no
+  frames, so the hand-over cannot be measured without the driver.
+
+Diagnostics added:
+
+- `vr_vma_dump` (build 241): the next heartbeat writes the replay allocator's statistics, each
+  allocation tagged with its kind, to `EDEN_VR_VMA_DUMP`. An offline race held 7.9 GB on the
+  device: storage images 5,013 MiB, sparse pages 1,744, pool buffers 587, mirrors 232, other
+  196, shadows 124. Render targets take 1,090 MiB, about 750 MiB of it unused for 1,800 presents
+  but still held by game textures.
+- `vr_pressure <reserve % 1..40> <idle presents 16..3600>` (build 242): the share of the device
+  budget the storage trim keeps free and the idle time before it sheds an image. Defaults 15
+  and 60, unchanged. Not tuned: the slow stretch was not caused by the trim.
+- `vr_xr` (builds 243-244): time in `xrWaitFrame`, `xrBeginFrame`, `xrEndFrame`, swapchain
+  acquire, wait and release, each with the time spent waiting for the presenter's and the
+  queue's mutex; queue submits; and every place the replay waits for the GPU (sparse binds by
+  reason, image waits, segment waits, one-off submits). Reading clears the maxima.
+
+Scripts in `C:\Work\vr-tests`: `hmd_diag.py <out.log>` waits for a stereo race on the headset,
+records `vr_xr`, samples `NvnReplay` and `VrFrames` once and compares `vr_sparse` and
+`stereo_fence` settings in alternating segments; `gpuwaits.py` and `modeab.py` do the same
+offline; `wiggle.py` moves the mount.
+
 ## Early fence and the frame model (20 December 2026, builds 230-240)
 
-Uncommitted on `vr/nvn-port`. Not yet run on the headset.
+Committed on `vr/nvn-port`. Build 240 ran on the headset in session 7 (section above).
 
 Frame model for a stereo race, from `EDEN_NX2_NVN_TIMELINE=1` timelines: the game waits
 (`nvnSyncWait`) for the previous frame's fence before it submits the next frame, so the period
