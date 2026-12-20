@@ -47,6 +47,126 @@ pressure, once a stereo render target has been idle for 60 presents and its twin
 owner image is demoted like a superseded target if the shared storage cache is still over its
 target. Active targets stay because every use refreshes both timestamps.
 
+## Early fence and the frame model (20 December 2026, builds 230-239)
+
+Uncommitted on `vr/nvn-port`. Not yet run on the headset.
+
+Frame model for a stereo race, from `EDEN_NX2_NVN_TIMELINE=1` timelines: the game waits
+(`nvnSyncWait`) for the previous frame's fence before it submits the next frame, so the period
+is `G + R + tail`.
+
+- `G`: the game's submit work after the fence wake, about 2.5 ms (mostly `QueueSubmitCommands`).
+- `R`: the replay thread recording the heavy submission, 12-14.5 ms stereo (10.4 ms mono).
+- tail: the GPU finishing after the replay ends, about 3 ms (5-7 ms with `-MaxClock`).
+
+The GPU keeps up with the replay and guest threads are not the limit (busiest 46% of a core).
+Per frame MKW submits a short list, the heavy list (about 165k words), a 4-word fence
+submission, the present, then two 7-word lists.
+
+Early fence (builds 236-238, `stereo_fence <0..64>`, default 4, 0 turns it off): during a
+stereo race only (`nvn_stereo.race`), a sync wait is satisfied once the replay has recorded the
+fenced submission and at most `window` submissions are still incomplete on the GPU. With 4 the
+previous frame's present is complete, so the game is never more than the frame being finished
+ahead of the GPU. This removes the tail from the period.
+
+- `CounterEngine::Preview` writes provisional timestamp reports before the final submit, so
+  the game does not read stale reports after an early release; `Complete` overwrites them.
+- Readbacks written at completion are one frame staler than before for a released wait.
+- Measured in one session by toggling the switch (`abtest.py`, `driveab.py`): idling on the
+  start line 52.7-53.5 pairs/s off, 59.7-59.9 on (build 236); build 237 driving with `A` held
+  48.0-50.3 off, 57.9-59.9 on. Eye passes per frame, `twins_released`,
+  `stale_targets_released` and device memory were unchanged, and same-position screenshots
+  differ between settings no more than between two shots of one setting (`shotab.py`).
+
+Other changes in this range:
+
+- Build 233's image-binding section cache was slower (44.5-47.9 pairs/s) and is off unless
+  `EDEN_NX2_TRY_IMAGE_CACHE` is set. Kept from it: per-stage `queries_ok` revalidation,
+  the per-present `PollTick` cache and `Storage::pool_cache` with `pools_epoch`.
+- `stereo_nvn` reports `es_*` early-submit counters (about 9.8 pieces and 5 suspends per frame,
+  886 µs per frame) and `early_fence_hits`. `stereo_submit` stays 700/1500 µs.
+- `guest_threads` debug-server tool; `vr_turbo <0|1>` pauses the `-MaxClock` GPU load. The
+  build 236 handler was unreachable behind the `vr` prefix branch, so its "no difference"
+  result was not a test; fixed in build 238.
+- `ControlServer::Instance` and `CameraHook::Instance` are never destroyed, and `Stop` shuts
+  down the connected client. Both were function-local statics destroyed before the system that
+  shuts them down: a clean close ended in `std::terminate` (joinable thread), and behind that
+  in a heap fault under `CameraHook::Shutdown` (build 239).
+- `start-debug-run.ps1` drops a running WSL's clean file cache at launch and once a minute
+  while the emulator runs (`-KeepWslCache` turns it off).
+
+Measurement rules learned here:
+
+- Run-to-run pair rates differ by about ±3 pairs/s; compare changes inside one session.
+- WSL's page cache grows to 15-28 GB and takes it from the Windows host (3 GB free RAM during
+  one run). That costs 10-20% of the pair rate and caused a `bad_alloc` and a
+  `VK_ERROR_OUT_OF_DEVICE_MEMORY` at boot. Drop it before a run:
+  `sudo -n sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches; echo 1 > /proc/sys/vm/compact_memory'`.
+- A race holds about 8.4 GB of the 9.8 GB device budget and commits about 27 GB. With the
+  desktop's other programs (compositor 1.1 GB, a QML app 0.9 GB, a DAW 0.3 GB) the 12 GB card
+  was at 11.6 GB, before any headset compositor. One session lost about 10% of its pair rate
+  partway through with no change on the emulator's side while those programs were in use.
+- Do not sample `*` with the built-in sampler: it suspends the debug server's own thread.
+
+## Replay CPU optimisation and memory rules (20 December 2026, builds 190-229)
+
+Branch `vr/nvn-port` (local only, tip `1370f477` plus uncommitted work).
+
+Memory and long-session stability (builds 190-192):
+
+- Build 190 tried releasing a superseded render target's right-eye twin after four presents
+  and trimming storage within four presents. On the headset the game changes its render size
+  repeatedly during a race; this released targets still in use every few frames
+  (`twins_released` 3,907 in two and a half minutes, frame times reaching 2.4 s, 27 falling to
+  2-5 pairs/s with device usage under budget). Reverted.
+- Build 191 keeps the build 188 idle rule (60 presents under device pressure, 300 otherwise)
+  and demotes an idle stereo target's owner image once its twin is gone and the storage cache
+  is still over target. Build 192 updates the owner's last-used present with the twin's.
+- `vr_mirror 0` presents only to the headset and skips desktop frame acquisition and
+  composition whenever an OpenXR image is acquired. Offline verification: `vr_direct_frames`
+  equals the stereo pairs with zero desktop presents. Ten Knockout Tour rounds held 26-33
+  pairs/s with 33 twins (214 MiB) and 1.0-7.7 GB device headroom; the game kept one render
+  size for that run.
+
+Replay thread CPU cost (builds 193-225). The replay thread (`NvnReplay`) records each guest
+submission into Vulkan commands and is the stereo bottleneck (GPU busy about 9.5 ms/frame
+against replay about 13 ms/frame). Uncommitted local changes:
+
+- Foreground and backend threads pinned to full physical cores on the primary CCD, guest cores
+  on the support CCD (`common/cpu_layout.h`, `StartNx2CpuLayout`).
+- `PhysicalCore::Idle`: the clock is read once per batch of 64 `CpuRelax` pauses; override with
+  `EDEN_NX2_IDLE_SPIN_US`.
+- Draw recording: raw `Storage*` in `TextureSlot`, two-way `ResolveBufferCached` range cache,
+  `UseImage` hint, inlined `flight_ptr`, fast `SnapshotUniform`, inline `EnsureBacking` check
+  in `ResolvePoolRange`, 8-page `PoolWrittenSince` summaries with super-block generations.
+- Storage and command tracking: present-gated `EndSubmission` texture-slot cleanup,
+  `storage_cache` for all sources, `UniformSnapshotShared` write-generation cache,
+  `ApplyMirrors` fast path, lazy `TransformInverseCameraBlocks`, duplicate `DetectGuestChange`
+  removal, `ArmRuns` batching, descriptor-layout prefetch in `BuildDescriptors`.
+
+Measurements vary with the track section. Fixed 600-pair windows aligned to pair multiples
+after frame-count menu navigation (`benchrace.py`, `measure_now.py`) are the comparison:
+build 210 43.6-43.7 pairs/s; build 214 44.5-45.1 pairs/s with frame mean 21.77 ms and
+replay_exec 15.1 ms/frame; build 219 53.1-54.3 pairs/s in one race section with frame mean
+18.5 ms, replay_exec 12.25 ms/frame and guest_syncwait 0.49 ms/frame. A late-race section
+measured 53.8 FPS mean (18.6 ms), replay_exec 13.25 ms/frame, guest_syncwait 2.7 ms/frame and
+GPU busy about 9.5 ms/present.
+
+Compiler flags: `/GL /arch:AVX2` compile with the VS 18 `/LTCG` link (VS 2022 compile toolset,
+VS 18 link libraries and linker as the bundled Qt requires) gained about 1.5-2 pairs/s over the
+normal `/O2 /Ob3` build on the same windows: build 227 45.1 and 46.7 pairs/s, build 228 46.6
+and 48.7 pairs/s (pairs 4200-4800 and 4800-5400). Keep `/DEBUG` on the link so the PDB resolves
+in the sampler.
+
+PGO (`/LTCG:PGINSTRUMENT`) was tried and abandoned: the tiny test flow works, but the
+instrumented eglantine runs under 1 FPS at the title screen (84 presents in about 4.5 minutes),
+too slow to train the race path. The instrumented binary also needs `pgort140.dll` beside it.
+
+Rejected experiments (reverted): linear vertex-stage range dedup, incremental texture-slot
+list cleanup, `TextureSlotLive` in `EndSubmission`, single-entry MRU in `ResolveBufferCached`,
+iterating `fresh` programs in `BeginSubmission`, `stereo_submit` 6000/6000 (hurt) and 2500/2500
+(neutral), and disabling mirrors (no gain).
+
 ## Earlier local status (19 December 2026, builds 167-186): first headset runs
 
 Branch `vr/nvn-port` (local only, tip `ee591481`).
