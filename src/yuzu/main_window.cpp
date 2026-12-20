@@ -2641,8 +2641,13 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     // MKW's GPU-written command lists make the front wait on the host GPU many times a frame. That
     // load is too bursty for the driver to leave idle clocks, which lengthens every wait.
     const bool vr_max_clock = qEnvironmentVariableIntValue("EDEN_VR_FORCE_MAX_CLOCK") == 1;
+    // EDEN_VR_ANISOTROPY=<2|4|8|16>: the seat in the kart is close to the road, which the
+    // game's own filtering (made for a camera above and behind the kart) leaves blurred.
+    const int vr_anisotropy = qEnvironmentVariableIntValue("EDEN_VR_ANISOTROPY");
+    const bool vr_anisotropy_set = vr_anisotropy == 2 || vr_anisotropy == 4 ||
+                                   vr_anisotropy == 8 || vr_anisotropy == 16;
     if (title_id == Settings::MarioKartWorldProgramId &&
-        (vr_fast || vr_native_resolution || vr_max_clock)) {
+        (vr_fast || vr_native_resolution || vr_max_clock || vr_anisotropy_set)) {
         if (vr_fast) {
             Settings::values.gpu_accuracy.SetGlobal(false);
             Settings::values.gpu_accuracy.SetValue(Settings::GpuAccuracy::Low);
@@ -2655,10 +2660,20 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
             Settings::values.renderer_force_max_clock.SetGlobal(false);
             Settings::values.renderer_force_max_clock.SetValue(true);
         }
+        if (vr_anisotropy_set) {
+            Settings::values.max_anisotropy.SetGlobal(false);
+            Settings::values.max_anisotropy.SetValue(
+                vr_anisotropy == 2   ? Settings::AnisotropyMode::X2
+                : vr_anisotropy == 4 ? Settings::AnisotropyMode::X4
+                : vr_anisotropy == 8 ? Settings::AnisotropyMode::X8
+                                     : Settings::AnisotropyMode::X16);
+        }
         QtCommon::system->ApplySettings();
         Settings::UpdateGPUAccuracy();
-        LOG_INFO(Config, "VR test launch: Fast={}, 1x={}, max clock={} (session overrides)",
-                 vr_fast, vr_native_resolution, vr_max_clock);
+        LOG_INFO(Config,
+                 "VR test launch: Fast={}, 1x={}, max clock={}, anisotropy={} (session overrides)",
+                 vr_fast, vr_native_resolution, vr_max_clock,
+                 vr_anisotropy_set ? vr_anisotropy : 0);
     }
 
     Settings::LogSettings();
