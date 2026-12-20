@@ -299,6 +299,16 @@ std::string ControlServer::Handle(const std::string& line) {
         VideoCommon::VR::nvn_stereo.vram_squeeze_mib.store(mib);
         return "OK";
     }
+    if (command == "vr_pressure") {
+        unsigned reserve{}, idle{};
+        if (!(stream >> reserve >> idle) || reserve < 1 || reserve > 40 || idle < 16 ||
+            idle > 3600) {
+            return "ERR vr_pressure <reserve % of device budget 1..40> <idle presents 16..3600>";
+        }
+        VideoCommon::VR::nvn_stereo.pressure_reserve_pct.store(reserve);
+        VideoCommon::VR::nvn_stereo.pressure_idle_presents.store(idle);
+        return "OK";
+    }
     if (command == "vr_vma_dump") {
         VideoCommon::VR::nvn_stereo.vma_dump_request.store(1);
         return "OK written at the next heartbeat (within 10 s)";

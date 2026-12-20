@@ -219,6 +219,10 @@ struct NvnStereoControl {
     /// Diagnostic (vr_vram_squeeze <MiB>): taken off the device memory budget the replay sees,
     /// to reproduce offline the budget another program (a headset compositor) leaves it.
     std::atomic<std::uint64_t> vram_squeeze_mib{0};
+    /// Storage trim under device memory pressure (vr_pressure <reserve %> <idle presents>): the
+    /// share of the device budget kept free before the trim counts pressure, and how long a
+    /// device-local guest image must have been idle to be shed for it.
+    std::atomic<std::uint32_t> pressure_reserve_pct{15}, pressure_idle_presents{60};
     /// Diagnostic (vr_vma_dump): the next heartbeat writes the replay allocator's detailed
     /// statistics (every allocation with its size, usage and kind) to the file named by
     /// EDEN_VR_VMA_DUMP, or vma-dump.json in the working directory.

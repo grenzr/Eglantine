@@ -14,15 +14,17 @@ struct StoragePressure {
     bool hard{};
 };
 
+/// `reserve_pct`: the share of the budget kept free; use above the rest counts as pressure.
 [[nodiscard]] constexpr StoragePressure MeasureStoragePressure(u64 budget, u64 occupied,
-                                                               u64 replay_slack) {
+                                                               u64 replay_slack,
+                                                               u64 reserve_pct = 15) {
     if (budget == 0) {
         return {};
     }
     const bool hard = occupied > budget;
     const u64 credit = hard ? 0 : (std::min)({replay_slack, budget / 16, occupied});
     const u64 used = occupied - credit;
-    const u64 threshold = budget - (budget * 15) / 100;
+    const u64 threshold = budget - (budget * reserve_pct) / 100;
     return {used > threshold ? used - threshold : 0, hard};
 }
 
@@ -35,6 +37,8 @@ struct StorageTrimPlan {
 
     static constexpr u64 FULL_RECYCLE_BUDGET = u64{256} << 20;
     u64 recycle_budget{FULL_RECYCLE_BUDGET};
+    /// Presents a device-local guest image must have been idle to be shed under soft pressure.
+    u64 pressure_idle{PRESSURE_IDLE};
 
     static constexpr u64 MIN_IDLE = 16;
     static constexpr u64 PRESSURE_IDLE = 60;
@@ -47,7 +51,8 @@ struct StorageTrimPlan {
 
     [[nodiscard]] constexpr u64 GuestImageTarget(u64 idle, bool device_local, bool standin) const {
         if (!hard) {
-            const u64 keep = pressure && device_local ? PRESSURE_IDLE : BUDGET_IDLE;
+            const u64 keep = pressure && device_local ? (std::min)(pressure_idle, BUDGET_IDLE)
+                                                      : BUDGET_IDLE;
             return idle < keep ? ~u64{0} : target;
         }
         if (idle < MIN_IDLE) {

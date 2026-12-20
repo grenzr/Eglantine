@@ -2025,7 +2025,9 @@ void Context::Impl::TrimStorageCache(bool at_present, u64 retire_seq) {
         const u64 slack = presents >= trim_slack_credit_resume_present
                               ? snapshot.replay_allocator_slack
                               : 0;
-        return MeasureStoragePressure(snapshot.budget, snapshot.occupied, slack);
+        return MeasureStoragePressure(
+            snapshot.budget, snapshot.occupied, slack,
+            VideoCommon::VR::nvn_stereo.pressure_reserve_pct.load(std::memory_order_relaxed));
     };
     StoragePressure current_pressure{};
     if (!trim_legacy) {
@@ -2047,6 +2049,8 @@ void Context::Impl::TrimStorageCache(bool at_present, u64 retire_seq) {
     }
     auto plan = PlanStorageTrim(storage_cache_bytes, storage_cache_budget,
                                 memory ? memory->budget : 0, current_pressure);
+    plan.pressure_idle =
+        VideoCommon::VR::nvn_stereo.pressure_idle_presents.load(std::memory_order_relaxed);
     if (!at_present && trim_budget_pending && !plan.pressure && presents < trim_next_present) {
         trim_floor_bytes = storage_cache_bytes + (std::max)(storage_cache_budget / 32, u64{1});
         return;
