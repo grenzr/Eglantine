@@ -1264,6 +1264,8 @@ struct Context::Impl {
 
 
     std::unique_ptr<CounterEngine> counters_engine;
+    /// Replay thread: the report clock of the timestamp previews of the stereo early fence.
+    VideoCommon::Nvn::FrameReportClock preview_report_clock;
     std::atomic<CounterEngine*> counters_published{nullptr};
     bool counters_failed{false};
     std::unique_ptr<MeshIndirectGpu> mesh_indirect;

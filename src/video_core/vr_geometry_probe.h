@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include <functional>
+
 #include "video_core/vr_camera_override.h"
 
 namespace VideoCommon::VR {
@@ -207,6 +209,13 @@ struct NvnStereoControl {
         dbg_same_all{};
     std::atomic<std::uint64_t> dbg_pipe_fast{}, dbg_pipe_memo{}, dbg_pipe_new{};
     std::atomic<std::uint64_t> dbg_img_hit{}, dbg_img_build{};
+    /// Early fence (stereo_fence; 0: off): during a stereo race, a game wait for a submission's
+    /// sync is satisfied once the replay has recorded that submission, as long as all but the last
+    /// `early_fence` submissions are complete on the GPU. The game then starts its next submit
+    /// while the GPU finishes the tail of this frame. 4 leaves at most the frame being finished
+    /// outstanding: the previous frame's present is complete.
+    std::atomic<int> early_fence{4};
+    std::atomic<std::uint64_t> replayed_seq{0}, early_fence_hits{0};
     /// Diagnostic (vr_turbo 0): pauses the GPU clock-boost load of the force-max-clock setting.
     std::atomic<int> turbo_paused{0};
     /// Diagnostic: why the replay did or did not hand a piece of a submission to the GPU early.
@@ -219,5 +228,9 @@ struct NvnStereoControl {
 inline std::mutex headset_sample_mutex;
 
 inline NvnStereoControl nvn_stereo;
+
+/// Wakes game threads blocked in a sync wait so they re-check it (see early_fence).
+inline std::mutex early_fence_wake_mutex;
+inline std::function<void()> early_fence_wake;
 
 } // namespace VideoCommon::VR

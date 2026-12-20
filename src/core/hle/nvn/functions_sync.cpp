@@ -13,6 +13,7 @@
 #include "core/core.h"
 #include "core/hle/nvn/hle_call.h"
 #include "core/hle/nvn/hle_runtime.h"
+#include "video_core/vr_geometry_probe.h"
 
 namespace Core::NvnHle::Hle {
 namespace {
@@ -76,7 +77,23 @@ void nvnSyncWait(Call& c) {
                               fmt::format("completed={}", rec.CompletedSeq()));
     }
     {
-        signaled = c.WaitUntil([&rec, fence] { return rec.CompletedSeq() >= fence; }, wait);
+        signaled = c.WaitUntil(
+            [&rec, fence] {
+                const u64 done = rec.CompletedSeq();
+                if (done >= fence) {
+                    return true;
+                }
+                auto& stereo = VideoCommon::VR::nvn_stereo;
+                const int window = stereo.early_fence.load(std::memory_order_relaxed);
+                if (window == 0 || stereo.race.load(std::memory_order_relaxed) == 0 ||
+                    stereo.replayed_seq.load(std::memory_order_acquire) < fence ||
+                    done + static_cast<u64>(window) < fence) {
+                    return false;
+                }
+                stereo.early_fence_hits.fetch_add(1, std::memory_order_relaxed);
+                return true;
+            },
+            wait);
     }
     if (timeline) {
         Runtime::TimelineNote("guest_wait_end", fence);

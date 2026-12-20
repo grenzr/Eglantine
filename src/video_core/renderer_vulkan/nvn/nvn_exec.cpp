@@ -8795,6 +8795,12 @@ void Recorder::Finish(std::span<const VkSemaphore> binary_signals) {
     WriteReadbacks();
     EndSegment();
     draw.EndSubmission();
+    if (flight.counters && impl.counters_engine && impl.vr.active &&
+        VideoCommon::VR::nvn_stereo.early_fence.load(std::memory_order_relaxed) != 0) {
+        // The game may be let past this submission's sync before the GPU completes it.
+        impl.counters_engine->Preview(*flight.counters, impl.guest.load(std::memory_order_acquire),
+                                      impl.preview_report_clock);
+    }
     SubmitSegments(binary_signals);
     finished = true;
     if (impl.submit_batch.batching && binary_signals.empty() && !impl.submit_batch.entries.empty()) {
@@ -9202,6 +9208,19 @@ VC::StreamItem::Step SubmissionItem::Advance(bool release) {
         if (Debug::Timeline()) {
             Debug::TimelineEvent("rec_end", submission.seq);
         }
+        {
+            auto& stereo = VideoCommon::VR::nvn_stereo;
+            if (submission.seq > stereo.replayed_seq.load(std::memory_order_relaxed)) {
+                stereo.replayed_seq.store(submission.seq, std::memory_order_release);
+            }
+            if (stereo.early_fence.load(std::memory_order_relaxed) != 0 && impl.vr.active) {
+                impl.FlushSubmitBatch();
+                std::scoped_lock wake_lock{VideoCommon::VR::early_fence_wake_mutex};
+                if (VideoCommon::VR::early_fence_wake) {
+                    VideoCommon::VR::early_fence_wake();
+                }
+            }
+        }
         recorder.reset();
     } catch (const std::exception& exception) {
         impl.stats.ops_failed.fetch_add(1, std::memory_order_relaxed);
@@ -9544,6 +9563,7 @@ void Context::Impl::ExecutePresent(const VC::PresentRequest& request, InFlight& 
         }
         // Stereo rendering: the frame boundary, where the next frame's eye cameras are read.
         VrBeginFrame();
+        preview_report_clock.EndFrame();
         replay_stage.store("present: done", std::memory_order_relaxed);
         if (Debug::Timeline()) {
             Debug::TimelineEvent("pres_end", request.seq);

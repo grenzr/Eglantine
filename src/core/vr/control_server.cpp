@@ -674,6 +674,14 @@ std::string ControlServer::Handle(const std::string& line) {
         VideoCommon::VR::nvn_stereo.submit_pass_us.store(pass);
         return "OK";
     }
+    if (command == "stereo_fence") {
+        int window{};
+        if (!(stream >> window) || window < 0 || window > 64) {
+            return "ERR stereo_fence <0 = wait for the GPU | submissions the GPU may still owe>";
+        }
+        VideoCommon::VR::nvn_stereo.early_fence.store(window);
+        return "OK";
+    }
     if (command == "profile_dump") {
         // An instrumented (clang -fprofile-generate) build writes its counters now: test runs are
         // stopped from outside, which skips the write at exit.
@@ -748,7 +756,9 @@ std::string ControlServer::Handle(const std::string& line) {
             << " es_time=" << s.es_time.load() << " es_pass=" << s.es_pass.load()
             << " es_flat=" << s.es_flat.load() << " es_pieces=" << s.es_pieces.load()
             << " es_piece_us=" << s.es_piece_us.load()
-            << " es_suspends=" << s.es_suspends.load();
+            << " es_suspends=" << s.es_suspends.load()
+            << " early_fence=" << s.early_fence.load()
+            << " early_fence_hits=" << s.early_fence_hits.load();
         return out.str();
     }
     if (command == "stereo_bench") {

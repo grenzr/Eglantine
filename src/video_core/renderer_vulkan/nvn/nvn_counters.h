@@ -284,6 +284,13 @@ public:
     void Complete(CounterFlight& flight, VideoCommon::Nvn::GuestMemory* memory,
                   VideoCommon::Nvn::FrameReportClock& report_clock);
 
+    /// Stereo early fence: writes the timestamp reports of a submission the GPU has not completed
+    /// yet, with the measured value where the GPU has got that far and the present time
+    /// elsewhere. Complete() writes the final values over them. `report_clock` is the caller's
+    /// own, apart from the one Complete() is given.
+    void Preview(const CounterFlight& flight, VideoCommon::Nvn::GuestMemory* memory,
+                 VideoCommon::Nvn::FrameReportClock& report_clock);
+
     [[nodiscard]] u64 TicksToNanoseconds(u64 ticks);
 
 private:
@@ -323,6 +330,8 @@ private:
     std::mutex block_mutex;
     std::vector<QueryBlock> free_blocks;
 
+    /// Guards the timestamp conversion state, shared by Complete() and Preview().
+    std::mutex timestamp_mutex;
     VideoCommon::Nvn::GpuClockMap clock_map{VideoCommon::Nvn::GpuClockMap::PolicyFromEnvironment()};
     u64 last_ticks{};
     u64 tick_epoch{};
