@@ -47,7 +47,7 @@ pressure, once a stereo render target has been idle for 60 presents and its twin
 owner image is demoted like a superseded target if the shared storage cache is still over its
 target. Active targets stay because every use refreshes both timestamps.
 
-## Early fence and the frame model (20 December 2026, builds 230-239)
+## Early fence and the frame model (20 December 2026, builds 230-240)
 
 Uncommitted on `vr/nvn-port`. Not yet run on the headset.
 
@@ -94,6 +94,34 @@ Other changes in this range:
   in a heap fault under `CameraHook::Shutdown` (build 239).
 - `start-debug-run.ps1` drops a running WSL's clean file cache at launch and once a minute
   while the emulator runs (`-KeepWslCache` turns it off).
+
+Device memory under a squeeze (build 240). `vr_vram_squeeze <MiB>` takes that much off the
+device memory budget the replay sees, to reproduce offline what a headset compositor or other
+programs leave it. The storage trim treats use above 85% of the budget as pressure; a race
+sits about 240 MiB under that line offline, and saved headset logs show it at the line
+(budget 10,066-10,086 MiB, used 8,900-9,190 MiB).
+
+- Lapping Mario Bros. Circuit with squeezes of 500 to 2,000 MiB, the storage cache fell from
+  3,749 to about 1,900 MiB and the pair rate stayed at 59.5-60.0 (frame p95 under 18 ms,
+  one 47.8 ms p99 at 2,000 MiB). A shrinking budget alone therefore does not reproduce the
+  stutter reported on the headset; this does not cover real VRAM overcommit or host paging.
+- A hard cache cap is different: `EDEN_NX2_NVN_STORAGE_BUDGET_MIB=2560` gave 25.6-42.1
+  pairs/s while driving, with texture uploads, pool rebacking and right-eye twin releases
+  every window. Do not lower the cap to save memory.
+- `EDEN_NX2_NVN_STORAGE_CENSUS=1` in a race: cache 3,921 MiB (live textures 3,084, idle
+  rebuildable 836), sparse pages bound 1,737 MiB, render targets 1,090 MiB of which 751 MiB
+  were unused for over 1,800 presents but still held by game textures, right-eye twins 214 MiB.
+
+Clock-boost load (`-MaxClock`, `vr_turbo`): with the early fence on it gives no pair-rate gain
+(59.7 on, 60.0 off while lapping) and raises GPU utilisation from 38-47% to 84-95%.
+`bench_run.sh` no longer passes it by default; leave it off on the headset.
+
+Test driving: Smart Steering makes a held `A` lap the track (`smartsteer.sh`: pause, `X`
+Settings/Controller, Right, back, resume). The setting is not written to the save, so it
+is needed on every boot. Without it the kart wedges against a wall within seconds and no new
+scenery loads. Lapping, the early fence measured 59.8-59.9 pairs/s on and 50.5-57.4 off.
+Known cosmetic fault seen there: the values column of the in-race Settings/Controller menu
+is not drawn in the mirrored picture (only "Off" of Auto-Use Item showed).
 
 Measurement rules learned here:
 
