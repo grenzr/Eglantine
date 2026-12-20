@@ -1,5 +1,39 @@
 # VR stage 1: camera hook harness
 
+## Headset session 9 and preparation for session 10 (20 December 2026)
+
+With the headset at 90 Hz, session 9 drove at 52–58 genuine pairs a second, with the runtime
+presentation loop at 73–89 of 90 frames a second and no GPU waits. The complete diagnostic
+compared asynchronous pool uploads at 55.7 against 55.9 pairs a second: no measured benefit.
+The race intro alternated panels and stereo three times. The driver still saw whole-picture
+left/right problems and textures becoming soft. An output-crop measurement in build 260 held
+2560x1440 for 36,455 offline pairs; changing the reported GPU load (`vr_drs 3` and `0`) did
+not alter that size. The later `vr_drs` measurements include the sampled scene viewport;
+on its own the crop does not distinguish dynamic resolution from a fixed full-size output.
+Those experiments were removed before build 261.
+
+`vr_near` changes the eyes' near clipping plane. At 0.6 it removed the near intersection at
+an expensively clipped start-line view but also lightened the horizon haze: mean absolute
+difference 5.8 against 2.35 for the unchanged control, mainly rows 760–1060. No live headset
+comparison was recorded; the second diagnostic session had no runtime. The switch was
+removed; build 261 restores the original projection.
+
+Build 261 replaces the two-frame entry with a 90-frame stability window and fixes the blank
+camera timeout (ADR 0023). It also adds scene viewport statistics to `vr_drs`, without
+changing guest timing. The race intro now stays flat and enters stereo once; a race measured
+56 pairs a second at 72 Hz under the null runtime. The null runtime had no completion
+semaphore, so the first explicit copy-queue wait broke that test. The wait is required for
+the live queue hand-over and gets an additional diagnostic on timeout.
+
+For the next live session, one OpenXR `xrLocateViews` supplies both eye poses and lens
+frustums under the sample lock. Previously each eye queried separately and could mix samples.
+Camera latching now publishes the two poses and their frustums together. The frame-end
+fallback uses that same query. The hand-over copy waits on the renderer's timeline semaphore
+at the frame's completion value instead of relying only on the CPU poll, and superseded
+hand-over slots are drained before reuse. The driver's session 9 report of whole-picture eye
+problems was not yet tested against those changes. Rear-360 scenery, map pop-in and texture
+reuse remain open.
+
 Goal: a synthesized driver-eye, head-tracked stereoscopic view of MKW 1.0. No built-in
 first-person mode is assumed. This branch remains an experiment, not a playable VR release.
 
