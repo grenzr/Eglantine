@@ -93,6 +93,13 @@ Still open from this session:
   off the same section ran at 53 frames per second with replay 12.6-13.5 ms, so the second eye
   adds about 2 ms and the rest is the single replay thread. The profile is flat
   (`DrawContext::PrepareDraw` 63% of busy time, `BuildDescriptors` 26%); `NvnEncode` is idle.
+  The frame period there is the replay time plus about 3 ms. Guest threads are not the limit
+  (busiest 47% of a core).
+- Build 246 tried releasing the game's fence wait one frame earlier (once the replay had
+  recorded the submission of the wait before). In alternating 14-second segments of a drive
+  between courses the period stayed at replay time plus 3 ms (18.5-18.6 ms with, 18.2-19.3
+  without, at 15.4-15.7 ms of replay), so the fence is not what the 3 ms is. Reverted, not
+  committed; the patch is `D:\Work\Eglantine-VR-build\fence-lag-experiment.patch`.
 - A Link session with nobody wearing the headset stays in session state 1 and submits no
   frames, so the hand-over cannot be measured without the driver.
 
