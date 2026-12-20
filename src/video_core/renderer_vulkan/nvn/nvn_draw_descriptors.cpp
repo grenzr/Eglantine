@@ -2702,8 +2702,8 @@ bool DrawContext::EyeInstanceTable(const BufferBinding& binding, u32 stage) {
     // TransformInstanceTable, which knows its records by what they hold). The shader adds the
     // address's low bits to its offsets, so only a table that has none is replaced by a copy.
     // (Diagnostic, stereo_dbg 32768: left alone.)
-    if (stage != static_cast<u32>(VC::ShaderStage::Vertex) || binding.size < 0xa0 ||
-        binding.size > 0x20000 || (binding.address & 15) != 0 ||
+    if (stage != static_cast<u32>(VC::ShaderStage::Vertex) || binding.size != 0x14000 ||
+        (binding.address & 15) != 0 ||
         (static_cast<u32>(VR::nvn_stereo.debug.load(std::memory_order_relaxed)) & 32768) != 0 ||
         !EyeTargetsShaped()) {
         return false;
