@@ -94,4 +94,7 @@ externals/generated
 
 # Python bytecode caches
 __pycache__/
+
+# VR fork: one machine's values for start-debug-run.ps1
+/start-debug-run.local.ps1
 *.py[cod]

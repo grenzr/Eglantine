@@ -4,23 +4,28 @@
 # builds it. Run from an MSYS2 UCRT64 login shell (MSYSTEM=UCRT64); packages: upstream's list in
 # .github/workflows/build-windows.yml plus compiler-rt and llvm-tools.
 #   instr: counts what runs (-fprofile-generate). The counters go to
-#          D:/Work/Eglantine-VR-build/profraw when the VR control command `profile_dump` is sent,
+#          $EGLANTINE_BUILD_ROOT/profraw when the VR control command `profile_dump` is sent,
 #          because test runs are stopped from outside and never reach the write at exit.
 #   use:   optimises with the given profile (-fprofile-use).
 # A profile of our own is merged with upstream's, ours weighted up to upstream's total count so
 # stereo code is not ranked cold:
 #   llvm-profdata merge -o own.profdata profraw/*.profraw
 #   llvm-profdata merge -o merged.profdata -weighted-input=8,own.profdata \
-#       -weighted-input=1,C:/Work/Eglantine-VR/eglantine.profdata
+#       -weighted-input=1,<source>/eglantine.profdata
+# Environment (Windows paths with forward slashes, such as D:/build/eglantine):
+#   EGLANTINE_BUILD_ROOT          where build folders, caches and profiles go
+#   EGLANTINE_OPENXR_INCLUDE_DIR  the OpenXR SDK's include folder
 set -uo pipefail
 MODE=$1; NAME=$2
-SRC=/c/Work/Eglantine-VR
-BUILD=/d/Work/Eglantine-VR-build/$NAME
-export CPM_SOURCE_CACHE=D:/Work/Eglantine-VR-build/cpm-clang
-export CCACHE_DIR=D:/Work/Eglantine-VR-build/ccache-clang
+SRC=$(cd "$(dirname "$0")/../.." && pwd)
+ROOT=${EGLANTINE_BUILD_ROOT:?set EGLANTINE_BUILD_ROOT}
+OPENXR=${EGLANTINE_OPENXR_INCLUDE_DIR:?set EGLANTINE_OPENXR_INCLUDE_DIR}
+BUILD=$(cygpath -u "$ROOT")/$NAME
+export CPM_SOURCE_CACHE=$ROOT/cpm-clang
+export CCACHE_DIR=$ROOT/ccache-clang
 cd "$SRC"
 if [ "$MODE" = instr ]; then
-  flags="-fprofile-generate=D:/Work/Eglantine-VR-build/profraw -DEGLANTINE_PROFILE_DUMP"
+  flags="-fprofile-generate=$ROOT/profraw -DEGLANTINE_PROFILE_DUMP"
 else
   flags="-fprofile-use=$(cygpath -m "$3") -Wno-backend-plugin -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date"
 fi
@@ -33,7 +38,7 @@ cmake -S . -B "$BUILD" -G Ninja \
   -DVulkanHeaders_FORCE_BUNDLED=ON -DVulkanUtilityLibraries_FORCE_BUNDLED=ON \
   -DENABLE_QT_TRANSLATION=ON -DENABLE_UPDATE_CHECKER=OFF -DUSE_DISCORD_PRESENCE=OFF \
   -DUSE_CCACHE=ON -DENABLE_WERROR=OFF -DCPMUTIL_ALLOW_UNVERIFIED=ON \
-  -DEGLANTINE_OPENXR_INCLUDE_DIR=C:/Work/vr-deps/openxr-1.1.65/include \
+  "-DEGLANTINE_OPENXR_INCLUDE_DIR=$OPENXR" \
   -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
   -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld \
   "-DCMAKE_C_FLAGS=$flags" "-DCMAKE_CXX_FLAGS=$flags" || { echo "CONFIGURE FAILED $(date +%H:%M:%S)"; exit 1; }

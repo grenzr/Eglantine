@@ -1,7 +1,20 @@
+# Development launcher of the VR fork: starts the emulator hidden, with the debug server and the
+# switches the test scripts expect, and stops it after -MaxSeconds.
+#   -Game <path>   the game to boot (or $env:EGLANTINE_VR_GAME)
+#   -Exe <path>    the emulator; default: the MSVC build folder beside this script
+#   -Headset       present to the headset (EDEN_VR_STEREO); -NoHeadset overrides it
+# Values of one machine belong in start-debug-run.local.ps1 beside this script (not tracked). It
+# is dot-sourced here and may set $Game, $Exe, $HeadsetFlag (a file whose presence means
+# -Headset), $NvnCacheDir, $PidFile and $DumpDir (EDEN_VR_DUMP_DIR).
 param([ValidateRange(60,3600)][int]$MaxSeconds = 3600, [switch]$NoHeadset, [switch]$MaxClock,
       [switch]$Nvn, [switch]$KeepWslCache, [string]$ExtraEnv = '',
-      [string]$Exe = 'C:\Work\Eglantine-VR\build-msvc-gui-relwithdebinfo\bin\eglantine.exe')
+      [string]$Exe = '', [string]$Game = $env:EGLANTINE_VR_GAME, [switch]$Headset)
 $ErrorActionPreference = 'Stop'
+$HeadsetFlag = ''; $NvnCacheDir = ''; $PidFile = ''; $DumpDir = ''
+$localSettings = Join-Path $PSScriptRoot 'start-debug-run.local.ps1'
+if (Test-Path $localSettings) { . $localSettings }
+if (!$Exe) { $Exe = Join-Path $PSScriptRoot 'build-msvc-gui-relwithdebinfo\bin\eglantine.exe' }
+if (!$Game) { throw 'No game: pass -Game, or set EGLANTINE_VR_GAME or $Game in start-debug-run.local.ps1.' }
 if (Get-Process eglantine -ErrorAction SilentlyContinue) {
     throw 'An emulator is already running; refuse to interrupt it.'
 }
@@ -21,16 +34,17 @@ if ($MaxClock) {
 # not rewrite the profile's caches. Without it the emulated GPU is forced, whatever the profile says.
 if ($Nvn) {
     $env:EDEN_NX2_NVN_HLE = '1'
-    $env:EDEN_NX2_NVN_CACHE_DIR = 'C:\Work\vr-tests\nvn-cache'
+    if ($NvnCacheDir) { $env:EDEN_NX2_NVN_CACHE_DIR = $NvnCacheDir }
 } else {
     $env:EDEN_NX2_NVN_HLE = '0'
     Remove-Item Env:EDEN_NX2_NVN_CACHE_DIR -ErrorAction SilentlyContinue
 }
-if (!$NoHeadset -and (Test-Path 'C:\Work\vr-on.flag')) {
+if (!$NoHeadset -and ($Headset -or ($HeadsetFlag -and (Test-Path $HeadsetFlag)))) {
     $env:EDEN_VR_STEREO = '1'
 } else {
     Remove-Item Env:EDEN_VR_STEREO -ErrorAction SilentlyContinue
 }
+if ($DumpDir) { $env:EDEN_VR_DUMP_DIR = $DumpDir }
 # -ExtraEnv 'NAME=value;NAME2=value2': session-only diagnostics switches for this launch.
 foreach ($pair in ($ExtraEnv -split ';' | Where-Object { $_ })) {
     $name, $value = $pair -split '=', 2
@@ -47,9 +61,9 @@ if (!$KeepWslCache) {
 }
 # -Exe: another build of the emulator (an A/B against a release binary), run from its own folder.
 $p = Start-Process -FilePath $Exe `
-    -ArgumentList '-g','"C:\Users\Ryan\Downloads\mkworld 1.0\base\exefs\main"' `
+    -ArgumentList '-g',('"' + $Game + '"') `
     -WorkingDirectory (Split-Path -Parent $Exe) -PassThru
-Set-Content -Path 'C:\Work\vr-run.pid' -Value $p.Id
+if ($PidFile) { Set-Content -Path $PidFile -Value $p.Id }
 $started = $p.StartTime.ToUniversalTime().Ticks
 $watchdog = "Start-Sleep $MaxSeconds; `$p=Get-Process -Id $($p.Id) -ErrorAction SilentlyContinue; if (`$p -and `$p.StartTime.ToUniversalTime().Ticks -eq $started) { Stop-Process -Id `$p.Id -ErrorAction SilentlyContinue }"
 Start-Process powershell -ArgumentList '-NoProfile','-Command',$watchdog -WindowStyle Hidden
