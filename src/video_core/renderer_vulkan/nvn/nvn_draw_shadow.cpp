@@ -660,6 +660,7 @@ bool DrawContext::CreateShadow(DrawPlan& plan, const DrawPlan::RangeUse& use) {
 }
 
 void DrawContext::OnCpuWrite(Pool& pool, u64 offset, u64 size) {
+    InvalidateInlineUniformCopies(pool, offset, size);
     if (host == nullptr || size == 0 || offset >= pool.size) {
         return;
     }

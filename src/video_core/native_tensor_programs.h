@@ -17,7 +17,8 @@ enum class NativeTensorLowering : u8 {
 [[nodiscard]] constexpr bool LowersNativeTensorPrograms(u64 program_id) noexcept {
     return program_id == Common::GameIds::DonkeyKongBananzaProgramId ||
            program_id == Common::GameIds::OcarinaOfTimeProgramId ||
-           program_id == Common::GameIds::YoshiProgramId;
+           program_id == Common::GameIds::YoshiProgramId ||
+           program_id == Common::GameIds::KirbyForgottenLandProgramId;
 }
 
 [[nodiscard]] constexpr bool UsesCompactNativeTensorPrograms(u64 program_id) noexcept {

@@ -608,7 +608,8 @@ DynamicFixedState MakeDynamicFixedState(const GraphicsFixedState& state) {
         break;
     }
     const bool nvn_ccw = VCN::PolygonState::FrontFace(state.polygon) != 0;
-    out.front_face = VulkanFrontFaceCcw(nvn_ccw, Debug::Get().face == 1)
+    const bool positive_height = (state.window_origin == 0) != Debug::Get().flip_viewport;
+    out.front_face = VulkanFrontFaceCcw(nvn_ccw, positive_height, Debug::Get().face == 1)
                          ? VK_FRONT_FACE_COUNTER_CLOCKWISE
                          : VK_FRONT_FACE_CLOCKWISE;
     switch (VCN::PolygonState::CullFace(state.polygon)) {

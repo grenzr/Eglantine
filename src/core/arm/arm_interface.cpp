@@ -12,7 +12,7 @@
 namespace Core {
 
 void ArmInterface::LogBacktrace(Kernel::KProcess* process) const {
-    Kernel::Svc::ThreadContext ctx;
+    Kernel::Svc::ThreadContext ctx{};
     this->GetContext(ctx);
 
     std::array<u64, 32> xreg{

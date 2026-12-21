@@ -23,6 +23,9 @@ std::mutex tick_source_mutex;
 std::function<u64()> tick_source;
 std::mutex guest_clock_mutex;
 std::function<u64()> guest_clock;
+std::atomic<u64> deterministic_report_base{0};
+std::atomic<u64> deterministic_report_index{0};
+constexpr u64 DeterministicReportStepNs = 1000;
 std::atomic<int> mode_override{-1};
 
 }
@@ -161,6 +164,17 @@ u64 LegacyReportTicks() {
     return NanosecondsToGpuTicks(static_cast<u64>(
                std::chrono::duration_cast<std::chrono::nanoseconds>(now).count())) /
            CurrentGpuClockDivisor();
+}
+
+void SetDeterministicReportBase(u64 guest_ns) {
+    deterministic_report_base.store(guest_ns, std::memory_order_relaxed);
+    deterministic_report_index.store(0, std::memory_order_release);
+}
+
+u64 NextDeterministicReportNanoseconds() {
+    const u64 index = deterministic_report_index.fetch_add(1, std::memory_order_acq_rel) + 1;
+    return deterministic_report_base.load(std::memory_order_relaxed) +
+           index * DeterministicReportStepNs;
 }
 
 u64 LegacyReportField() {

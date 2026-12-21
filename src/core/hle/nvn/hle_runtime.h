@@ -55,6 +55,7 @@ public:
                   bool observer = false);
 
     [[nodiscard]] VideoCommon::Nvn::Recorder* ReadyScalarRecorder(Core::System& system);
+    void PublishSubmittedWork(Core::System& system);
 
     void Run(Kernel::Svc::ThreadContext& ctx, VideoCommon::Nvn::GuestMemory& memory,
              VideoCommon::Nvn::Recorder& recorder, Handler handler);
@@ -71,6 +72,9 @@ public:
     }
     [[nodiscard]] bool HasFailed() const {
         return failed.load(std::memory_order_acquire);
+    }
+    [[nodiscard]] bool PublishWaitAbandoned() const {
+        return publish_wait_abandoned.load(std::memory_order_acquire);
     }
 
     [[nodiscard]] u32 CallsInProgress() const {
@@ -157,6 +161,7 @@ private:
     std::atomic<bool> created{};
     std::atomic<bool> stopped{false};
     std::atomic<bool> failed{false};
+    std::atomic<bool> publish_wait_abandoned{false};
     std::unique_ptr<VideoCommon::Nvn::GuestMemory> memory;
     std::unique_ptr<VideoCommon::Nvn::SinkGate> gate;
     std::unique_ptr<VideoCommon::Nvn::Recorder> recorder;

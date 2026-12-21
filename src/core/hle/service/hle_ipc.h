@@ -681,7 +681,7 @@ private:
 
     void ParseCommandBuffer(u32_le* src_cmdbuf, bool incoming);
 
-    std::array<u32, IPC::COMMAND_BUFFER_LENGTH> cmd_buf;
+    std::array<u32, IPC::COMMAND_BUFFER_LENGTH> cmd_buf{};
     Kernel::KServerSession* server_session{};
     Kernel::KHandleTable* client_handle_table{};
     Kernel::KThread* thread{};

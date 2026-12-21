@@ -10,6 +10,7 @@
 #include "common/assert.h"
 #include "common/logging.h"
 #include "common/settings.h"
+#include "core/det_mode.h"
 #include "video_core/host_shaders/nvn_counter_comp_spv.h"
 #include "video_core/nvn/guest_memory.h"
 #include "video_core/nvn/timestamp_mode.h"
@@ -595,13 +596,24 @@ void CounterEngine::Complete(CounterFlight& flight, VideoCommon::Nvn::GuestMemor
         VideoCommon::Nvn::CurrentTimestampMode() == VideoCommon::Nvn::TimestampMode::Legacy;
     const bool switch2 = Settings::CurrentProgramIsSwitch2();
     const auto clock = Settings::values.gpu_clock.GetValue();
+    const bool deterministic = Core::Det::ModeActive();
     std::unique_lock timestamp_lock{timestamp_mutex, std::defer_lock};
     if (!flight.timestamps.empty()) {
         timestamp_lock.lock();
     }
     for (TimestampReport& report : flight.timestamps) {
         u64 field = 0;
-        if (legacy) {
+        if (deterministic) {
+            const u64 guest_ns = VideoCommon::Nvn::NextDeterministicReportNanoseconds();
+            if (legacy) {
+                field = switch2 ? guest_ns
+                                : VideoCommon::Nvn::NanosecondsToGpuTicks(guest_ns) /
+                                      VideoCommon::Nvn::CurrentGpuClockDivisor();
+            } else {
+                field = switch2 ? report_clock.Map(guest_ns, clock)
+                                : VideoCommon::Nvn::GuestNanosecondsToReportField(guest_ns);
+            }
+        } else if (legacy) {
             field = VideoCommon::Nvn::LegacyReportField();
         } else {
             u64 ticks = 0;

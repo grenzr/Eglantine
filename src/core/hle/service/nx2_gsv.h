@@ -2258,9 +2258,11 @@ private:
         if (const auto* const process = system.ApplicationProcess(); process != nullptr) {
             if (const u64 address = process->GetOotDeltaAddress(); address != 0) {
                 system.ApplicationMemory().Write32(
-                    address, std::bit_cast<u32>(m_oot_frame_delta.Update(entered)));
+                    address,
+                    std::bit_cast<u32>(m_oot_frame_delta.Update(Core::Det::PacingNow(system))));
             }
-            m_frame_interval_driver.Update(system.ApplicationMemory(), *process, entered);
+            m_frame_interval_driver.Update(system.ApplicationMemory(), *process,
+                                           Core::Det::PacingNow(system));
         }
         {
             using us = std::chrono::microseconds;

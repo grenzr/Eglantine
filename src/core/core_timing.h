@@ -88,6 +88,10 @@ public:
 
     bool IsRunning() const;
 
+    bool IsPaused() const {
+        return paused.load(std::memory_order_relaxed);
+    }
+
     void RequestStop();
 
     bool IsStopRequested() const {

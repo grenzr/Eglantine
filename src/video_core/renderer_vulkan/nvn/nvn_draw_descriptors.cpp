@@ -1322,6 +1322,12 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
                           use_private_copy);
         }
         if (use_private_copy) {
+            if (uniform && !write && !unsized && overlaps && !flush_inline_to_pool &&
+                snapshot_range == UniformSnapshotView::npos && !misaligned && !usnap.Active()) {
+                if (const auto cached = CachedUniformCopy(binding.address, size, current_seq)) {
+                    return *cached;
+                }
+            }
             if (write) {
                 host->HostUnsupported("Draw", "storage buffer under an inline uniform update");
             }
@@ -2778,6 +2784,7 @@ bool DrawContext::PrepareOutsidePass(DrawPlan& plan) {
             if (!use.write) {
                 continue;
             }
+            InvalidateInlineUniformCopies(*use.pool, use.offset, use.size);
             pass_buffer_writes = true;
             pass_shader_writes = true;
             if (use.redirected) {
@@ -2814,6 +2821,7 @@ bool DrawContext::PrepareOutsidePass(DrawPlan& plan) {
     if (plan.raw_global_writes) {
         pass_buffer_writes = true;
         pass_shader_writes = true;
+        ClearInlineUniformCopies();
         host->HostNoteRawGlobalWrite(plan.raw_stores_written_through);
         impl.MirrorInvalidateReadOnly(plan.raw_stores_written_through);
     }

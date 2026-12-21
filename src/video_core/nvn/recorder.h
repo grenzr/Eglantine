@@ -329,6 +329,8 @@ public:
     [[nodiscard]] u64 LastSeq() const;
     [[nodiscard]] u64 CompletedSeq() const;
     bool WaitForSeq(u64 seq, std::chrono::nanoseconds timeout);
+    [[nodiscard]] u64 PublishedSeq() const;
+    bool WaitPublished(u64 seq, std::chrono::nanoseconds timeout);
     void SetCompletionObserver(std::function<void(u64 seq)> observer);
     void SetQueueFinishObserver(std::function<void(u64)> observer);
     void FlushDestroys();

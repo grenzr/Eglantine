@@ -22,6 +22,7 @@
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "common/thread.h"
+#include "core/det_mode.h"
 #include "video_core/game_frame_size.h"
 #include "core/frontend/emu_window.h"
 #include "core/frontend/framebuffer_layout.h"
@@ -1163,6 +1164,12 @@ void Context::Impl::MarkSubmitted(InFlight& flight, VkSemaphore semaphore, u64 v
 }
 
 void Context::Impl::FailFlight(InFlight& flight) {
+    if (Core::Det::ModeActive() && !device_lost.load(std::memory_order_acquire) &&
+        !det_replay_failure_noted.exchange(true, std::memory_order_acq_rel)) {
+        LOG_ERROR(Render_Vulkan,
+                  "[nvn] deterministic mode: a submission failed to replay and is completed "
+                  "without its GPU work, so the run is no longer reproducible from here");
+    }
     CommandStream::Drain();
     MarkSubmitted(flight, VK_NULL_HANDLE, 0);
 }

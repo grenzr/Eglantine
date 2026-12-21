@@ -1710,6 +1710,8 @@ TEST_CASE("Tensor programs are lowered for the titles the emulated GPU lowers th
           NativeTensorLowering::Full);
     CHECK(NativeTensorLoweringFor(Common::GameIds::DonkeyKongBananzaProgramId, true) ==
           NativeTensorLowering::Full);
+    CHECK(NativeTensorLoweringFor(Common::GameIds::KirbyForgottenLandProgramId, true) ==
+          NativeTensorLowering::Full);
     CHECK(NativeTensorLoweringFor(0x0100000000010000ULL, true) == NativeTensorLowering::None);
     CHECK(NativeTensorLoweringFor(0, false) == NativeTensorLowering::None);
 }

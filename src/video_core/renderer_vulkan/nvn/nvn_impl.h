@@ -941,6 +941,7 @@ struct Context::Impl {
     std::function<void(u64)> queue_finish_callback;
     std::mutex callback_mutex;
     std::atomic<bool> device_lost{false};
+    std::atomic<bool> det_replay_failure_noted{false};
     std::function<void(std::string)> failure_callback;
     std::mutex failure_mutex;
     bool stopping{false};

@@ -17,6 +17,7 @@
 #include "common/logging.h"
 #include "core/arm/arm_interface.h"
 #include "core/core.h"
+#include "core/det_mode.h"
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/kernel/k_thread.h"
 #include "core/hle/kernel/kernel.h"
@@ -958,7 +959,7 @@ bool Bridge::Handle(Core::System& system, Kernel::KThread* thread, Core::ArmInte
         if (!bridge->shut_down.load(std::memory_order_acquire)) {
             return false;
         }
-        Kernel::Svc::ThreadContext ctx;
+        Kernel::Svc::ThreadContext ctx{};
         cpu.GetContext(ctx);
         ctx.r[0] = 0;
         ctx.v[0] = {0, 0};
@@ -974,6 +975,9 @@ bool Bridge::Handle(Core::System& system, Kernel::KThread* thread, Core::ArmInte
 
 bool Bridge::CanRunScalar(Core::System& system, Core::ArmInterface& cpu, Kernel::KThread* thread,
                           Kernel::KProcess* process, u32 core) {
+    if (Core::Det::ModeActive()) {
+        return false;
+    }
     auto& kernel = system.Kernel();
     return thread && process && !system.DebuggerEnabled() && core < Hardware::NUM_CPU_CORES &&
            kernel.GetCurrentHostThreadID() == core && !kernel.PhysicalCore(core).IsInterrupted() &&
@@ -1187,7 +1191,7 @@ bool Bridge::Dispatch(Core::System* system, GuestPort& port, const void* owner_,
         return false;
     }
     const u32 index = svc - Thunk::SvcBase;
-    Kernel::Svc::ThreadContext ctx;
+    Kernel::Svc::ThreadContext ctx{};
     port.GetContext(ctx);
     if (ctx.pc - 4 != region_base + Thunk::SlotOffset(index)) {
         return false;

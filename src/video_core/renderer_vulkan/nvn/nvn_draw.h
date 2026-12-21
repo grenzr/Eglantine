@@ -409,11 +409,26 @@ private:
     struct InlineUpdate {
         u64 address{};
         u64 size{};
-        u8* data{};
+        const u8* data{};
         VkBuffer buffer{};
         u64 buffer_offset{};
     };
+    struct InlineUniformCopy {
+        u64 address{};
+        u64 size{};
+        u64 applied{};
+        u64 tick{};
+        u64 pool_generation{};
+        u64 mapping_generation{};
+        bool valid{};
+        std::vector<u8> bytes;
+        BufferRef result;
+    };
 
+    [[nodiscard]] std::optional<VkDescriptorBufferInfo> CachedUniformCopy(u64 address, u64 size,
+                                                                          u64 current_seq);
+    void ClearInlineUniformCopies() noexcept;
+    void InvalidateInlineUniformCopies(const Pool& pool, u64 offset, u64 size) noexcept;
     void SetRenderTargets(const VC::RecordHeader* header);
     void ClearColor(const VC::ClearColorPayload& p);
     void ClearDepthStencil(const VC::ClearDepthStencilPayload& p);
@@ -883,6 +898,8 @@ private:
     f32 line_width{1.0f};
     std::array<std::array<u8, VC::PushConstantBankSize>, 2> push_constants{};
     std::vector<InlineUpdate> inline_updates;
+    std::vector<InlineUniformCopy> inline_uniform_copies;
+    u64 inline_uniform_copy_tick{};
     struct PendingClears {
         u8 color_mask{};
         bool clear_depth{};

@@ -20,6 +20,7 @@
 #include "core/core.h"
 #include "core/core_timing.h"
 #include "core/debugger/det_log.h"
+#include "core/det_mode.h"
 #include "core/hle/kernel/k_hardware_timer.h"
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/kernel/k_thread.h"
@@ -452,7 +453,10 @@ void nvnWindowGetNumActiveTextures(Call& c) {
 constexpr u64 DisplayPeriodNs = 16'666'667;
 constexpr u64 OnDisplay = ~u64{0};
 
-u64 HostNanoseconds() {
+u64 HostNanoseconds(const Call& c) {
+    if (c.system != nullptr && Core::Det::ModeActive()) {
+        return static_cast<u64>(c.system->CoreTiming().GetGlobalTimeNs().count());
+    }
     return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                 std::chrono::steady_clock::now().time_since_epoch())
                                 .count());
@@ -460,7 +464,7 @@ u64 HostNanoseconds() {
 
 int TryAcquireSlot(Call& c, u64 window, u64* wait_ns) {
     const u64 completed = c.rec.CompletedSeq();
-    const u64 now = HostNanoseconds();
+    const u64 now = HostNanoseconds(c);
     std::scoped_lock lock{c.runtime.window_mutex};
     const auto it = c.runtime.windows.find(window);
     if (it == c.runtime.windows.end()) {
@@ -614,7 +618,7 @@ void PacePresent(Call& c, const PresentPaceInputs& pace) {
         c.system->SpeedLimiter().DoSpeedLimiting(c.system->CoreTiming().GetGlobalTimeUs());
         return;
     }
-    if (plan.mode == PaceMode::None) {
+    if (plan.mode == PaceMode::None || Core::Det::ModeActive()) {
         return;
     }
     const auto interval = plan.interval;
@@ -706,7 +710,7 @@ void nvnQueuePresentTexture(Call& c) {
             Runtime::WindowState& state = it->second;
             state.acquired_mask &= ~(1u << slot);
             ++state.presents;
-            const u64 now = HostNanoseconds();
+            const u64 now = HostNanoseconds(c);
             const u64 period = ScaledDisplayPeriodNs(
                 DisplayPeriodNs * static_cast<u64>(std::max(pace.present_interval, 0)), pace);
             const u64 display = state.last_display_ns == 0 ? now : std::max(state.last_display_ns + period, now);
@@ -741,7 +745,8 @@ void nvnQueuePresentTexture(Call& c) {
             if (boot.First()) {
                 frame_interval = {};
             }
-            frame_interval.Update(c.system->ApplicationMemory(), *process, entered);
+            frame_interval.Update(c.system->ApplicationMemory(), *process,
+                                  Core::Det::PacingNow(*c.system));
         }
         Common::FrameStats::AddStall(
             Common::FrameStats::Cause::GuestPace,
@@ -756,7 +761,8 @@ void nvnQueuePresentTexture(Call& c) {
         if (const auto* const process = c.system->ApplicationProcess(); process != nullptr) {
             if (const u64 address = process->GetOotDeltaAddress(); address != 0) {
                 c.system->ApplicationMemory().Write32(
-                    address, std::bit_cast<u32>(oot_frame_delta.Update(entered)));
+                    address,
+                    std::bit_cast<u32>(oot_frame_delta.Update(Core::Det::PacingNow(*c.system))));
             }
         }
     }

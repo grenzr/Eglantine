@@ -9,6 +9,7 @@
 
 #include <chrono>
 #include <string>
+#include <thread>
 
 #include <fmt/format.h>
 
@@ -38,12 +39,11 @@ CpuManager::~CpuManager() = default;
 void CpuManager::Initialize() {
     num_cores = is_multicore ? Core::Hardware::NUM_CPU_CORES : 1;
     Core::Det::ActivateMode(is_multicore);
-    det_resume_core = Core::Hardware::NUM_CPU_CORES;
-    det_resume_idle_count = 0;
-    det_hold_steps = 0;
     det_progress = 0;
     det_claim_progress = ~u64{};
     det_claim_wakes = 0;
+    det_hold_handed_off = false;
+    det_hold_handoffs = 0;
     det_stuck_ns = -1;
     det_stuck_since = {};
     det_stuck_reported = {};
@@ -128,17 +128,14 @@ void CpuManager::SingleCoreRunGuestThread(Kernel::KernelCore& kernel) {
             if (!Core::Det::RepliesHeld()) {
                 physical_core->RunThread(kernel, thread);
                 physical_core = &kernel.CurrentPhysicalCore();
-            } else if (det_resume_core == Core::Hardware::NUM_CPU_CORES) {
-                det_resume_core = current_core.load();
-                det_resume_idle_count = idle_count;
             }
         }
 
-        if (!Core::Det::RepliesHeld()) {
-            kernel.SetIsPhantomModeForSingleCore(true);
-            system.CoreTiming().Advance();
-            kernel.SetIsPhantomModeForSingleCore(false);
-        }
+        SettleHeldReplies(kernel);
+        kernel.SetIsPhantomModeForSingleCore(true);
+        system.CoreTiming().Advance();
+        kernel.SetIsPhantomModeForSingleCore(false);
+        SettleHeldReplies(kernel);
 
         PreemptSingleCore(kernel);
         HandleInterrupt(kernel);
@@ -161,6 +158,11 @@ void CpuManager::SingleCoreRunIdleThread(Kernel::KernelCore& kernel) {
 void CpuManager::ReportDeterministicStall(Kernel::KernelCore& kernel) {
     const s64 now_ns = system.CoreTiming().GetGlobalTimeNs().count();
     const auto wall = std::chrono::steady_clock::now();
+    if (system.CoreTiming().IsPaused()) {
+        det_progress_since = wall;
+        det_stuck_since = wall;
+        return;
+    }
     if (det_progress != det_stuck_progress ||
         det_progress_since == std::chrono::steady_clock::time_point{}) {
         det_stuck_progress = det_progress;
@@ -239,6 +241,12 @@ void CpuManager::DeterministicIdle(Kernel::KernelCore& kernel) {
         }
     }
 
+    if (system.CoreTiming().IsPaused()) {
+        det_last_path = "paused";
+        std::this_thread::sleep_for(std::chrono::microseconds{100});
+        return;
+    }
+
     det_last_path = "skip";
     if (Core::Det::Enabled()) {
         if (const auto next = system.CoreTiming().NextEventTime();
@@ -251,6 +259,34 @@ void CpuManager::DeterministicIdle(Kernel::KernelCore& kernel) {
     }
 }
 
+void CpuManager::SettleHeldReplies(Kernel::KernelCore& kernel) {
+    while (Core::Det::RepliesHeld() && !system.IsStopRequested()) {
+        Core::Det::CpuHeartbeat();
+        ReportDeterministicStall(kernel);
+        Core::Det::ServiceHeldReplies(system);
+        kernel.SetIsPhantomModeForSingleCore(true);
+        Core::Det::ApplyHostReplies(system);
+        if (!Core::Det::RepliesHeld()) {
+            system.CoreTiming().Advance();
+        }
+        kernel.SetIsPhantomModeForSingleCore(false);
+        if (Core::Det::RepliesHeld() && Core::Det::HostInterruptedHold()) {
+            if (!det_hold_handed_off) {
+                det_hold_handed_off = true;
+                if (++det_hold_handoffs <= 16) {
+                    LOG_WARNING(Core,
+                                "Deterministic mode: a host thread woke a guest core while a "
+                                "reply was held; the cores take turns until it is answered, so "
+                                "the core order after it is host-timed ({} times so far)",
+                                det_hold_handoffs);
+                }
+            }
+            return;
+        }
+    }
+    det_hold_handed_off = false;
+}
+
 void CpuManager::PreemptSingleCore(Kernel::KernelCore& kernel, bool from_running_environment) {
     const bool deterministic = Core::Det::ModeActive();
     if (deterministic) {
@@ -259,24 +295,7 @@ void CpuManager::PreemptSingleCore(Kernel::KernelCore& kernel, bool from_running
         kernel.SetIsPhantomModeForSingleCore(true);
         kernel.WorkerTaskManager().RunDeterministicTasks(kernel);
         kernel.SetIsPhantomModeForSingleCore(false);
-        if (Core::Det::RepliesHeld()) {
-            if (det_hold_steps >= Core::Hardware::NUM_CPU_CORES) {
-                Core::Det::ServiceHeldReplies(system);
-                kernel.SetIsPhantomModeForSingleCore(true);
-                Core::Det::ApplyHostReplies(system);
-                kernel.SetIsPhantomModeForSingleCore(false);
-            }
-            ++det_hold_steps;
-        }
-        if (!Core::Det::RepliesHeld()) {
-            det_hold_steps = 0;
-        }
-        if (det_resume_core != Core::Hardware::NUM_CPU_CORES && !Core::Det::RepliesHeld()) {
-            current_core.store((det_resume_core + Core::Hardware::NUM_CPU_CORES - 1) %
-                               Core::Hardware::NUM_CPU_CORES);
-            idle_count = det_resume_idle_count;
-            det_resume_core = Core::Hardware::NUM_CPU_CORES;
-        }
+        SettleHeldReplies(kernel);
     }
     const std::size_t idle_passes = deterministic ? Core::Hardware::NUM_CPU_CORES : 4;
     if (idle_count >= idle_passes || from_running_environment) {
@@ -288,13 +307,16 @@ void CpuManager::PreemptSingleCore(Kernel::KernelCore& kernel, bool from_running
             }
             idle_count = 0;
         }
-        if (!deterministic || !Core::Det::RepliesHeld()) {
-            kernel.SetIsPhantomModeForSingleCore(true);
-            system.CoreTiming().Advance();
-            if (deterministic) {
+        kernel.SetIsPhantomModeForSingleCore(true);
+        system.CoreTiming().Advance();
+        kernel.SetIsPhantomModeForSingleCore(false);
+        if (deterministic) {
+            SettleHeldReplies(kernel);
+            if (!Core::Det::RepliesHeld()) {
+                kernel.SetIsPhantomModeForSingleCore(true);
                 Core::Det::RunDeferred();
+                kernel.SetIsPhantomModeForSingleCore(false);
             }
-            kernel.SetIsPhantomModeForSingleCore(false);
         }
     }
     current_core.store((current_core + 1) % Core::Hardware::NUM_CPU_CORES);

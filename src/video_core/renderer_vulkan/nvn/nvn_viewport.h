@@ -27,8 +27,9 @@ struct ViewportRect {
     return window_origin == 0;
 }
 
-[[nodiscard]] constexpr bool VulkanFrontFaceCcw(bool nvn_ccw, bool invert = false) {
-    return nvn_ccw != invert;
+[[nodiscard]] constexpr bool VulkanFrontFaceCcw(bool nvn_ccw, bool positive_height,
+                                                bool invert = false) {
+    return (nvn_ccw != positive_height) != invert;
 }
 
 }

@@ -26,9 +26,24 @@ namespace {
 
 constexpr const char* PRESENTATION_PNG = "present.png";
 
+std::string_view FormatName(VideoCore::Surface::PixelFormat format) {
+    using VideoCore::Surface::PixelFormat;
+    switch (format) {
+#define PIXEL_FORMAT_ELEM(NAME, ...)                                                               \
+    case PixelFormat::NAME:                                                                        \
+        return #NAME;
+        PIXEL_FORMAT_LIST
+#undef PIXEL_FORMAT_ELEM
+    case PixelFormat::MaxDepthStencilFormat:
+    case PixelFormat::Invalid:
+        return "Invalid";
+    }
+    return "Invalid";
+}
+
 std::string RawName(const DebugCaptureJob& job) {
     const DebugCaptureRaw& raw = job.raw;
-    const std::string format = raw.format ? fmt::format("{}", *raw.format) : "unknown";
+    const std::string format = raw.format ? std::string{FormatName(*raw.format)} : "unknown";
     return fmt::format("{:04}_present_{}_{}x{}_{:x}", job.present_sequence, format, raw.width,
                        raw.height, raw.gpu_addr);
 }
@@ -87,7 +102,7 @@ std::string WriteBuffer(const DebugCaptureJob& job, const DebugCaptureImage& ent
 std::string ImageHeader(const DebugCaptureImage& image) {
     return fmt::format(R"("name":"{}",{},"format":"{}","width":{},"height":{},"depth":{},)"
                        R"("level":{},"layer":{},"gpu_addr":"{:#x}")",
-                       image.name, image.tags, image.format, image.width, image.height,
+                       image.name, image.tags, FormatName(image.format), image.width, image.height,
                        image.depth, image.level, image.layer, image.gpu_addr);
 }
 
@@ -160,7 +175,7 @@ std::string WriteImage(const DebugCaptureJob& job, const DebugCaptureImage& imag
                        static_cast<u32>(image.depth_encoding), image.name, png, preview.stats,
                        image.host_blocks
                            ? fmt::format(R"(,"host_format":"{}","preview":"decoded")",
-                                         *image.host_blocks)
+                                         FormatName(*image.host_blocks))
                            : std::string{});
 }
 
@@ -278,9 +293,9 @@ std::vector<DebugCaptureImage> DebugCaptureFrame::TakeImages() {
 }
 
 std::string DebugCaptureImageSuffix(const DebugCaptureImage& image) {
-    return image.depth > 1 ? fmt::format("_{}_{}x{}x{}_{:x}", image.format, image.width,
+    return image.depth > 1 ? fmt::format("_{}_{}x{}x{}_{:x}", FormatName(image.format), image.width,
                                          image.height, image.depth, image.gpu_addr)
-                           : fmt::format("_{}_{}x{}_{:x}", image.format, image.width,
+                           : fmt::format("_{}_{}x{}_{:x}", FormatName(image.format), image.width,
                                          image.height, image.gpu_addr);
 }
 
@@ -409,7 +424,7 @@ DebugCaptureOutcome WriteDebugCapture(const DebugCaptureJob& job, const DebugCap
                     R"("rescaled":{},"depth_encoding":0,)"
                     R"("crop":{{"x":{},"y":{},"width":{},"height":{}}},"raw":{},"png":{},)"
                     R"("preview":"{}","presentation_png":"{}"{}{}}})",
-                    name, job.after_draws, raw.format ? fmt::format("{}", *raw.format) : "unknown",
+                    name, job.after_draws, raw.format ? std::string{FormatName(*raw.format)} : "unknown",
                     raw.width, raw.height, raw.gpu_addr, raw.rescaled, raw.crop.x, raw.crop.y,
                     raw.crop.width, raw.crop.height, raw_file, png, preview_source,
                     PRESENTATION_PNG,

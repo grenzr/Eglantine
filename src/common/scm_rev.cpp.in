@@ -15,6 +15,7 @@
 #define BUILD_DATE "@BUILD_DATE@"
 #define BUILD_FULLNAME "@BUILD_FULLNAME@"
 #define BUILD_VERSION "@BUILD_VERSION@"
+#define EGLANTINE_BASE_VERSION "@EGLANTINE_BASE_VERSION@"
 #define EGLANTINE_DISPLAY_VERSION "@EGLANTINE_DISPLAY_VERSION@"
 #define EGLANTINE_BUILD_FLAVOUR "@EGLANTINE_BUILD_FLAVOUR@"
 #undef BUILD_ID
@@ -39,6 +40,7 @@ constexpr const char g_build_name[] = BUILD_NAME;
 constexpr const char g_build_date[] = BUILD_DATE;
 constexpr const char g_build_fullname[] = BUILD_FULLNAME;
 constexpr const char g_build_version[] = BUILD_VERSION;
+constexpr const char g_base_version[] = EGLANTINE_BASE_VERSION;
 constexpr const char g_display_version[] = EGLANTINE_DISPLAY_VERSION;
 constexpr const char g_build_flavour[] = EGLANTINE_BUILD_FLAVOUR;
 constexpr const char g_build_id[] = BUILD_ID;

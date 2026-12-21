@@ -104,6 +104,8 @@ std::optional<Channel> ChannelOfTag(std::string_view tag);
 
 std::string_view BuildTag();
 
+std::optional<Version> BuildBaseVersion();
+
 std::optional<Channel> BuildChannel();
 
 enum class Failure { None, NotReleaseBuild, RateLimited, Http, Network };
@@ -112,20 +114,25 @@ struct CheckResult {
     std::optional<Common::Net::Release> update;
     Failure failure{Failure::None};
     int status{};
+    bool channel_switch{};
 };
 
 Failure ClassifyFailure(int status);
 
 bool IsChannelSwitch(std::string_view current_tag, std::string_view tag);
 
+bool IsChannelSwitch(std::string_view current_tag, std::string_view tag, Channel channel);
+
 std::vector<std::string> RankUpdates(std::span<const Common::Net::Tag> tags,
                                      std::string_view current_tag, std::string_view current_commit,
-                                     Channel channel);
+                                     Channel channel,
+                                     std::optional<Version> base_version = std::nullopt);
 
 std::optional<Common::Net::Release> SelectUpdate(
     std::span<const Common::Net::Release> releases, std::string_view current_tag,
     std::string_view current_commit, Channel channel, std::string_view platform,
-    Common::Net::LinuxPackage package = Common::Net::LinuxPackage::Any);
+    Common::Net::LinuxPackage package = Common::Net::LinuxPackage::Any,
+    std::optional<Version> base_version = std::nullopt);
 
 std::string DownloadPlatform(Settings::UpdateVariant variant,
                              std::string_view build_platform = Common::g_build_release_platform);

@@ -97,6 +97,10 @@ void SetLegacyTickSource(std::function<u64()> source);
 
 [[nodiscard]] u64 LegacyReportField();
 
+void SetDeterministicReportBase(u64 guest_ns);
+
+[[nodiscard]] u64 NextDeterministicReportNanoseconds();
+
 class GpuClockMap {
 public:
     static constexpr s64 WindowNs = 4'000'000'000;

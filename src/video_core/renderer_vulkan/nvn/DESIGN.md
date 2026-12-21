@@ -1937,8 +1937,8 @@ graphics pipeline create info), `nvn_pipeline_disk.*` (file format), `nvn_pipeli
   `COLOR_ATTACHMENT_OPTIMAL` / `DEPTH_STENCIL_ATTACHMENT_OPTIMAL`; the color reference array is
   indexed by slot (unused = `VK_ATTACHMENT_UNUSED`).
 - Dynamic state: viewport, scissor, line width, depth bias, blend constants, stencil compare/write
-  mask and reference. Front face is the NVN value, inverted for an upper-left window origin (the
-  replay uses a negative-height viewport for a lower-left origin).
+  mask and reference. Front face is the NVN value, inverted for a lower-left window origin: its
+  viewport has a positive height, which mirrors the clip-space winding (`nvn_viewport.h`).
 - Failures: a stage that cannot be lowered/translated/emitted fails the request (null), is
   remembered by hash and logged once (`[nvn] shader rejected: ...`); every unsupported state is a
   `CollectRows` row and logged once.
@@ -2358,7 +2358,10 @@ texture/buffer a draw bound, by reason.
   alpha-tested props (1.7% of the pixels, not ulp-level).
 - **Window origin.** Both modes center the viewport at `y + height / 2` and use the scissor's Y
   coordinate directly. LOWER_LEFT uses a positive viewport height and UPPER_LEFT uses a negative
-  one (`nvn_viewport.h`).
+  one (`nvn_viewport.h`). NVN decides the winding in clip space; with the positive height of
+  LOWER_LEFT the Vulkan front face is inverted. Without it, every back-face culled draw of a
+  LOWER_LEFT game (the NVN default, e.g. Kirby and the Forgotten Land Switch 2 Edition) kept
+  only its back faces: its full-screen lighting and post-processing quads were all culled.
 - **Handles of the wrong dimensionality.** DK binds 1x1 / 4x4 2D placeholder textures to slots a
   shader samples as 3D / cube / cube array; they stay a counted dummy fallback (3 draws per frame in
   the cave, DK's head light). Handle words read from a uniform buffer are rebased with the bound

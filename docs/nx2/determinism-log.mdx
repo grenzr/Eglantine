@@ -27,7 +27,7 @@ With none of the variables below set, each hook costs one cached bool check.
 | `EDEN_NX2_DET_TRACE_RANGE` | `<a>-<b>` or `<a>` | Write trace records only while the present counter is in `a..b` |
 | `EDEN_NX2_DET_TRACE_MAX` | record count | Stop writing trace records after this many. Default 5000000 |
 | `EDEN_NX2_DETERMINISTIC` | `1` | Deterministic mode (below). Single-core and Vulkan only; ignored with a warning otherwise |
-| `EDEN_NX2_DETERMINISTIC_STALL_MS` | milliseconds | In deterministic mode, how long a host-thread service may take to answer, a GPU window may take to finish, or the CPU thread may wait for the GPU outside a window, before the run gives up on determinism and goes on. Default 5000, from 1 to 3600000 |
+| `EDEN_NX2_DETERMINISTIC_STALL_MS` | milliseconds | In deterministic mode, how long a host-thread service may take to answer, a GPU window may take to finish, the CPU thread may wait for the GPU outside a window, or an NVN HLE call may wait for the host GPU, before the run gives up on determinism and goes on. Default 5000, from 1 to 3600000 |
 | `EDEN_NX2_DETERMINISTIC_REPLY_US` | microseconds | In deterministic mode, the guest time between a request to a host-thread service and its reply reaching the client (more if the service paces it). Default 0, at most 10000000 |
 | `EDEN_NX2_DETERMINISTIC_GPU_US` | microseconds | In deterministic mode, the guest-time period of the GPU publish event. Default 500, from 50 to 1000000. Values outside these ranges are clamped |
 | `EDEN_NX2_DET_TRACE_SLICES` | `<from_ns>-<to_ns>` | With `EDEN_NX2_DET_TRACE`, also write a `slice` record for every guest thread run slice that starts in this guest-time window (in nanoseconds; still limited by the trace range). Keep the window short: a slice is a few microseconds |
@@ -53,7 +53,7 @@ present=812 tick=1520040960 on_core=1 threads=41 regs=... map=... data=... heap=
 | `ipc`, `nipc` | Running hash and count of the application's HLE IPC requests since the previous present: service, command, type, result, the first 16 request words and the first 16 reply words |
 | `pending`, `dropped` | IPC records still waiting for their sender's SVC, and records dropped because over 256 waited |
 | `mem_bytes` | Bytes hashed for this line |
-| `stalls` | Deterministic mode only: host requests that took longer than `EDEN_NX2_DETERMINISTIC_STALL_MS`, GPU windows that did not finish in that time, and windows the GPU thread opened itself because the CPU thread waited that long for it outside a window, so far in this boot (from the first one on, the run is not deterministic) |
+| `stalls` | Deterministic mode only: host requests that took longer than `EDEN_NX2_DETERMINISTIC_STALL_MS`, GPU windows that did not finish in that time, windows the GPU thread opened itself because the CPU thread waited that long for it outside a window, and NVN HLE calls that gave up waiting for the host GPU, so far in this boot (from the first one on, the run is not deterministic) |
 
 The header line records `multicore=` and `deterministic=` (whether `EDEN_NX2_DETERMINISTIC` is
 in effect); the trace starts with a `# eglantine det-trace v1 deterministic=` line.
@@ -247,20 +247,21 @@ With `EDEN_NX2_DETERMINISTIC=1` (with `--singlecore` and the Vulkan renderer):
   guest time when it serves none, instead of to whatever guest time the CPU thread has reached.
 - A request whose reply is already due when it is registered holds guest code from then on, not
   from the reply event's turn, so no guest thread runs ahead while the server works.
-- While a held reply keeps guest code from running, the round-robin still visits every core
-  (so guest-core service threads can answer), but it resumes at the first core whose guest turn
-  it skipped once the hold ends. Before, how many turns the wait took depended on host speed, and
-  the guest slices after a host reply ran in a different core order.
+- While a reply is held, the CPU thread waits for it where the hold began: it applies the reply,
+  finishes the CoreTiming advance the hold interrupted, and only then moves on to the next core.
+  Before, the round-robin kept stepping through the cores without running guest code and the hold
+  ended at whichever step first saw the reply ready. That step depended on host speed, and the
+  timer events that came due during the hold were delivered from there, so a sleeping thread could
+  wake on a different core (Age of Imprisonment split this way at a battle loading screen in about
+  half the runs). If a host thread wakes a guest core during the hold (the server may need a
+  guest-core service thread to answer), the cores take turns again until the reply is applied,
+  and a warning says that the core order from there is host-timed.
 - A guest thread's exit is finished (thread signalled, waiters woken) on the CPU thread between
   guest turns, as soon as the thread runs on no core, instead of on the kernel's host worker
   thread, which woke the waiters at a host-timed point.
 - `nx2:vi2` presents are paced to the vblank on guest time, as in multicore mode. The
   single-core path measured the gap to the next vblank on the host clock and slept the presenting
   thread that long, so the present returned at a host-dependent guest time.
-- Every hold on a host reply first goes once around all cores before the reply is applied.
-  Switching to a thread can finish an SVC it waited in (its return path runs then); with a fast
-  server the reply used to be applied before the rotation reached the other cores, with a slow one
-  after, so threads continued in a different order.
 - Trace records `sched sw core= from= to=` / `sched sw-retry` (thread switches) and `sched hreq`,
   `hready`, `hhold`, `happly` (host request queued, answered on the host, holding, applied) are
   written in the `EDEN_NX2_DET_TRACE_SLICES` range.
@@ -300,6 +301,24 @@ With `EDEN_NX2_DETERMINISTIC=1` (with `--singlecore` and the Vulkan renderer):
 - Compute pipelines are rebuilt and their preloaded variants swapped in at a point that does not
   depend on how far the background build got: rebuilds are synchronous and a ready variant is
   used when it is present.
+- NVN HLE (`EDEN_NX2_NVN_HLE`): after each NVN call the CPU thread waits until the host GPU has
+  finished every submission so far and its completion has been applied (guest writes, event words,
+  retired objects, woken waiters), so the game sees GPU work finish at the same point in every run.
+  GPU timestamp reports carry guest time (1 µs apart within a call) instead of host GPU ticks;
+  window slot timing, the frame-interval driver and the OoT frame delta use guest time; wall-clock
+  present pacing is skipped; and the scalar fast path is off, so every call takes the same route.
+  If the host GPU has not finished after `EDEN_NX2_DETERMINISTIC_STALL_MS` (or 5 s, whichever is
+  less, once emulation is pausing, so quitting and pausing still work), the call logs an error,
+  counts a stall, and NVN calls stop waiting for the GPU for the rest of the boot. A submission
+  that fails to replay without losing the device logs an error too: both runs go on, but are no
+  longer reproducible from there.
+  A submitted list that waits for an event the CPU signals only after the submit returns holds
+  that wait: the replay releases it after its 5 s parked timeout and logs it, so the run goes on
+  but is no longer correct from there. No tested game does this.
+- In `eden-cli`, frame-timed key script events (`f<present>:code`, `f0` included) are applied by
+  the controller at its npad update, looked up by present count, instead of by the SDL loop, so a
+  press lands at the same guest point. They use player 1's keyboard bindings.
+  `EDEN_NX2_KEY_SYNC=1` does the same outside deterministic mode.
 
 The GPU no longer overlaps guest code, so this mode is slower than plain single-core. Turn off
 asynchronous shader compilation for comparable runs: draws skipped while a pipeline compiles
@@ -309,5 +328,4 @@ Not covered yet: wakes from host threads that are not replies to synchronous req
 composed on the vi thread, audio in, event signals from the FS and nvservices threads, deferred
 replies) still land at host-timed points; which of a host server's threads takes a request is
 host-timed (no guest-visible effect seen); CoreTiming events
-that host threads schedule (traced as `hostwake sched=`) have host-timed times and order; NVN HLE
-paths are not gated.
+that host threads schedule (traced as `hostwake sched=`) have host-timed times and order.

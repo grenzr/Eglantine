@@ -686,6 +686,9 @@ struct Recorder::Impl {
     };
     std::mutex completion_mutex;
     std::condition_variable completion_cv;
+    std::mutex published_mutex;
+    std::condition_variable published_cv;
+    std::atomic<u64> published_seq{0};
     std::condition_variable queue_finish_cv;
     u32 native_queue_finish_waiters{};
     std::mutex event_mutex;

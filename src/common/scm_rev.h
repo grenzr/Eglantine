@@ -20,6 +20,7 @@ extern const char g_build_name[];
 extern const char g_build_date[];
 extern const char g_build_fullname[];
 extern const char g_build_version[];
+extern const char g_base_version[];
 extern const char g_display_version[];
 extern const char g_build_flavour[];
 extern const char g_build_id[];
