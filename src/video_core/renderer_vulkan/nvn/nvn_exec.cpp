@@ -2603,6 +2603,12 @@ void Recorder::NoteGpuWrite(Storage& s) {
     if (Storage* const owner = s.scale_owner) {
         NoteGpuWrite(*owner);
         owner->scale_state = Rescale::AfterScaledWrite();
+        if (s.eye_valid) {
+            // (EDEN_VR_SCALED_STEREO: a scaled image's own right eye is behind as well.)
+            s.eye_valid = false;
+            s.eye_lost_present = impl.presents_recorded;
+            VideoCommon::VR::nvn_stereo.invalidations.fetch_add(1, std::memory_order_relaxed);
+        }
         return;
     }
     if (s.eye_owner != nullptr) {
@@ -2771,12 +2777,27 @@ void Recorder::MakeNativeCurrent(Storage& s) {
     }
     NoteTouched(s.shared_from_this());
     NoteTouched(s.scaled);
+    // (EDEN_VR_SCALED_STEREO: the scaled picture's right eye comes down to the guest-sized one's.)
+    const bool stereo = impl.vr.active && VrScaledStereo();
+    const bool eyes = stereo && twin.eye_valid && twin.eye && twin.eye->image &&
+                      impl.EyeTwinOf(s) != nullptr && impl.EnsureImage(*s.eye);
+    if (eyes) {
+        NoteTouched(s.eye);
+        NoteTouched(twin.eye);
+    }
     const bool saved = track_writes;
     track_writes = false;
     PrepareImages({{&twin, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL},
                    {&s, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL}});
     track_writes = saved;
     impl.RecordScaleBlit(Cmd(), s, false);
+    if (eyes) {
+        impl.RecordScaleBlit(Cmd(), s, false, true);
+        VideoCommon::VR::nvn_stereo.eye_copies.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (stereo) {
+        s.eye_valid = eyes;
+    }
     MarkWritten(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
     s.scale_state = Rescale::AfterBlit();
     impl.stats.rescale_downscales.fetch_add(1, std::memory_order_relaxed);
@@ -2791,12 +2812,27 @@ bool Recorder::PrepareScaledTarget(Storage& native) {
         native.origin != StorageOrigin::None && native.contents_valid) {
         NoteTouched(native.shared_from_this());
         NoteTouched(native.scaled);
+        // (EDEN_VR_SCALED_STEREO: the guest-sized picture's right eye goes up to the scaled one's.)
+        const bool stereo = impl.vr.active && VrScaledStereo();
+        const bool eyes = stereo && native.eye_valid && native.eye && native.eye->image &&
+                          impl.EyeTwinOf(*twin) != nullptr && impl.EnsureImage(*twin->eye);
+        if (eyes) {
+            NoteTouched(native.eye);
+            NoteTouched(twin->eye);
+        }
         const bool saved = track_writes;
         track_writes = false;
         PrepareImages({{&native, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL},
                        {twin, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL}});
         track_writes = saved;
         impl.RecordScaleBlit(Cmd(), native, true);
+        if (eyes) {
+            impl.RecordScaleBlit(Cmd(), native, true, true);
+            VideoCommon::VR::nvn_stereo.eye_copies.fetch_add(1, std::memory_order_relaxed);
+        }
+        if (stereo) {
+            twin->eye_valid = eyes;
+        }
         MarkWritten(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
         native.scale_state = Rescale::AfterBlit();
         impl.stats.rescale_upscales.fetch_add(1, std::memory_order_relaxed);
@@ -2931,6 +2967,10 @@ bool Recorder::CopyTextureScaled(Storage& src, Storage& dst, u32 src_layer, u32 
     }
     NoteTouched(src.scaled);
     NoteTouched(dst.scaled);
+    // (EDEN_VR_SCALED_STEREO: a scaled picture with a right eye copies that eye too.)
+    const bool stereo = impl.vr.active && VrScaledStereo();
+    const bool eye_copy = stereo && src_twin.eye_valid && src_twin.eye && src_twin.eye->image &&
+                          HostEyePrepareTarget(*dst_twin);
     PrepareImages({{&src_twin, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL},
                    {dst_twin, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL}});
     const VkImageCopy copy{
@@ -2942,6 +2982,14 @@ bool Recorder::CopyTextureScaled(Storage& src, Storage& dst, u32 src_layer, u32 
     };
     Cmd().CopyImage(*src_twin.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, *dst_twin->image,
                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, copy);
+    if (eye_copy) {
+        Cmd().CopyImage(*src_twin.eye->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        *dst_twin->eye->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, copy);
+        VideoCommon::VR::nvn_stereo.eye_copies.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (stereo) {
+        dst_twin->eye_valid = eye_copy;
+    }
     MarkWritten(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
     impl.stats.rescale_copies.fetch_add(1, std::memory_order_relaxed);
     return true;
@@ -8386,11 +8434,16 @@ bool Recorder::RecordPresent(Texture& texture, Frame*& window, std::vector<Frame
                        guest.extent.width, guest.extent.height);
         // (The left eye is the game's own picture, whichever the window shows.)
         Storage& left = eye_source ? guest : s;
-        RecordHeadset(guest, left,
-                      scaled_source ? ScalePresentCrop(eye_crop, present_scale, s.extent.width,
-                                                       s.extent.height)
-                                    : eye_crop,
-                       eye_crop, PresentFlipsY(window_origin));
+        const PixelRect left_crop =
+            scaled_source
+                ? ScalePresentCrop(eye_crop, present_scale, s.extent.width, s.extent.height)
+                : eye_crop;
+        if (scaled_source && VrScaledStereo()) {
+            // (EDEN_VR_SCALED_STEREO: the scaled picture has a right eye of its own.)
+            RecordHeadset(s, s, left_crop, left_crop, PresentFlipsY(window_origin));
+        } else {
+            RecordHeadset(guest, left, left_crop, eye_crop, PresentFlipsY(window_origin));
+        }
         // RecordHeadset has its own images. Acquire a desktop frame only for mirroring,
         // captures or fallback. Returning an unused frame would still submit a fence.
         if (!window && impl.vr.headset.acquired &&

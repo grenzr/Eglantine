@@ -106,7 +106,7 @@ void BuildTeeDispatch(const vk::DeviceDispatch& real, vk::DeviceDispatch& tee) {
 }
 
 Storage* Context::Impl::EyeTwinOf(Storage& s) {
-    if (s.eye_owner != nullptr || s.scale_owner != nullptr || s.sparse) {
+    if (s.eye_owner != nullptr || (s.scale_owner != nullptr && !VrScaledStereo()) || s.sparse) {
         return nullptr;
     }
     if (!s.eye) {

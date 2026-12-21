@@ -1417,7 +1417,8 @@ bool DrawContext::BeginPass(bool read_only_depth) {
     // Stereo rendering: a pass over eye-flagged targets is recorded for the right eye too, over
     // their twins (made, and brought up to date, here: before this pass's own writes are noted).
     bool eye_pass = false;
-    if (impl.vr.active && attachment_count != 0 && !targets_scaled) [[unlikely]] {
+    if (impl.vr.active && attachment_count != 0 && (!targets_scaled || VrScaledStereo()))
+        [[unlikely]] {
         for (u32 i = 0; i < attachment_count; ++i) {
             eye_pass = eye_pass || attachments[i].storage->eye_flagged;
         }
@@ -1589,7 +1590,7 @@ bool DrawContext::BeginPass(bool read_only_depth) {
     dbg_last_pipe = nullptr;
     pass_trace_draws = pass_trace_camera = pass_trace_texture = 0;
     pass_trace_conditional = pass_trace_clears = 0;
-    if (impl.vr.active && !targets_scaled) [[unlikely]] {
+    if (impl.vr.active && (!targets_scaled || VrScaledStereo())) [[unlikely]] {
         for (u32 i = 0; i < attachment_count; ++i) {
             pass_storages[pass_storage_count++] = attachments[i].storage;
         }

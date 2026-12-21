@@ -87,7 +87,8 @@ std::shared_ptr<Texture> Context::Impl::ScaledTextureOf(Texture& texture) {
     return twin;
 }
 
-void Context::Impl::RecordScaleBlit(vk::CommandBuffer cmd, Storage& native, bool to_scaled) const {
+void Context::Impl::RecordScaleBlit(vk::CommandBuffer cmd, Storage& native, bool to_scaled,
+                                    bool eyes) const {
     Storage& twin = *native.scaled;
     Storage& source = to_scaled ? native : twin;
     Storage& destination = to_scaled ? twin : native;
@@ -111,7 +112,9 @@ void Context::Impl::RecordScaleBlit(vk::CommandBuffer cmd, Storage& native, bool
                        {static_cast<s32>(destination.extent.width),
                         static_cast<s32>(destination.extent.height), 1}},
     };
-    cmd.BlitImage(*source.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, *destination.image,
+    // (eyes: between the two pictures' right-eye twins, which are their sizes.)
+    cmd.BlitImage(eyes ? *source.eye->image : *source.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                  eyes ? *destination.eye->image : *destination.image,
                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region,
                   filtered ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
 }

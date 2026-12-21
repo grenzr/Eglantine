@@ -10,6 +10,7 @@
 #include <bit>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <deque>
 #include <functional>
 #include <future>
@@ -437,6 +438,17 @@ struct Storage : std::enable_shared_from_this<Storage> {
     std::optional<AstcStandin> pending_standin;
     Tegra::Texture::ASTC::Channels standin_class{Tegra::Texture::ASTC::Channels::Rgba};
 };
+
+/// EDEN_VR_SCALED_STEREO=1 (experiment): stereo also runs with the resolution scale on. Scaled
+/// targets get right-eye twins of their own, and the blits between a target's guest-sized and
+/// scaled images carry the right eye too.
+[[nodiscard]] inline bool VrScaledStereo() {
+    static const bool enabled = [] {
+        const char* const value = std::getenv("EDEN_VR_SCALED_STEREO");
+        return value != nullptr && value[0] == '1';
+    }();
+    return enabled;
+}
 
 inline AstcStandin SmartFilterFor(const Storage& s, AstcStandin standin) {
     if (s.extent.width < 4 || s.extent.height < 4) {
@@ -1698,7 +1710,8 @@ struct Context::Impl {
     [[nodiscard]] std::shared_ptr<Texture> ScaledTextureOf(Texture& texture);
     Rescale::SceneSizes rescale_scene_sizes;
     bool DownscaleNow(Storage& s);
-    void RecordScaleBlit(vk::CommandBuffer cmd, Storage& native, bool to_scaled) const;
+    void RecordScaleBlit(vk::CommandBuffer cmd, Storage& native, bool to_scaled,
+                         bool eyes = false) const;
     void FlushTextureNow(CmdFlushTexture& command);
     void HintColdGuestSpan(const Pool& pool, u64 offset, u64 size) const;
     void HintColdUploadedGuestRanges(u64 presents);
