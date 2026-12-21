@@ -2898,6 +2898,25 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
 
     const bool vr_fast = qEnvironmentVariableIntValue("EDEN_VR_GPU_FAST") == 1;
     const bool vr_native_resolution = qEnvironmentVariableIntValue("EDEN_VR_RESOLUTION_1X") == 1;
+    // EDEN_VR_RESOLUTION=<1|1.25|1.5|2>: the game's render scale for the session (takes priority
+    // over EDEN_VR_RESOLUTION_1X). Each eye's picture spans the whole headset view, so at 1x its
+    // 1440 rows cover what the Quest 2 shows in 1648-1920.
+    const std::optional<Settings::ResolutionSetup> vr_resolution =
+        [](const QString& text) -> std::optional<Settings::ResolutionSetup> {
+        if (text == QStringLiteral("1")) {
+            return Settings::ResolutionSetup::Res1X;
+        }
+        if (text == QStringLiteral("1.25")) {
+            return Settings::ResolutionSetup::Res5_4X;
+        }
+        if (text == QStringLiteral("1.5")) {
+            return Settings::ResolutionSetup::Res3_2X;
+        }
+        if (text == QStringLiteral("2")) {
+            return Settings::ResolutionSetup::Res2X;
+        }
+        return std::nullopt;
+    }(qEnvironmentVariable("EDEN_VR_RESOLUTION").trimmed());
     // MKW's GPU-written command lists make the front wait on the host GPU many times a frame. That
     // load is too bursty for the driver to leave idle clocks, which lengthens every wait.
     const bool vr_max_clock = qEnvironmentVariableIntValue("EDEN_VR_FORCE_MAX_CLOCK") == 1;
@@ -2910,14 +2929,16 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     // eye, which is 26 pixels a degree across a Quest 2 lens whose panel shows 20.
     const bool vr_handheld = qEnvironmentVariableIntValue("EDEN_VR_HANDHELD") == 1;
     if (title_id == Settings::MarioKartWorldProgramId &&
-        (vr_fast || vr_native_resolution || vr_max_clock || vr_anisotropy_set || vr_handheld)) {
+        (vr_fast || vr_native_resolution || vr_resolution || vr_max_clock || vr_anisotropy_set ||
+         vr_handheld)) {
         if (vr_fast) {
             Settings::values.gpu_accuracy.SetGlobal(false);
             Settings::values.gpu_accuracy.SetValue(Settings::GpuAccuracy::Low);
         }
-        if (vr_native_resolution) {
+        if (vr_resolution || vr_native_resolution) {
             Settings::values.resolution_setup.SetGlobal(false);
-            Settings::values.resolution_setup.SetValue(Settings::ResolutionSetup::Res1X);
+            Settings::values.resolution_setup.SetValue(
+                vr_resolution.value_or(Settings::ResolutionSetup::Res1X));
         }
         if (vr_max_clock) {
             Settings::values.renderer_force_max_clock.SetGlobal(false);
@@ -2937,9 +2958,10 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
         QtCommon::system->ApplySettings();
         Settings::UpdateGPUAccuracy();
         LOG_INFO(Config,
-                 "VR test launch: Fast={}, 1x={}, max clock={}, anisotropy={}, handheld={} "
-                 "(session overrides)",
-                 vr_fast, vr_native_resolution, vr_max_clock,
+                 "VR test launch: Fast={}, 1x={}, resolution setup={}, max clock={}, anisotropy={}, "
+                 "handheld={} (session overrides)",
+                 vr_fast, vr_native_resolution,
+                 static_cast<u32>(Settings::values.resolution_setup.GetValue()), vr_max_clock,
                  vr_anisotropy_set ? vr_anisotropy : 0, vr_handheld);
     }
 
