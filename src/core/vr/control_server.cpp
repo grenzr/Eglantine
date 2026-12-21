@@ -800,6 +800,31 @@ std::string ControlServer::Handle(const std::string& line) {
             << " blobs=" << VideoCommon::VR::instance_table_matches.load();
         return out.str();
     }
+    if (command == "stereo_head") {
+        // Offline (no headset, EDEN_VR_NULL_RUNTIME): turns both eyes' poses, as a head would.
+        float yaw{}, pitch{};
+        if (!(stream >> yaw >> pitch) || !std::isfinite(yaw) || !std::isfinite(pitch)) {
+            return "ERR stereo_head <yaw degrees, positive looks right> <pitch degrees, up>";
+        }
+        constexpr float half_radians = 0.00872664626f;
+        const float cy = std::cos(-yaw * half_radians), sy = std::sin(-yaw * half_radians);
+        const float cp = std::cos(pitch * half_radians), sp = std::sin(pitch * half_radians);
+        const std::array<float, 4> q{cy * sp, sy * cp, -sy * sp, cy * cp};
+        std::array<VideoCommon::VR::GeometryEyePose, 2> poses{};
+        for (auto& pose : poses) {
+            pose.orientation = q;
+        }
+        VideoCommon::VR::geometry_probe.SetHeadsetPoses(poses);
+        const float x = q[0], y = q[1], z = q[2], w = q[3];
+        auto settings = VideoCommon::VR::geometry_probe.Snapshot();
+        settings.mount.has_head = yaw != 0 || pitch != 0;
+        settings.mount.head = {1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y), 0,
+                               2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x), 0,
+                               2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y), 0,
+                               0, 0, 0, 1};
+        VideoCommon::VR::geometry_probe.Set(settings);
+        return "OK head turned";
+    }
     if (command == "stereo_eye") {
         // VTX-HLE: which eye the window (and screenshots) shows.
         int eye{};
