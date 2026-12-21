@@ -2131,9 +2131,8 @@ bool Context::Impl::TrimResidentImages(const StorageTrimPlan& plan, bool at_pres
     // the last race), and their twins, which no texture names and no budget counts, came to
     // 2 GiB within ten minutes. The image itself stays, under the rules below; an image that is
     // used again gets a new twin, started from what the image holds (HostEyePrepareTarget).
-    const u64 twin_idle_presents = plan.pressure ? StorageTrimPlan::PRESSURE_IDLE
-                                   : trim_age_presents != 0 ? trim_age_presents
-                                                            : StorageTrimPlan::BUDGET_IDLE * 2;
+    const u64 twin_idle_presents =
+        trim_age_presents != 0 ? trim_age_presents : StorageTrimPlan::BUDGET_IDLE * 2;
     const auto release_idle_twin = [&](Storage& s) {
         Storage& twin = *s.eye;
         if (s.InUseAfter(done_seq) || twin.InUseAfter(done_seq) ||
