@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <vector>
 
 #include "video_core/renderer_vulkan/nvn/nvn_draw_resources.h"
@@ -16,6 +17,7 @@ namespace Vulkan::Nvn {
 struct DrawPlan {
     struct ImageUse {
         Storage* storage;
+        u32 next_image{};
         VkImageLayout layout;
         bool needs_contents{false};
         bool skip{false};
@@ -35,17 +37,18 @@ struct DrawPlan {
             return is_storage_image || layout == VK_IMAGE_LAYOUT_GENERAL;
         }
     };
+    u64 classified_revision{};
     struct RangeUse {
         static constexpr u32 NO_INFO = ~u32{0};
         Pool* pool;
         u64 offset;
         u64 size;
-        bool write;
-        bool shadowable{false};
         u32 info_index{NO_INFO};
-        bool redirected{false};
-        bool creates_mirror{false};
-        bool direct_imported{false};
+        bool write : 1 {};
+        bool shadowable : 1 {};
+        bool redirected : 1 {};
+        bool creates_mirror : 1 {};
+        bool direct_imported : 1 {};
         u8 shadow_index{0xFF};
     };
     struct ImageBinding {
@@ -87,9 +90,19 @@ struct DrawPlan {
     InFlight* flight{};
     std::vector<std::shared_ptr<Storage>> retained;
     std::vector<ImageUse> images;
-    u64 image_mask{};
-    std::array<u32, 64> image_hint{};
+    std::array<u32, 64> image_heads{};
     std::vector<RangeUse> ranges;
+    size_t first_write{};
+    size_t write_end{};
+
+    [[nodiscard]] auto WriteSpan() const {
+        return std::span{ranges}.subspan(first_write, write_end - first_write);
+    }
+
+    [[nodiscard]] auto WriteSpan() {
+        return std::span{ranges}.subspan(first_write, write_end - first_write);
+    }
+
     std::vector<ImageBinding> bindings;
     std::vector<ImageDiagnostic> diagnostics;
     std::vector<FeedbackCopy> feedback;
@@ -113,9 +126,9 @@ struct DrawPlan {
         flight = nullptr;
         retained.clear();
         images.clear();
-        image_mask = 0;
-        image_hint.fill(0);
+        image_heads.fill(0);
         ranges.clear();
+        first_write = write_end = 0;
         bindings.clear();
         diagnostics.clear();
         feedback.clear();
@@ -140,56 +153,42 @@ struct DrawPlan {
                   bool layout_only = false, bool from_bindless_prime = false) {
         image_writes |= write;
         tracked_images |= is_storage_img || layout == VK_IMAGE_LAYOUT_GENERAL;
-        Storage* const raw = storage.get();
-        const u64 bit = u64{1} << ((reinterpret_cast<uintptr_t>(raw) >> 6) & 63);
-        u32 found = ~u32{0};
-        u32& hint = image_hint[(reinterpret_cast<uintptr_t>(raw) >> 7) & (image_hint.size() - 1)];
-        if (hint != 0) {
-            const u32 index = hint - 1;
-            if (index < images.size() && images[index].storage == raw) {
-                found = index;
-            }
-        }
-        if (found == ~u32{0} && (image_mask & bit)) {
-            for (u32 i = 0; i < images.size(); ++i) {
-                if (images[i].storage == raw) {
-                    found = i;
-                    break;
+        const auto address = reinterpret_cast<uintptr_t>(storage.get());
+        u32& head = image_heads[((address >> 6) ^ (address >> 13)) & 63];
+        for (u32 link = head; link != 0; link = images[link - 1].next_image) {
+            const u32 i = link - 1;
+            ImageUse& use = images[i];
+            if (use.storage == storage.get()) {
+                if (use.layout != layout) {
+                    images_resolved = false;
+                    use.layout = VK_IMAGE_LAYOUT_GENERAL;
+                    tracked_images = true;
                 }
-            }
-        }
-        if (found != ~u32{0}) {
-            ImageUse& use = images[found];
-            if (use.layout != layout) {
-                images_resolved = false;
-                use.layout = VK_IMAGE_LAYOUT_GENERAL;
-                tracked_images = true;
-            }
-            use.sample_only = use.sample_only && sample_only;
-            use.write |= write;
-            use.write_only = use.write_only && write_only_image;
-            use.is_storage_image |= is_storage_img;
-            use.layout_only &= layout_only;
-            use.from_bindless_prime &= from_bindless_prime;
-            if (view_fmt != VK_FORMAT_UNDEFINED) {
-                if (use.view_format == VK_FORMAT_UNDEFINED) {
-                    use.view_format = view_fmt;
-                } else if (view_fmt != use.view_format &&
-                           !storage->FormatListAllows(view_fmt)) {
-                    use.view_format_needs_unrestricted = true;
+                use.sample_only = use.sample_only && sample_only;
+                use.write |= write;
+                use.write_only = use.write_only && write_only_image;
+                use.is_storage_image |= is_storage_img;
+                use.layout_only &= layout_only;
+                use.from_bindless_prime &= from_bindless_prime;
+                if (view_fmt != VK_FORMAT_UNDEFINED) {
+                    if (use.view_format == VK_FORMAT_UNDEFINED) {
+                        use.view_format = view_fmt;
+                    } else if (view_fmt != use.view_format &&
+                               !storage->FormatListAllows(view_fmt)) {
+                        use.view_format_needs_unrestricted = true;
+                    }
                 }
+                return i;
             }
-            hint = found + 1;
-            return found;
         }
-        image_mask |= bit;
         if (flight) {
             flight->RetainStorage(storage);
         } else {
             retained.push_back(storage);
         }
         images.push_back({
-            .storage = raw,
+            .storage = storage.get(),
+            .next_image = head,
             .layout = layout,
             .sample_only = sample_only,
             .write = write,
@@ -199,17 +198,22 @@ struct DrawPlan {
             .layout_only = layout_only,
             .from_bindless_prime = from_bindless_prime,
         });
-        const u32 index = static_cast<u32>(images.size() - 1);
-        hint = index + 1;
-        return index;
+        head = static_cast<u32>(images.size());
+        return head - 1;
     }
     void UseRange(Pool* pool, u64 offset, u64 size, bool write, u32 info_index = RangeUse::NO_INFO,
                   bool shadowable = false, bool creates_mirror = false,
                   bool direct_imported = false) {
         if (pool != nullptr) {
-            buffer_writes |= write;
+            if (write) {
+                if (!buffer_writes) {
+                    first_write = ranges.size();
+                    buffer_writes = true;
+                }
+                write_end = ranges.size() + 1;
+            }
             mirror_ranges |= !direct_imported && pool->backing == Pool::Backing::Mirror;
-            ranges.push_back({pool, offset, size, write, shadowable, info_index, false,
+            ranges.push_back({pool, offset, size, info_index, write, shadowable, false,
                               creates_mirror, direct_imported});
         }
     }

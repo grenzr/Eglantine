@@ -2186,7 +2186,8 @@ private:
         const bool ahead_start =
             frames_ahead_setting == 1 ||
             (frames_ahead_setting == -1 &&
-             app_program_id == Common::GameIds::XenobladeChronicles2ProgramId);
+             (app_program_id == Common::GameIds::XenobladeChronicles2ProgramId ||
+              app_program_id == Common::GameIds::HyruleWarriorsProgramId));
         int frames_ahead = Settings::GetDebugKnobAt(1) != ahead_start
                                ? 1
                                : (ahead_start ? -1 : frames_ahead_setting);

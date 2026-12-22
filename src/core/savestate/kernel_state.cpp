@@ -208,8 +208,7 @@ bool NeedsThreadReplacement(Kernel::ThreadState cur_state, Kernel::ThreadState s
             saved_state != Kernel::ThreadState::Terminated) ||
            (saved_state == Kernel::ThreadState::Initialized &&
             cur_state != Kernel::ThreadState::Initialized) ||
-           (fresh_boot && cur_state == Kernel::ThreadState::Initialized &&
-            saved_state == Kernel::ThreadState::Terminated);
+           (fresh_boot && cur_state == Kernel::ThreadState::Initialized);
 }
 
 bool IsValidHandleEncoding(const Kernel::KHandleTable& handle_table, Kernel::Handle handle) {
@@ -949,7 +948,8 @@ bool ValidateReconcile(Kernel::KernelCore& kernel, Kernel::KProcess& process, u3
                 return false;
             }
             const u64 cur_tls = GetInteger(cur_thread->GetTlsAddress());
-            if (rec.tls_address != cur_tls) {
+            if (rec.tls_address != cur_tls &&
+                !NeedsThreadReplacement(cur_thread->GetState(), saved_state, ctx.fresh_boot)) {
                 LOG_ERROR(Core,
                           "Save state: thread {:#x} TLS address differs (saved {:#x}, current "
                           "{:#x})",

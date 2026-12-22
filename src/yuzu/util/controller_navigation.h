@@ -30,6 +30,7 @@ signals:
     void TriggerKeyboardEvent(Qt::Key key);
 
 private:
+    void QueueNavigation(Qt::Key key);
     void TriggerButton(Settings::NativeButton::Values native_button, Qt::Key key);
     void ControllerUpdateEvent(Core::HID::ControllerTriggerType type);
 

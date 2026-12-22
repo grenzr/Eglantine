@@ -558,7 +558,6 @@ void Context::Impl::DetectGuestChange(Storage& s, u64 seq) {
             return SampleGuestBytes(data, size, mario_kart_world);
         }
         return SampleGuestBytesBy(size, [&](u64 offset, u64 count, u8* destination) {
-            std::memset(destination, 0, static_cast<size_t>(count));
             GatherVirtual(pool, s.pool_offset + offset, count, destination);
         }, mario_kart_world);
     };
@@ -637,9 +636,12 @@ bool Context::Impl::StorageNeedsCommands(Storage& s, bool will_overwrite, u64 se
         return false;
     }
     const bool terrain = s.sparse && mario_kart_world && IsMkwTerrainMap(s);
-    if (!terrain && s.sparse && s.image && !will_overwrite && s.checked_seq == seq &&
-        !s.sparse->HasWork()) {
-        return false;
+    if (s.sparse && s.image && !will_overwrite && s.checked_seq == seq &&
+        !s.sparse->HasWork() && (scaled_ok || !Rescale::NativeIsStale(s.scale_state))) {
+        if (!terrain || (s.pool_index && s.pool_index_epoch == storage_index_epoch &&
+                         static_cast<const PoolIndex*>(s.pool_index)->write_gen == s.pool_gen_seen)) {
+            return false;
+        }
     }
     if (!(scaled_ok && !will_overwrite && s.HasNewerTwin()) && !EnsureImage(s)) {
         return false;
@@ -660,6 +662,10 @@ bool Context::Impl::StorageNeedsCommands(Storage& s, bool will_overwrite, u64 se
         }
         if (terrain) {
             const auto it = storage_index.find(s.pool_serial);
+            if (it != storage_index.end()) {
+                s.pool_index = &it->second;
+                s.pool_index_epoch = storage_index_epoch;
+            }
             if (it != storage_index.end() && it->second.write_gen != s.pool_gen_seen) {
                 const auto& index = it->second;
                 const u64 end = s.pool_offset + s.layout.size;
@@ -899,7 +905,8 @@ bool Context::Impl::EnsureImage(Storage& s) {
     if (s.image) {
         return true;
     }
-    if (s.image_failed) {
+    if (s.image_failed || (s.retry_image_present != 0 &&
+                           stats.presents.load(std::memory_order_relaxed) < s.retry_image_present)) {
         return false;
     }
     if (s.smart_standin && !s.standin_pinned && s.origin == StorageOrigin::None) {
@@ -961,7 +968,13 @@ bool Context::Impl::EnsureImage(Storage& s) {
         }
         ++s.image_gen;
     } catch (const vk::Exception& exception) {
-        s.image_failed = true;
+        if (limited_amd_vram && exception.GetResult() == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
+            s.retry_image_present = stats.presents.load(std::memory_order_relaxed) + 1;
+            ClearRecycledImages();
+            trim_next_present = 0;
+        } else {
+            s.image_failed = true;
+        }
         NoteBindlessStorageChanged(s);
         stats.textures_failed.fetch_add(1, std::memory_order_relaxed);
         LOG_ERROR(Render_Vulkan, "[nvn] texture storage ({}x{}x{}, {} levels, format {:#x}) image failed: {}",
@@ -1009,14 +1022,34 @@ const u8* Context::Impl::GuestBytes(const Pool& pool, u64 offset, u64 size,
         }
         return nullptr;
     }
+    Pool* source = nullptr;
+    u64 at = 0;
+    if (ResolveVirtualRange(pool, offset, size, source, at) && at <= source->size &&
+        size <= source->size - at) {
+        if (source->host) {
+            return source->host + at;
+        }
+        if (const u8* pointer = GuestPointer(source->address + at, size)) {
+            return pointer;
+        }
+    }
     scratch.resize_destructive(static_cast<size_t>(size));
-    std::memset(scratch.data(), 0, scratch.size());
-    GatherVirtual(pool, offset, size, scratch.data());
+    constexpr u64 slice = 1ULL << 20;
+    if (size >= 4 * slice) {
+        RunParallel(1 + (size - 1) / slice, [&](size_t i) {
+            const u64 start = i * slice;
+            GatherVirtual(pool, offset + start, (std::min)(slice, size - start),
+                          scratch.data() + start);
+        });
+    } else {
+        GatherVirtual(pool, offset, size, scratch.data());
+    }
     return scratch.data();
 }
 
 void Context::Impl::GatherVirtual(const Pool& pool, u64 offset, u64 size, u8* out) const {
     VC::GuestMemory* memory = guest.load(std::memory_order_acquire);
+    u64 cursor = offset;
     auto it = pool.virtual_runs.upper_bound(offset);
     if (it != pool.virtual_runs.begin()) {
         --it;
@@ -1038,14 +1071,24 @@ void Context::Impl::GatherVirtual(const Pool& pool, u64 offset, u64 size, u8* ou
         if (source_offset > source.size || end - begin > source.size - source_offset) {
             continue;
         }
+        if (cursor < begin) {
+            std::memset(out + (cursor - offset), 0, begin - cursor);
+        }
+        cursor = end;
         u8* const target = out + (begin - offset);
         if (const u8* pointer = source.host ? source.host + source_offset
                                             : GuestPointer(source.address + source_offset,
                                                            end - begin)) {
             std::memcpy(target, pointer, static_cast<size_t>(end - begin));
-        } else if (memory) {
-            memory->Read(source.address + source_offset, target, end - begin);
+        } else {
+            std::memset(target, 0, end - begin);
+            if (memory) {
+                memory->Read(source.address + source_offset, target, end - begin);
+            }
         }
+    }
+    if (cursor < offset + size) {
+        std::memset(out + (cursor - offset), 0, offset + size - cursor);
     }
 }
 
@@ -1333,7 +1376,6 @@ void Context::Impl::VerifySparse(Storage& s) {
         }
         ++hashed;
         ++sparse_verify_count;
-        std::fill(bytes.begin(), bytes.end(), u8{0});
         GatherVirtual(virtual_pool, tile_offset, SPARSE_TILE_BYTES, bytes.data());
         const u64 hash = Common::CityHash64(reinterpret_cast<const char*>(bytes.data()), bytes.size());
         if (hash != snapshot.hash) {
@@ -2026,8 +2068,9 @@ void Context::Impl::TrimStorageCache(bool at_present, u64 retire_seq) {
         const u64 slack = presents >= trim_slack_credit_resume_present
                               ? snapshot.replay_allocator_slack
                               : 0;
+        const u64 reserve = limited_amd_vram ? (std::min)(snapshot.budget / 12, u64{512} << 20) : 0;
         return MeasureStoragePressure(
-            snapshot.budget, snapshot.occupied, slack,
+            snapshot.budget - reserve, snapshot.occupied, slack,
             VideoCommon::VR::nvn_stereo.pressure_reserve_pct.load(std::memory_order_relaxed));
     };
     StoragePressure current_pressure{};
@@ -2103,7 +2146,7 @@ bool Context::Impl::TrimResidentImages(const StorageTrimPlan& plan, bool at_pres
     constexpr VkImageUsageFlags TARGET_USAGE =
         VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
     constexpr u64 PRESSURE_KEEP_PRESENTS = 4;
-    constexpr u64 DEMOTE_KEEP_GPU_PRESENTS = 60;
+    const u64 keep_gpu_presents = limited_amd_vram && plan.pressure ? 16 : 60;
     const bool can_demote = at_present && (trim_for_budget || plan.pressure);
     const u64 done_seq = completed_seq.load(std::memory_order_acquire);
     struct Candidate {
@@ -2123,7 +2166,7 @@ bool Context::Impl::TrimResidentImages(const StorageTrimPlan& plan, bool at_pres
     const auto idle_target = [&](const Storage& s) {
         return !s.InUseAfter(done_seq) && s.bindless_active_count == 0 &&
                presents >= s.last_used_present &&
-               presents - s.last_used_present >= DEMOTE_KEEP_GPU_PRESENTS;
+               presents - s.last_used_present >= keep_gpu_presents;
     };
     // Stereo rendering: the right eye's twin of an image is used only where the image is, so a
     // twin whose image nothing has used for a while is given back. The game keeps the targets of
@@ -2214,7 +2257,7 @@ bool Context::Impl::TrimResidentImages(const StorageTrimPlan& plan, bool at_pres
                 if (storage_cache_bytes > keep_below) {
                     demotable.push_back({storage->last_used_seq, it, keep_below});
                 }
-            } else if (gpu && idle >= DEMOTE_KEEP_GPU_PRESENTS) {
+            } else if (gpu && idle >= keep_gpu_presents) {
                 const bool stale_eye_target =
                     plan.pressure && storage->eye != nullptr && !storage->eye->image &&
                     (storage->usage & TARGET_USAGE) != 0 && !storage->force_upload &&

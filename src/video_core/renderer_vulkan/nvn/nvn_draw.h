@@ -380,6 +380,9 @@ public:
         pending_clears.Reset();
     }
     [[nodiscard]] bool InlineUpdatePending(u64 address, u64 size) const noexcept {
+        if (inline_updates.empty() || address >= inline_end || address + size <= inline_begin) {
+            return false;
+        }
         return std::ranges::any_of(inline_updates, [&](const InlineUpdate& update) {
             return update.address < address + size && address < update.address + update.size;
         });
@@ -511,10 +514,13 @@ private:
     mutable std::array<ShadowBucket, 128> shadow_buckets{};
     mutable std::array<u8, MAX_LIVE_SHADOWS> shadow_next{};
     mutable size_t indexed_shadows{};
+    mutable std::array<u64, 2> occupied_shadow_buckets{};
+    u64 shadow_revision{};
     void AddShadow(const Shadow& shadow) {
         if (shadows.empty()) {
             indexed_shadows = 0;
         }
+        ++shadow_revision;
         shadows.push_back(shadow);
     }
     [[nodiscard]] u8 FirstShadow(const Pool& pool) const;
@@ -898,6 +904,8 @@ private:
     f32 line_width{1.0f};
     std::array<std::array<u8, VC::PushConstantBankSize>, 2> push_constants{};
     std::vector<InlineUpdate> inline_updates;
+    u64 inline_begin{};
+    u64 inline_end{};
     std::vector<InlineUniformCopy> inline_uniform_copies;
     u64 inline_uniform_copy_tick{};
     struct PendingClears {
@@ -1225,7 +1233,7 @@ private:
         u64 pass_serial{};
         const void* flight{};
         u64 flight_seq{};
-        u64 image_mask{};
+        std::array<u32, 64> image_heads{};
         bool image_writes{};
         bool read_only_depth{};
         bool depth_relevant{};
@@ -1349,6 +1357,14 @@ private:
     };
     std::vector<TexelView> texel_views;
     u64 texel_views_seq{~u64{0}};
+    [[nodiscard]] static bool IsUniformHandlePair(const VC::HandleRef& texture,
+                                                  const VC::HandleRef& sampler) noexcept {
+        return texture.source == VC::HandleSource::UniformBuffer &&
+               sampler.source == VC::HandleSource::UniformBuffer;
+    }
+    [[nodiscard]] std::optional<u32> ReadUniformHandlePair(u32 stage, const VC::HandleRef& first,
+                                                           const VC::HandleRef& second,
+                                                           VC::HandleWordKind kind) const;
     [[nodiscard]] VkBufferView TexelBufferView(const Texture* texture);
     DrawPlan draw_plan;
     std::array<u32, 2> fallback_logged{};

@@ -84,6 +84,7 @@ public:
     [[nodiscard]] bool NeedsStorage(const Frame* frame, bool required) const;
 
     void WaitPresent();
+    void DrainForResize();
 
     [[nodiscard]] size_t MaxExtraFrames() const;
 

@@ -144,20 +144,20 @@ public:
         static constexpr bool word_reads = true;
         if (word_reads) {
             static_assert(sizeof(T) == 4 * sizeof(u64));
-            std::array<u64, 4> words;
-            std::memcpy(&words[0], source, sizeof(u64));
-            std::memcpy(&words[1], source + sizeof(u64), sizeof(u64));
-            std::memcpy(&words[2], source + 2 * sizeof(u64), sizeof(u64));
-            std::memcpy(&words[3], source + 3 * sizeof(u64), sizeof(u64));
+            u64 w0, w1, w2, w3;
+            std::memcpy(&w0, source, sizeof(u64));
+            std::memcpy(&w1, source + sizeof(u64), sizeof(u64));
+            std::memcpy(&w2, source + 2 * sizeof(u64), sizeof(u64));
+            std::memcpy(&w3, source + 3 * sizeof(u64), sizeof(u64));
             T& cached = descriptors[index];
-            const bool changed = (seen & bit) == 0 || words[0] != cached.raw[0] ||
-                                 words[1] != cached.raw[1] || words[2] != cached.raw[2] ||
-                                 words[3] != cached.raw[3];
+            const bool changed = (seen & bit) == 0 || w0 != cached.raw[0] ||
+                                 w1 != cached.raw[1] || w2 != cached.raw[2] ||
+                                 w3 != cached.raw[3];
             if (changed) {
-                cached.raw[0] = words[0];
-                cached.raw[1] = words[1];
-                cached.raw[2] = words[2];
-                cached.raw[3] = words[3];
+                cached.raw[0] = w0;
+                cached.raw[1] = w1;
+                cached.raw[2] = w2;
+                cached.raw[3] = w3;
                 seen |= bit;
             }
             return {cached, changed};

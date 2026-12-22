@@ -22,9 +22,11 @@
 #include "core/arm/dynarmic/nvn_scalar_svc.h"
 #include "core/core_timing.h"
 #include "core/debugger/det_log.h"
+#include "core/debugger/trace_hooks.h"
 #include "core/det_mode.h"
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/kernel/k_thread.h"
+#include "core/hle/kernel/svc.h"
 #include "core/hle/nvn/bridge.h"
 #include "core/savestate/enabled.h"
 #include "dynarmic/interface/A64/config.h"
@@ -187,6 +189,21 @@ void DynarmicCallbacks64::CallSVC(u32 svc) {
         return;
     }
 #endif
+    if (svc == static_cast<u32>(Kernel::Svc::SvcId::SleepThread)) {
+        const s64 ns = static_cast<s64>(m_parent.m_jit->GetRegister(0));
+        if (ns <= 0 && !m_debugger_enabled && !Core::SaveState::Enabled() &&
+            !Core::Det::Enabled() && !VideoCommon::Nx2Spikes::Counting() &&
+            Core::Trace::g_svc_hook.load(std::memory_order_relaxed) == nullptr) {
+            Kernel::KThread* const thread = m_parent.m_running_thread;
+            Kernel::KProcess* const process = thread != nullptr ? thread->GetOwnerProcess()
+                                                                : nullptr;
+            if (process != nullptr &&
+                thread->GetYieldScheduleCount() == process->GetScheduledCount()) {
+                thread->SetEnteredKernel();
+                return;
+            }
+        }
+    }
     m_parent.m_svc = svc;
     m_parent.m_jit->HaltExecution(SupervisorCall);
 }
@@ -460,6 +477,7 @@ bool ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_s
 }
 
 HaltReason ArmDynarmic64::RunThread(Kernel::KThread* thread) {
+    m_running_thread = thread;
     m_jit->ClearExclusiveState();
 #if defined(ARCHITECTURE_x86_64)
     const bool use_scalar_svc =
@@ -474,6 +492,7 @@ HaltReason ArmDynarmic64::RunThread(Kernel::KThread* thread) {
 }
 
 HaltReason ArmDynarmic64::StepThread(Kernel::KThread* thread) {
+    m_running_thread = thread;
     m_jit->ClearExclusiveState();
     return TranslateHaltReason(m_jit->Step());
 }
@@ -492,6 +511,10 @@ void ArmDynarmic64::SetSvcArguments(std::span<const uint64_t, 8> args) {
     Dynarmic::A64::Jit& j = *m_jit;
     for (size_t i = 0; i < 8; i++)
         j.SetRegister(i, args[i]);
+}
+
+u64 ArmDynarmic64::GetSvcArgument(size_t index) const {
+    return m_jit->GetRegister(index);
 }
 
 const Kernel::DebugWatchpoint* ArmDynarmic64::HaltedWatchpoint() const {

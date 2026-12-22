@@ -113,6 +113,56 @@
         {"frames": 240, "left_stick": [0, 1], "buttons": ["ZR"]},
         {"frames": 240, "left_stick": [-0.2, 0.8], "buttons": ["ZR"]}
       ]
+    },
+    {
+      "id": "hyrule-heavy-battle",
+      "title": "Hyrule Warriors: Age of Imprisonment",
+      "program_id": "04003F40232DE000",
+      "game": "HyruleWarriorsAgeofImprisonment.nup",
+      "expected_scene": "Heavy enemy horde in Tanagar Canyon Temple on Striking North; verify start.png",
+      "max_seconds": 360,
+      "timeout_s": 120,
+      "boot": [
+        {"wait_text": "Age of Imprisonment", "timeout_s": 180},
+        {"steps": [{"frames": 12, "buttons": ["A"]}, {"frames": 90}]},
+        {"wait_text": "Striking North", "timeout_s": 60},
+        {"steps": [{"frames": 12, "buttons": ["A"]}, {"frames": 90}]},
+        {"wait_text": "Onward", "timeout_s": 30},
+        {"steps": [{"frames": 12, "buttons": ["Down"]}, {"frames": 30}, {"frames": 12, "buttons": ["Down"]}, {"frames": 30}, {"frames": 12, "buttons": ["A"]}, {"frames": 60}]},
+        {"wait_text": "Start Battle", "timeout_s": 180},
+        {"steps": [{"frames": 12, "buttons": ["A"]}, {"frames": 60}]},
+        {"max_luma": 0.35, "timeout_s": 30},
+        {"wait_s": 6},
+        {"steps": [{"frames": 180, "left_stick": [0, 1]}, {"frames": 240, "left_stick": [-0.3, 1]}, {"frames": 60, "buttons": ["Y"], "left_stick": [-0.3, 1]}, {"frames": 60}, {"frames": 60, "buttons": ["Y"]}, {"frames": 60, "buttons": ["Y"]}, {"frames": 60, "buttons": ["Y"]}, {"frames": 120, "left_stick": [0, 1]}], "timeout_s": 60}
+      ],
+      "measure": [
+        {"frames": 90, "left_stick": [0.4, 1]},
+        {"frames": 30, "buttons": ["Y"], "left_stick": [0.2, 0.4]},
+        {"frames": 30},
+        {"frames": 30, "buttons": ["Y"]},
+        {"frames": 30, "buttons": ["Y"]},
+        {"frames": 30, "buttons": ["X"]},
+        {"frames": 30, "buttons": ["Y"]},
+        {"frames": 30, "buttons": ["Y"]},
+        {"frames": 30, "buttons": ["Y"]},
+        {"frames": 30, "buttons": ["X"]},
+        {"frames": 80, "right_stick": [0.5, 0]},
+        {"frames": 90, "left_stick": [-0.3, 0.7]},
+        {"frames": 20, "buttons": ["Y"]},
+        {"frames": 30},
+        {"frames": 20, "buttons": ["Y"]},
+        {"frames": 30},
+        {"frames": 20, "buttons": ["Y"]},
+        {"frames": 40, "buttons": ["X"]},
+        {"frames": 80, "right_stick": [-0.5, 0]},
+        {"frames": 90, "left_stick": [0.3, 0.5]},
+        {"frames": 20, "buttons": ["Y"]},
+        {"frames": 30},
+        {"frames": 20, "buttons": ["Y"]},
+        {"frames": 30},
+        {"frames": 20, "buttons": ["Y"]},
+        {"frames": 40, "buttons": ["X"]}
+      ]
     }
   ]
 }

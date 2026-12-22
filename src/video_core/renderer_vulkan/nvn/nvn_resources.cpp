@@ -1015,7 +1015,7 @@ bool Context::Impl::MkwBc3AtlasSupported() {
         return *mkw_bc3_atlas_supported;
     }
     const bool sparse_device = device.IsSparseResidencyImageSupported(VK_IMAGE_TYPE_2D) &&
-                               device.CanUseUnbackedSparseImages();
+                               (device.CanUseUnbackedSparseImages() || UseAmdMkwAtlasTiles(device));
     bool supported = astc_standin != AstcStandin::Rgba8;
     if (supported && sparse_device) {
         for (VkFormat format : {VK_FORMAT_BC3_UNORM_BLOCK, VK_FORMAT_BC3_SRGB_BLOCK}) {

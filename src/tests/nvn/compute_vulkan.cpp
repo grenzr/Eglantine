@@ -2897,7 +2897,7 @@ TEST_CASE("NVN compute: a pixel-only game barrier does not order dispatches",
                                });
         std::vector<u64> list;
         Dispatch(list, PROGRAM, SOURCE, 4096, 6);
-        Push(list, VC::Op::Barrier, VC::BarrierPayload{.bits = 0x12});
+        Push(list, VC::Op::Barrier, VC::BarrierPayload{.bits = 0x2});
         Push(list, VC::Op::Dispatch, VC::DispatchPayload{.x = 6, .y = 1, .z = 1});
         Push(list, VC::Op::Barrier, VC::BarrierPayload{.bits = 0x28});
         BindCompute2(list, PROGRAM_COPY, SOURCE, DESTINATION, 4096);
@@ -2918,6 +2918,48 @@ TEST_CASE("NVN compute: a pixel-only game barrier does not order dispatches",
             StatRow(rig.context, "memory barriers recorded (ALL_COMMANDS, between replayed ops)");
     }
     CHECK(barriers[0] == barriers[1] + 1);
+}
+
+TEST_CASE("NVN compute: a cache invalidation orders dispatches",
+          "[nvn][compute]") {
+    auto vulkan = MakeHeadlessVulkan();
+    if (!vulkan) {
+        SKIP("no Vulkan device");
+    }
+    constexpr u64 SOURCE = STORAGE_VA;
+    constexpr u64 DESTINATION = STORAGE_VA + 0x4000;
+    constexpr const char* WITHOUT_WAIT =
+        "game barriers outside a pass without a wait for earlier work (no "
+        "ORDER_PRIMITIVES/ORDER_INDIRECT_DATA; EDEN_NX2_TRY_DISPATCH_ORDER)";
+    u64 barriers[2]{};
+    for (const bool ordered_by_barriers : {false, true}) {
+        INFO("dispatch ordering by barriers " << ordered_by_barriers);
+        ShadowRig rig(*vulkan, Vulkan::Nvn::ContextOptions{
+                                   .early_submit = false,
+                                   .dispatch_order_by_barriers = ordered_by_barriers,
+                               });
+        std::vector<u64> list;
+        Dispatch(list, PROGRAM, SOURCE, 4096, 6);
+        Push(list, VC::Op::Barrier, VC::BarrierPayload{.bits = 0x20});
+        Push(list, VC::Op::Dispatch, VC::DispatchPayload{.x = 6, .y = 1, .z = 1});
+        Push(list, VC::Op::Barrier, VC::BarrierPayload{.bits = 0x28});
+        BindCompute2(list, PROGRAM_COPY, SOURCE, DESTINATION, 4096);
+        Push(list, VC::Op::Dispatch, VC::DispatchPayload{.x = 6, .y = 1, .z = 1});
+        rig.Run(1, std::move(list));
+
+        for (u32 i = 0; i < 6; ++i) {
+            INFO("word " << i);
+            REQUIRE(WordAt(rig.data, 0x1000 + i * 4) == 100 + i);
+            REQUIRE(WordAt(rig.data, 0x5000 + i * 4) == 101 + i);
+        }
+        REQUIRE(rig.context.Stats().ops_failed == 0);
+        CHECK(StatRow(rig.context, WITHOUT_WAIT) == 0);
+        CHECK(StatRow(rig.context, "dispatches after a dispatch with no barrier between (no game "
+                                   "barrier, no replay command; EDEN_NX2_TRY_DISPATCH_ORDER)") == 0);
+        barriers[ordered_by_barriers ? 1 : 0] =
+            StatRow(rig.context, "memory barriers recorded (ALL_COMMANDS, between replayed ops)");
+    }
+    CHECK(barriers[0] == barriers[1]);
 }
 
 TEST_CASE("NVN render conditions: predicates computed ahead keep the pass open and stay exact",

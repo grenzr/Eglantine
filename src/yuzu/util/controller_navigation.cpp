@@ -1,12 +1,14 @@
 // SPDX-FileCopyrightText: Copyright 2021 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <QWidget>
 #include "common/settings_input.h"
 #include "hid_core/frontend/emulated_controller.h"
 #include "hid_core/hid_core.h"
 #include "yuzu/util/controller_navigation.h"
 
-ControllerNavigation::ControllerNavigation(Core::HID::HIDCore& hid_core, QWidget* parent) {
+ControllerNavigation::ControllerNavigation(Core::HID::HIDCore& hid_core, QWidget* parent)
+    : QObject{parent} {
     player1_controller = hid_core.GetEmulatedController(Core::HID::NpadIdType::Player1);
     handheld_controller = hid_core.GetEmulatedController(Core::HID::NpadIdType::Handheld);
     Core::HID::ControllerUpdateCallback engine_callback{
@@ -30,10 +32,20 @@ void ControllerNavigation::UnloadController() {
     }
 }
 
+void ControllerNavigation::QueueNavigation(Qt::Key key) {
+    QMetaObject::invokeMethod(this, [this, key] {
+        auto* target = qobject_cast<QWidget*>(parent());
+        if (is_controller_set && target && target->isVisible() && target->isActiveWindow() &&
+            target->isEnabled()) {
+            emit TriggerKeyboardEvent(key);
+        }
+    }, Qt::QueuedConnection);
+}
+
 void ControllerNavigation::TriggerButton(Settings::NativeButton::Values native_button,
                                          Qt::Key key) {
     if (button_values[native_button].value && !button_values[native_button].locked) {
-        emit TriggerKeyboardEvent(key);
+        QueueNavigation(key);
     }
 }
 
@@ -122,55 +134,55 @@ void ControllerNavigation::ControllerUpdateStick() {
     case Core::HID::NpadStyleIndex::Handheld:
     case Core::HID::NpadStyleIndex::GameCube:
         if (stick_values[Settings::NativeAnalog::LStick].down) {
-            emit TriggerKeyboardEvent(Qt::Key_Down);
+            QueueNavigation(Qt::Key_Down);
             return;
         }
         if (stick_values[Settings::NativeAnalog::LStick].left) {
-            emit TriggerKeyboardEvent(Qt::Key_Left);
+            QueueNavigation(Qt::Key_Left);
             return;
         }
         if (stick_values[Settings::NativeAnalog::LStick].right) {
-            emit TriggerKeyboardEvent(Qt::Key_Right);
+            QueueNavigation(Qt::Key_Right);
             return;
         }
         if (stick_values[Settings::NativeAnalog::LStick].up) {
-            emit TriggerKeyboardEvent(Qt::Key_Up);
+            QueueNavigation(Qt::Key_Up);
             return;
         }
         break;
     case Core::HID::NpadStyleIndex::JoyconLeft:
         if (stick_values[Settings::NativeAnalog::LStick].left) {
-            emit TriggerKeyboardEvent(Qt::Key_Down);
+            QueueNavigation(Qt::Key_Down);
             return;
         }
         if (stick_values[Settings::NativeAnalog::LStick].up) {
-            emit TriggerKeyboardEvent(Qt::Key_Left);
+            QueueNavigation(Qt::Key_Left);
             return;
         }
         if (stick_values[Settings::NativeAnalog::LStick].down) {
-            emit TriggerKeyboardEvent(Qt::Key_Right);
+            QueueNavigation(Qt::Key_Right);
             return;
         }
         if (stick_values[Settings::NativeAnalog::LStick].right) {
-            emit TriggerKeyboardEvent(Qt::Key_Up);
+            QueueNavigation(Qt::Key_Up);
             return;
         }
         break;
     case Core::HID::NpadStyleIndex::JoyconRight:
         if (stick_values[Settings::NativeAnalog::RStick].right) {
-            emit TriggerKeyboardEvent(Qt::Key_Down);
+            QueueNavigation(Qt::Key_Down);
             return;
         }
         if (stick_values[Settings::NativeAnalog::RStick].down) {
-            emit TriggerKeyboardEvent(Qt::Key_Left);
+            QueueNavigation(Qt::Key_Left);
             return;
         }
         if (stick_values[Settings::NativeAnalog::RStick].up) {
-            emit TriggerKeyboardEvent(Qt::Key_Right);
+            QueueNavigation(Qt::Key_Right);
             return;
         }
         if (stick_values[Settings::NativeAnalog::RStick].left) {
-            emit TriggerKeyboardEvent(Qt::Key_Up);
+            QueueNavigation(Qt::Key_Up);
             return;
         }
         break;

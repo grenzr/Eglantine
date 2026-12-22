@@ -17,8 +17,10 @@
 #include "core/core_timing.h"
 #include "core/debugger/debugger.h"
 #include "core/debugger/det_log.h"
+#include "core/debugger/trace_hooks.h"
 #include "core/det_mode.h"
 #include "core/hle/kernel/k_process.h"
+#include "core/hle/kernel/k_scheduler.h"
 #include "core/hle/kernel/k_thread.h"
 #include "core/hle/kernel/kernel.h"
 #include "core/hle/kernel/physical_core.h"
@@ -26,6 +28,7 @@
 #include "core/hle/nvn/bridge.h"
 #include "core/hle/nvn/hle_running.h"
 #include "core/savestate/enabled.h"
+#include "video_core/nx2_spikes.h"
 
 namespace Kernel {
 
@@ -161,6 +164,31 @@ void PhysicalCore::RunThread(KernelCore& kernel, Kernel::KThread* thread) {
                     return;
                 }
             }
+            if (svc == static_cast<u32>(Svc::SvcId::SleepThread) && process->Is64Bit()) {
+                static const bool svc_trace = std::getenv("EDEN_NX2_SVC_TRACE") != nullptr;
+                if (!svc_trace && !system.DebuggerEnabled() && !Core::SaveState::Enabled() &&
+                    !Core::Det::Enabled() && !VideoCommon::Nx2Spikes::Counting() &&
+                    Core::Trace::g_svc_hook.load(std::memory_order_relaxed) == nullptr) {
+                    const s64 ns = static_cast<s64>(interface->GetSvcArgument(0));
+                    if (ns <= 0) {
+                        thread->SetEnteredKernel();
+                        switch (static_cast<Svc::YieldType>(ns)) {
+                        case Svc::YieldType::WithoutCoreMigration:
+                            KScheduler::YieldWithoutCoreMigration(kernel);
+                            break;
+                        case Svc::YieldType::WithCoreMigration:
+                            KScheduler::YieldWithCoreMigration(kernel);
+                            break;
+                        case Svc::YieldType::ToAnyThread:
+                            KScheduler::YieldToAnyThread(kernel);
+                            break;
+                        default:
+                            break;
+                        }
+                        return;
+                    }
+                }
+            }
             Svc::Call(system, svc);
             return;
         }
@@ -250,22 +278,14 @@ void PhysicalCore::Idle(KernelCore& kernel) {
         const KProcess* process = kernel.ApplicationProcess();
         const bool pause = idle_pause && process != nullptr && process->IsSwitch2();
         const auto deadline = std::chrono::steady_clock::now() + spin;
-        if (pause) {
-            // Check the clock once per batch of pauses: an idle core spinning in here was
-            // spending several percent of its time in steady_clock::now() alone.
-            while (!m_is_interrupted.load(std::memory_order_acquire)) {
-                for (u32 i = 0; i < 64 && !m_is_interrupted.load(std::memory_order_relaxed);
-                     ++i) {
-                    Common::CpuRelax();
-                }
-                if (m_is_interrupted.load(std::memory_order_acquire) ||
-                    std::chrono::steady_clock::now() >= deadline) {
-                    break;
-                }
+        u32 spins = 0;
+        while (!m_is_interrupted.load(std::memory_order_acquire)) {
+            if ((spins++ & 31) == 0 && std::chrono::steady_clock::now() >= deadline) {
+                break;
             }
-        } else {
-            while (!m_is_interrupted.load(std::memory_order_acquire) &&
-                   std::chrono::steady_clock::now() < deadline) {
+            if (pause) {
+                Common::CpuRelax();
+            } else {
                 std::this_thread::yield();
             }
         }

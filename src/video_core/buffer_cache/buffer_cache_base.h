@@ -103,7 +103,7 @@ enum class ObtainBufferOperation : u32 {
 };
 
 static constexpr BufferId NULL_BUFFER_ID{0};
-static constexpr u32 DEFAULT_SKIP_CACHE_SIZE = static_cast<u32>(4_KiB);
+static constexpr u32 DEFAULT_SKIP_CACHE_SIZE = static_cast<u32>(32_KiB);
 
 struct Binding {
     DAddr device_addr{};

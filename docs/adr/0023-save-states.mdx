@@ -89,7 +89,9 @@ the unstarted application main thread starts, after stack, heap limits, and the
 handle table exist. `KProcess::Run` drops its local `Create()` reference to
 `main_thread` before the hook so `KRNL` sees `ref_count == 1` if it replaces or
 removes `main_thread`, while the handle table keeps it alive if `Validate`
-refuses.
+refuses. Fresh-boot loads recreate the unstarted main thread even when its
+numeric thread ID matches a saved thread: host service startup can shift thread
+IDs between runs, so that match alone does not identify the same guest thread.
 
 Before a fresh-boot `System::Load`, `PrepareFreshBootLoad` extracts
 `code_aslr_offset` from the header and pins it in the loader

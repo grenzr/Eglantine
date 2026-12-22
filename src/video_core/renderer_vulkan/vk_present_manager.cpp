@@ -284,6 +284,9 @@ void PresentManager::RecreateFrame(Frame* frame, u32 width, u32 height,
     frame->width = width;
     frame->height = height;
     frame->format = frame_image_format;
+    frame->framebuffer = {};
+    frame->storage_view = {};
+    frame->image_view = {};
 
     const bool with_storage = storage && frame->storage_capable;
     VkImageUsageFlags storage_usage = 0;
@@ -378,6 +381,12 @@ void PresentManager::RecreateFrame(Frame* frame, u32 width, u32 height,
         .height = height,
         .layers = 1,
     });
+}
+
+void PresentManager::DrainForResize() {
+    WaitPresent();
+    std::scoped_lock submit_lock{scheduler.submit_mutex};
+    vk::Check(device.GetLogical().WaitIdle());
 }
 
 void PresentManager::WaitPresent() {

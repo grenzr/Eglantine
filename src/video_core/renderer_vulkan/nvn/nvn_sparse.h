@@ -121,6 +121,8 @@ private:
     u32 empty_blocks_{0};
 };
 
+[[nodiscard]] bool UseAmdMkwAtlasTiles(const Device& device);
+
 inline bool IsMkwTerrainMap(const Storage& s) {
     return s.layers == 1 && s.extent.width == s.extent.height &&
            ((s.desc.format == 1 && s.extent.width == 16384 && s.levels == 6) ||

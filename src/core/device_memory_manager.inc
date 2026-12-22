@@ -189,33 +189,48 @@ DeviceMemoryManager<Traits>::~DeviceMemoryManager() = default;
 
 template <typename Traits>
 void DeviceMemoryManager<Traits>::HintCold(DAddr address, size_t size) {
+    const std::array<std::pair<DAddr, u64>, 1> ranges{{{address, size}}};
+    HintColdRanges(ranges);
+}
+
+template <typename Traits>
+void DeviceMemoryManager<Traits>::HintColdRanges(
+    std::span<const std::pair<DAddr, u64>> ranges) {
     struct Run {
         u64 physical_offset;
         VAddr virtual_address;
         u64 size;
     };
-    if (Common::ColdHintModeInEffect() == Settings::ColdHintMode::Off) {
+    if (Common::ColdHintModeInEffect() == Settings::ColdHintMode::Off || ranges.empty()) {
+        return;
+    }
+    const auto merged = MergeColdHintRanges(ranges, device_as_size);
+    if (merged.empty()) {
         return;
     }
     std::vector<Run> runs;
-    const size_t page_end = Common::DivCeil(address + size, Memory::YUZU_PAGESIZE);
-    for (size_t page = address >> Memory::YUZU_PAGEBITS; page < page_end; ++page) {
-        const u32 compressed = tracked_entries[page].compressed_physical_ptr;
-        if (compressed == 0) {
-            continue;
-        }
-        const u64 physical = u64{compressed - 1} << Memory::YUZU_PAGEBITS;
-        const VAddr vaddr = ExtractCPUBacking(page).second;
-        if (!runs.empty()) {
-            Run& last = runs.back();
-            const bool contiguous_view =
-                last.virtual_address == 0 ? vaddr == 0 : last.virtual_address + last.size == vaddr;
-            if (last.physical_offset + last.size == physical && contiguous_view) {
-                last.size += Memory::YUZU_PAGESIZE;
+    std::shared_lock lk{mapping_guard};
+    for (const auto& [begin, end] : merged) {
+        const size_t page_end = Common::DivCeil(end, Memory::YUZU_PAGESIZE);
+        for (size_t page = begin >> Memory::YUZU_PAGEBITS; page < page_end; ++page) {
+            const u32 compressed = tracked_entries[page].compressed_physical_ptr;
+            if (compressed == 0) {
                 continue;
             }
+            const u64 physical = u64{compressed - 1} << Memory::YUZU_PAGEBITS;
+            const VAddr vaddr = ExtractCPUBacking(page).second;
+            if (!runs.empty()) {
+                Run& last = runs.back();
+                const bool contiguous_view =
+                    last.virtual_address == 0 ? vaddr == 0
+                                              : last.virtual_address + last.size == vaddr;
+                if (last.physical_offset + last.size == physical && contiguous_view) {
+                    last.size += Memory::YUZU_PAGESIZE;
+                    continue;
+                }
+            }
+            runs.push_back({physical, vaddr, Memory::YUZU_PAGESIZE});
         }
-        runs.push_back({physical, vaddr, Memory::YUZU_PAGESIZE});
     }
     if (runs.empty()) {
         return;

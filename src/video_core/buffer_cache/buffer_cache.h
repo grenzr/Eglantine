@@ -142,9 +142,7 @@ void BufferCache<P>::TickFrame() {
         nx2_list_copy_stats = {};
     }
     if (frame_tick % 600 == 0 && !uploaded_buffer_ranges.empty()) {
-        for (const auto& [address, size] : uploaded_buffer_ranges) {
-            device_memory.HintCold(address, size);
-        }
+        device_memory.HintColdRanges(uploaded_buffer_ranges);
         uploaded_buffer_ranges.clear();
     }
     if (static u64 frames{}; ++frames % 600 == 0) {
@@ -1861,53 +1859,66 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
                         (check_size <= Core::DEVICE_PAGESIZE ||
                          base_ptr + (check_size - 1) ==
                              device_memory.template GetPointer<u8>(device_addr + check_size - 1));
-                    u32 offset_in_bank = 0;
-                    u32 page_idx = 0;
-                    while (offset_in_bank < check_size) {
-                        const DAddr cur_addr = device_addr + offset_in_bank;
-                        const u64 page_offset = cur_addr & Core::DEVICE_PAGEMASK;
-                        const u32 chunk_size = static_cast<u32>((std::min<u64>)(
-                            Core::DEVICE_PAGESIZE - page_offset, check_size - offset_in_bank));
-                        const u8* const ptr = contiguous
-                                                  ? (base_ptr + offset_in_bank)
-                                                  : device_memory.template GetPointer<u8>(cur_addr);
-                        if (ptr == nullptr) {
-                            break;
-                        }
-                        const u32 page_bit = 1U << (page_idx & 31);
-                        const bool page_initialized = (shadow->initialized_mask & page_bit) != 0;
-                        const bool already_cpu_modified =
-                            memory_tracker.IsRegionCpuModified(cur_addr, chunk_size);
-                        u8* const shadow_dst = shadow_bytes.data() + offset_in_bank;
-                        if (!page_initialized || (!compare_dirty_banks && already_cpu_modified) ||
-                            !BufferBytesEqual(shadow_dst, ptr, chunk_size)) {
-                            if (check_late && page_initialized && !already_cpu_modified)
-                                [[unlikely]] {
-                                static std::atomic<u64> late_changes{};
-                                const u64 late =
-                                    late_changes.fetch_add(1, std::memory_order_relaxed) + 1;
-                                Nx2Profile::Add(Nx2Profile::Counter::BankLateChanges, 1);
-                                if (late <= 64) {
-                                    LOG_ERROR(HW_GPU,
-                                              "Nx2Perf bank_once_per_frame: bank {:#x} page {} "
-                                              "changed after the frame's first bind (frame {})",
-                                              device_addr, page_idx, frame_tick);
-                                } else if (late % 1024 == 0) {
-                                    LOG_ERROR(HW_GPU,
-                                              "Nx2Perf bank_once_per_frame: {} bank pages changed "
-                                              "after the frame's first bind so far",
-                                              late);
+                    bool equal = false;
+                    if (contiguous) {
+                        const u64 first_offset = device_addr & Core::DEVICE_PAGEMASK;
+                        const u32 page_count = static_cast<u32>(Common::DivCeil(
+                            first_offset + check_size, Core::DEVICE_PAGESIZE));
+                        const u32 all_pages = page_count >= 32 ? ~u32{0}
+                                                               : (u32{1} << page_count) - 1;
+                        equal = (shadow->initialized_mask & all_pages) == all_pages &&
+                                BufferBytesEqual(shadow_bytes.data(), base_ptr, check_size);
+                    }
+                    if (!equal) {
+                        u32 offset_in_bank = 0;
+                        u32 page_idx = 0;
+                        while (offset_in_bank < check_size) {
+                            const DAddr cur_addr = device_addr + offset_in_bank;
+                            const u64 page_offset = cur_addr & Core::DEVICE_PAGEMASK;
+                            const u32 chunk_size = static_cast<u32>((std::min<u64>)(
+                                Core::DEVICE_PAGESIZE - page_offset, check_size - offset_in_bank));
+                            const u8* const ptr = contiguous
+                                                      ? (base_ptr + offset_in_bank)
+                                                      : device_memory.template GetPointer<u8>(cur_addr);
+                            if (ptr == nullptr) {
+                                break;
+                            }
+                            const u32 page_bit = 1U << (page_idx & 31);
+                            const bool page_initialized =
+                                (shadow->initialized_mask & page_bit) != 0;
+                            const bool already_cpu_modified =
+                                memory_tracker.IsRegionCpuModified(cur_addr, chunk_size);
+                            u8* const shadow_dst = shadow_bytes.data() + offset_in_bank;
+                            if (!page_initialized || (!compare_dirty_banks && already_cpu_modified) ||
+                                !BufferBytesEqual(shadow_dst, ptr, chunk_size)) {
+                                if (check_late && page_initialized && !already_cpu_modified)
+                                    [[unlikely]] {
+                                    static std::atomic<u64> late_changes{};
+                                    const u64 late =
+                                        late_changes.fetch_add(1, std::memory_order_relaxed) + 1;
+                                    Nx2Profile::Add(Nx2Profile::Counter::BankLateChanges, 1);
+                                    if (late <= 64) {
+                                        LOG_ERROR(HW_GPU,
+                                                  "Nx2Perf bank_once_per_frame: bank {:#x} page {} "
+                                                  "changed after the frame's first bind (frame {})",
+                                                  device_addr, page_idx, frame_tick);
+                                    } else if (late % 1024 == 0) {
+                                        LOG_ERROR(HW_GPU,
+                                                  "Nx2Perf bank_once_per_frame: {} bank pages changed "
+                                                  "after the frame's first bind so far",
+                                                  late);
+                                    }
+                                }
+                                std::memcpy(shadow_dst, ptr, chunk_size);
+                                shadow->initialized_mask |= page_bit;
+                                if (!already_cpu_modified) {
+                                    memory_tracker.MarkRegionAsCpuModified(cur_addr, chunk_size);
+                                    last_synced_count = 0;
                                 }
                             }
-                            std::memcpy(shadow_dst, ptr, chunk_size);
-                            shadow->initialized_mask |= page_bit;
-                            if (!already_cpu_modified) {
-                                memory_tracker.MarkRegionAsCpuModified(cur_addr, chunk_size);
-                                last_synced_count = 0;
-                            }
+                            offset_in_bank += chunk_size;
+                            ++page_idx;
                         }
-                        offset_in_bank += chunk_size;
-                        ++page_idx;
                     }
                 }
             }

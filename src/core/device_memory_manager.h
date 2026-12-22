@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <bit>
@@ -16,8 +17,9 @@
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
-#include <vector>
 #include <span>
+#include <utility>
+#include <vector>
 
 #include "common/common_types.h"
 #include "common/range_mutex.h"
@@ -44,6 +46,30 @@ struct Asid {
     size_t id;
 };
 
+inline std::vector<std::pair<DAddr, DAddr>> MergeColdHintRanges(
+    std::span<const std::pair<DAddr, u64>> ranges, u64 address_limit) {
+    std::vector<std::pair<DAddr, DAddr>> sorted;
+    sorted.reserve(ranges.size());
+    for (const auto& [begin, size] : ranges) {
+        if (size == 0 || begin >= address_limit) {
+            continue;
+        }
+        const DAddr end =
+            size >= address_limit - begin ? static_cast<DAddr>(address_limit) : begin + size;
+        sorted.emplace_back(begin, end);
+    }
+    std::sort(sorted.begin(), sorted.end());
+    std::vector<std::pair<DAddr, DAddr>> merged;
+    for (const auto& range : sorted) {
+        if (!merged.empty() && range.first <= merged.back().second) {
+            merged.back().second = (std::max)(merged.back().second, range.second);
+        } else {
+            merged.push_back(range);
+        }
+    }
+    return merged;
+}
+
 template <typename Traits>
 class DeviceMemoryManager {
     using DeviceInterface = typename Traits::DeviceInterface;
@@ -59,6 +85,7 @@ public:
     void BindInterface(DeviceInterface* device_inter);
 
     void HintCold(DAddr address, size_t size);
+    void HintColdRanges(std::span<const std::pair<DAddr, u64>> ranges);
 
     DAddr Allocate(size_t size);
     void AllocateFixed(DAddr start, size_t size);

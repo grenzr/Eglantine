@@ -67,6 +67,8 @@ A Vulkan timestamp capture in the same scene measured 63.45 ms in 180 copies of 
 
 At 1× resolution, Vulkan can refresh a feedback snapshot of a large single-level, single-layer color attachment using the bounding rectangle of consecutive scissored writes. The texture cache uses a full copy whenever it cannot verify that the rest of the snapshot is current.
 
+Draws with every color channel masked off do not modify their color attachments. The texture cache preserves the corresponding image generation and reuses an unchanged feedback snapshot, while clears and actual color writes still invalidate or update it. In a later raid on an RTX 4060 Laptop GPU, a saved-scene comparison at 1× and Fast GPU accuracy improved from 31.2 ms per frame to 16.6–19.2 ms over warmed-up 300-frame samples. A short movement and screenshot check passed; this does not establish performance or visual correctness throughout the raid.
+
 The opening raid transition writes to a 6400×6400 atlas twice between feedback reads. Tracking both writes let 8,191 of the first 8,192 snapshots in the diagnostic run use a partial copy. On the same 1× Mailbox route, the largest frame interval during the atlas burst fell from 2.14 s to 0.25–0.50 s across two runs with the fix. Earlier loading stalls are separate.
 
 Vulkan gives Raiders' 6400×6400 single-level `R16_FLOAT` ink mask full backing even when its guest allocation is sparse. This keeps painted grass visible after the shot's splash clears. The mask has about 78 MiB of texel data before allocation padding; other textures keep their usual backing policy.

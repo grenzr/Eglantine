@@ -1474,7 +1474,10 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, bool is_indirect, Func&& dra
         mesh_emulation_groups = groups;
         mesh_emulation_vertices_per_group = pipeline->MeshEmulationVerticesPerGroup();
     }
+    VideoCommon::Nx2DrawStats::LockTimer prepare_lock_probe{
+        VideoCommon::Nx2DrawStats::Site::LockPrepareDraw};
     std::scoped_lock lock{buffer_cache.mutex, texture_cache.mutex};
+    prepare_lock_probe.Acquired();
     if (VideoCommon::Nx2Perf::On(VideoCommon::Nx2Perf::Opt::MacroReadWriterSet)) {
         Nx2ProveNonWriterDraw(*pipeline);
     }
@@ -2027,6 +2030,7 @@ void TraceWindowTarget(const Tegra::Engines::Maxwell3D& maxwell3d, Tegra::Memory
 
 void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
     VideoCommon::Nx2Profile::Scope profile_scope{VideoCommon::Nx2Profile::Zone::Draw};
+    VideoCommon::Nx2DrawStats::OnDraw();
     {
         const auto& state = maxwell3d->draw_manager.draw_state;
         const u64 first = is_indexed ? state.index_buffer.first : state.vertex_buffer.first;
@@ -4732,8 +4736,7 @@ void RasterizerVulkan::UpdateDynamicStates(const GraphicsPipeline* pipeline) {
                                min_depth < max_depth &&
                                (device.IsExtDepthRangeUnrestrictedSupported() ||
                                 (min_depth >= 0.0f && max_depth <= 1.0f));
-        if (!TrimDrawCommands() ||
-            state_tracker.ChangeDepthClampRange(use_range, min_depth, max_depth)) {
+        if (state_tracker.ChangeDepthClampRange(use_range, min_depth, max_depth)) {
             scheduler.RecordState([use_range, range](vk::CommandBuffer cmdbuf) {
                 cmdbuf.SetDepthClampRangeEXT(use_range ? &range : nullptr);
             });

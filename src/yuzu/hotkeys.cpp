@@ -205,7 +205,10 @@ void ControllerShortcut::ControllerUpdateEvent(Core::HID::ControllerTriggerType 
 
     if (player_npad_buttons == button_sequence.npad.raw &&
         player_capture_buttons == button_sequence.capture.raw &&
-        player_home_buttons == button_sequence.home.raw && !active) {
+        player_home_buttons == button_sequence.home.raw) {
+        if (active) {
+            return;
+        }
         active = true;
         emit Activated();
         return;

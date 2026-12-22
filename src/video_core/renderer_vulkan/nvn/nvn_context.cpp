@@ -66,8 +66,13 @@ public:
     }
 
     Frame* AcquireFrame() override {
-        Frame* frame = present_manager.GetRenderFrame();
         const auto layout = window.GetFramebufferLayout();
+        if (frame_layout.width != 0 &&
+            (layout.width != frame_layout.width || layout.height != frame_layout.height ||
+             present_manager.FrameFormat() != render_pass_format)) {
+            present_manager.DrainForResize();
+        }
+        frame_layout = layout;
         const VkFormat format = present_manager.FrameFormat();
         if (format != render_pass_format) {
             render_pass = CreatePresentRenderPass(device, format);
@@ -76,6 +81,7 @@ public:
         const bool storage = PresentFrameNeedsStorage(
             VideoCore::Upscaler::Effective() == Settings::Upscaler::Dlaa,
             Settings::values.frame_gen.GetValue(), Settings::values.frame_gen_type.GetValue());
+        Frame* frame = present_manager.GetRenderFrame();
         if (!frame->image || frame->format != format || frame->width != layout.width ||
             frame->height != layout.height || present_manager.NeedsStorage(frame, storage)) {
             try {
@@ -111,7 +117,7 @@ public:
     }
 
     [[nodiscard]] Layout::FramebufferLayout ScreenLayout() const override {
-        return window.GetFramebufferLayout();
+        return frame_layout;
     }
 
     [[nodiscard]] size_t MaxExtraFrames() const override {
@@ -152,6 +158,7 @@ private:
     const Device& device;
     PresentManager& present_manager;
     Core::Frontend::EmuWindow& window;
+    Layout::FramebufferLayout frame_layout{.width = 0, .height = 0, .screen = {}};
     vk::RenderPass render_pass;
     VkFormat render_pass_format{VK_FORMAT_UNDEFINED};
     MemoryAllocator* allocator{};
@@ -1001,6 +1008,9 @@ void Context::Impl::Dispatch(Command& command) {
         }
         void operator()(CmdSetTitle& c) const {
             impl.mario_kart_world = c.title_id == Settings::MarioKartWorldProgramId;
+            impl.limited_amd_vram = impl.mario_kart_world &&
+                                    impl.device.GetDriverID() == VK_DRIVER_ID_AMD_PROPRIETARY &&
+                                    impl.device.GetMainHeapSize() <= (u64{8} << 30);
             if (impl.mario_kart_world) {
                 LOG_INFO(Render_Vulkan,
                          "[nvn] Mario Kart World: "
@@ -1049,7 +1059,8 @@ void Context::Impl::Dispatch(Command& command) {
                         impl.mario_kart_world && impl.device.IsNvidia() &&
                         impl.device.GetMainHeapSize() <= (u64{8} << 30);
                     const u64 pct = device_budget <= (u64{6144} << 20) ? 45 : 60;
-                    const u64 cap = (limited_mkw_vram ? u64{3072} : u64{4096}) << 20;
+                    const u64 cap_mib = impl.limited_amd_vram ? 2816 : (limited_mkw_vram ? 3072 : 4096);
+                    const u64 cap = cap_mib << 20;
                     const u64 scaled = (std::min)(device_budget * pct / 100, cap);
                     if (scaled != impl.storage_cache_budget) {
                         impl.storage_cache_budget = scaled;
@@ -1812,7 +1823,7 @@ void Context::Impl::CompleteMain() {
                     }
                     if (target < large_staging_cache.size() &&
                         (!large_staging_cache[target] || buf_size > smallest)) {
-                        large_staging_cache[target] = std::move(buffer);
+                        std::swap(large_staging_cache[target], buffer);
                     }
                 }
             }

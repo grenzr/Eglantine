@@ -1063,6 +1063,21 @@ TEST_CASE("NVN barrier: only ORDER_PRIMITIVES and ORDER_INDIRECT_DATA wait for a
     }
 }
 
+TEST_CASE("NVN barrier: shader and texture invalidations order dispatches",
+          "[nvn][pass_state]") {
+    using Vulkan::Nvn::NvnBarrierOrders;
+    using Vulkan::Nvn::NvnBarrierOrdersDispatches;
+    for (const u32 bits : {0x1u, 0x8u, 0x10u, 0x20u, 0x30u, 0x78u, 0x400u}) {
+        INFO("bits " << bits);
+        CHECK(NvnBarrierOrdersDispatches(bits));
+    }
+    for (const u32 bits : {0x0u, 0x2u, 0x4u, 0x40u, 0x80u, 0xC0u}) {
+        INFO("bits " << bits);
+        CHECK_FALSE(NvnBarrierOrdersDispatches(bits));
+    }
+    CHECK_FALSE(NvnBarrierOrders(0x20u));
+}
+
 TEST_CASE("NVN pass reads: a sampled image is tracked when a write keeps its layout",
           "[nvn][barrier]") {
     Vulkan::Nvn::DrawPlan::ImageUse use;

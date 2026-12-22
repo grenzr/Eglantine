@@ -97,6 +97,7 @@ public:
 
     void GetSvcArguments(std::span<uint64_t, 8> args) const override;
     void SetSvcArguments(std::span<const uint64_t, 8> args) override;
+    u64 GetSvcArgument(size_t index) const override;
     u32 GetSvcNumber() const override;
 
     void SignalInterrupt(Kernel::KThread* thread) override;
@@ -121,6 +122,7 @@ private:
     std::optional<Dynarmic::A64::Jit> m_jit{};
 
     u32 m_svc{};
+    Kernel::KThread* m_running_thread{};
 #if defined(ARCHITECTURE_x86_64)
     [[nodiscard]] bool TryScalarSvc(u32 svc);
     Kernel::KThread* m_scalar_thread{};

@@ -3064,10 +3064,17 @@ void Recorder::UploadStorage(Storage& s) {
             scratch.swap(impl.upload_scratch);
         }
     };
-    const bool defer_guest = !cpu_visible && !s.sparse && !s.astc_gpu && !s.host.bc_standin &&
-                             !s.host.needs_transcode && impl.untile_gpu_enabled &&
-                             size > UntileFlightBudget::Chunk && size <= UntileFlightBudget::Limit &&
-                             !IsLinearStorage(s.desc) && !untile_budget.large_input;
+    const bool stream_input = !cpu_visible && !s.sparse && !pool.host &&
+                              size >= (u64{1} << 20) && size <= UntileFlightBudget::Chunk;
+    const bool defer_bc = stream_input && s.host.bc_standin && impl.astc_gpu_enabled &&
+                          (!s.smart_standin || s.standin_fresh || s.standin_pinned);
+    const bool defer_untile = !cpu_visible && !s.sparse && !s.astc_gpu && !s.host.bc_standin &&
+                              !s.host.needs_transcode && impl.untile_gpu_enabled &&
+                              !IsLinearStorage(s.desc) &&
+                              (stream_input || (size > UntileFlightBudget::Chunk &&
+                                                size <= UntileFlightBudget::Limit &&
+                                                !untile_budget.large_input));
+    const bool defer_guest = defer_untile || defer_bc;
     const u8* data = defer_guest ? nullptr : impl.GuestBytes(pool, s.pool_offset, size, scratch);
     const auto log_guest = std::chrono::steady_clock::now();
     if (!defer_guest && !data) {
@@ -3198,7 +3205,9 @@ void Recorder::UploadStorage(Storage& s) {
             MarkWritten(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
         }
     }
-    if (Debug::Get().upload_log) {
+    if (Debug::Get().upload_log ||
+        (Common::FrameStats::Enabled() &&
+         std::chrono::steady_clock::now() - log_begin >= std::chrono::milliseconds{1})) {
         const auto log_end = std::chrono::steady_clock::now();
         const auto ms = [](auto a, auto b) {
             return std::chrono::duration<double, std::milli>(b - a).count();
@@ -3448,7 +3457,7 @@ void Recorder::SyncSparse(Storage& s, bool will_overwrite, bool used_in_flight) 
                 const u8* const begin = source.physical->host + source.offset;
                 bytes.assign(begin, begin + SPARSE_TILE_BYTES);
             } else {
-                bytes.assign(static_cast<size_t>(SPARSE_TILE_BYTES), 0);
+                bytes.resize(static_cast<size_t>(SPARSE_TILE_BYTES));
                 impl.GatherVirtual(pool, s.pool_offset + layout.TileOffset(id), SPARSE_TILE_BYTES,
                                    bytes.data());
             }
@@ -3501,7 +3510,7 @@ void Recorder::SyncSparse(Storage& s, bool will_overwrite, bool used_in_flight) 
         const auto fill_tail = [&](size_t i) {
             const u32 layer = uploads.tails[first_tail + i];
             thread_local std::vector<u8> bytes;
-            bytes.assign(static_cast<size_t>(tail_bytes), 0);
+            bytes.resize(static_cast<size_t>(tail_bytes));
             impl.GatherVirtual(pool,
                                s.pool_offset + static_cast<u64>(layer) * layout.layer_size +
                                    layout.tail_offset,
@@ -3859,7 +3868,15 @@ bool Recorder::UploadAstcBcOnGpu(Storage& s, const UploadPlan& plan, Pool& pool,
     if (stage_whole) {
         try {
             const StagingRange staging = AllocStaging(size, align);
-            CopyUploadBytes(staging.pointer, data, static_cast<size_t>(size));
+            if (data) {
+                CopyUploadBytes(staging.pointer, data, static_cast<size_t>(size));
+            } else {
+                auto* memory = impl.guest.load(std::memory_order_acquire);
+                if (!memory || !ReadUploadBytes(*memory, pool.address + s.pool_offset,
+                                                staging.pointer, static_cast<size_t>(size))) {
+                    return false;
+                }
+            }
             input = staging.buffer;
             input_offset = staging.offset;
         } catch (const vk::Exception& exception) {
@@ -3882,6 +3899,9 @@ bool Recorder::UploadAstcBcOnGpu(Storage& s, const UploadPlan& plan, Pool& pool,
             draw.FlushShadowsOverlapping(pool, s.pool_offset, s.layout.size);
         }
         FlushPending();
+    }
+    if (stage_per_chunk && !data) {
+        return false;
     }
     if (!stage_per_chunk && BcStandinOf(s.host) != AstcStandin::Bc7) {
         if (const auto* direct = impl.AstcBc()) {
@@ -5689,6 +5709,9 @@ bool Recorder::TransferOverlapBytesBatch(std::span<Storage* const> sources, Stor
             BuiltChunk cand;
             const char* cand_err = nullptr;
             if (!try_build(chunk_begin, chunk.end + 1, cand, cand_err)) {
+                break;
+            }
+            if (impl.limited_amd_vram && cand.total > (u64{32} << 20)) {
                 break;
             }
             chunk = std::move(cand);
@@ -9340,10 +9363,15 @@ void Recorder::MaybeSubmitEarly() {
     const auto now = std::chrono::steady_clock::now();
     if (ready != std::chrono::steady_clock::time_point{}) {
         const auto age = std::chrono::duration_cast<std::chrono::microseconds>(now - ready);
-        if (ReadyBatchDue(static_cast<u64>(age.count()),
-                          impl.gpu_submitted_seq.load(std::memory_order_relaxed),
-                          impl.gpu_completed_seq.load(std::memory_order_relaxed),
-                          config.early_first_us, config.early_interval_us)) {
+        const u64 submitted = impl.gpu_submitted_seq.load(std::memory_order_relaxed);
+        const u64 completed = impl.gpu_completed_seq.load(std::memory_order_relaxed);
+        u64 interval = config.early_interval_us;
+        if (impl.mario_kart_world && submitted > completed && submitted - completed <= 2 &&
+            impl.device.GetDriverID() == VK_DRIVER_ID_AMD_PROPRIETARY) {
+            interval = (std::min<u64>)(interval, 2ULL * config.early_first_us);
+        }
+        if (ReadyBatchDue(static_cast<u64>(age.count()), submitted, completed,
+                          config.early_first_us, interval)) {
             impl.FlushSubmitBatch();
             return;
         }

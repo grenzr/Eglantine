@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <memory>
 #include <string>
@@ -53,7 +54,13 @@ enum class Event : u32 {
     Count,
 };
 
-[[nodiscard]] bool Counting();
+namespace Detail {
+extern std::atomic<int> g_counting;
+}
+
+[[nodiscard]] inline bool Counting() noexcept {
+    return Detail::g_counting.load(std::memory_order_relaxed) > 0;
+}
 
 void Note(Event event, Clock::duration time = {}, u64 amount = 0);
 

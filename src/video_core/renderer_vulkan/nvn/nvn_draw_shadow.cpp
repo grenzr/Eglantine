@@ -27,6 +27,7 @@ constexpr u64 MONITOR_MAX_ENTRY_BYTES = u64{32} << 20;
 }
 
 DrawContext::ShadowDecision DrawContext::ClassifyShadows(DrawPlan& plan) {
+    plan.classified_revision = shadow_revision;
     ShadowDecision decision;
     decision.any =
         plan.shadow_candidates || (plan.raw_global && impl.try_storage_vram);
@@ -67,11 +68,12 @@ DrawContext::ShadowDecision DrawContext::ClassifyShadows(DrawPlan& plan) {
                 const bool mirror_ro =
                     shadow.mirror && use.shadowable && !use.write &&
                     use.info_index != DrawPlan::RangeUse::NO_INFO &&
-                    std::ranges::none_of(plan.ranges, [&](const DrawPlan::RangeUse& other) {
+                    (!plan.buffer_writes ||
+                     std::ranges::none_of(plan.WriteSpan(), [&](const DrawPlan::RangeUse& other) {
                         return other.write && other.pool == use.pool &&
                                Overlaps(use.offset, use_end, other.offset,
                                         other.offset + other.size);
-                    });
+                    }));
                 if (mirror_ro) {
                     if (pass_open && !impl.MirrorCurrent(*use.pool, use.offset, use.size)) {
                         decision.need_outside_pass = true;
@@ -96,11 +98,26 @@ void DrawContext::ApplyShadows(DrawPlan& plan, bool allow_create) {
             const auto cause = plan.raw_global ? &DrawCounters::shadow_flush_raw
                                                : &DrawCounters::shadow_flush_conflict;
             const ShadowCopyBatch batch{*this};
+            thread_local std::vector<Shadow> pending;
+            pending.clear();
             for (size_t i = shadows.size(); i-- > 0;) {
-                if (decision.flush_mask.test(i)) {
-                    FlushShadow(i, cause);
+                if (!decision.flush_mask.test(i)) {
+                    continue;
                 }
+                if (!shadows[i].mirror) {
+                    if (!pending.empty()) {
+                        WriteBackMirrorEntries(pending, cause);
+                        pending.clear();
+                    }
+                    FlushShadow(i, cause);
+                    continue;
+                }
+                pending.push_back(shadows[i]);
+                ++shadow_revision;
+                indexed_shadows = 0;
+                shadows.erase(shadows.begin() + static_cast<std::ptrdiff_t>(i));
             }
+            WriteBackMirrorEntries(pending, cause);
         }
     }
     if (impl.pool_mirror_mode != 0) {
@@ -212,14 +229,15 @@ void DrawContext::ApplyMirrors(DrawPlan& plan, bool allow_create) {
         if (shadows.empty()) {
             return shadows.size();
         }
-        if (!allow_create && !plan.raw_global && use.shadow_index <= NO_SHADOW) {
+        if (plan.classified_revision == shadow_revision && !plan.raw_global &&
+            use.shadow_index <= NO_SHADOW) {
             return use.shadow_index == NO_SHADOW ? shadows.size()
                                                  : static_cast<size_t>(use.shadow_index);
         }
         return FindShadow(*use.pool, use.offset, use.offset + use.size);
     };
     const auto host_write_overlaps = [&](const DrawPlan::RangeUse& use) {
-        for (const DrawPlan::RangeUse& other : plan.ranges) {
+        for (const DrawPlan::RangeUse& other : plan.WriteSpan()) {
             if (&other != &use && other.write && other.pool == use.pool && !other.redirected &&
                 Overlaps(use.offset, use.offset + use.size, other.offset,
                          other.offset + other.size)) {
@@ -228,10 +246,7 @@ void DrawContext::ApplyMirrors(DrawPlan& plan, bool allow_create) {
         }
         return false;
     };
-    for (DrawPlan::RangeUse& use : plan.ranges) {
-        if (!plan.buffer_writes) {
-            break;
-        }
+    for (DrawPlan::RangeUse& use : plan.WriteSpan()) {
         if (!use.shadowable || !use.write) {
             continue;
         }
@@ -324,7 +339,7 @@ void DrawContext::ApplyMirrors(DrawPlan& plan, bool allow_create) {
     }
     u64 host_write_pools = 0;
     if (plan.buffer_writes) {
-        for (const auto& use : plan.ranges) {
+        for (const auto& use : plan.WriteSpan()) {
             if (use.write && !use.redirected) {
                 host_write_pools |= u64{1} << (use.pool->serial & 63);
             }
@@ -342,26 +357,26 @@ void DrawContext::ApplyMirrors(DrawPlan& plan, bool allow_create) {
             host_write_overlaps(use)) {
             continue;
         }
+        const bool create = allow_create && (impl.pool_mirror_mode >= 2 || use.creates_mirror);
         PoolMirror* mirror = use.pool->vram_mirror.get();
-        const bool mirror_create =
-            allow_create && (impl.pool_mirror_mode >= 2 || use.creates_mirror);
-        if (mirror == nullptr) {
-            if (!mirror_create) {
-                continue;
-            }
+        if (create && (!mirror || (!use.creates_mirror && !mirror->storage))) {
             mirror = impl.VramMirror(*use.pool, true, !use.creates_mirror);
-            if (mirror == nullptr) {
-                continue;
-            }
-        } else if (mirror_create && !use.creates_mirror && impl.pool_mirror_mode >= 2 &&
-                   !mirror->storage) {
-            mirror = impl.VramMirror(*use.pool, true, true);
-            if (mirror == nullptr) {
-                continue;
-            }
+        }
+        if (mirror == nullptr) {
+            continue;
         }
         if (!mirror->storage && plan.raw_global_writes) {
             impl.stats.vram_bindings_host.fetch_add(1, std::memory_order_relaxed);
+            continue;
+        }
+        if ((!use.creates_mirror ||
+             (mirror->prefetch && mirror->wanted && !mirror->ubo_dynamic &&
+              (mirror->storage ||
+               mirror->ubo_thrash_present == impl.stats.presents.load(std::memory_order_relaxed)) &&
+              mirror->wanted->CoversSingleWord(use.offset, use.size))) &&
+            mirror->write_epoch && mirror->pages.CoversSingleWord(use.offset, use.size) &&
+            mirror->write_epoch->load(std::memory_order_acquire) == mirror->epoch_clean) {
+            serve(use, *mirror->buffer);
             continue;
         }
         const bool reuse_prefetch = use.creates_mirror && mirror->prefetch && !allow_create;
@@ -443,16 +458,31 @@ void DrawContext::ApplyMirrors(DrawPlan& plan, bool allow_create) {
         }
     }
     host->HostBeginBufferOp(accesses);
+    std::array<VkBufferCopy, MAX_LIVE_SHADOWS> regions;
+    size_t count = 0;
+    VkBuffer source{};
+    VkBuffer destination{};
+    const auto flush = [&] {
+        if (count != 0) {
+            host->HostCmd().CopyBuffer(source, destination, std::span{regions}.first(count));
+            count = 0;
+        }
+    };
     for (Shadow& entry : shadows) {
         if (!entry.snapshot_pending) {
             continue;
         }
         entry.snapshot_pending = false;
-        const VkBufferCopy region{.srcOffset = entry.begin,
-                                  .dstOffset = entry.snapshot_offset,
-                                  .size = entry.end - entry.begin};
-        host->HostCmd().CopyBuffer(entry.buffer, entry.snapshot, region);
+        if (entry.buffer != source || entry.snapshot != destination) {
+            flush();
+            source = entry.buffer;
+            destination = entry.snapshot;
+        }
+        regions[count++] = {.srcOffset = entry.begin,
+                            .dstOffset = entry.snapshot_offset,
+                            .size = entry.end - entry.begin};
     }
+    flush();
     host->HostEndBufferOp();
 }
 
@@ -561,13 +591,21 @@ u8 DrawContext::FirstShadow(const Pool& pool) const {
     if (shadows.empty()) {
         return NO_SHADOW;
     }
+    if (shadows.size() == 1) {
+        shadow_next[0] = NO_SHADOW;
+        return shadows.front().pool == &pool ? 0 : NO_SHADOW;
+    }
     if (indexed_shadows == 0) {
-        shadow_buckets.fill({});
+        occupied_shadow_buckets.fill(0);
     }
     while (indexed_shadows < shadows.size()) {
         const auto i = static_cast<u8>(indexed_shadows++);
-        auto& bucket = shadow_buckets[shadows[i].pool->serial % shadow_buckets.size()];
-        if (bucket.first == NO_SHADOW) {
+        const auto slot = shadows[i].pool->serial % shadow_buckets.size();
+        auto& bucket = shadow_buckets[slot];
+        auto& occupied = occupied_shadow_buckets[slot / 64];
+        const u64 bit = u64{1} << (slot % 64);
+        if (!(occupied & bit)) {
+            occupied |= bit;
             bucket.first = i;
         } else {
             shadow_next[bucket.last] = i;
@@ -575,7 +613,10 @@ u8 DrawContext::FirstShadow(const Pool& pool) const {
         bucket.last = i;
         shadow_next[i] = NO_SHADOW;
     }
-    return shadow_buckets[pool.serial % shadow_buckets.size()].first;
+    const auto slot = pool.serial % shadow_buckets.size();
+    return occupied_shadow_buckets[slot / 64] & (u64{1} << (slot % 64))
+               ? shadow_buckets[slot].first
+               : NO_SHADOW;
 }
 
 size_t DrawContext::FindShadow(const Pool& pool, u64 begin, u64 end) const {
@@ -701,6 +742,7 @@ void DrawContext::OnCpuWrite(Pool& pool, u64 offset, u64 size) {
 
 void DrawContext::FlushShadow(size_t index, std::atomic<u64> DrawCounters::*cause) {
     const Shadow shadow = shadows[index];
+    ++shadow_revision;
     indexed_shadows = 0;
     shadows.erase(shadows.begin() + static_cast<std::ptrdiff_t>(index));
     if (shadow.mirror) {
@@ -865,6 +907,7 @@ void DrawContext::FlushShadows() {
             entries.push_back(shadow);
         }
     }
+    ++shadow_revision;
     indexed_shadows = 0;
     std::erase_if(shadows, [](const Shadow& shadow) { return shadow.mirror; });
     WriteBackMirrorEntries(entries, &DrawCounters::shadow_flush_segment);
@@ -904,7 +947,7 @@ bool DrawContext::HasOverlappingShadow(const Pool& pool, u64 begin, u64 end) con
 void DrawContext::NoteExtraRead(const BufferRef& ref, u64 size) {
     if (ref.pool != nullptr && ref.pool->backing == Pool::Backing::Imported &&
         (Debug::Get().shadow_storage || impl.pool_mirror_mode != 0)) {
-        extra_uses.push_back({ref.pool, ref.pool_offset, size, false});
+        extra_uses.push_back({ref.pool, ref.pool_offset, size});
     }
 }
 

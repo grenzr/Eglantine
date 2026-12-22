@@ -30,6 +30,11 @@
 #endif
 
 namespace VideoCommon::Nx2Spikes {
+
+namespace Detail {
+std::atomic<int> g_counting{};
+}
+
 namespace {
 
 namespace Profile = Nx2Profile;
@@ -86,7 +91,6 @@ double Ms(Clock::duration d) {
 }
 
 std::atomic<bool> g_enabled{};
-std::atomic<int> g_counting{};
 
 struct alignas(64) Shard {
     std::array<std::atomic<u64>, NumEvents> count{};
@@ -568,7 +572,7 @@ void SetEnabled(bool enabled) {
             Profile::SetEnabled(true);
         }
         Profile::g_publish.store(true, std::memory_order_relaxed);
-        g_counting.fetch_add(1, std::memory_order_relaxed);
+        Detail::g_counting.fetch_add(1, std::memory_order_relaxed);
         state.turned_ring_on = Common::Log::RingCapacity() == 0;
         if (state.turned_ring_on) {
             Common::Log::SetRingCapacity(RingLines);
@@ -582,7 +586,7 @@ void SetEnabled(bool enabled) {
         return;
     }
     g_enabled.store(false, std::memory_order_relaxed);
-    g_counting.fetch_sub(1, std::memory_order_relaxed);
+    Detail::g_counting.fetch_sub(1, std::memory_order_relaxed);
     FinishPending(state, std::nullopt, true);
     lock.unlock();
     GetSampler().thread = {};
@@ -603,10 +607,6 @@ void Configure(double min_ms, double ratio) {
     std::scoped_lock lock{state.mutex};
     state.min_ms = min_ms;
     state.ratio = ratio;
-}
-
-bool Counting() {
-    return g_counting.load(std::memory_order_relaxed) > 0;
 }
 
 void Note(Event event, Clock::duration time, u64 amount) {
@@ -787,7 +787,7 @@ struct Window::Impl {
 };
 
 Window::Window() : impl{std::make_unique<Impl>()} {
-    g_counting.fetch_add(1, std::memory_order_relaxed);
+    Detail::g_counting.fetch_add(1, std::memory_order_relaxed);
     impl->started = Clock::now();
     impl->events = ReadEvents();
     impl->guest = TakeGuestSnapshot();
@@ -798,7 +798,7 @@ Window::Window() : impl{std::make_unique<Impl>()} {
 
 Window::~Window() {
     if (!impl->finished) {
-        g_counting.fetch_sub(1, std::memory_order_relaxed);
+        Detail::g_counting.fetch_sub(1, std::memory_order_relaxed);
     }
 }
 
@@ -820,7 +820,7 @@ WindowReport Window::Finish(size_t max_threads) {
 #endif
     if (!impl->finished) {
         impl->finished = true;
-        g_counting.fetch_sub(1, std::memory_order_relaxed);
+        Detail::g_counting.fetch_sub(1, std::memory_order_relaxed);
     }
     return report;
 }

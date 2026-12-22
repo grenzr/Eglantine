@@ -212,12 +212,18 @@ follows a dispatch (`HostMarkDispatchWritten`, flushed by `PrepareOutsidePass`).
 `ContextOptions::dispatch_order_by_barriers` (on by default for titled games except Mario Kart World;
 `EDEN_NX2_TRY_DISPATCH_ORDER=1` forces it and `=0` disables it for testing)
 `HostFlushBarrierBeforeDispatch` leaves that barrier out when nothing but earlier dispatches
-wrote since the last barrier: a game `Barrier` (`HostMarkWritten`), a pass end, a copy, an upload,
+wrote since the last barrier: a game `Barrier` that waits or invalidates shader-visible caches
+(`NvnBarrierOrdersDispatches`: `ORDER_PRIMITIVES`, `ORDER_INDIRECT_DATA`, `INVALIDATE_TEXTURE` or
+`INVALIDATE_SHADER`; `HostMarkWritten`), a pass end, a copy, an upload,
 a shadow or an image transition of the replay all still emit it, and every other consumer
 (`FlushPending`: draws, passes, copies, shadow copies, readbacks) orders after the dispatches as
 before. Indirect dispatches keep the full flush. Synchronization validation reports the unordered
 dispatch pairs the game leaves (whole bound ranges, not the words they touch) as hazards; they are
-the console's own ordering, not replay faults. TSV rows `dispatches after a dispatch with no
+the console's own ordering, not replay faults. A barrier with only an invalidation still orders: games
+use it between dependent dispatches, so the console must run them in order. Mario Tennis Fever builds each
+text glyph with seven dispatches over the same 8192x2048 atlas (one init, five in-place passes, one
+final), separated only by `INVALIDATE_SHADER` and `INVALIDATE_TEXTURE`; left unordered they overlapped
+and every glyph came out as a mix of others. TSV rows `dispatches after a dispatch with no
 barrier between` (in both modes: the barriers the switch removes) and `memory barriers recorded`.
 
 What a game barrier waits for (`nvn_barrier.h`, from the methods the NVN driver records per bit):

@@ -318,6 +318,18 @@ std::optional<u32> DrawContext::ReadHandleWord(u32 stage, const VC::HandleRef& r
     }
 }
 
+std::optional<u32> DrawContext::ReadUniformHandlePair(u32 stage, const VC::HandleRef& first,
+                                                      const VC::HandleRef& second,
+                                                      VC::HandleWordKind kind) const {
+    const std::optional<u32> a = ReadUniformWord(stage, first.slot, first.byte_offset);
+    const std::optional<u32> b = ReadUniformWord(stage, second.slot, second.byte_offset);
+    if (!a && !b) {
+        return std::nullopt;
+    }
+    return static_cast<u32>(VC::RebaseHandleWord(a.value_or(0) | b.value_or(0), kind,
+                                                 texture_pool_base, sampler_pool_base));
+}
+
 BufferBinding DrawContext::ResolveStorageBinding(const VC::DescriptorBinding& binding,
                                                  u32 element) const {
     const u32 stage = static_cast<u32>(binding.stage);
@@ -340,13 +352,38 @@ BufferBinding DrawContext::ResolveStorageBinding(const VC::DescriptorBinding& bi
         break;
     case VC::StorageSource::UniformBufferWord: {
         const u32 offset = binding.storage_offset + element * VC::StorageBufferStride;
-        if (usnap.Active() && inline_updates.empty() && stage < BIND_STAGES &&
-            binding.slot < stages[stage].uniform.size()) {
+        if (stage < BIND_STAGES && binding.slot < stages[stage].uniform.size() &&
+            binding.slot < uniform_cache[stage].size()) {
             const auto& range = stages[stage].uniform[binding.slot];
+            const u64 address = range.address + offset;
             std::array<u32, 3> words;
             if (range.address && offset + sizeof(words) <= range.size &&
-                ReadSnapshotBytes(range.address + offset, words.data(), sizeof(words))) {
-                return {static_cast<u64>(words[0]) | static_cast<u64>(words[1]) << 32, words[2]};
+                !InlineUpdatePending(address, sizeof(words))) {
+                if (usnap.Active()) {
+                    const auto index = uniform_cache[stage][binding.slot].snapshot_index;
+                    if (const auto* bytes = usnap.CachedBytes(index, address, sizeof(words))) {
+                        std::memcpy(words.data(), bytes, sizeof(words));
+                        return {u64{words[0]} | u64{words[1]} << 32, words[2]};
+                    }
+                    if (ReadSnapshotBytes(address, words.data(), sizeof(words))) {
+                        return {u64{words[0]} | u64{words[1]} << 32, words[2]};
+                    }
+                } else if (const auto& cached = uniform_cache[stage][binding.slot];
+                           cached.address == range.address && cached.binding_size == range.size &&
+                           cached.ref.pool && offset + sizeof(words) <= cached.ref.range &&
+                           cached.pool_gen == impl.pool_generation.load(std::memory_order_acquire)) {
+                    const Pool& pool = *cached.ref.pool;
+                    const u64 at = cached.ref.pool_offset + offset;
+                    if (!pool.pending.load(std::memory_order_acquire) && pool.host &&
+                        at + sizeof(words) <= pool.size) {
+                        std::memcpy(words.data(), pool.host + at, sizeof(words));
+                        if (host && impl.pending_inline) {
+                            impl.ApplyPendingInlineWrites(address, reinterpret_cast<u8*>(words.data()),
+                                                          sizeof(words), host->HostFlight().seq);
+                        }
+                        return {u64{words[0]} | u64{words[1]} << 32, words[2]};
+                    }
+                }
             }
         }
         const auto lo = ReadUniformWord(stage, binding.slot, offset);
@@ -1191,16 +1228,7 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
             (uniform || impl.storage_snapshot) && !write && usnap.Active()
                 ? usnap.Find(binding.address, size)
                 : UniformSnapshotView::npos;
-        bool overlaps = false;
-        if (!inline_updates.empty()) {
-            for (const InlineUpdate& update : inline_updates) {
-                if (update.address < binding.address + size &&
-                    binding.address < update.address + update.size) {
-                    overlaps = true;
-                    break;
-                }
-            }
-        }
+        bool overlaps = InlineUpdatePending(binding.address, size);
         // A uniform covered by the submission's snapshot is read from the snapshot upload:
         // resolve the guest range only when the snapshot cannot serve it. (Snapshot upload
         // offsets are 256-byte aligned only for aligned guest addresses.)
@@ -1256,15 +1284,8 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
                 unsized = true;
                 size = bound_size;
             }
-            if (!unsized && !inline_updates.empty()) {
-                overlaps = false;
-                for (const InlineUpdate& update : inline_updates) {
-                    if (update.address < binding.address + size &&
-                        binding.address < update.address + update.size) {
-                        overlaps = true;
-                        break;
-                    }
-                }
+            if (!unsized) {
+                overlaps = InlineUpdatePending(binding.address, size);
             }
             resolved = ResolveBufferCached(binding.address, size, ref);
             if (resolved && slot_cache != nullptr && !unsized && ref.pool != nullptr &&
@@ -1413,8 +1434,7 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
         return VkDescriptorBufferInfo{ref.buffer, ref.offset, size};
     };
 
-    const bool reuse_bindings = can_reuse_buffers && inline_updates.empty() &&
-                                cs_mode == CostSplit::Mode::Count;
+    const bool reuse_bindings = can_reuse_buffers && cs_mode == CostSplit::Mode::Count;
     const auto reuse_uniform = [&](const BufferBinding& range, const CachedBuffer& cached) {
         const u64 size = (std::min)(range.size, MAX_UNIFORM_RANGE);
         const BufferRef& ref = cached.ref;
@@ -1629,6 +1649,7 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
                         slot < stages[stage].uniform.size() ? stages[stage].uniform[slot]
                                                             : empty_binding;
                     if (!reuse_bindings || !slot_cache || !range.address || !range.size ||
+                        InlineUpdatePending(range.address, range.size) ||
                         !reuse_uniform(range, *slot_cache)) {
                         scratch_buffers.push_back(buffer_info(range, false, true, &site, slot_cache));
                     }
@@ -1665,7 +1686,8 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
                 if (reuse_bindings && slot_cache && resolved.address &&
                     resolved.size && slot_cache->address == resolved.address &&
                     slot_cache->binding_size == resolved.size && backing_matches(*slot_cache) &&
-                    slot_cache->ref.pool->backing == Pool::Backing::Imported) {
+                    slot_cache->ref.pool->backing == Pool::Backing::Imported &&
+                    !InlineUpdatePending(resolved.address, resolved.size)) {
                     const auto& ref = slot_cache->ref;
                     impl.NoteUse(*ref.pool, plan.flight->seq);
                     const bool shadowable = (!layout.uses_raw_global_memory || impl.try_storage_vram) &&
@@ -1714,8 +1736,14 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
                     advance_handle(texture_ref);
                     advance_handle(sampler_ref);
                 }
+                const bool word_pair = IsUniformHandlePair(texture_ref, sampler_ref);
                 const u32 texture_word =
-                    texture_ref.source == VC::HandleSource::Combined && stage < BIND_STAGES &&
+                    word_pair
+                        ? ReadUniformHandlePair(stage, texture_ref, sampler_ref,
+                                                is_image ? VC::HandleWordKind::Image
+                                                         : VC::HandleWordKind::Texture)
+                              .value_or(0)
+                    : texture_ref.source == VC::HandleSource::Combined && stage < BIND_STAGES &&
                             texture_ref.slot < stages[stage].combined.size()
                         ? static_cast<u32>(stages[stage].combined[texture_ref.slot])
                         : ReadBindingHandleWord(layout, binding, texture_ref,
@@ -1724,7 +1752,7 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
                                                 i)
                               .value_or(0);
                 const u32 sampler_word =
-                    sampler_ref.source != VC::HandleSource::None
+                    sampler_ref.source != VC::HandleSource::None && !word_pair
                         ? ReadHandleWord(stage, sampler_ref, VC::HandleWordKind::SeparateSampler)
                               .value_or(0)
                         : 0;
@@ -1743,7 +1771,12 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
                                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
                 bool bound = false;
                 bool view_anisotropy = false;
-                if (texture && texture_storage && !texture_storage->image_failed) {
+                const bool pair_type_mismatch =
+                    word_pair && !is_image && texture &&
+                    binding.is_integer !=
+                        VideoCore::Surface::IsPixelFormatInteger(texture->host.pixel_format);
+                if (texture && texture_storage && !texture_storage->image_failed &&
+                    !pair_type_mismatch) {
                     Storage& s = *texture_storage;
                     const DescriptorView& desc = ViewOf(*texture, s, binding.type, is_image);
                     const ViewKey& key = desc.key;
@@ -2081,13 +2114,21 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
                 VC::HandleRef texture_ref = binding.texture;
                 texture_ref.slot += i;
                 texture_ref.byte_offset += i * VC::HandleStride;
+                const VC::HandleRef sampler_ref = VC::HandleElement(binding.sampler, i);
                 const u32 texture_word =
-                    ReadBindingHandleWord(layout, binding, texture_ref, VC::HandleWordKind::Texture,
-                                          i)
-                        .value_or(0);
+                    IsUniformHandlePair(binding.texture, binding.sampler)
+                        ? ReadUniformHandlePair(stage, VC::HandleElement(binding.texture, i),
+                                                sampler_ref, VC::HandleWordKind::Texture)
+                              .value_or(0)
+                        : ReadBindingHandleWord(layout, binding, texture_ref,
+                                                VC::HandleWordKind::Texture, i)
+                              .value_or(0);
                 const std::shared_ptr<Texture>& texture =
                     TextureOfId(VC::TextureIdOf(texture_word));
-                const bool is_buffer = texture && IsTextureBuffer(*texture);
+                const bool is_buffer =
+                    texture && IsTextureBuffer(*texture) &&
+                    !(IsUniformHandlePair(binding.texture, binding.sampler) &&
+                      VideoCore::Surface::IsPixelFormatInteger(texture->host.pixel_format));
                 if (!is_buffer) {
                     note(DescReason::TexelBuffer);
                 }
@@ -2116,7 +2157,7 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
         ++dbg_img_hit;
         const ImageSectionCache& c = image_cache;
         plan.images = c.uses;
-        plan.image_mask = c.image_mask;
+        plan.image_heads = c.image_heads;
         plan.bindings = c.bindings;
         scratch_images = c.images;
         plan.image_writes = c.image_writes;
@@ -2144,7 +2185,7 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
         c.depth_relevant = image_depth_relevant;
         c.depth_readable = image_depth_readable;
         c.uses = plan.images;
-        c.image_mask = plan.image_mask;
+        c.image_heads = plan.image_heads;
         c.bindings = plan.bindings;
         c.images = scratch_images;
         c.storages.clear();
@@ -2468,7 +2509,7 @@ bool DrawContext::WritesOrderedPassReads(const DrawPlan& plan) const {
         return true;
     }
     if (plan.buffer_writes &&
-        std::ranges::any_of(plan.ranges, [&](const DrawPlan::RangeUse& use) {
+        std::ranges::any_of(plan.WriteSpan(), [&](const DrawPlan::RangeUse& use) {
             return use.write &&
                    pass_reads.WriteConflicts(use.pool, use.offset, use.offset + use.size);
         })) {
@@ -2543,8 +2584,9 @@ bool DrawContext::PrepareOutsidePass(DrawPlan& plan) {
         const bool ordered = !pass_open || host->HostOrderedReportsPending();
         const bool ordered_only = pass_open;
         resolve_reports = plan.raw_global_writes || (ordered && plan.raw_global);
-        for (const DrawPlan::RangeUse& use : plan.ranges) {
-            if (resolve_reports || (!ordered && !plan.buffer_writes)) {
+        const auto report_ranges = ordered ? std::span{plan.ranges} : plan.WriteSpan();
+        for (const DrawPlan::RangeUse& use : report_ranges) {
+            if (resolve_reports) {
                 break;
             }
             if (use.write) {
@@ -2780,7 +2822,7 @@ bool DrawContext::PrepareOutsidePass(DrawPlan& plan) {
         }
     }
     if (plan.buffer_writes) {
-        for (const DrawPlan::RangeUse& use : plan.ranges) {
+        for (const DrawPlan::RangeUse& use : plan.WriteSpan()) {
             if (!use.write) {
                 continue;
             }

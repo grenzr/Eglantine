@@ -379,6 +379,7 @@ struct Storage : std::enable_shared_from_this<Storage> {
     u64 last_used_seq{0};
     u64 last_used_present{0};
     u64 touched_seq{~u64{0}};
+    u64 retry_image_present{};
     u64 checked_seq{~u64{0}};
     u64 pool_gen_seen{~u64{0}};
     const void* pool_index{};
@@ -1051,6 +1052,7 @@ struct Context::Impl {
     VkBufferUsageFlags pool_usage{POOL_BUFFER_USAGE};
 
     bool mario_kart_world{};
+    bool limited_amd_vram{};
     bool mkw_lazy_raw{true};
     bool storage_snapshot{};
     std::atomic<bool> sync_replay{false};

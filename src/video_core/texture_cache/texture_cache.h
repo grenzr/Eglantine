@@ -680,9 +680,7 @@ void TextureCache<P>::TickFrame() {
     TickAsyncDecode();
     TickAsyncUnswizzle();
     if (frame_tick % 600 == 0 && !uploaded_ranges.empty()) {
-        for (const auto& [address, size] : uploaded_ranges) {
-            device_memory.HintCold(address, size);
-        }
+        device_memory.HintColdRanges(uploaded_ranges);
         uploaded_ranges.clear();
     }
 
@@ -1040,8 +1038,10 @@ void TextureCache<P>::ReplaceAttachmentFeedbackViews(std::span<ImageViewInOut> v
         const bool current = it->source == image_id && it->source_tick == image.modification_tick &&
                              False(image.flags & (ImageFlagBits::CpuModified | ImageFlagBits::Remapped));
         if (!same_depth_snapshot) {
-            if (!depth_snapshot && current && it->dirty_region) {
-                runtime.CopyImage(shadow, image, std::span{&*it->dirty_region, 1});
+            if (!depth_snapshot && current) {
+                if (it->dirty_region) {
+                    runtime.CopyImage(shadow, image, std::span{&*it->dirty_region, 1});
+                }
             } else {
                 const auto& resolution = Settings::values.resolution_info;
                 const auto copies = MakeShrinkImageCopies(
@@ -1335,6 +1335,11 @@ bool TextureCache<P>::RescaleRenderTargets() {
 template <class P>
 void TextureCache<P>::UpdateRenderTargets(bool is_clear) {
     using namespace VideoCommon::Dirty;
+    const auto& regs = maxwell3d->regs;
+    const auto color_written = [&](size_t index) {
+        const auto& mask = regs.color_mask[regs.color_mask_common ? 0 : index];
+        return is_clear || mask.R || mask.G || mask.B || mask.A;
+    };
     if (is_clear) {
         EndDepthFeedback();
     }
@@ -1352,7 +1357,7 @@ void TextureCache<P>::UpdateRenderTargets(bool is_clear) {
         }
         for (u32 mask = rt_active_mask & ((1u << NUM_RT) - 1); mask != 0; mask &= mask - 1) {
             const size_t index = static_cast<size_t>(std::countr_zero(mask));
-            PrepareImage(rt_image_id[index], true,
+            PrepareImage(rt_image_id[index], color_written(index),
                          is_clear && IsFullClear(render_targets.color_buffer_ids[index]), !is_clear);
         }
         if ((rt_active_mask & (1u << NUM_RT)) != 0) {
@@ -1372,7 +1377,8 @@ void TextureCache<P>::UpdateRenderTargets(bool is_clear) {
 
     for (size_t index = 0; index < NUM_RT; ++index) {
         ImageViewId& color_buffer_id = render_targets.color_buffer_ids[index];
-        PrepareImageView(color_buffer_id, true, is_clear && IsFullClear(color_buffer_id), !is_clear);
+        PrepareImageView(color_buffer_id, color_written(index),
+                         is_clear && IsFullClear(color_buffer_id), !is_clear);
     }
     const ImageViewId depth_buffer_id = render_targets.depth_buffer_id;
 
@@ -1621,6 +1627,26 @@ ImageViewId TextureCache<P>::VisitImageView(u32 index, bool compute) {
     VideoCommon::Nx2DrawStats::Timer probe{VideoCommon::Nx2DrawStats::Site::ImageViewLookup};
     auto const [descriptor, is_new] = table.ReadReference(*gpu_memory, index, !compute);
     probe.hit = !is_new;
+    const auto prepare_cached = [this](ImageViewId id) {
+        if (!id) {
+            return;
+        }
+        const ImageViewBase& image_view = slot_image_views[id];
+        if (image_view.IsBuffer() || image_view.image_id == NULL_IMAGE_ID) {
+            return;
+        }
+        Image& image = slot_images[image_view.image_id];
+        constexpr auto refresh_flags =
+            ImageFlagBits::CpuModified | ImageFlagBits::Alias | ImageFlagBits::SparseTilesUnmapped;
+        if ((static_cast<u32>(image.flags) & static_cast<u32>(refresh_flags)) == 0) [[likely]] {
+            if (image.sampled_lru_frame != frame_tick) {
+                lru_cache.Touch(image.lru_index, frame_tick);
+                image.sampled_lru_frame = frame_tick;
+            }
+            return;
+        }
+        PrepareImage(image_view.image_id, false, false, false);
+    };
     if (is_new) {
         static constexpr bool reuse_resolved = true;
         const bool cache_resolution = reuse_resolved && !compute;
@@ -1637,7 +1663,7 @@ ImageViewId TextureCache<P>::VisitImageView(u32 index, bool compute) {
                 resolved->raw[1] == descriptor.raw[1] && resolved->raw[2] == descriptor.raw[2] &&
                 resolved->raw[3] == descriptor.raw[3]) {
                 const ImageViewId id = resolved->id;
-                PrepareImageView(id, false, false);
+                prepare_cached(id);
                 table.bound_ids[index] = id;
                 return id;
             }
@@ -1674,7 +1700,7 @@ ImageViewId TextureCache<P>::VisitImageView(u32 index, bool compute) {
             if (resolved != nullptr && pair->second != NULL_IMAGE_VIEW_ID) {
                 *resolved = {descriptor.raw, resolved_memory, resolved_map, pair->second};
             }
-            PrepareImageView(pair->second, false, false);
+            prepare_cached(pair->second);
             table.bound_ids[index] = pair->second;
             return pair->second;
         }
@@ -1683,7 +1709,7 @@ ImageViewId TextureCache<P>::VisitImageView(u32 index, bool compute) {
     }
     const auto id = table.bound_ids[index];
     if (id != NULL_IMAGE_VIEW_ID)
-        PrepareImageView(id, false, false);
+        prepare_cached(id);
     return id;
 }
 
@@ -1706,6 +1732,9 @@ FramebufferId TextureCache<P>::GetFramebufferId(const RenderTargets& key) {
 
 template <class P>
 void TextureCache<P>::WriteMemory(DAddr cpu_addr, size_t size, std::string_view source) {
+    if (!page_filter.Any(cpu_addr, size)) {
+        return;
+    }
     ForEachImageInRegion(cpu_addr, size, [this, cpu_addr, size, source](ImageId image_id, Image& image) {
         VideoCommon::Nx2FastDraw::Break(VideoCommon::Nx2FastDraw::Reason::Invalidation);
         ResourceTrace::Image("cpu-write", image, image_id.Value());
@@ -3196,6 +3225,14 @@ void TextureCache<P>::UploadImageContents(Image& image, StagingBuffer& staging) 
                               VideoCommon::CacheType::NoTextureCache);
         const auto uploads = FullUploadSwizzles(image.info);
         runtime.AccelerateImageUpload(image, staging, uploads, 0, 0);
+        return;
+    }
+
+    if (image.info.type == ImageType::Linear &&
+        !True(image.flags & ImageFlagBits::Converted)) {
+        const auto copies = UnswizzleLinearImage(*gpu_memory, gpu_addr, image.info,
+                                                 image.guest_size_bytes, mapped_span);
+        image.UploadMemory(staging, copies);
         return;
     }
 

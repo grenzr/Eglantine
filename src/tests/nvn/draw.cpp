@@ -228,6 +228,16 @@ TEST_CASE("NVN cubemap views cover six faces whatever layer count they name", "[
     CHECK(ViewLayerCount(TexTarget::Dim2DArray, false, 0, 2, 6) == 4);
 }
 
+TEST_CASE("NVN render target views with no layer count cover the remaining layers", "[nvn][draw]") {
+    using Vulkan::Nvn::RenderTargetLayerCount;
+    CHECK(RenderTargetLayerCount(true, 0, 0, 64) == 64);
+    CHECK(RenderTargetLayerCount(true, 0, 10, 64) == 54);
+    CHECK(RenderTargetLayerCount(false, 0, 0, 6) == 6);
+    CHECK(RenderTargetLayerCount(true, 1, 3, 6) == 1);
+    CHECK(RenderTargetLayerCount(true, 4, 3, 6) == 3);
+    CHECK(RenderTargetLayerCount(true, 0, 0, 1) == 1);
+}
+
 TEST_CASE("NVN draw: a render target pass clears with a scissor", "[nvn]") {
     auto vulkan = MakeHeadlessVulkan();
     if (!vulkan) {

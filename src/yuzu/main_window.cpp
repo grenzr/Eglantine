@@ -250,6 +250,7 @@ static FileSys::VirtualFile VfsDirectoryCreateFileWrapper(const FileSys::Virtual
 #include "common/windows/timer_resolution.h"
 #include "core/core_timing.h"
 
+#include <QAbstractNativeEventFilter>
 #include <QPlatformSurfaceEvent>
 #include <QSettings>
 #include <dwmapi.h>
@@ -274,6 +275,40 @@ static inline void ApplyDarkToTopLevel(QWidget* w, bool on) {
 }
 
 namespace {
+class GameplayKeyFilter final : public QObject, public QAbstractNativeEventFilter {
+public:
+    explicit GameplayKeyFilter(QWidget* owner) : QObject{owner} {
+        qApp->installNativeEventFilter(this);
+    }
+
+    bool nativeEventFilter(const QByteArray& type, void* message, qintptr* result) override {
+        if (type != "windows_generic_MSG") {
+            return false;
+        }
+        const auto& msg = *static_cast<const MSG*>(message);
+        if (msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN &&
+            msg.message != WM_KEYUP && msg.message != WM_SYSKEYUP) {
+            return false;
+        }
+        if (msg.wParam != VK_ESCAPE && msg.wParam != VK_MENU && msg.wParam != VK_APPS &&
+            msg.wParam != VK_F10 && msg.wParam != VK_F11) {
+            return false;
+        }
+        INPUT_MESSAGE_SOURCE source{};
+        if (!GetCurrentInputMessageSource(&source) || source.originId != IMO_INJECTED ||
+            !QtCommon::emu_thread || !QtCommon::emu_thread->IsRunning() ||
+            QApplication::activeModalWidget() || QApplication::activePopupWidget() ||
+            QApplication::activeWindow() != parent()) {
+            return false;
+        }
+        if (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN) {
+            LOG_INFO(Frontend, "Ignored injected gameplay navigation key {}", msg.wParam);
+        }
+        *result = 0;
+        return true;
+    }
+};
+
 struct TitlebarFilter final : QObject {
     bool dark;
     explicit TitlebarFilter(bool is_dark) : QObject(qApp), dark(is_dark) {}
@@ -440,6 +475,11 @@ MainWindow::MainWindow(bool has_broken_vulkan)
     statusBar()->hide();
 
     qApp->installEventFilter(this);
+#ifdef _WIN32
+    if (qEnvironmentVariableIntValue("EGLANTINE_FILTER_INJECTED_NAV") == 1) {
+        new GameplayKeyFilter(this);
+    }
+#endif
     UpdateUITheme();
 
     SetDiscordEnabled(UISettings::values.enable_discord_presence.GetValue());

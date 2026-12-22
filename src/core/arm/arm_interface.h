@@ -80,6 +80,11 @@ public:
 
     virtual void GetSvcArguments(std::span<uint64_t, 8> args) const = 0;
     virtual void SetSvcArguments(std::span<const uint64_t, 8> args) = 0;
+    virtual u64 GetSvcArgument(size_t index) const {
+        std::array<uint64_t, 8> args{};
+        GetSvcArguments(args);
+        return args[index];
+    }
     virtual u32 GetSvcNumber() const = 0;
 
     void SetWatchpointArray(const WatchpointArray* watchpoints) {

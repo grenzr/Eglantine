@@ -104,6 +104,18 @@ public:
         return size;
     }
     [[nodiscard]] bool AllValid(u64 offset, u64 length) const;
+    [[nodiscard]] bool CoversSingleWord(u64 offset, u64 length) const noexcept {
+        if (length == 0 || offset >= size || length > size - offset) {
+            return false;
+        }
+        const u64 first = offset / PAGE;
+        const u64 last = (offset + length - 1) / PAGE;
+        if (first / 64 != last / 64) {
+            return false;
+        }
+        const u64 mask = (~u64{0} << (first % 64)) & (~u64{0} >> (63 - last % 64));
+        return (valid[first / 64] & mask) == mask;
+    }
     void Invalidate(u64 offset, u64 length);
     void InvalidateAll();
     bool Set(u64 offset, u64 length);

@@ -46,7 +46,7 @@ inline const bool g_uniform_stream_reuse_enabled = [] {
 template <class Ref>
 class UniformStreamReuse {
 public:
-    static constexpr u32 MaxBytes = 4096;
+    static constexpr u32 MaxBytes = 32768;
     static constexpr size_t NumStages = 5;
     static constexpr size_t NumSlots = 18;
 

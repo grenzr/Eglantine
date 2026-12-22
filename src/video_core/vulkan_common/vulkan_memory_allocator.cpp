@@ -402,7 +402,35 @@ vk::Image MemoryAllocator::CreateImage(const VkImageCreateInfo &ci, bool dedicat
                                         device.GetDeviceLocalMemory());
     }
     VkResult result = VK_ERROR_OUT_OF_DEVICE_MEMORY;
-    if (!huge) {
+    const bool limited_amd = !huge && kind == AllocationKind::StorageImage &&
+                             device.GetDriverID() == VK_DRIVER_ID_AMD_PROPRIETARY &&
+                             !device.IsIntegrated() &&
+                             std::getenv("EGLANTINE_AMD_ATLAS_TILES") != nullptr &&
+                             device.GetMainHeapSize() <= (u64{8} << 30);
+    if (limited_amd && !device_strict && ci.mipLevels > 1 &&
+        ci.format >= VK_FORMAT_BC1_RGB_UNORM_BLOCK && ci.format <= VK_FORMAT_BC7_SRGB_BLOCK) {
+        std::array<VmaBudget, VK_MAX_MEMORY_HEAPS> budgets{};
+        vmaGetHeapBudgets(allocator, budgets.data());
+        u32 host_types = 0;
+        bool pressure = false;
+        for (u32 i = 0; i < properties.memoryTypeCount; ++i) {
+            const auto& type = properties.memoryTypes[i];
+            if (properties.memoryHeaps[type.heapIndex].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
+                const auto& heap = budgets[type.heapIndex];
+                pressure |= heap.budget != 0 && heap.usage > heap.budget * 3 / 4;
+            } else {
+                host_types |= 1u << i;
+            }
+        }
+        if (pressure && host_types != 0) {
+            auto host = alloc_ci;
+            host.memoryTypeBits = host_types;
+            host.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
+            host.preferredFlags = 0;
+            result = vmaCreateImage(allocator, &ci, &host, &handle, &allocation, &alloc_info);
+        }
+    }
+    if (!huge && result != VK_SUCCESS) {
         if (transient && !dedicated &&
             CreateImageInSeparatePool(ci, alloc_ci, handle, allocation, alloc_info)) {
             result = VK_SUCCESS;
@@ -465,7 +493,7 @@ vk::Image MemoryAllocator::CreateImage(const VkImageCreateInfo &ci, bool dedicat
                         ci.arrayLayers, static_cast<u32>(ci.format));
         }
     }
-    if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY && ci.imageType != VK_IMAGE_TYPE_1D) {
+    if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY && !limited_amd && ci.imageType != VK_IMAGE_TYPE_1D) {
         if (!huge) {
             pressure_events.fetch_add(1, std::memory_order_relaxed);
         }

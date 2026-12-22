@@ -84,6 +84,16 @@ public:
         const VC::UniformSnapshot::Range& range = snapshot->ranges[index];
         return snapshot->bytes.data() + range.offset + (address - range.begin);
     }
+    [[nodiscard]] const u8* CachedBytes(size_t index, u64 address, u64 size) const {
+        if (!snapshot || index >= snapshot->ranges.size() || dropped[index]) {
+            return nullptr;
+        }
+        const auto& range = RangeAt(index);
+        if (address < range.begin || address >= range.end || size > range.end - address) {
+            return nullptr;
+        }
+        return Bytes(index, address);
+    }
     [[nodiscard]] Upload& UploadAt(size_t index) {
         return uploads[index];
     }
