@@ -8125,11 +8125,14 @@ void Recorder::RecordHeadset(Storage& guest, Storage& left, const PixelRect& lef
     const VrState::Headset& target = impl.vr.headset;
     if (impl.vr.headset_scratch_extent.width != target.extent.width ||
         impl.vr.headset_scratch_extent.height != target.extent.height) {
-        for (auto& encoding : impl.vr.headset_scratch) {
-            for (vk::Image& image : encoding) {
-                if (image) {
-                    auto old = std::make_shared<vk::Image>(std::move(image));
-                    impl.retired.push_back({flight.seq, [old]() mutable { *old = vk::Image{}; }});
+        for (auto* images : {&impl.vr.headset_scratch, &impl.vr.headset_wide}) {
+            for (auto& encoding : *images) {
+                for (vk::Image& image : encoding) {
+                    if (image) {
+                        auto old = std::make_shared<vk::Image>(std::move(image));
+                        impl.retired.push_back(
+                            {flight.seq, [old]() mutable { *old = vk::Image{}; }});
+                    }
                 }
             }
         }
@@ -8137,8 +8140,38 @@ void Recorder::RecordHeadset(Storage& guest, Storage& left, const PixelRect& lef
     }
     const bool srgb = UnormOfSrgb(left.host.format) != left.host.format;
     auto& scratch = impl.vr.headset_scratch[srgb ? 1 : 0];
+    auto& wide = impl.vr.headset_wide[srgb ? 1 : 0];
     const u32 count = pair ? 2 : 1;
+    // (EDEN_VR_HEADSET_FILTER=1: a pair squeezed more than 1.2x across is first stretched to
+    // twice the eye's width, then halved, so each eye pixel averages the game's pixels instead of
+    // bilinear-sampling a few of them, which shimmers and stripes fine detail.)
+    static const bool headset_filter = [] {
+        const char* const value = std::getenv("EDEN_VR_HEADSET_FILTER");
+        return value != nullptr && value[0] == '1';
+    }();
+    const bool wide_blit = headset_filter && pair &&
+                           left_crop.width * 5 > target.extent.width * 6 &&
+                           guest_crop.width * 5 > target.extent.width * 6;
     for (u32 e = 0; e < count; ++e) {
+        if (wide_blit && !wide[e]) {
+            wide[e] = impl.allocator->CreateImage({
+                .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+                .pNext = nullptr,
+                .flags = 0,
+                .imageType = VK_IMAGE_TYPE_2D,
+                .format = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM,
+                .extent = {target.extent.width * 2, target.extent.height, 1},
+                .mipLevels = 1,
+                .arrayLayers = 1,
+                .samples = VK_SAMPLE_COUNT_1_BIT,
+                .tiling = VK_IMAGE_TILING_OPTIMAL,
+                .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+                .queueFamilyIndexCount = 0,
+                .pQueueFamilyIndices = nullptr,
+                .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+            });
+        }
         if (!scratch[e]) {
             scratch[e] = impl.allocator->CreateImage({
                 .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
@@ -8208,8 +8241,32 @@ void Recorder::RecordHeadset(Storage& guest, Storage& left, const PixelRect& lef
                            {rect.offset.x + static_cast<s32>(rect.extent.width),
                             rect.offset.y + static_cast<s32>(rect.extent.height), 1}},
         };
-        Cmd().BlitImage(*source.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, *scratch[e],
-                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, blit, VK_FILTER_LINEAR);
+        if (wide_blit) {
+            const s32 wide_width = static_cast<s32>(rect.extent.width * 2);
+            const s32 height = static_cast<s32>(rect.extent.height);
+            VkImageMemoryBarrier wide_barrier = barriers[0];
+            wide_barrier.image = *wide[e];
+            Cmd().PipelineBarrier(ALL_STAGES, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, wide_barrier);
+            VkImageBlit stretch = blit;
+            stretch.dstOffsets[0] = {0, 0, 0};
+            stretch.dstOffsets[1] = {wide_width, height, 1};
+            Cmd().BlitImage(*source.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, *wide[e],
+                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, stretch, VK_FILTER_LINEAR);
+            wide_barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            wide_barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+            wide_barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            wide_barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            Cmd().PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                  0, wide_barrier);
+            VkImageBlit halve = blit;
+            halve.srcOffsets[0] = {0, 0, 0};
+            halve.srcOffsets[1] = {wide_width, height, 1};
+            Cmd().BlitImage(*wide[e], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, *scratch[e],
+                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, halve, VK_FILTER_LINEAR);
+        } else {
+            Cmd().BlitImage(*source.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, *scratch[e],
+                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, blit, VK_FILTER_LINEAR);
+        }
         barriers[0].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
         barriers[0].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
         barriers[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
