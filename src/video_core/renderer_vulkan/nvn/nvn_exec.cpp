@@ -479,7 +479,7 @@ public:
         return PrepareScaledTarget(native);
     }
     void HostMakeNativeCurrent(Storage& storage) override {
-        MakeNativeCurrent(storage);
+        MakeNativeCurrent(storage, "guest-size pass");
     }
     bool HostResolvePoolRange(u64 address, u64 size, Pool*& pool, u64& offset,
                               std::string_view op) override {
@@ -941,7 +941,7 @@ private:
     }
     bool UpgradeImageCaps(Storage& s, bool need_storage, bool need_unrestricted_formats);
     [[nodiscard]] bool IsCpuReadablePool(const Storage& s) const;
-    void MakeNativeCurrent(Storage& s);
+    void MakeNativeCurrent(Storage& s, const char* why = nullptr);
     bool PrepareScaledTarget(Storage& native);
     [[nodiscard]] Storage& PresentSource(Storage& guest);
     bool CopyTextureScaled(Storage& src, Storage& dst, u32 src_layer, u32 dst_layer, u32 layers,
@@ -2709,7 +2709,7 @@ void Recorder::FlushLinearWritebacks(const Pool* filter_pool, u64 filter_begin, 
             continue;
         }
         if (s.scaled && Rescale::NativeIsStale(s.scale_state)) {
-            MakeNativeCurrent(s);
+            MakeNativeCurrent(s, "linear writeback");
         }
         Pool* const pool = CpuReadablePoolOf(impl, s);
         if (!pool) {
@@ -2765,9 +2765,29 @@ void Recorder::FlushLinearWritebacks(const Pool* filter_pool, u64 filter_begin, 
     }
 }
 
-void Recorder::MakeNativeCurrent(Storage& s) {
+void Recorder::MakeNativeCurrent(Storage& s, const char* why) {
     if (!s.scaled || !Rescale::NativeIsStale(s.scale_state)) {
         return;
+    }
+    static const bool rescale_trace = [] {
+        const char* const value = std::getenv("EDEN_NX2_RESCALE_TRACE");
+        return value != nullptr && value[0] == '1';
+    }();
+    if (rescale_trace) [[unlikely]] {
+        const std::string text = fmt::format(
+            "{} (by {}) {}x{}x{} lv{} f{:#x} usage {:#x}", why ? why : "read",
+            current_overlap_caller ? current_overlap_caller : "?", s.extent.width,
+            s.extent.height, s.layers, s.levels, s.desc.format, static_cast<u32>(s.usage));
+        static std::mutex seen_mutex;
+        static std::unordered_map<std::string, u64> seen;
+        u64 count = 0;
+        {
+            std::scoped_lock lock{seen_mutex};
+            count = ++seen[text];
+        }
+        if (count == 1 || count == 600 || count == 6000) {
+            LOG_INFO(Render_Vulkan, "[nvn] rescale trace: downscale #{}: {}", count, text);
+        }
     }
     Storage& twin = *s.scaled;
     if (!impl.EnsureImage(s) || !impl.EnsureImage(twin)) {
@@ -5228,7 +5248,7 @@ void Recorder::ResolveOverlaps(Storage& s) {
     }
     std::ranges::reverse(kept);
     for (Storage* const src : kept) {
-        MakeNativeCurrent(*src);
+        MakeNativeCurrent(*src, "alias overlap");
     }
     const auto log_alias_failure = [&](Storage* other, const char* why) {
         const std::pair<u64, u64> pair{reinterpret_cast<u64>(other), reinterpret_cast<u64>(&s)};

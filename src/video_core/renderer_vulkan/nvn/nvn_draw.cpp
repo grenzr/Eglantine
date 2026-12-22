@@ -1018,6 +1018,44 @@ void DrawContext::DecideTargetScale() {
     if (!Rescale::PassScaled(factor, std::span<const Rescale::Shape>{colors.data(), color_count},
                              has_depth ? &depth : nullptr, impl.rescale_scene_sizes)) {
         ++impl.stats.rescale_native_passes;
+        static const bool rescale_trace = [] {
+            const char* const value = std::getenv("EDEN_NX2_RESCALE_TRACE");
+            return value != nullptr && value[0] == '1';
+        }();
+        if (rescale_trace) [[unlikely]] {
+            bool forces_downscale = false;
+            std::string text;
+            const auto describe = [&](const Storage& st, const Rescale::Shape& shape,
+                                      const char* role) {
+                forces_downscale |= st.scaled != nullptr;
+                text += fmt::format(" {} {}x{}x{} lv{} f{:#x} scaled_twin={} reason={};", role,
+                                    st.extent.width, st.extent.height, st.layers, st.levels,
+                                    st.desc.format, st.scaled != nullptr,
+                                    Rescale::ReasonName(Rescale::Classify(factor, shape)));
+            };
+            for (size_t i = 0; i < color_count; ++i) {
+                describe(*color_bindings[i]->texture->storage, colors[i], "color");
+            }
+            if (has_depth) {
+                describe(*depth_target.texture->storage, depth, "depth");
+                if (color_count == 0) {
+                    text += fmt::format(" depth-only scene size known={};",
+                                        impl.rescale_scene_sizes.Contains(depth.width,
+                                                                          depth.height));
+                }
+            }
+            static std::mutex seen_mutex;
+            static std::unordered_map<std::string, u64> seen;
+            u64 count = 0;
+            {
+                std::scoped_lock lock{seen_mutex};
+                count = ++seen[text];
+            }
+            if (forces_downscale && (count == 1 || count == 600)) {
+                LOG_INFO(Render_Vulkan, "[nvn] rescale trace: guest-size pass over a scaled image (#{}):{}",
+                         count, text);
+            }
+        }
         return;
     }
     std::array<std::shared_ptr<Texture>, MAX_COLOR_TARGETS + 1> twins;
