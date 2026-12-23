@@ -262,6 +262,10 @@ struct NvnStereoControl {
     /// Diagnostic (vr_vram_squeeze <MiB>): taken off the device memory budget the replay sees,
     /// to reproduce offline the budget another program (a headset compositor) leaves it.
     std::atomic<std::uint64_t> vram_squeeze_mib{0};
+    /// Diagnostic (vr_vram_cap <MiB>): the most device memory budget the replay sees, whatever
+    /// Windows grants. Windows moves its grant by over 1 GiB between runs, which a comparison
+    /// must not depend on. 0: no cap.
+    std::atomic<std::uint64_t> vram_cap_mib{0};
     /// Storage trim under device memory pressure (vr_pressure <reserve %> <idle presents>): the
     /// share of the device budget kept free before the trim counts pressure, and how long a
     /// device-local guest image must have been idle to be shed for it.

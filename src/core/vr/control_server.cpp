@@ -291,6 +291,14 @@ std::string ControlServer::Handle(const std::string& line) {
             << " g_prepared=" << VideoCommon::VR::geometry_probe.prepare_ok.load();
         return out.str();
     }
+    if (command == "vr_vram_cap") {
+        std::uint64_t mib{};
+        if (!(stream >> mib) || (mib != 0 && mib < 2048)) {
+            return "ERR vr_vram_cap <MiB, at least 2048; 0 = none>";
+        }
+        VideoCommon::VR::nvn_stereo.vram_cap_mib.store(mib);
+        return "OK";
+    }
     if (command == "vr_vram_squeeze") {
         std::uint64_t mib{};
         if (!(stream >> mib) || mib > 16384) {

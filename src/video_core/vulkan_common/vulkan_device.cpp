@@ -1920,6 +1920,10 @@ Device::DeviceMemoryPressure Device::GetDeviceMemoryPressure(VmaAllocator replay
         squeeze != 0) {
         result.budget -= (std::min)(result.budget / 2, squeeze);
     }
+    if (const u64 cap = VideoCommon::VR::nvn_stereo.vram_cap_mib.load(std::memory_order_relaxed) << 20;
+        cap != 0) {
+        result.budget = (std::min)(result.budget, cap);
+    }
     return result;
 }
 
