@@ -824,11 +824,18 @@ VmaAllocator Device::CreateAllocator(bool externally_synchronized) const {
             }
         }
     }
+    // EDEN_NX2_VMA_BLOCK_MIB: a block goes back to the driver only once it is empty, so one small
+    // texture left in it holds all of it. Smaller blocks lose less that way, for more allocations.
+    static const VkDeviceSize block_mib = [] {
+        const char* const value = std::getenv("EDEN_NX2_VMA_BLOCK_MIB");
+        const long mib = value != nullptr ? std::strtol(value, nullptr, 10) : 0;
+        return static_cast<VkDeviceSize>(mib >= 1 && mib <= 256 ? mib : 16);
+    }();
     const VmaAllocatorCreateInfo allocator_info{
             .flags = flags,
             .physicalDevice = physical,
             .device = *logical,
-            .preferredLargeHeapBlockSize = 16u * 1024u * 1024u,
+            .preferredLargeHeapBlockSize = block_mib << 20,
             .pAllocationCallbacks = nullptr,
             .pDeviceMemoryCallbacks = nullptr,
             .pHeapSizeLimit = heap_size_limit != 0 ? heap_size_limits.data() : nullptr,
