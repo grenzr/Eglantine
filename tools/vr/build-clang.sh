@@ -15,6 +15,8 @@
 # Environment (Windows paths with forward slashes, such as D:/build/eglantine):
 #   EGLANTINE_BUILD_ROOT          where build folders, caches and profiles go
 #   EGLANTINE_OPENXR_INCLUDE_DIR  the OpenXR SDK's include folder
+#   EGLANTINE_CLANG_FLAGS         optional: more compiler flags, such as "-mavx2 -mbmi -mbmi2"
+#   EGLANTINE_CLANG_CMAKE         optional: more CMake arguments, such as -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON
 set -uo pipefail
 MODE=$1; NAME=$2
 SRC=$(cd "$(dirname "$0")/../.." && pwd)
@@ -29,6 +31,7 @@ if [ "$MODE" = instr ]; then
 else
   flags="-fprofile-use=$(cygpath -m "$3") -Wno-backend-plugin -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date"
 fi
+flags="$flags ${EGLANTINE_CLANG_FLAGS:-}"
 echo "configure start $(date +%H:%M:%S) flags: $flags"
 cmake -S . -B "$BUILD" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
@@ -41,7 +44,7 @@ cmake -S . -B "$BUILD" -G Ninja \
   "-DEGLANTINE_OPENXR_INCLUDE_DIR=$OPENXR" \
   -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
   -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld \
-  "-DCMAKE_C_FLAGS=$flags" "-DCMAKE_CXX_FLAGS=$flags" || { echo "CONFIGURE FAILED $(date +%H:%M:%S)"; exit 1; }
+  "-DCMAKE_C_FLAGS=$flags" "-DCMAKE_CXX_FLAGS=$flags" ${EGLANTINE_CLANG_CMAKE:-} || { echo "CONFIGURE FAILED $(date +%H:%M:%S)"; exit 1; }
 echo "configure done $(date +%H:%M:%S)"
 cmake --build "$BUILD" --target yuzu --parallel 30 -- -k 0
 status=$?
