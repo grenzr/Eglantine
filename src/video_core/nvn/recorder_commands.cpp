@@ -1258,8 +1258,9 @@ void Recorder::BindState(u64 cmd_va, StateKind kind, u64 state_va) {
 
 void Recorder::BindVertexAttribState(u64 cmd_va, s32 count, u64 states_va) {
     RECORDING(cb)
+    constexpr s32 max_attributes = 32;
     EmitArray<BindVertexAttribsPayload>(*impl, *cb, Op::BindVertexAttribs, 0, count, states_va, 4,
-                                        16);
+                                        max_attributes);
 }
 
 void Recorder::BindVertexStreamState(u64 cmd_va, s32 count, u64 states_va) {

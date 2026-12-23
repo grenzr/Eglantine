@@ -13,6 +13,7 @@
 #include "core/arm/dynarmic/arm_dynarmic.h"
 #include "core/arm/dynarmic/dynarmic_exclusive_monitor.h"
 #include "core/core.h"
+#include "core/det_mode.h"
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/kernel/k_scoped_resource_reservation.h"
 #include "core/hle/kernel/k_shared_memory.h"
@@ -112,8 +113,7 @@ public:
 };
 
 void GenerateRandom(std::span<u64> out_random) {
-    std::mt19937 rng(Settings::values.rng_seed_enabled ? Settings::values.rng_seed.GetValue()
-                                                       : static_cast<u32>(std::time(nullptr)));
+    std::mt19937 rng(Core::Det::RngSeed().value_or(static_cast<u32>(std::time(nullptr))));
     std::uniform_int_distribution<u64> distribution;
     std::generate(out_random.begin(), out_random.end(), [&] { return distribution(rng); });
 }

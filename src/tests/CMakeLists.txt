@@ -12,13 +12,20 @@ add_executable(tests
     audio_core/opus_mailbox.cpp
     audio_core/output_underrun.cpp
     common/test_shader_cache_isolation.cpp
+    formal/explorer.h
+    formal/frame_handoff.cpp
+    visual/frame_check.cpp
+    visual/frame_check.h
+    visual/frame_check_tests.cpp
     core/nx2_frame_interval.cpp
     core/nx2_video_ready.cpp
+    core/kernel_finish_termination.cpp
     core/vfs_vector.cpp
     video_core/upload_batch.cpp
     video_core/free_frame_queue.cpp
     video_core/end_renderpass_barriers.cpp
     video_core/download_coalesce.cpp
+    video_core/astc_decode_pool.cpp
     video_core/texture_swizzle.cpp
     video_core/disabled_color_aliases.cpp
     core/nx2_oot_time.cpp
@@ -29,6 +36,8 @@ add_executable(tests
     video_core/macro_dma_forward.cpp
     video_core/gpu_timestamp.cpp
     video_core/maxwell_fast_method.cpp
+    video_core/semaphore_waiters.cpp
+    video_core/engine_upload.cpp
     video_core/split_write_tracker.cpp
     video_core/list_writer_trace.cpp
     video_core/list_copy_demand.cpp
@@ -36,14 +45,17 @@ add_executable(tests
     video_core/nx2_written_pages.cpp
     video_core/frame_dump_schedule.cpp
     video_core/resource_trace.cpp
+    video_core/raiders_ink_bake.cpp
     core/nx2_debug_server.cpp
     core/system_test_context.h
     video_core/ampere_logged_numeric.cpp
     video_core/pipeline_optimization.cpp
     video_core/spirv_screen_linear.cpp
+    video_core/depth_clamp_clip.cpp
     video_core/spirv_nan_safe_min_max.cpp
     video_core/spirv_atomic_retry.cpp
     video_core/spirv_storage_alignment.cpp
+    video_core/spirv_ssbo_aliasing.cpp
     video_core/spirv_fragment_shuffle.cpp
     video_core/mesh_fallback.cpp
     video_core/spirv_software_matrix.cpp
@@ -73,6 +85,7 @@ add_executable(tests
     common/unique_function.cpp
     common/zstd_compression.cpp
     core/core_timing.cpp
+    core/host_wait_margin.cpp
     core/font_merge.cpp
     core/ldn.cpp
     core/internal_network/socket_proxy.cpp
@@ -98,6 +111,7 @@ add_executable(tests
     video_core/padded_square.cpp
     video_core/blit_dither.cpp
     video_core/texture_handles.cpp
+    video_core/separate_texture_arrays.cpp
     video_core/fast_draw.cpp
     video_core/memory_tracker.cpp
     video_core/nx2_perf.cpp
@@ -110,6 +124,7 @@ add_executable(tests
     video_core/cold_hint_ranges.cpp
     video_core/nx2_sparse_residency.cpp
     video_core/spirv_storage_alignment.cpp
+    video_core/spirv_ssbo_aliasing.cpp
     video_core/pipeline_cache_dir.cpp
     video_core/pipeline_optimization.cpp
     video_core/spirv_atomic_retry.cpp
@@ -125,6 +140,7 @@ add_executable(tests
     video_core/vertex_repack.cpp
     video_core/virtual_range_cache.cpp
     video_core/query_copy.cpp
+    video_core/texture_readback.cpp
     video_core/ampere_lowering.cpp
     video_core/ampere_direct.cpp
     video_core/spirv_software_matrix.cpp
@@ -269,7 +285,11 @@ if (ENABLE_MCP_SERVER)
     target_sources(tests PRIVATE mcp/protocol.cpp)
     target_link_libraries(tests PRIVATE mcp)
 endif()
-target_link_libraries(tests PRIVATE ${PLATFORM_LIBRARIES} Catch2::Catch2 Threads::Threads)
+target_link_libraries(tests PRIVATE ${PLATFORM_LIBRARIES} stb::headers Catch2::Catch2 Threads::Threads)
+
+add_executable(frame-check visual/frame_check_main.cpp visual/frame_check.cpp visual/frame_check.h)
+target_include_directories(frame-check PRIVATE ..)
+target_link_libraries(frame-check PRIVATE stb::headers)
 
 target_compile_definitions(tests PRIVATE
     EGLANTINE_NX_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/core/nx_fixtures")

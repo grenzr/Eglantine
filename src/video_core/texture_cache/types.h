@@ -154,6 +154,12 @@ struct BufferImageCopy {
     Extent3D image_extent;
 };
 
+struct DownloadedRows {
+    size_t row_bytes;
+    size_t pitch;
+    size_t count;
+};
+
 struct BufferCopy {
     u64 src_offset;
     u64 dst_offset;

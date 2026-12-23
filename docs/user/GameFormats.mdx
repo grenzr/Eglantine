@@ -74,6 +74,8 @@ NUP is Eglantine's container for a loose dump and its packages. A NUP can contai
 
 Extraction checks every file against the SHA-256 recorded in the archive. If a file does not match, extraction stops with an error that names the file, and the partial output is removed. A NUP that fails this check is damaged; get a fresh copy of it.
 
+Large compressed files inside a NUP cannot be read in parts, so Eglantine unpacks them on the first launch and keeps the result in `nup/` inside its cache folder (`~/.cache/eglantine/nup` on Linux). The first launch therefore writes several gigabytes for a big game and takes longer; later launches reuse the copy. The folder holds at most 32 GiB, and the copies used longest ago are removed first. A file is kept only if at least its own size stays free on the drive and it fits the limit; otherwise nothing is kept and every launch unpacks again. You can delete the folder while no game is running. To avoid the extra space, extract the NUP to a loose dump.
+
 A dump that uses `program/<index>/` folders packs with the same commands: the programs are grouped by NPDM program ID, the Switch 2 program gets the launch flag and names the application, and add-ons pack only their newest tree. This needs a build newer than `daily-20261130`.
 
 If a package in a NUP records its `exefs/` folder but no RomFS, Eglantine uses the `romfs/` folder next to that `exefs/`, as in `program/<index>/`. Such archives open directly and don't need to be packed again.

@@ -177,3 +177,25 @@ TEST_CASE("CoreTiming keeps the Switch 2 guest counter independent of CPU clock"
         }
     }
 }
+
+TEST_CASE("AdvanceEvents reports the earliest one-shot event separately", "[core][core_timing]") {
+    Core::Timing::CoreTiming timing;
+    timing.SetMulticore(false);
+    const auto looping = Core::Timing::CreateEvent(
+        "looping", [](s64, std::chrono::nanoseconds) -> std::optional<std::chrono::nanoseconds> {
+            return std::chrono::nanoseconds{1'000'000};
+        });
+    const auto one_shot = Core::Timing::CreateEvent(
+        "one_shot", [](s64, std::chrono::nanoseconds) -> std::optional<std::chrono::nanoseconds> {
+            return std::nullopt;
+        });
+    timing.ScheduleLoopingEvent(std::chrono::nanoseconds{1'000'000},
+                                std::chrono::nanoseconds{1'000'000}, looping);
+    timing.ScheduleEvent(std::chrono::nanoseconds{5'000'000}, one_shot);
+
+    const auto events = timing.AdvanceEvents();
+    REQUIRE(events.next.has_value());
+    REQUIRE(events.one_shot.has_value());
+    CHECK(*events.next == 1'000'000);
+    CHECK(*events.one_shot == 5'000'000);
+}

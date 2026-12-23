@@ -5,8 +5,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <cstring>
-#include "common/settings.h"
+#include <optional>
 #include "common/random.h"
+#include "core/det_mode.h"
 #include "core/file_sys/kernel_executable.h"
 #include "core/file_sys/program_metadata.h"
 #include "core/hle/kernel/code_set.h"
@@ -88,8 +89,8 @@ AppLoader::LoadResult AppLoader_KIP::Load(Kernel::KProcess& process,
     load_segment(codeset.DataSegment(), kip->GetDataSection(), kip->GetDataOffset());
     codeset.DataSegment().size += kip->GetBSSSize();
 
-    std::uintptr_t aslr_offset = ((::Settings::values.rng_seed_enabled.GetValue()
-        ? ::Settings::values.rng_seed.GetValue() : Common::Random::Random64(0)) << 12) & 0xfff000;
+    const std::optional<u32> seed = Core::Det::RngSeed();
+    std::uintptr_t aslr_offset = ((seed ? u64{*seed} : Common::Random::Random64(0)) << 12) & 0xfff000;
 
     if (process.LoadFromMetadata(system.Kernel(), FileSys::ProgramMetadata::GetDefault(), codeset.memory.size(), 0, aslr_offset).IsError()) {
         return {ResultStatus::ErrorNotInitialized, {}};

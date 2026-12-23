@@ -756,6 +756,35 @@ TEST_CASE("NVN layout reports unsupported handle words", "[nvn][shaders]") {
     CHECK(layout.binding_count == 8);
 }
 
+TEST_CASE("NVN layout marks storage texel buffers used by image atomics", "[nvn][shaders]") {
+    Shader::Info info;
+    info.image_buffer_descriptors.push_back({.format = Shader::ImageFormat::R32_UINT,
+                                             .is_written = true,
+                                             .is_read = true,
+                                             .is_integer = true,
+                                             .cbuf_index = HandleBank,
+                                             .cbuf_offset = 0x120,
+                                             .count = 1,
+                                             .size_shift = 0,
+                                             .is_atomic = true});
+    info.image_buffer_descriptors.push_back({.format = Shader::ImageFormat::R32_UINT,
+                                             .is_written = true,
+                                             .is_read = false,
+                                             .is_integer = true,
+                                             .cbuf_index = HandleBank,
+                                             .cbuf_offset = 0x128,
+                                             .count = 1,
+                                             .size_shift = 0});
+    const StageInfo stages[] = {{ShaderStage::Fragment, info}};
+    const auto layout = BuildDescriptorLayout(stages);
+    INFO(DescribeLayout(layout));
+    REQUIRE(layout.bindings.size() == 2);
+    CHECK(layout.bindings[0].kind == DescriptorKind::StorageTexelBuffer);
+    CHECK(layout.bindings[0].is_atomic_target);
+    CHECK(layout.bindings[1].kind == DescriptorKind::StorageTexelBuffer);
+    CHECK_FALSE(layout.bindings[1].is_atomic_target);
+}
+
 TEST_CASE("NVN layout resolves textures whose handle is a program", "[nvn][shaders]") {
     Shader::Info info;
     info.handle_programs.push_back({static_cast<u32>(Shader::HandleOp::Immediate), 8U});

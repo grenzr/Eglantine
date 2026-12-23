@@ -62,7 +62,8 @@ static constexpr auto NATIVE_GOB_UNIT_OFFSETS = MakeGobUnitOffsets(true);
 
 template <bool TO_LINEAR, u32 BYTES_PER_PIXEL, bool NATIVE_MASKS = false>
 void SwizzleImpl(std::span<u8> output, std::span<const u8> input, u32 width, u32 height, u32 depth,
-                 u32 block_height, u32 block_depth, u32 stride, bool native_tiling) {
+                 u32 block_height, u32 block_depth, u32 stride, bool native_tiling,
+                 std::span<u8> owned) {
     static constexpr u32 x_bits = NativeGobOffset(SWIZZLE_X_BITS, NATIVE_MASKS);
     static constexpr u32 y_bits = NativeGobOffset(SWIZZLE_Y_BITS, NATIVE_MASKS);
     static constexpr u32 origin_x = 0;
@@ -110,8 +111,11 @@ void SwizzleImpl(std::span<u8> output, std::span<const u8> input, u32 width, u32
                                 const u8* const src =
                                     &input[slice_linear + (first_line + row) * pitch + gob_x * 64];
                                 for (u32 unit = 0; unit < units; ++unit) {
-                                    std::memcpy(&output[gob_offset + row_offsets[unit]],
-                                                src + unit * 16, 16);
+                                    const u32 offset = gob_offset + row_offsets[unit];
+                                    std::memcpy(&output[offset], src + unit * 16, 16);
+                                    if (!owned.empty()) {
+                                        std::memset(&owned[offset], 1, 16);
+                                    }
                                 }
                             }
                         }
@@ -154,6 +158,11 @@ void SwizzleImpl(std::span<u8> output, std::span<const u8> input, u32 width, u32
                     u8* const dst = &output[TO_LINEAR ? swizzled_offset : unswizzled_offset];
                     const u8* const src = &input[TO_LINEAR ? unswizzled_offset : swizzled_offset];
                     std::memcpy(dst, src, CHUNK_BYTES);
+                    if constexpr (TO_LINEAR) {
+                        if (!owned.empty()) {
+                            std::memset(&owned[swizzled_offset], 1, CHUNK_BYTES);
+                        }
+                    }
                     incrpdep<x_bits, CHUNK_BYTES>(swizzled_x);
                 }
             }
@@ -173,6 +182,11 @@ void SwizzleImpl(std::span<u8> output, std::span<const u8> input, u32 width, u32
                 const u8* const src = &input[TO_LINEAR ? unswizzled_offset : swizzled_offset];
 
                 std::memcpy(dst, src, BYTES_PER_PIXEL);
+                if constexpr (TO_LINEAR) {
+                    if (!owned.empty()) {
+                        std::memset(&owned[swizzled_offset], 1, BYTES_PER_PIXEL);
+                    }
+                }
             }
         }
     }
@@ -255,17 +269,18 @@ void SwizzleSubrectImpl(std::span<u8> output, std::span<const u8> input, u32 wid
 
 template <bool TO_LINEAR>
 void Swizzle(std::span<u8> output, std::span<const u8> input, u32 bytes_per_pixel, u32 width,
-             u32 height, u32 depth, u32 block_height, u32 block_depth, u32 stride_alignment, bool native_tiling) {
+             u32 height, u32 depth, u32 block_height, u32 block_depth, u32 stride_alignment, bool native_tiling,
+             std::span<u8> owned) {
     static constexpr bool native_masks = true;
     switch (bytes_per_pixel) {
 #define BPP_CASE(x)                                                                                \
     case x:                                                                                        \
         if (native_tiling && native_masks) {                                                        \
             return SwizzleImpl<TO_LINEAR, x, true>(output, input, width, height, depth, block_height, \
-                                                    block_depth, stride_alignment, true);           \
+                                                    block_depth, stride_alignment, true, owned);    \
         }                                                                                          \
         return SwizzleImpl<TO_LINEAR, x>(output, input, width, height, depth, block_height,        \
-                                         block_depth, stride_alignment, native_tiling);
+                                         block_depth, stride_alignment, native_tiling, owned);
         BPP_CASE(1)
         BPP_CASE(2)
         BPP_CASE(3)
@@ -291,18 +306,18 @@ void UnswizzleTexture(std::span<u8> output, std::span<const u8> input, u32 bytes
     width = (width * bytes_per_pixel) >> new_bpp;
     bytes_per_pixel = 1U << new_bpp;
     Swizzle<false>(output, input, bytes_per_pixel, width, height, depth, block_height, block_depth,
-                   stride, native_tiling);
+                   stride, native_tiling, {});
 }
 
 void SwizzleTexture(std::span<u8> output, std::span<const u8> input, u32 bytes_per_pixel, u32 width,
                     u32 height, u32 depth, u32 block_height, u32 block_depth,
-                    u32 stride_alignment, bool native_tiling) {
+                    u32 stride_alignment, bool native_tiling, std::span<u8> owned) {
     const u32 stride = Common::AlignUpLog2(width, stride_alignment) * bytes_per_pixel;
     const u32 new_bpp = (std::min)(4U, static_cast<u32>(std::countr_zero(width * bytes_per_pixel)));
     width = (width * bytes_per_pixel) >> new_bpp;
     bytes_per_pixel = 1U << new_bpp;
     Swizzle<true>(output, input, bytes_per_pixel, width, height, depth, block_height, block_depth,
-                  stride, native_tiling);
+                  stride, native_tiling, owned);
 }
 
 void SwizzleSubrect(std::span<u8> output, std::span<const u8> input, u32 bytes_per_pixel, u32 width,

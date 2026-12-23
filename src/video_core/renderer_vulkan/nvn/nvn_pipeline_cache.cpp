@@ -48,6 +48,7 @@
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 #include "video_core/buffer_cache/raw_global_table.h"
 #include "video_core/renderer_vulkan/nvn/nvn_pipeline_impl.h"
+#include "video_core/renderer_vulkan/legends_za_padding.h"
 #include "video_core/shader_notify.h"
 
 namespace Vulkan::Nvn {
@@ -1001,6 +1002,8 @@ bool PipelineCache::Impl::Translate(const TranslateInput& in, TranslateOutput& o
         try {
             programs[stage] = VC::TranslateNvnStage(ThreadPools(), *environments[stage],
                                                     current_host_info);
+            MaskLegendsZAPadding(programs[stage], Settings::GetCurrentProgramID(),
+                                 lowered_program->native_key);
         } catch (const Shader::NotImplementedException& e) {
             reject(source.hash, stage, phase, std::string{"NotImplemented: "} + e.what());
             return false;

@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from https://github.com/zortos293/Lichii/pull/1016 and https://github.com/zortos293/Lichii/pull/1733
 
 // SPDX-FileCopyrightText: Copyright 2020 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
@@ -159,6 +160,15 @@ public:
 
     std::optional<s64> Advance();
 
+    struct NextEvents {
+        std::optional<s64> next;
+        std::optional<s64> one_shot;
+    };
+
+    NextEvents AdvanceEvents();
+
+    void WaitForEvent(s64 next_time, std::optional<s64> one_shot_time);
+
     [[nodiscard]] TimingStateSnapshot CaptureState() const;
 
     [[nodiscard]] bool RestoreState(const TimingStateSnapshot& snapshot,
@@ -200,6 +210,7 @@ public:
     std::atomic<bool> wait_set{};
     std::atomic<bool> has_started{};
     std::atomic<bool> stop_requested{};
+    std::atomic<bool> host_wait_stats{};
     bool is_multicore{};
 };
 

@@ -413,6 +413,13 @@ struct Values {
                                                     Specialization::Default,
                                                     true,
                                                     true};
+    SwitchableSetting<Upscaler> upscaler{linkage,
+                                         Upscaler::Auto,
+                                         "upscaler",
+                                         Category::Renderer,
+                                         Specialization::Default,
+                                         true,
+                                         true};
     SwitchableSetting<int, true> fsr_sharpening_slider{linkage,
 #ifdef __ANDROID__
                                                        0,

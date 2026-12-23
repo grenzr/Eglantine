@@ -352,6 +352,63 @@ TEST_CASE("NUP reads zstd members above the memory cache through a temporary fil
     }
 }
 
+TEST_CASE("NUP unpacks a large member once and reuses it on the next launch", "[nup]") {
+    TempDir t;
+    const auto root = t.path / "Game";
+    MakeDump(root);
+    std::string large(300 * 1024, '\0');
+    u32 x = 7;
+    for (auto& c : large) {
+        x = x * 1664525 + 1013904223;
+        c = static_cast<char>('a' + (x >> 28));
+    }
+    Put(root / "Base/RomFS/large.bin", large);
+    const auto archive = t.path / "Game.nup";
+    REQUIRE(FileSys::Nup::PackDump(root, archive, {.raw_threshold = 1024 * 1024}) ==
+            FileSys::Nup::PackResult::Success);
+
+    const auto spill_dir = t.path / "spill";
+    const auto kept = [&] {
+        std::vector<fs::path> paths;
+        for (const auto& entry : fs::directory_iterator(spill_dir)) {
+            paths.push_back(entry.path());
+        }
+        return paths;
+    };
+    FileSys::RealVfsFilesystem real;
+    const auto launch = [&](u64 limit) {
+        NupContainer nup{real.OpenFile(archive.string(), FileSys::OpenMode::Read), 64 * 1024,
+                         spill_dir};
+        nup.KeepUnpackedFiles(limit);
+        const auto bytes = nup.GetRomFSDir(0)->GetFile("large.bin")->ReadAllBytes();
+        CHECK(nup.VerifyIntegrity({}) == Loader::ResultStatus::Success);
+        return std::string(bytes.begin(), bytes.end());
+    };
+
+    REQUIRE(launch(large.size() - 1) == large);
+    REQUIRE(kept().empty());
+
+    REQUIRE(launch(large.size()) == large);
+    REQUIRE(kept().size() == 1);
+    const auto file = kept().front();
+
+    std::string marked = large;
+    marked[1000] = '!';
+    Put(file, marked);
+    REQUIRE(launch(large.size()) == marked);
+
+    Put(file, "cut short");
+    REQUIRE(launch(large.size() * 2) == large);
+    REQUIRE(ReadAll(file) == large);
+
+    Put(spill_dir / "other.unpacked", std::string(1000, 'o'));
+    fs::last_write_time(spill_dir / "other.unpacked",
+                        fs::file_time_type::clock::now() - std::chrono::hours{2});
+    fs::remove(file);
+    REQUIRE(launch(large.size()) == large);
+    REQUIRE(kept() == std::vector<fs::path>{file});
+}
+
 TEST_CASE("NUP rejects a TOC whose counts or offsets wrap", "[nup]") {
     TempDir t;
     const auto root = t.path / "Game";

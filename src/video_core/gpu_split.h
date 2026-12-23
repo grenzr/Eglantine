@@ -14,6 +14,7 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <thread>
 #include <type_traits>
 #include <unordered_map>
@@ -65,6 +66,15 @@ inline constexpr std::array<const char*, static_cast<size_t>(DrainSite::Count)> 
     "gp sync fence", "map",           "front start", "front verify",
 };
 
+enum class AcquireUnsettled : u32 {
+    Elsewhere,
+    Unknown,
+    Writes,
+    Unnoted,
+    Fenced,
+    Count,
+};
+
 class GpuSplit {
 public:
     static GpuSplit& Get() {
@@ -95,6 +105,7 @@ public:
         return back_running.load(std::memory_order_acquire);
     }
     void RequestIdleHook();
+    void SettleIdleBack();
     [[nodiscard]] bool FrontWaitsForBack() const {
         return wait_target.load(std::memory_order_relaxed) != ~u64{0} ||
                hook_requested.load(std::memory_order_relaxed) ||
@@ -252,13 +263,36 @@ public:
     }
     bool WaitForWriters();
     void NoteSync() {
-        last_sync_position = write_position;
+        NoteSync(write_position);
+    }
+    void NoteSync(u64 position) {
+        last_sync_position = (std::max)(last_sync_position, position);
     }
     bool WaitForSync();
     bool NoteWrite(const Tegra::MemoryManager& memory, GPUVAddr address, u64 size,
                    WriteKind kind = WriteKind::Other);
     void NoteRelease(const Tegra::MemoryManager& memory, GPUVAddr address, u64 size, u32 value,
-                     bool synchronous);
+                     bool synchronous, bool mirror = false);
+    void NoteSemaphoreWrite(u64 device_address, u32 payload, bool known);
+    void NoteMirrorSemaphoreWrite(u64 device_address, u32 payload, bool known);
+    struct QueuedSemaphoreWrite {
+        u32 payload;
+        bool known;
+        u64 position;
+    };
+    [[nodiscard]] std::optional<QueuedSemaphoreWrite> QueuedSemaphoreWriteAt(
+        u64 device_address) const;
+    [[nodiscard]] std::optional<QueuedSemaphoreWrite> QueuedMirrorSemaphoreWriteAt(
+        u64 device_address) const;
+    void NoteSyncpointIncrement(u32 id);
+    [[nodiscard]] bool SyncpointIncrementLanded(u32 id) const;
+    struct SettledWord {
+        u32 value;
+        std::optional<u64> release;
+    };
+    [[nodiscard]] std::optional<SettledWord> SettledWordAt(
+        const Tegra::MemoryManager& memory, GPUVAddr address, u64 device_address,
+        AcquireUnsettled& why, u64* unsettled_target = nullptr) const;
     void NoteConstBufferWrite(const Tegra::MemoryManager& memory, GPUVAddr address,
                               const u32* words, u32 count, u32 stored);
     [[nodiscard]] bool ConstBufferWordsKept(u64 consumed_position) const {
@@ -307,6 +341,9 @@ public:
         return writes;
     }
     bool WaitUntil(u64 position, DrainSite site) {
+        return WaitFor((std::min)(position, write_position), site);
+    }
+    bool WaitUntilOnEngine(u64 position, DrainSite site) {
         return WaitFor((std::min)(position, write_position), site);
     }
 
@@ -403,6 +440,20 @@ private:
     bool verify_repeats{};
     bool front_macros{};
     std::unique_ptr<u64[]> ring;
+
+    struct SemaphoreWrite {
+        u64 position;
+        u32 payload;
+        bool known;
+    };
+    static constexpr size_t NumTrackedSyncpoints = 192;
+    std::unordered_map<u64, SemaphoreWrite> semaphore_writes;
+    std::unordered_map<u64, SemaphoreWrite> mirror_semaphore_writes;
+    size_t semaphore_writes_limit = 1024;
+    size_t mirror_semaphore_writes_limit = 1024;
+    std::array<u64, NumTrackedSyncpoints> syncpoint_writes{};
+    void NoteSemaphoreWriteTo(std::unordered_map<u64, SemaphoreWrite>& writes_map,
+                              size_t& writes_limit, u64 device_address, u32 payload, bool known);
 
     alignas(128) u64 write_position{};
     u32 eager_repeats{};

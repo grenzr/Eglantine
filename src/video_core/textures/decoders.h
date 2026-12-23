@@ -35,7 +35,8 @@ void UnswizzleTexture(std::span<u8> output, std::span<const u8> input, u32 bytes
 
 void SwizzleTexture(std::span<u8> output, std::span<const u8> input, u32 bytes_per_pixel, u32 width,
                     u32 height, u32 depth, u32 block_height, u32 block_depth,
-                    u32 stride_alignment = 1, bool native_tiling = false);
+                    u32 stride_alignment = 1, bool native_tiling = false,
+                    std::span<u8> owned = {});
 
 std::size_t CalculateSize(bool tiled, u32 bytes_per_pixel, u32 width, u32 height, u32 depth,
                           u32 block_height, u32 block_depth);

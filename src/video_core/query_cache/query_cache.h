@@ -317,10 +317,7 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
                                                                      std::memory_order_release);
             }
         } const settle{settle_slot};
-        std::unique_lock result_lock{cache_mutex, std::defer_lock};
-        if (HostQueryReadbackEnabled()) {
-            result_lock.lock();
-        }
+        std::unique_lock result_lock{cache_mutex};
         if (True(query_base->flags & QueryFlagBits::IsInvalidated)) {
             Tegra::Nx2SemaphoreWaiters::Get().Note(
                 query_base->guest_address, static_cast<u32>(query_base->value),
@@ -356,6 +353,11 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
         } else if (write_result) {
             const u32 value = static_cast<u32>(query_base->value);
             std::memcpy(pointer, &value, sizeof(value));
+        }
+        if (write_result ||
+            (HostQueryReadbackEnabled() &&
+             True(query_base->flags & QueryFlagBits::IsHostReadPublished))) {
+            query_base->flags |= QueryFlagBits::IsGuestSynced;
         }
         if (!HostQueryReadbackEnabled() ||
             False(query_base->flags & QueryFlagBits::IsRewritten)) {

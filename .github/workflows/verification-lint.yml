@@ -1,0 +1,39 @@
+name: verification-lint
+
+on:
+  pull_request:
+  push:
+    branches:
+      - nx2
+      - nx2-experimental
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verification-lint-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verification-lint:
+    name: Stack and formal coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Test the checks
+        run: |
+          python3 -I tools/test_stack_lint.py
+          python3 -I tools/test_checkout_guard.py
+          python3 -I tools/test_formal_coverage.py
+          python3 -I tools/nx2/test_prove_fix.py
+
+      - name: Check project languages
+        run: python3 -I tools/stack-lint.py
+
+      - name: Check formal models against the code
+        if: always()
+        run: python3 -I tools/formal-coverage.py check

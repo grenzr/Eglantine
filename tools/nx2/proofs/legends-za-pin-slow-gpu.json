@@ -1,0 +1,69 @@
+{
+  "bug": "The picture jumps about once per second on a GPU that is too slow for the scene, because the game then runs ahead of the GPU.",
+  "case": {
+    "id": "legends-za-station",
+    "title": "Pokémon Legends: Z-A",
+    "program_id": "0400F43008C44001",
+    "game": "Pokémon Legends Z-A.nup",
+    "expected_scene": "Station platform after the opening cutscene, with the speech bubble 'Lumiose City! We made it!'",
+    "max_seconds": 200,
+    "boot": [
+      {
+        "wait_text": "press",
+        "timeout_s": 90
+      },
+      {
+        "steps": [
+          {
+            "frames": 12,
+            "buttons": [
+              "A"
+            ]
+          }
+        ]
+      },
+      {
+        "wait_s": 18
+      }
+    ],
+    "measure": [
+      {
+        "frames": 300
+      }
+    ]
+  },
+  "detector": {
+    "metric": "jump",
+    "above": 0.01,
+    "frames": 4,
+    "capture": 160
+  },
+  "sides": {
+    "broken": {
+      "gpu": "emulated",
+      "env": {
+        "EDEN_NX2_FENCE_BATCH": "1",
+        "EDEN_NX2_HOST_IMPORT": "1",
+        "EDEN_NX2_SPLIT": "2"
+      },
+      "ini": {
+        "Renderer": {
+          "resolution_setup": 6
+        }
+      }
+    },
+    "fixed": {
+      "gpu": "emulated",
+      "env": {
+        "EDEN_NX2_FENCE_BATCH": "1",
+        "EDEN_NX2_HOST_IMPORT": "1",
+        "EDEN_NX2_SPLIT": "2"
+      },
+      "ini": {
+        "Renderer": {
+          "resolution_setup": 6
+        }
+      }
+    }
+  }
+}

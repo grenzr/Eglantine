@@ -28,6 +28,7 @@
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/guest_memory.h"
 #include "video_core/memory_manager.h"
+#include "video_core/pending_cpu_writes.h"
 #include "video_core/surface.h"
 #include "video_core/texture_cache/decode_bc.h"
 #include "video_core/texture_cache/decode_etc.h"
@@ -502,9 +503,33 @@ template <u32 GOB_EXTENT>
     return num_slices;
 }
 
+void WriteImageMemory(Tegra::MemoryManager& gpu_memory,
+                      PendingCpuWrites& pending_cpu_writes, GPUVAddr gpu_addr,
+                      std::span<const u8> memory, const u8* owned,
+                      const Common::RangeSet<DAddr>* skip_ranges) {
+    auto& device_memory = gpu_memory.DeviceMemory();
+    const auto write = [&device_memory](DAddr address, const u8* data, size_t size) {
+        device_memory.WriteBlockUnsafe(address, data, size);
+    };
+    size_t offset = 0;
+    while (offset < memory.size()) {
+        const GPUVAddr address = gpu_addr + offset;
+        const size_t page_offset =
+            static_cast<size_t>(address & (Core::DEVICE_PAGESIZE - 1));
+        const size_t amount =
+            (std::min)(memory.size() - offset, Core::DEVICE_PAGESIZE - page_offset);
+        if (const auto device = gpu_memory.GpuToCpuAddress(address)) {
+            pending_cpu_writes.Write(*device, memory.subspan(offset, amount),
+                                     owned ? owned + offset : nullptr, skip_ranges, write);
+        }
+        offset += amount;
+    }
+}
+
 void SwizzlePitchLinearImage(Tegra::MemoryManager& gpu_memory, GPUVAddr gpu_addr,
                              const ImageInfo& info, const BufferImageCopy& copy,
-                             std::span<const u8> memory) {
+                             std::span<const u8> memory, PendingCpuWrites& pending_cpu_writes,
+                             const Common::RangeSet<DAddr>* skip_ranges) {
     ASSERT(copy.image_offset.z == 0);
     ASSERT(copy.image_extent.depth == 1);
     ASSERT(copy.image_subresource.base_level == 0);
@@ -519,14 +544,17 @@ void SwizzlePitchLinearImage(Tegra::MemoryManager& gpu_memory, GPUVAddr gpu_addr
         const u32 host_offset_y = line * info.pitch;
         const u32 guest_offset_y = (copy.image_offset.y + line) * info.pitch;
         const u32 guest_offset = guest_offset_x + guest_offset_y;
-        gpu_memory.WriteBlockUnsafe(gpu_addr + guest_offset, memory.data() + host_offset_y,
-                                    row_length);
+        WriteImageMemory(gpu_memory, pending_cpu_writes, gpu_addr + guest_offset,
+                         memory.subspan(host_offset_y, row_length), nullptr, skip_ranges);
     }
 }
 
 void SwizzleBlockLinearImage(Tegra::MemoryManager& gpu_memory, GPUVAddr gpu_addr,
                              const ImageInfo& info, const BufferImageCopy& copy,
-                             std::span<const u8> input, Common::ScratchBuffer<u8>& tmp_buffer) {
+                             std::span<const u8> input, Common::ScratchBuffer<u8>& tmp_buffer,
+                             PendingCpuWrites& pending_cpu_writes,
+                             const Common::RangeSet<DAddr>* skip_ranges,
+                             Common::ScratchBuffer<u8>* mask_buffer) {
     const Extent3D size = info.size;
     const LevelInfo level_info = MakeLevelInfo(info);
     const Extent2D tile_size = DefaultBlockSize(info.format);
@@ -555,24 +583,67 @@ void SwizzleBlockLinearImage(Tegra::MemoryManager& gpu_memory, GPUVAddr gpu_addr
         AlignLayerSize(CalculateLevelBytes(sizes, num_levels), size, level_info.block,
                        tile_size.height, info.tile_width_spacing);
     const size_t subresource_size = sizes[level];
+    Common::ScratchBuffer<u8> local_mask;
 
     for (s32 layer = 0; layer < info.resources.layers; ++layer) {
         const std::span<const u8> src = input.subspan(host_offset);
-        {
-            Tegra::Memory::GpuGuestMemoryScoped<u8,
-                                                Tegra::Memory::GuestMemoryFlags::UnsafeReadWrite>
-                dst(gpu_memory, gpu_addr + guest_offset, subresource_size, &tmp_buffer);
-
-            SwizzleTexture(dst, src, bytes_per_block, num_tiles.width, num_tiles.height,
-                           num_tiles.depth, block.height, block.depth, 1, info.native_tiling);
+        tmp_buffer.resize_destructive(subresource_size);
+        const std::span<u8> dst{tmp_buffer.data(), subresource_size};
+        std::span<u8> owned;
+        if (subresource_size > host_bytes_per_layer) {
+            Common::ScratchBuffer<u8>& mask = mask_buffer ? *mask_buffer : local_mask;
+            mask.resize_destructive(subresource_size);
+            owned = {mask.data(), subresource_size};
+            std::memset(owned.data(), 0, owned.size());
         }
-
+        SwizzleTexture(dst, src, bytes_per_block, num_tiles.width, num_tiles.height,
+                       num_tiles.depth, block.height, block.depth, 1, info.native_tiling, owned);
+        WriteImageMemory(gpu_memory, pending_cpu_writes, gpu_addr + guest_offset, dst,
+                         owned.empty() ? nullptr : owned.data(), skip_ranges);
         host_offset += host_bytes_per_layer;
         guest_offset += layer_stride;
     }
     ASSERT(host_offset - copy.buffer_offset == copy.buffer_size);
 }
 
+}
+
+DownloadedRows MakeDownloadedRows(PixelFormat format, const BufferImageCopy& copy) {
+    const Extent2D tile_size = DefaultBlockSize(format);
+    const size_t bytes_per_block = BytesPerBlock(format);
+    const size_t row_bytes =
+        Common::DivCeil(copy.image_extent.width, tile_size.width) * bytes_per_block;
+    const size_t pitch =
+        copy.buffer_row_length != 0
+            ? Common::DivCeil(copy.buffer_row_length, tile_size.width) * bytes_per_block
+            : row_bytes;
+    return {
+        .row_bytes = row_bytes,
+        .pitch = pitch,
+        .count = Common::DivCeil(copy.image_extent.height, tile_size.height),
+    };
+}
+
+void WriteDownloadedRows(Tegra::MemoryManager& gpu_memory, PendingCpuWrites& pending_cpu_writes,
+                         GPUVAddr gpu_addr, std::span<const u8> memory, const DownloadedRows& rows,
+                         const Common::RangeSet<DAddr>* skip_ranges) {
+    if (rows.count == 0 || rows.row_bytes == 0) {
+        return;
+    }
+    const auto write = [&](size_t offset, size_t size) {
+        if (offset < memory.size()) {
+            WriteImageMemory(gpu_memory, pending_cpu_writes, gpu_addr + offset,
+                             memory.subspan(offset, (std::min)(size, memory.size() - offset)),
+                             nullptr, skip_ranges);
+        }
+    };
+    if (rows.row_bytes >= rows.pitch) {
+        write(0, (rows.count - 1) * rows.pitch + rows.row_bytes);
+        return;
+    }
+    for (size_t row = 0; row < rows.count; ++row) {
+        write(row * rows.pitch, rows.row_bytes);
+    }
 }
 
 u64 CalculateGuestSizeInBytes(const ImageInfo& info) noexcept {
@@ -1503,13 +1574,20 @@ boost::container::small_vector<SwizzleParameters, 16> FullUploadSwizzles(const I
 
 void SwizzleImage(Tegra::MemoryManager& gpu_memory, GPUVAddr gpu_addr, const ImageInfo& info,
                   std::span<const BufferImageCopy> copies, std::span<const u8> memory,
-                  Common::ScratchBuffer<u8>& tmp_buffer) {
+                  Common::ScratchBuffer<u8>& tmp_buffer, PendingCpuWrites* pending_cpu_writes,
+                  const Common::RangeSet<DAddr>* skip_ranges,
+                  Common::ScratchBuffer<u8>* mask_buffer) {
+    PendingCpuWrites fallback_pending_cpu_writes;
+    PendingCpuWrites& pending = pending_cpu_writes ? *pending_cpu_writes
+                                                   : fallback_pending_cpu_writes;
     const bool is_pitch_linear = info.type == ImageType::Linear;
     for (const BufferImageCopy& copy : copies) {
         if (is_pitch_linear) {
-            SwizzlePitchLinearImage(gpu_memory, gpu_addr, info, copy, memory);
+            SwizzlePitchLinearImage(gpu_memory, gpu_addr, info, copy, memory, pending,
+                                    skip_ranges);
         } else {
-            SwizzleBlockLinearImage(gpu_memory, gpu_addr, info, copy, memory, tmp_buffer);
+            SwizzleBlockLinearImage(gpu_memory, gpu_addr, info, copy, memory, tmp_buffer, pending,
+                                    skip_ranges, mask_buffer);
         }
     }
 }

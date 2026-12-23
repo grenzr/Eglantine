@@ -10,6 +10,7 @@
 #pragma once
 
 #include <map>
+#include <memory>
 #include <mutex>
 #include <shared_mutex>
 #include <span>
@@ -130,8 +131,13 @@ public:
         return layout_cache;
     }
 
+    std::shared_ptr<void>& SeparateSets() noexcept {
+        return separate_sets;
+    }
+
 private:
     ComputePipelineLayoutCache layout_cache;
+    std::shared_ptr<void> separate_sets;
     DescriptorBank& Bank(const Device& device, const DescriptorBankInfo& reqs);
     std::shared_mutex banks_mutex;
     std::vector<DescriptorBankInfo> bank_infos;

@@ -121,43 +121,20 @@ void OnBackRelease(DmaPusher& dma_pusher, GPUVAddr address, u32 payload, bool is
     }
 }
 
-std::optional<bool> AcquireKnownRelease(DmaPusher& dma_pusher, GPUVAddr address,
-                                        const auto& matches) {
-    using VideoCommon::GpuSplit;
-    if (!GpuSplit::AcquireKnownReleaseEnabled()) {
-        return std::nullopt;
-    }
-    auto& split = GpuSplit::Get();
-    const u64 consumed = split.RetireWrites();
-    const auto& writes = split.Writes();
-    if (!split.FrontMacros() || !VideoCommon::Nx2Perf::On(
-                                   VideoCommon::Nx2Perf::Opt::MacroReadEarly) ||
-        (address & 3) != 0 || !split.MappingsSettled(consumed) ||
-        (address < Tegra::g_nx2_sparse_high.load(std::memory_order_relaxed) &&
-         Tegra::g_nx2_sparse_low.load(std::memory_order_relaxed) < address + sizeof(u32)) ||
-        !GpuSplit::PayloadReleaseSynchronous(true)) {
-        return std::nullopt;
-    }
-    const auto device = dma_pusher.memory_manager.GpuToCpuAddress(address);
-    if (!device) {
-        return std::nullopt;
-    }
-    const bool writer_set =
-        VideoCommon::Nx2Perf::On(VideoCommon::Nx2Perf::Opt::MacroReadWriterSet);
-    if (writer_set && writes.LastGpu() > consumed &&
-        (!writes.DrawsValid(consumed, Tegra::g_nx2_code_epoch.load(std::memory_order_acquire)) ||
-         writes.AnyPendingWrite(consumed, writes.LastGpu(), [](u64 begin, u64 end) {
-             return Tegra::Nx2IsProvenCode(begin, end - begin);
-         }))) {
-        return std::nullopt;
-    }
-    const u64 slot = *device & ~u64{0xf};
-    if (split.HasAsyncWrite(slot, 16) > consumed || !Tegra::Nx2AsyncReportsSettled(slot, 16)) {
-        return std::nullopt;
-    }
-    const auto release = writes.ReleaseTo(*device, consumed, writer_set);
-    return release ? std::optional<bool>{matches(release->value)} : std::nullopt;
+bool ReleasesLandAtOnce() {
+    const bool delay_fence =
+        Settings::IsGPUFenceBehaviorDefault()
+            ? Settings::IsGPULevelHigh()
+            : Settings::IsGPUFenceBehaviorBalanced() || Settings::IsGPUFenceBehaviorAccurate();
+    return !delay_fence && !Settings::IsGPULevelHigh();
 }
+
+enum class AcquireCheck {
+    Met,
+    MetByQueued,
+    NotMet,
+    Drain,
+};
 
 bool AcquireEarly(DmaPusher& dma_pusher, GPUVAddr address, const auto& matches) {
     auto& split = VideoCommon::GpuSplit::Get();
@@ -206,6 +183,101 @@ bool AcquireEarly(DmaPusher& dma_pusher, GPUVAddr address, const auto& matches) 
     return matches(dma_pusher.memory_manager.Read<u32>(address));
 }
 
+AcquireCheck CheckWithoutDrain(DmaPusher& dma_pusher, const Puller::PendingAcquire& acquire,
+                               u64& release) {
+    auto& split = VideoCommon::GpuSplit::Get();
+    if (!split.Active() || !split.FrontMacros() ||
+        !VideoCommon::Nx2Perf::On(VideoCommon::Nx2Perf::Opt::MacroReadEarly) ||
+        !VideoCommon::GpuSplit::AcquireKnownReleaseEnabled() || !ReleasesLandAtOnce() ||
+        (acquire.address & 3) != 0) {
+        return AcquireCheck::Drain;
+    }
+    split.SettleWrites();
+    if (acquire.address < Tegra::g_nx2_sparse_high.load(std::memory_order_relaxed) &&
+        Tegra::g_nx2_sparse_low.load(std::memory_order_relaxed) <
+            acquire.address + sizeof(u32)) {
+        return AcquireCheck::Drain;
+    }
+    if (dma_pusher.memory_manager.OverlapsSyncpointShim(acquire.address, sizeof(u32))) {
+        const auto syncpoint_id = dma_pusher.memory_manager.SyncpointShimId(acquire.address);
+        if (!syncpoint_id || !split.SyncpointIncrementLanded(*syncpoint_id)) {
+            return AcquireCheck::Drain;
+        }
+        return acquire.Matches(dma_pusher.memory_manager.Read<u32>(acquire.address))
+                   ? AcquireCheck::Met
+                   : AcquireCheck::NotMet;
+    }
+    const auto device = dma_pusher.memory_manager.GpuToCpuAddress(acquire.address);
+    if (!device) {
+        return AcquireCheck::Drain;
+    }
+    if (Tegra::Nx2IsGpuWritten(*device) || Tegra::Nx2IsGpuWrittenRegion(*device)) {
+        return AcquireCheck::Drain;
+    }
+    const u64 consumed = split.RetireWrites();
+    const bool writer_set =
+        VideoCommon::Nx2Perf::On(VideoCommon::Nx2Perf::Opt::MacroReadWriterSet);
+    if (writer_set && split.Writes().LastGpu() > consumed) {
+        const u64 epoch = Tegra::g_nx2_code_epoch.load(std::memory_order_acquire);
+        if (!split.Writes().DrawsValid(consumed, epoch) ||
+            split.Writes().AnyPendingWrite(consumed, split.Writes().LastGpu(),
+                                           [](u64 begin, u64 end) {
+                                               return Tegra::Nx2IsProvenCode(begin, end - begin);
+                                           })) {
+            return AcquireCheck::Drain;
+        }
+    }
+    const u64 slot = *device & ~u64{0xf};
+    if (split.HasAsyncWrite(slot, 0x10) > consumed ||
+        !Tegra::Nx2AsyncReportsSettled(slot, 0x10)) {
+        return AcquireCheck::Drain;
+    }
+    if (!acquire.WaitsToReach()) {
+        VideoCommon::AcquireUnsettled why{};
+        u64 unsettled_target = 0;
+        if (const auto settled = split.SettledWordAt(dma_pusher.memory_manager, acquire.address,
+                                                     *device, why, &unsettled_target)) {
+            if (acquire.Matches(settled->value)) {
+                if (!settled->release) {
+                    return AcquireCheck::Met;
+                }
+                release = *settled->release;
+                return AcquireCheck::MetByQueued;
+            }
+            return AcquireCheck::NotMet;
+        }
+        if (why == VideoCommon::AcquireUnsettled::Writes && unsettled_target != 0) {
+            split.WaitUntilOnEngine(unsettled_target, VideoCommon::DrainSite::Acquire);
+            VideoCommon::AcquireUnsettled re_why{};
+            if (const auto re_settled = split.SettledWordAt(dma_pusher.memory_manager,
+                                                            acquire.address, *device, re_why)) {
+                if (acquire.Matches(re_settled->value)) {
+                    if (!re_settled->release) {
+                        return AcquireCheck::Met;
+                    }
+                    release = *re_settled->release;
+                    return AcquireCheck::MetByQueued;
+                }
+                return AcquireCheck::NotMet;
+            }
+        }
+        return AcquireCheck::Drain;
+    }
+    if (const auto queued = split.QueuedSemaphoreWriteAt(*device)) {
+        if (queued->known && acquire.Matches(queued->payload)) {
+            release = queued->position;
+            return AcquireCheck::MetByQueued;
+        }
+        if (!queued->known) {
+            return AcquireCheck::Drain;
+        }
+        return AcquireCheck::NotMet;
+    }
+    return acquire.Matches(dma_pusher.memory_manager.Read<u32>(acquire.address))
+               ? AcquireCheck::Met
+               : AcquireCheck::NotMet;
+}
+
 void DrainBack(VideoCommon::DrainSite site = VideoCommon::DrainSite::Acquire) {
     VideoCommon::GpuSplit::Get().WaitForPending(site);
 }
@@ -229,6 +301,10 @@ bool Puller::PendingAcquire::Matches(u32 current) const {
     default:
         return true;
     }
+}
+
+bool Puller::PendingAcquire::WaitsToReach() const {
+    return static_cast<GpuSemaphoreOperation>(operation) == GpuSemaphoreOperation::AcquireGequal;
 }
 
 bool Puller::CanResumeAcquire(DmaPusher& dma_pusher) {
@@ -263,22 +339,30 @@ bool Puller::PollAcquire(DmaPusher& dma_pusher) {
         return false;
     }
     static std::atomic<u32> rescued{};
-    if (Nx2SemaphoreWaiters::Get().Latched(this) &&
-        (pending_acquire->deferred_check || rescued.load(std::memory_order_relaxed) >= 64)) {
+    if (Nx2SemaphoreWaiters::Get().Latched(this)) {
         return true;
     }
-    if (!Nx2SemaphoreWaiters::Get().Latched(this) &&
-        VideoCommon::GpuSplit::Get().Active()) {
-        if (const auto known = AcquireKnownRelease(
-                dma_pusher, pending_acquire->address,
-                [this](u32 word) { return pending_acquire->Matches(word); })) {
-            return *known;
+    auto& split = VideoCommon::GpuSplit::Get();
+    bool valve = false;
+    if (split.Active()) {
+        u64 release = 0;
+        const auto check = CheckWithoutDrain(dma_pusher, *pending_acquire, release);
+        if (check == AcquireCheck::Met || check == AcquireCheck::MetByQueued) {
+            if (check == AcquireCheck::MetByQueued) {
+                split.NoteSync(release);
+            }
+            return true;
         }
-    }
-    if (VideoCommon::GpuSplit::Get().Active() &&
-        AcquireEarly(dma_pusher, pending_acquire->address,
-                     [this](u32 word) { return pending_acquire->Matches(word); })) {
-        return true;
+        if (check == AcquireCheck::NotMet) {
+            const auto now = std::chrono::steady_clock::now();
+            if (now - pending_acquire->last_drain < std::chrono::milliseconds{1}) {
+                return false;
+            }
+            valve = true;
+        } else if (AcquireEarly(dma_pusher, pending_acquire->address,
+                                [this](u32 word) { return pending_acquire->Matches(word); })) {
+            return true;
+        }
     }
     DrainBack(VideoCommon::DrainSite::AcquirePoll);
     const u32 current = ReadSemaphoreWord(dma_pusher, pending_acquire->address);
@@ -300,8 +384,8 @@ bool Puller::PollAcquire(DmaPusher& dma_pusher) {
     if (const auto now = std::chrono::steady_clock::now();
         delayed && (Core::Det::ModeActive() ||
                     now - pending_acquire->last_fences >= std::chrono::milliseconds{1})) {
-        pending_acquire->last_fences = now;
         ReleaseFences(dma_pusher);
+        pending_acquire->last_fences = std::chrono::steady_clock::now();
         if (Nx2SemaphoreWaiters::Get().Latched(this) ||
             pending_acquire->Matches(ReadSemaphoreWord(dma_pusher, pending_acquire->address))) {
             return true;
@@ -324,6 +408,9 @@ bool Puller::PollAcquire(DmaPusher& dma_pusher) {
             LOG_WARNING(HW_GPU, "  recent releases there: {}",
                         Nx2SemaphoreWaiters::Get().Describe(*device));
         }
+    }
+    if (valve) {
+        pending_acquire->last_drain = std::chrono::steady_clock::now();
     }
     return false;
 }
@@ -400,14 +487,18 @@ void Puller::ProcessFenceActionMethod(DmaPusher& dma_pusher) {
                VideoCommon::GpuSplit::Effect::None, VideoCommon::GpuSplit::FastDrawNeutral);
         VideoCommon::GpuSplit::Get().NoteSync();
         break;
-    case Puller::FenceOperation::Increment:
+    case Puller::FenceOperation::Increment: {
+        const u32 syncpoint_id = static_cast<u32>(regs.fence_action.syncpoint_id.Value());
         OnBack(
-            [rasterizer = dma_pusher.rasterizer,
-             id = static_cast<u32>(regs.fence_action.syncpoint_id.Value())] {
+            [rasterizer = dma_pusher.rasterizer, id = syncpoint_id] {
                 rasterizer->SignalSyncPoint(id);
             },
             VideoCommon::GpuSplit::Effect::None, VideoCommon::GpuSplit::FastDrawNeutral);
+        if (auto& split = VideoCommon::GpuSplit::Get(); split.Active()) {
+            split.NoteSyncpointIncrement(syncpoint_id);
+        }
         break;
+    }
     default:
         UNIMPLEMENTED_MSG("Unimplemented operation {}", regs.fence_action.op.Value());
         break;
@@ -466,8 +557,8 @@ void Puller::ProcessSemaphoreTriggerMethod(DmaPusher& dma_pusher) {
             if (VideoCommon::GpuSplit::AcquireKnownReleaseEnabled()) {
                 const bool is_fence = True(properties & VideoCommon::QueryPropertiesFlags::IsAFence);
                 split.NoteRelease(dma_pusher.memory_manager, mirror, is_fence ? 4 : 16, payload,
-                                  VideoCommon::GpuSplit::PayloadReleaseSynchronous(
-                                      is_fence));
+                                  VideoCommon::GpuSplit::PayloadReleaseSynchronous(is_fence),
+                                  true);
             } else if (const auto device = dma_pusher.memory_manager.GpuToCpuAddress(mirror)) {
                 split.NoteAsyncWrite(*device, 16);
             }
@@ -479,6 +570,7 @@ void Puller::ProcessSemaphoreTriggerMethod(DmaPusher& dma_pusher) {
             .operation = static_cast<u32>(op),
             .since = std::chrono::steady_clock::now(),
             .last_fences = std::chrono::steady_clock::now(),
+            .last_drain = std::chrono::steady_clock::now(),
             .reported = false,
         };
         if (op != GpuSemaphoreOperation::AcquireEqual && op != GpuSemaphoreOperation::AcquireGequal &&
@@ -487,42 +579,26 @@ void Puller::ProcessSemaphoreTriggerMethod(DmaPusher& dma_pusher) {
             return;
         }
         VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::AcquireChecks, 1);
-        if (VideoCommon::GpuSplit::Get().Active()) {
-            if (const auto known = AcquireKnownRelease(
-                    dma_pusher, acquire.address,
-                    [&acquire](u32 word) { return acquire.Matches(word); })) {
-                if (*known) {
-                    return;
+        auto& split = VideoCommon::GpuSplit::Get();
+        if (split.Active()) {
+            u64 release = 0;
+            const auto check = CheckWithoutDrain(dma_pusher, acquire, release);
+            if (check == AcquireCheck::Met || check == AcquireCheck::MetByQueued) {
+                if (check == AcquireCheck::MetByQueued) {
+                    split.NoteSync(release);
                 }
-                pending_acquire = acquire;
-                dma_pusher.suspensions.fetch_add(1, std::memory_order_release);
-                VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::AcquireWaits, 1);
-                auto& split = VideoCommon::GpuSplit::Get();
-                const auto device = dma_pusher.memory_manager.GpuToCpuAddress(acquire.address);
-                split.Defer(
-                    [this, device, value = acquire.value, operation = acquire.operation,
-                     rasterizer = dma_pusher.rasterizer] {
-                        if (device) {
-                            Nx2SemaphoreWaiters::Get().Add(this, *device, value, operation);
-                        }
-                        rasterizer->ReleaseFences();
-                    },
-                    VideoCommon::GpuSplit::Effect::None, VideoCommon::GpuSplit::FastDrawNeutral);
-                pending_acquire->registration_position = split.WritePosition();
-                split.Publish();
                 return;
             }
-        }
-        if (VideoCommon::GpuSplit::Get().Active() &&
-            AcquireEarly(dma_pusher, acquire.address,
-                         [&acquire](u32 word) { return acquire.Matches(word); })) {
-            return;
+            if (check == AcquireCheck::Drain &&
+                AcquireEarly(dma_pusher, acquire.address,
+                             [&acquire](u32 word) { return acquire.Matches(word); })) {
+                return;
+            }
         }
         static const bool defer_check = [] {
             const char* value = std::getenv("EDEN_NX2_DEFER_ACQUIRE");
             return value && value[0] == '1';
         }();
-        auto& split = VideoCommon::GpuSplit::Get();
         if (defer_check && split.Active() && split.FrontMacros() &&
             op == GpuSemaphoreOperation::AcquireGequal &&
             split.ConsumedNow() < split.WritePosition()) {
@@ -558,6 +634,7 @@ void Puller::ProcessSemaphoreTriggerMethod(DmaPusher& dma_pusher) {
         }
         ReleaseFences(dma_pusher);
         if (!waiters.Latched(this) && !acquire.Matches(ReadSemaphoreWord(dma_pusher, acquire.address))) {
+            acquire.last_drain = std::chrono::steady_clock::now();
             pending_acquire = acquire;
             dma_pusher.suspensions.fetch_add(1, std::memory_order_release);
             VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::AcquireWaits, 1);
@@ -612,14 +689,20 @@ void Puller::ProcessSemaphoreExecute(DmaPusher& dma_pusher, u32 argument) {
     }
     DrainBack();
     VideoCommon::Nx2FastDraw::Break(VideoCommon::Nx2FastDraw::Reason::Fence);
-    ReleaseFences(dma_pusher);
-    const u32 word = dma_pusher.memory_manager.Read<u32>(address);
-    const bool ready = operation == 0   ? word == payload
-                       : operation == 2 ? word >= payload
-                       : operation == 3 ? static_cast<s32>(word - payload) >= 0
-                       : operation == 4 ? (word & payload) != 0
-                       : operation == 5 ? (word & payload) == 0
-                                        : true;
+    const auto check_word = [&](u32 word) {
+        return operation == 0   ? word == payload
+               : operation == 2 ? word >= payload
+               : operation == 3 ? static_cast<s32>(word - payload) >= 0
+               : operation == 4 ? (word & payload) != 0
+               : operation == 5 ? (word & payload) == 0
+                                : true;
+    };
+    u32 word = ReadSemaphoreWord(dma_pusher, address);
+    if (!check_word(word)) {
+        ReleaseFences(dma_pusher);
+        word = ReadSemaphoreWord(dma_pusher, address);
+    }
+    const bool ready = check_word(word);
     if (!ready) {
         if (reported.fetch_add(1) < 8) {
             LOG_WARNING(HW_GPU, "SEM_EXECUTE op {} at {:#x}: {:#x} vs {:#x} not met, continuing",

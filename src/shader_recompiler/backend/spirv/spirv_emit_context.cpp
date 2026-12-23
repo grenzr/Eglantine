@@ -334,6 +334,10 @@ void DefineSsbos(EmitContext& ctx, StorageTypeDefinition& type_def,
         const Id id{ctx.AddGlobalVariable(struct_pointer, spv::StorageClass::StorageBuffer)};
         ctx.Decorate(id, spv::Decoration::Binding, binding);
         ctx.Decorate(id, spv::Decoration::DescriptorSet, 0U);
+        // Adapted from https://git.eden-emu.dev/eden-emu/eden/pulls/5009
+        if (ctx.profile.support_descriptor_aliasing) {
+            ctx.Decorate(id, spv::Decoration::Aliased);
+        }
         ctx.Name(id, fmt::format("ssbo{}", index));
         if (ctx.profile.supported_spirv >= 0x00010400) {
             ctx.interfaces.push_back(id);
@@ -669,7 +673,8 @@ EmitContext::EmitContext(const Profile& profile_, const RuntimeInfo& runtime_inf
     DefineStorageBuffers(program.info, storage_binding);
     DefineTextureBuffers(program.info, texture_binding);
     DefineImageBuffers(program.info, image_binding);
-    DefineTextures(program.info, texture_binding, bindings.texture_scaling_index);
+    DefineTextures(program.info, texture_binding, bindings.separate_texture,
+                   bindings.texture_scaling_index);
     DefineImages(program.info, image_binding, bindings.image_scaling_index);
     DefineAttributeMemAccess(program.info);
     DefineWriteStorageCasLoopFunction(program.info);
@@ -1917,6 +1922,27 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
         define(&StorageDefinitions::U32x2, storage_types.U32x2, U32[2], sizeof(u32[2]));
     std::tie(load_global_func_u32x4, write_global_func_u32x4) =
         define(&StorageDefinitions::U32x4, storage_types.U32x4, U32[4], sizeof(u32[4]));
+    bool uses_write_u16{};
+    for (const IR::Block* const block : program.blocks) {
+        for (const IR::Inst& inst : block->Instructions()) {
+            if (inst.GetOpcode() == IR::Opcode::WriteGlobalU16) {
+                uses_write_u16 = true;
+                break;
+            }
+        }
+        if (uses_write_u16) {
+            break;
+        }
+    }
+    const bool has_routable_buffer{std::ranges::any_of(
+        info.storage_buffers_descriptors, [&](const StorageBufferDescriptor& desc) {
+            return info.native_global_bounds || UsesNvnStorageDescriptor(info, desc);
+        })};
+    if (uses_write_u16 && has_routable_buffer && profile.support_int16 &&
+        profile.support_storage_buffer_16bit && profile.support_descriptor_aliasing) {
+        write_global_func_u16 =
+            define_write(&StorageDefinitions::U16, storage_types.U16.element, U16, 1);
+    }
 
     using enum GlobalAtomic;
     const auto kind_of = [](IR::Opcode opcode) -> std::optional<GlobalAtomic> {
@@ -2416,8 +2442,11 @@ void EmitContext::DefineImageBuffers(const Info& info, u32& binding) {
     }
 }
 
-void EmitContext::DefineTextures(const Info& info, u32& binding, u32& scaling_index) {
+void EmitContext::DefineTextures(const Info& info, u32& binding, u32& separate_binding,
+                                 u32& scaling_index) {
     textures.reserve(info.texture_descriptors.size());
+    const bool graphics_stage{stage != Stage::Compute && stage != Stage::Task &&
+                              stage != Stage::Mesh};
     for (const TextureDescriptor& desc : info.texture_descriptors) {
         const Id image_type{ImageType(*this, desc)};
         const Id sampled_type{TypeSampledImage(image_type)};
@@ -2466,8 +2495,11 @@ void EmitContext::DefineTextures(const Info& info, u32& binding, u32& scaling_in
         const Id pointer_type{TypePointer(spv::StorageClass::UniformConstant, sampled_type)};
         const Id desc_type{DescType(*this, sampled_type, pointer_type, desc.count)};
         const Id id{AddGlobalVariable(desc_type, spv::StorageClass::UniformConstant)};
-        Decorate(id, spv::Decoration::Binding, binding);
-        Decorate(id, spv::Decoration::DescriptorSet, 0U);
+        const bool separate{profile.separate_texture_arrays && graphics_stage &&
+                            IsSeparateTextureArray(desc)};
+        Decorate(id, spv::Decoration::Binding, separate ? separate_binding++ : binding);
+        Decorate(id, spv::Decoration::DescriptorSet,
+                 separate ? SEPARATE_TEXTURE_ARRAY_SET : 0U);
         Name(id, NameOf(stage, desc, "tex"));
         textures.push_back({
             .id = id,
@@ -2481,7 +2513,9 @@ void EmitContext::DefineTextures(const Info& info, u32& binding, u32& scaling_in
         if (profile.supported_spirv >= 0x00010400) {
             interfaces.push_back(id);
         }
-        ++binding;
+        if (!separate) {
+            ++binding;
+        }
         ++scaling_index;
     }
     if (info.uses_atomic_image_u32) {

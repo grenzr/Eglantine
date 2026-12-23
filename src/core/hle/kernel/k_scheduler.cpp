@@ -5,11 +5,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <bit>
+#include <thread>
 
 #include "common/assert.h"
 #include "common/bit_util.h"
 #include "common/fiber.h"
 #include "common/logging.h"
+#include "common/progress_counter.h"
 #include "core/arm/arm_interface.h"
 #include "core/core.h"
 #include "core/core_timing.h"
@@ -368,6 +370,7 @@ void KScheduler::ScheduleImpl(KernelCore& kernel) {
 void KScheduler::ScheduleImplFiber(KernelCore& kernel) {
     KThread* const cur_thread{m_switch_cur_thread};
     KThread* highest_priority_thread{m_switch_highest_priority_thread};
+    u32 guard_spins = 0;
 
     if (!m_switch_from_schedule) {
         goto retry;
@@ -383,9 +386,15 @@ void KScheduler::ScheduleImplFiber(KernelCore& kernel) {
             highest_priority_thread = m_idle_thread;
         }
 
+        guard_spins = 0;
         while (!highest_priority_thread->m_context_guard.try_lock()) {
             if (m_state.needs_scheduling.load(std::memory_order_seq_cst)) {
                 goto retry;
+            }
+            if (++guard_spins < 64) {
+                Common::CpuRelax();
+            } else {
+                std::this_thread::yield();
             }
         }
 

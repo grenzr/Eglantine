@@ -32,8 +32,8 @@ Use these as decision filters. Repository policy in `AGENTS.md`,
 - **Minimize reader load.** Collapse forwarding-only wrappers, shrink mutable
   scope, derive values instead of syncing them, and name invariants at the
   boundary. No comments: decisions go in ADRs, shortcuts in issues.
-- **Separate before serializing.** Give concurrent writers independent state or
-  worktrees. Use locks only for a real shared-writer invariant.
+- **Separate before serializing.** Give concurrent writers independent state.
+  Use locks only for a real shared-writer invariant.
 - **Make operations idempotent.** Write temporary files then rename, recognize
   stale partial work, and converge from any interrupted run.
 - **Migrate callers then delete legacy APIs.** No compatibility shims in an

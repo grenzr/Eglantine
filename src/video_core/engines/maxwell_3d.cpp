@@ -333,12 +333,14 @@ void Maxwell3D::ConsumeSinkImpl(Core::System& system) {
     method_sink.clear();
 }
 
+template <bool IsConstantBufferData>
 void Maxwell3D::ProcessDirtyRegisters(u32 method, u32 argument) {
-    if (draw_manager.HasDeferredDraw() && !DrawManager::IsInstanceLoopMethod(method)) [[unlikely]] {
+    if (draw_manager.HasDeferredDraw() &&
+        (IsConstantBufferData || !DrawManager::IsInstanceLoopMethod(method))) [[unlikely]] {
         draw_manager.DrawDeferred(*this, true);
     }
-    if (VideoCommon::Nx2FastDraw::Enabled() && regs.reg_array[method] != argument &&
-        !IsFastDrawParameter(method) &&
+    if (!IsConstantBufferData && VideoCommon::Nx2FastDraw::Enabled() &&
+        regs.reg_array[method] != argument && !IsFastDrawParameter(method) &&
         !IsFastDrawCompatibleChange(method, regs.reg_array[method], argument)) {
         VideoCommon::Nx2FastDraw::Break(VideoCommon::Nx2FastDraw::Reason::Register, method);
     }
@@ -540,6 +542,17 @@ bool Maxwell3D::IsFastDrawParameter(u32 method) {
               << 1);
     return (required & active) == required;
 }
+
+bool Maxwell3D::IsFastDrawQueryMethod(u32 method) {
+    constexpr u32 report_begin = MAXWELL3D_REG_INDEX(report_semaphore.address_high);
+    constexpr u32 report_end = MAXWELL3D_REG_INDEX(report_semaphore.query);
+    if (method >= report_begin && method <= report_end) {
+        return true;
+    }
+    return method == MAXWELL3D_REG_INDEX(clear_report_value) ||
+           method == MAXWELL3D_REG_INDEX(render_enable.mode);
+}
+
 bool Maxwell3D::IsFastDrawVertexBuffer(u32 method) {
     constexpr u32 sizes = 0x600 / sizeof(u32);
     constexpr u32 limits = MAXWELL3D_REG_INDEX(vertex_stream_limits);
@@ -652,9 +665,7 @@ bool Maxwell3D::IsFastDrawDeltaMethod(u32 method) {
 
 void Maxwell3D::ProcessMethodCall(u32 method, u32 argument, u32 nonshadow_argument, bool is_last_call) {
     if (!DrawManager::IsInstanceLoopMethod(method) && !IsFastDrawDeltaMethod(method) &&
-        method != MAXWELL3D_REG_INDEX(render_enable.mode) &&
-        method != MAXWELL3D_REG_INDEX(clear_report_value) &&
-        method != MAXWELL3D_REG_INDEX(report_semaphore.query)) {
+        !IsFastDrawQueryMethod(method)) {
         VideoCommon::Nx2FastDraw::Break(VideoCommon::Nx2FastDraw::Reason::Method, method);
     }
     if (GetNativeMacroEngine().native_turing && method == MAXWELL3D_REG_INDEX(clear_surface)) {
@@ -813,7 +824,8 @@ bool IsStoreOnlyExecutable(u32 method) {
 
 void Maxwell3D::CallMethodBackExecutable(Core::System& system, u32 method, u32 method_argument,
                                          bool is_last_call) {
-    if (executing_macro == 0 && method < MacroRegistersStart && !VideoCommon::Nx2Perf::Verify() &&
+    if (fast_maxwell3d && executing_macro == 0 && method < MacroRegistersStart &&
+        !VideoCommon::Nx2Perf::Verify() &&
         method != MAXWELL3D_REG_INDEX(shadow_ram_control)) {
         CallMethodFast(method, method_argument, is_last_call);
         return;
@@ -823,17 +835,19 @@ void Maxwell3D::CallMethodBackExecutable(Core::System& system, u32 method, u32 m
 
 void Maxwell3D::CallMethodFast(u32 method, u32 method_argument, bool is_last_call) {
     const u32 argument = ProcessShadowRam(method, method_argument);
+    constexpr u32 cb_data = MAXWELL3D_REG_INDEX(const_buffer.buffer);
+    const bool cb_data_write = method - cb_data < 16;
     if (!execution_mask[method]) {
         if (!SkipSameValueWrites() || regs.reg_array[method] != argument) {
             ProcessDirtyRegisters(method, argument);
         }
         return;
     }
-    ProcessDirtyRegisters(method, argument);
-    constexpr u32 cb_data = MAXWELL3D_REG_INDEX(const_buffer.buffer);
-    if (method - cb_data < 16) {
+    if (cb_data_write) {
+        ProcessDirtyRegisters<true>(method, argument);
         return ProcessCBData(argument);
     }
+    ProcessDirtyRegisters(method, argument);
     switch (method) {
     case MAXWELL3D_REG_INDEX(draw.begin):
         return draw_manager.DrawBegin(*this);
@@ -900,10 +914,28 @@ void Maxwell3D::VerifyCallMethod(Core::System& system, u32 method, u32 method_ar
 
 void Maxwell3D::ReplayConstBufferWords(Core::System& system, std::span<const u64> entries) {
     DEBUG_ASSERT(entries.size() <= MaxConstBufferBatch);
-    const auto method_of = [](u64 word) { return static_cast<u32>((word >> 8) & 0xffff); };
-    const auto argument_of = [](u64 word) { return static_cast<u32>(word >> 32); };
+    if (entries.empty()) {
+        return;
+    }
+    std::array<u32, MaxConstBufferBatch> methods;
+    std::array<u32, MaxConstBufferBatch> arguments;
+    for (size_t i = 0; i < entries.size(); ++i) {
+        const u64 entry = entries[i];
+        methods[i] = static_cast<u32>((entry >> 8) & 0xffff);
+        arguments[i] = static_cast<u32>(entry >> 32);
+    }
+    CallConstBufferWords(system, methods.data(), arguments.data(),
+                         static_cast<u32>(entries.size()));
+}
+
+void Maxwell3D::CallConstBufferWords(Core::System& system, const u32* methods,
+                                     const u32* arguments, u32 count) {
+    DEBUG_ASSERT(count <= MaxConstBufferBatch);
+    if (count == 0) {
+        return;
+    }
     const u32 offset = regs.const_buffer.offset;
-    const u64 bytes = entries.size() * sizeof(u32);
+    const u64 bytes = u64{count} * sizeof(u32);
     const GPUVAddr address = regs.const_buffer.Address();
     if (!fast_maxwell3d || executing_macro != 0 || address == 0 ||
         offset > regs.const_buffer.size || bytes > regs.const_buffer.size - offset ||
@@ -911,23 +943,25 @@ void Maxwell3D::ReplayConstBufferWords(Core::System& system, std::span<const u64
         if (VideoCommon::Nx2FastDraw::Enabled() && address != 0) {
             NoteFastDrawConstantData(address + offset, address + offset + bytes);
         }
-        for (const u64 entry : entries) {
-            CallMethod(system, method_of(entry), argument_of(entry), true);
+        for (u32 i = 0; i < count; ++i) {
+            CallMethod(system, methods[i], arguments[i], true);
         }
         return;
     }
     std::array<u32, MaxConstBufferBatch> values;
-    const bool replay = shadow_state.shadow_ram_control == Regs::ShadowRamControl::Replay;
+    const auto control = shadow_state.shadow_ram_control;
+    const bool replay = control == Regs::ShadowRamControl::Replay;
+    const bool tracked = control == Regs::ShadowRamControl::Track ||
+                         control == Regs::ShadowRamControl::TrackWithFilter;
     if (draw_manager.HasDeferredDraw()) {
         draw_manager.DrawDeferred(*this, true);
     }
-    for (size_t i = 0; i < entries.size(); ++i) {
-        const u64 entry = entries[i];
-        values[i] = replay ? shadow_state.reg_array[method_of(entry)] : argument_of(entry);
+    for (u32 i = 0; i < count; ++i) {
+        values[i] = replay ? shadow_state.reg_array[methods[i]] : arguments[i];
     }
     if (VideoCommon::Nx2Perf::Verify()) {
-        for (const u64 entry : entries) {
-            CallMethod(system, method_of(entry), argument_of(entry), true);
+        for (u32 i = 0; i < count; ++i) {
+            CallMethod(system, methods[i], arguments[i], true);
         }
         std::array<u32, MaxConstBufferBatch> written;
         const bool mapped = memory_manager.IsFullyMappedRange(address + offset, bytes);
@@ -941,7 +975,7 @@ void Maxwell3D::ReplayConstBufferWords(Core::System& system, std::span<const u64
                 LOG_ERROR(HW_GPU,
                           "Nx2Perf method: {} constant buffer words at {:#x}+{:#x}: offset {:#x}, "
                           "expected {:#x}, memory {}",
-                          entries.size(), address, offset, regs.const_buffer.offset, offset + bytes,
+                          count, address, offset, regs.const_buffer.offset, offset + bytes,
                           mapped && std::memcmp(written.data(), values.data(), bytes) != 0
                               ? "differs"
                               : "matches");
@@ -952,21 +986,15 @@ void Maxwell3D::ReplayConstBufferWords(Core::System& system, std::span<const u64
     if (!dirty.method_info_valid) [[unlikely]] {
         dirty.RebuildMethodInfo();
     }
-    const auto control = shadow_state.shadow_ram_control;
-    const bool tracked =
-        control == Regs::ShadowRamControl::Track ||
-        control == Regs::ShadowRamControl::TrackWithFilter;
-    const bool replay_control = control == Regs::ShadowRamControl::Replay;
     auto flag_words = std::bit_cast<std::array<u64, 4>>(dirty.flags);
     bool pipeline_dirty = false;
-    for (size_t i = 0; i < entries.size(); ++i) {
-        const u64 entry = entries[i];
-        const u32 method = method_of(entry);
-        const u32 argument = argument_of(entry);
+    for (u32 i = 0; i < count; ++i) {
+        const u32 method = methods[i];
+        const u32 argument = arguments[i];
         if (tracked) {
             shadow_state.reg_array[method] = argument;
         }
-        regs.reg_array[method] = replay_control ? shadow_state.reg_array[method] : values[i];
+        regs.reg_array[method] = replay ? shadow_state.reg_array[method] : values[i];
         const u32 pair = dirty.method_info[method];
         const u32 first = pair & 0xff;
         const u32 second = pair >> 8;
@@ -983,7 +1011,7 @@ void Maxwell3D::ReplayConstBufferWords(Core::System& system, std::span<const u64
     if (VideoCommon::Nx2FastDraw::Enabled()) {
         NoteFastDrawConstantData(address + offset, address + offset + bytes);
     }
-    memory_manager.WriteWordsCached(address + offset, values.data(), entries.size());
+    memory_manager.WriteWordsCached(address + offset, values.data(), count);
     regs.const_buffer.offset += static_cast<u32>(bytes);
 }
 
@@ -1327,7 +1355,14 @@ void Maxwell3D::ProcessQueryGet() {
         static_cast<VideoCommon::QueryType>(regs.report_semaphore.query.report.Value());
     const u32 payload = regs.report_semaphore.payload;
     const u32 subreport = regs.report_semaphore.query.sub_report;
-    switch (regs.report_semaphore.query.operation) {
+    const auto operation = regs.report_semaphore.query.operation.Value();
+    if (VideoCommon::Nx2FastDraw::Enabled() &&
+        (operation == Regs::ReportSemaphore::Operation::Release ||
+         operation == Regs::ReportSemaphore::Operation::ReportOnly)) {
+        const u64 bytes = regs.report_semaphore.query.short_query != 0 ? 4 : 16;
+        NoteFastDrawConstantData(sequence_address, sequence_address + bytes);
+    }
+    switch (operation) {
     case Regs::ReportSemaphore::Operation::Release:
         if (regs.report_semaphore.query.short_query != 0) {
             flags |= VideoCommon::QueryPropertiesFlags::IsAFence;

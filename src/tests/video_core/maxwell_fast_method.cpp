@@ -26,6 +26,7 @@
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/gpu.h"
 #include "video_core/gpu_split.h"
+#include "video_core/host1x/host1x.h"
 #include "video_core/memory_manager.h"
 #include "video_core/nx2.h"
 #include "video_core/renderer_null/null_rasterizer.h"
@@ -44,6 +45,14 @@ struct GpuSplitTestAccess {
 
     static u64 End(const GpuSplit& split) {
         return split.write_position;
+    }
+
+    static void SetPosition(GpuSplit& split, u64 position) {
+        split.write_position = position;
+    }
+
+    static void SetConsumed(GpuSplit& split, u64 position) {
+        split.consumed.store(position, std::memory_order_release);
     }
 
     static u64 Word(const GpuSplit& split, u64 position) {
@@ -308,6 +317,33 @@ TEST_CASE("Maxwell3D constant buffer word runs match single CallMethod writes",
             break;
         }
         }
+        f.Compare();
+    }
+}
+
+TEST_CASE("Maxwell3D batched constant buffer words flush deferred draws in every shadow mode",
+          "[video_core][maxwell_fast_method]") {
+    Fixture f;
+    constexpr u32 subsequent = 1u << 26;
+    const std::array<u32, 4> methods{CbData, CbData + 3, CbData + 1, CbData + 2};
+    const std::array<u32, 4> arguments{0x11223344, 0x55667788, 0x99aabbcc, 0xddeeff00};
+    for (const u32 control : {0U, 1U, 2U, 3U}) {
+        CAPTURE(control);
+        f.Call(ShadowControl, control, true);
+        for (const u32 begin : {4U, subsequent | 1U, subsequent | 1U}) {
+            f.Call(DrawBegin, begin, true);
+            f.Call(MAXWELL3D_REG_INDEX(vertex_buffer.first), 0, true);
+            f.Call(MAXWELL3D_REG_INDEX(vertex_buffer.count), 3, true);
+            f.Call(DrawEnd, 0, true);
+        }
+        REQUIRE(f.slow.draw_manager.HasDeferredDraw());
+        REQUIRE(f.fast.draw_manager.HasDeferredDraw());
+        for (size_t i = 0; i < methods.size(); ++i) {
+            f.slow.CallMethod(f.system, methods[i], arguments[i], true);
+        }
+        f.fast.CallConstBufferWords(f.system, methods.data(), arguments.data(),
+                                    static_cast<u32>(methods.size()));
+        REQUIRE_FALSE(f.fast.draw_manager.HasDeferredDraw());
         f.Compare();
     }
 }
@@ -826,4 +862,64 @@ TEST_CASE("Maxwell3D fast method dispatch cost", "[.][maxwell_fast_method_bench]
     const double run_ns = words(true);
     WARN("Three constant buffer words: " << single_ns << " ns one by one, " << run_ns
                                          << " ns as a run (unmapped buffer)");
+}
+
+TEST_CASE("GpuSplit settles queued semaphore, mirror and syncpoint state",
+          "[video_core][maxwell_fast_method][split_acquires]") {
+    using Access = VideoCommon::GpuSplitTestAccess;
+    using VideoCommon::AcquireUnsettled;
+    using VideoCommon::GpuSplit;
+    Fixture f;
+    f.system.Initialize();
+    Tegra::Nx2ClearAsyncReports();
+    GpuSplit split;
+    Access::Initialize(split, f.system, 10);
+    Access::SetConsumed(split, 0);
+    constexpr u64 device = (u64{1} << 40) | 0x1000;
+    constexpr GPUVAddr gpu = 0x100000;
+    split.NoteSemaphoreWrite(device, 7, true);
+    auto queued = split.QueuedSemaphoreWriteAt(device);
+    REQUIRE(queued);
+    CHECK(queued->payload == 7);
+    CHECK(queued->known);
+    CHECK(queued->position == 10);
+    AcquireUnsettled why = AcquireUnsettled::Count;
+    auto settled = split.SettledWordAt(f.memory, gpu, device, why);
+    REQUIRE(settled);
+    CHECK(settled->value == 7);
+    REQUIRE(settled->release);
+    CHECK(*settled->release == 10);
+    split.NoteSemaphoreWrite(device, 0, false);
+    CHECK_FALSE(split.SettledWordAt(f.memory, gpu, device, why));
+    CHECK(why == AcquireUnsettled::Unknown);
+    Access::SetPosition(split, 12);
+    split.NoteMirrorSemaphoreWrite(device, 9, true);
+    auto mirrored = split.QueuedMirrorSemaphoreWriteAt(device);
+    REQUIRE(mirrored);
+    CHECK(mirrored->payload == 9);
+    CHECK(mirrored->position == 12);
+    queued = split.QueuedSemaphoreWriteAt(device);
+    REQUIRE(queued);
+    CHECK(queued->payload == 9);
+    Access::SetConsumed(split, 12);
+    CHECK_FALSE(split.QueuedSemaphoreWriteAt(device));
+    CHECK_FALSE(split.QueuedMirrorSemaphoreWriteAt(device));
+
+    constexpr GPUVAddr shim = 0x4000;
+    f.memory.SetNativeSyncpointShim(shim);
+    Access::SetPosition(split, 20);
+    split.NoteSyncpointIncrement(5);
+    CHECK_FALSE(split.SyncpointIncrementLanded(5));
+    why = AcquireUnsettled::Count;
+    CHECK_FALSE(split.SettledWordAt(f.memory, shim + 5 * sizeof(u32), 0x2000, why));
+    CHECK(why == AcquireUnsettled::Elsewhere);
+    Access::SetConsumed(split, 20);
+    CHECK(split.SyncpointIncrementLanded(5));
+    settled = split.SettledWordAt(f.memory, shim + 5 * sizeof(u32), 0x2000, why);
+    REQUIRE(settled);
+    CHECK(settled->value ==
+          f.system.Host1x().GetSyncpointManager().GetGuestSyncpointValue(5));
+    CHECK_FALSE(settled->release);
+    f.memory.SetNativeSyncpointShim(0);
+    Tegra::Nx2ClearAsyncReports();
 }

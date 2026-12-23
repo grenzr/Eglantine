@@ -266,3 +266,52 @@ TEST_CASE("Nx2Perf compute: query callbacks preserve immediate and deferred writ
         }
     }
 }
+
+TEST_CASE("Nx2Perf compute: a delivered report is not republished over a cpu reset",
+          "[video_core][query_cache]") {
+    using VideoCommon::QueryPropertiesFlags;
+    using VideoCommon::QueryType;
+    ScopedSystemTestContext context;
+    Core::System system;
+    system.Initialize();
+    Kernel::KProcess process{system.Kernel()};
+    SCOPE_EXIT { system.Kernel().UnregisterKernelObject(&process); };
+    auto& table = process.GetPageTable().GetImpl();
+    table.Resize(20, 12);
+    u8* page = system.DeviceMemory().buffer.BackingBasePointer() + 0x10000;
+    table.entries.GetAndFault(4).Store(false, Common::PageType::Memory, 1,
+                                     reinterpret_cast<uintptr_t>(page) - 0x4000);
+    process.GetMemory().SetCurrentPageTable(process);
+    Tegra::MaxwellDeviceMemoryManager device_memory{system.DeviceMemory()};
+    const auto asid = device_memory.RegisterProcess(&process.GetMemory());
+    device_memory.Map(0x1000, 0x4000, 0x1000, asid);
+    QueryRasterizer rasterizer;
+    device_memory.BindInterface(&rasterizer);
+    Tegra::MemoryManager memory{system, device_memory, 32, 1ULL << 31};
+    memory.BindRasterizer(&rasterizer);
+    memory.Map(0x10000, 0x1000, 0x1000, Tegra::PTEKind::PITCH, false);
+    Tegra::GPU gpu{system, false, false};
+    Runtime runtime;
+    QueryCache cache{gpu, rasterizer, device_memory, runtime};
+    cache.UseMemory(memory);
+    const auto old_behavior = Settings::values.gpu_fence_behavior.GetValue();
+    const auto old_accuracy = Settings::values.current_gpu_accuracy;
+    SCOPE_EXIT {
+        Settings::values.gpu_fence_behavior.SetValue(old_behavior);
+        Settings::values.current_gpu_accuracy = old_accuracy;
+    };
+    Settings::values.current_gpu_accuracy = Settings::GpuAccuracy::High;
+    Settings::values.gpu_fence_behavior.SetValue(Settings::GpuFenceBehavior::Default);
+    rasterizer.defer = true;
+    std::memset(page, 0, 16);
+    cache.CounterReport(0x10000, QueryType::Payload, QueryPropertiesFlags::IsAFence, 5, 0);
+    REQUIRE(rasterizer.pending.size() == 1);
+    rasterizer.pending.front()();
+    rasterizer.pending.clear();
+    REQUIRE(device_memory.Read<u32>(0x1000) == 12U);
+    device_memory.Write<u32>(0x1000, 0U);
+    REQUIRE(device_memory.Read<u32>(0x1000) == 0U);
+    CHECK_FALSE(cache.SemiFlushRegion(0x1000, sizeof(u32)));
+    CHECK(device_memory.Read<u32>(0x1000) == 0U);
+    cache.UnregisterPending();
+}

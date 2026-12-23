@@ -51,6 +51,7 @@
 #include "video_core/memory_manager.h"
 #include "video_core/nx2_perf.h"
 #include "video_core/page_filter.h"
+#include "video_core/pending_cpu_writes.h"
 #include "video_core/surface.h"
 #include "video_core/texture_cache/types.h"
 
@@ -439,9 +440,8 @@ public:
                                                           ObtainBufferOperation post_op);
     void FlushCachedWrites();
 
-    using PendingCpuWrites = std::function<void(const std::function<void(DAddr, size_t)>&)>;
-    void SetPendingCpuWrites(PendingCpuWrites source) {
-        pending_cpu_writes = std::move(source);
+    void SetPendingCpuWrites(PendingCpuWrites* source) {
+        pending_cpu_writes = source ? source : &default_pending_cpu_writes;
     }
 
     void ClaimCpuWrites(std::span<const std::pair<DAddr, u64>> ranges);
@@ -900,10 +900,7 @@ private:
 
     void RefreshRepackedVertexBuffers();
 
-    [[nodiscard]] Common::RangeSet<DAddr> PendingCpuWriteRanges();
-
-    void WriteDownloadedMemory(const Common::RangeSet<DAddr>& cpu_written, DAddr device_addr,
-                               const u8* data, u64 size);
+    void WriteDownloadedMemory(DAddr device_addr, const u8* data, u64 size);
     void InlineMemoryImplementation(DAddr dest_address, size_t copy_size,
                                     std::span<const u8> inlined_buffer);
 
@@ -1045,7 +1042,12 @@ private:
     std::deque<std::optional<Async_Buffer>> async_buffers;
     std::deque<boost::container::small_vector<BufferCopy, 4>> pending_downloads;
     std::deque<Common::RangeSet<DAddr>> pending_download_ranges;
-    PendingCpuWrites pending_cpu_writes;
+    PendingCpuWrites default_pending_cpu_writes;
+    PendingCpuWrites* pending_cpu_writes{&default_pending_cpu_writes};
+
+    PendingCpuWrites& PendingWrites() noexcept {
+        return pending_cpu_writes ? *pending_cpu_writes : default_pending_cpu_writes;
+    }
     std::optional<Async_Buffer> current_buffer;
 
     std::deque<Async_Buffer> async_buffers_death_ring;

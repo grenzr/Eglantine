@@ -12,9 +12,9 @@ Full reference: `docs/nx2/debug-mcp.mdx`, `tools/nx2/catalog/README.md`.
 
 ## Rules
 
-- Only talk to an emulator the user launched with `EDEN_NX2_DEBUG_SERVER=127.0.0.1:6545` (or one you started via `lab_ctl.py launch --max-seconds`). Never start or stop the user's emulator.
-- Try a live experiment before asking for a new build or run.
-- Restore every hash you reject, every injected input and every memory write before finishing.
+- Only talk to an emulator the user launched with the debug server enabled (Qt setting **Start Debug Session Automatically** / `mcp_debug_server`, or `EDEN_NX2_DEBUG_SERVER`) or one you started via `lab_ctl.py launch --max-seconds`. Never start or stop the user's emulator.
+- Prefer live switches and tools (`nvn_switches`, `nvn_draw_skip`, `nvn_draw_dump`, `capture_frame`, `reject_shaders`) over asking for a relaunch. Do not ask for a restart when a live switch can test the hypothesis; the user works interactively and restarts lose state. Restart only when the knob is env-only, and name the exact env var and what it tests.
+- Restore every hash you reject, every `nvn_draw_skip` and `nvn_switches` change, every injected input and every memory write before finishing.
 - `write_memory` needs `EDEN_NX2_DEBUG_WRITE=1` on the emulator; leave it off unless needed.
 
 ## Access
@@ -22,9 +22,11 @@ Full reference: `docs/nx2/debug-mcp.mdx`, `tools/nx2/catalog/README.md`.
 Two MCP servers are registered in `.mcp.json` and enabled in `.claude/settings.json`; they complement each other:
 
 - `eglantine` (HTTP, 127.0.0.1:6544, built into the emulator, PR #421): emulator-wide. Boot/pause/stop games, event timeline (logs, crashes, unimplemented service commands), IPC/SVC trace, memory watch, GDB breakpoints, GPU profile, routes, A/B tests. Needs the server enabled (Tools > MCP Server or `--mcp`); input and memory writes need Allow Writes. Client: `tools/mcp/scripts/mcp.py`.
-- `nx2-debug` (stdio adapter to the loopback debug server on 6545): rendering and shaders. `capture_frame`, live `reject_shaders` by key/hash, `read_gpu_memory`, frame-exact `input_sequence`. Needs `EDEN_NX2_DEBUG_SERVER`.
+- `nx2-debug` (stdio adapter to the loopback debug server on 6545): rendering and shaders. `capture_frame`, live `reject_shaders` by key/hash, `read_gpu_memory`, frame-exact `input_sequence`. Starts from the Qt setting **Tools → MCP Server → Start Debug Session Automatically** (`mcp_debug_server`, default port 6545) or `EDEN_NX2_DEBUG_SERVER`.
 
 Use `eglantine` to start the game and watch its behaviour, `nx2-debug` to bisect shaders and inspect frames. Tool names overlap (status, screenshot, read_memory) but are namespaced per server. Prefer one input source at a time.
+
+The debug server starts when the game boots, not when the app launches. When the Qt setting is on, `EDEN_NX2_DEBUG_SERVER` is absent from the process environment; that does not mean the server is off. Before claiming it is unavailable, check `ss -ltnp | grep 6545` and the log line `Debug server listening on 127.0.0.1:6545` after the game boots.
 
 `nx2-debug` runs `python3 -I tools/nx2/debug_mcp.py`, which connects to `EDEN_NX2_DEBUG_SERVER` (default `127.0.0.1:6545`). It reconnects after a game restart. If the MCP tools are unavailable, use one-shot calls:
 
@@ -53,11 +55,23 @@ Hashes and keys must be all 16 hex digits.
 | `input`, `input_sequence` | buttons/sticks for exact numbers of presented frames |
 | `sample` | profiler (Windows only) |
 
-Limits: `reject_shaders` does nothing on VTX-HLE (use `nvn_draw_skip`). On VTX-HLE `nvn_draw_dump` shows guest texture descriptors and CPU guest bytes, not the host image the draw bound (scaled twin or overlap-resolved storage), so zero bytes there do not prove the pass sampled zeros; check the `capture_frame` `pass` entries. On VTX-HLE `capture_frame` gives `present.png` (window picture, tone-mapped), a `present` entry with the raw guest image (`.raw.zst`, PNG, min/max/mean), `pass` colour/depth/stencil targets per render-target group, compute storage images (named `dispatch` entries), `sampled` textures when asked (`tic` and `sampled_tics` are NVN texture IDs; BC stand-ins keep host blocks plus a decoded PNG) and the frame's draw census (`pipeline` rows with `hashes`, unnamed `dispatch` rows); per-pipeline `pipeline` entries with a `draw` carry NVN stage hashes plus native `keys` (catalogue keys); `buffers` adds `draw_args`, `launch` and `buffer` entries copied from the buffer the GPU reads (`source`, `timing: pass_end` for draws, so pass-written storage shows post-pass bytes); `index` works, and `read_gpu_memory` reads the guest memory behind the NVN pools (virtual pools resolved and split at mapping ends), so un-written-back GPU writes are not visible; on the emulated GPU it writes GPU-modified data back first. `screenshot` works with the window hidden; a timed-out one is withdrawn. The adapter only resends read-only requests after a dropped connection. Wait at least 1 s after `nvn_draw_skip` / `nvn_switches` changes before sampling: the replay can sit ~30 submissions behind event waits, and a `screenshot` spans several presented frames. fps and input follow Switch 2 presents; one request at a time; no pause or frame step.
+Limits: `reject_shaders` does nothing on VTX-HLE (use `nvn_draw_skip`). On VTX-HLE `nvn_draw_dump` shows guest texture descriptors and CPU guest bytes, not the host image the draw bound (scaled twin or overlap-resolved storage), so zero bytes there do not prove the pass sampled zeros; check the `capture_frame` `pass` entries. Mirror-backed pools (`read_gpu_memory` reports `backing mirror`) can also read as zeros in `nvn_draw_dump`'s guest bytes; `capture_frame` with `buffers: true` gives the bytes the GPU actually binds (`source: mirror`). On VTX-HLE `capture_frame` gives `present.png` (window picture, tone-mapped), a `present` entry with the raw guest image (`.raw.zst`, PNG, min/max/mean), `pass` colour/depth/stencil targets per render-target group, compute storage images (named `dispatch` entries), `sampled` textures when asked (`tic` and `sampled_tics` are NVN texture IDs; BC stand-ins keep host blocks plus a decoded PNG) and the frame's draw census (`pipeline` rows with `hashes`, unnamed `dispatch` rows); per-pipeline `pipeline` entries with a `draw` carry NVN stage hashes plus native `keys` (catalogue keys); `buffers` adds `draw_args`, `launch` and `buffer` entries copied from the buffer the GPU reads (`source`, `timing: pass_end` for draws, so pass-written storage shows post-pass bytes); `index` works, and `read_gpu_memory` reads the guest memory behind the NVN pools (virtual pools resolved and split at mapping ends), so un-written-back GPU writes are not visible; on the emulated GPU it writes GPU-modified data back first. `screenshot` works with the window hidden; a timed-out one is withdrawn. The adapter only resends read-only requests after a dropped connection. Wait at least 1 s after `nvn_draw_skip` / `nvn_switches` changes before sampling: the replay can sit ~30 submissions behind event waits, and a `screenshot` spans several presented frames. fps and input follow Switch 2 presents; one request at a time; no pause or frame step.
+
+## When presents stop (freeze or hang)
+
+A fixed frame with `game_fps: 0.0` is not automatically a host deadlock. Re-read the timeline/log after the stall before concluding that: a guest panic is often logged seconds later as `Userspace PANIC`, `svcBreak`, `SetTerminateResult`, or `Emulation thread abandoned`. `report_list` only has data when `reporting_services` was on before the run. For a user-driven session, `python3 -I tools/nx2/session_watch.py --out DIR --no-pause` records the timeline; read `timeline.jsonl` after the stall.
 
 ## Bisecting a visual bug
 
-1. `screenshot` baseline. 2. `reject_shaders` half the candidates (keys from `diag-state.json` or the catalogue). 3. `screenshot`, compare. 4. Halve again. 5. Restore all. 6. Record the finding in the catalogue.
+Keep the camera still and compare downscaled or blurred screenshots (or a known-good reference), not raw per-pixel differences: dithering/noise changes pixels frame to frame.
+
+- **Emulated GPU:** `references/emulated-gpu-bisect.md` (live `reject_shaders` by key/hash; restore every reject).
+- **VTX-HLE (live switches, no relaunch):**
+  1. `capture_frame` to find the pass and draw ordinals (`pass` entries, `pipeline` entries with `draw`, `shaders`, `keys`).
+  2. `nvn_draws` lists distinct pipelines by stage hash; `nvn_draw_skip` skips by any stage hash. `first`/`count` count only matching draws; to skip a range of global draw ordinals from `capture_frame` (`first_draw`), pass every pipeline's stage hashes (≤256) so every draw matches.
+  3. Halve the matching range until the artifact disappears; restore with `{"action":"clear"}`.
+  4. `nvn_switches` A/Bs replay caches and stale-data hypotheses live (`mirror_hash_always`, `tex_hash_always`, `ubo_mirror`, `state_cache`, ...); `{"action":"clear"}` restores. Wait ≥1 s after changes.
+  5. `nvn_draw_dump` gives bindings, depth state and guest bytes; `capture_frame {"buffers":true}` gives the bytes the GPU reads. Record the program in the catalogue.
 
 ## Keys vs hashes
 

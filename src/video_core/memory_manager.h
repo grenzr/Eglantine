@@ -51,6 +51,8 @@ public:
     [[nodiscard]] GPUVAddr GetNativeSyncpointShim() const noexcept {
         return native_syncpoint_shim.load(std::memory_order_acquire);
     }
+    [[nodiscard]] bool OverlapsSyncpointShim(GPUVAddr address, u64 size) const;
+    [[nodiscard]] std::optional<u32> SyncpointShimId(GPUVAddr address) const;
     static constexpr u32 NumShimSyncpoints = 192;
 
     void EnableNativeTiling() {
@@ -65,6 +67,14 @@ public:
 
     inline size_t GetID() const noexcept {
         return unique_identifier;
+    }
+
+    MaxwellDeviceMemoryManager& DeviceMemory() noexcept {
+        return memory;
+    }
+
+    const MaxwellDeviceMemoryManager& DeviceMemory() const noexcept {
+        return memory;
     }
 
     void BindRasterizer(VideoCore::RasterizerInterface* rasterizer);

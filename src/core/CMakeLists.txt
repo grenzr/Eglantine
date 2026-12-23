@@ -35,6 +35,7 @@ add_library(core STATIC
     vr/vr_net.cpp
     vr/vr_net.h
     vr/vr_types.h
+    host_wait_margin.h
     cpu_manager.cpp
     cpu_manager.h
     det_mode.cpp

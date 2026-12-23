@@ -49,6 +49,7 @@ struct NupDecompressCache {
     std::size_t bytes{};
     std::size_t cap{DefaultCap};
     std::filesystem::path spill_dir;
+    u64 keep_limit{};
     std::unordered_map<std::size_t, std::shared_ptr<NupSpillFile>> spills;
 
     Buffer* Find(std::size_t file_index) {
@@ -125,6 +126,9 @@ public:
     static void RemoveLeftoverSpills(const std::filesystem::path& dir);
     static u64 CurrentProcessIdForSpills();
 
+    static constexpr u64 DefaultKeepLimit = u64{32} << 30;
+    void KeepUnpackedFiles(u64 limit = DefaultKeepLimit);
+
     static VirtualDir MergeShadowDirs(const VirtualDir& base, const VirtualDir& overlay);
 
     explicit NupContainer(VirtualFile file_,
@@ -147,6 +151,7 @@ public:
     std::optional<std::size_t> FindBasePackage(std::optional<u64> program_id = std::nullopt) const;
     std::optional<std::size_t> FindBestUpdatePackage(
         std::optional<u64> program_id = std::nullopt) const;
+    std::optional<std::size_t> FindUpgradePack(u64 program_id);
     VirtualDir GetProgramRomFSDir(u64 program_id);
 
     VirtualFile OpenFile(std::size_t file_index);

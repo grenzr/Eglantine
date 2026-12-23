@@ -435,6 +435,7 @@ void Fsr3Upscaler::CreateResources(VkExtent2D render_size, VkExtent2D upscale_si
     output = CreateTexture(VK_FORMAT_R16G16B16A16_SFLOAT, uw, uh);
     render_capacity = render_size;
     upscale_extent = upscale_size;
+    upscale_capacity = upscale_size;
     first_execution = true;
     frame_parity = 0;
     LOG_INFO(Render_Vulkan, "FSR 3.1 upscaler: {}x{} -> {}x{}", rw, rh, uw, uh);
@@ -443,15 +444,17 @@ void Fsr3Upscaler::CreateResources(VkExtent2D render_size, VkExtent2D upscale_si
 void Fsr3Upscaler::Upscale(const Inputs& in) {
     if (!output.image || in.render_size.width > render_capacity.width ||
         in.render_size.height > render_capacity.height ||
-        in.upscale_size.width != upscale_extent.width ||
-        in.upscale_size.height != upscale_extent.height) {
+        in.upscale_size.width > upscale_capacity.width ||
+        in.upscale_size.height > upscale_capacity.height) {
         if (output.image) {
             scheduler.Finish();
         }
         CreateResources({(std::max)(in.render_size.width, in.upscale_size.width),
                          (std::max)(in.render_size.height, in.upscale_size.height)},
-                        in.upscale_size);
+                        {(std::max)(upscale_capacity.width, in.upscale_size.width),
+                         (std::max)(upscale_capacity.height, in.upscale_size.height)});
     }
+    upscale_extent = in.upscale_size;
     render_extent = in.render_size;
     const bool first = first_execution;
     const bool reset = in.reset || first;

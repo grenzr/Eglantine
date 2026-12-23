@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "video_core/renderer_vulkan/nvn/nvn_draw_resources.h"
@@ -107,6 +108,7 @@ struct DrawPlan {
     std::vector<ImageDiagnostic> diagnostics;
     std::vector<FeedbackCopy> feedback;
     std::vector<UniformCopy> uniform_copies;
+    std::vector<std::pair<u64, u64>> gpu_written;
     VkDescriptorSet set{VK_NULL_HANDLE};
     bool graphics{true};
     bool read_only_depth{};
@@ -133,6 +135,7 @@ struct DrawPlan {
         diagnostics.clear();
         feedback.clear();
         uniform_copies.clear();
+        gpu_written.clear();
         set = VK_NULL_HANDLE;
         read_only_depth = false;
         raw_global_writes = false;

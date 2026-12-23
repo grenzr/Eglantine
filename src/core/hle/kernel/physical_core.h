@@ -68,6 +68,7 @@ private:
     KThread* m_current_thread{};
     std::atomic<bool> m_is_interrupted{};
     bool m_is_single_core{};
+    bool m_is_sleeping_on_cv{};
 };
 
 }

@@ -28,6 +28,7 @@ The **Performance > GPU** page writes its switches to `nx2_switches.txt` instead
 | `EDEN_NX2_PRIVATE_DRIVER_CACHE` | `0`, `false`, or `no` disables; otherwise enabled | Performance > Shaders > Separate driver shader cache (Linux only) | Linux only (not Android) | Leaves the driver shader caches shared when disabled. Only checked while the saved private cache option is enabled. |
 | `EDEN_NX2_VCACHE` | `0` turns off; any other value turns on | CPU → Pin Emulation Threads to 3D V-Cache CCD | Windows and Linux (not Android) | Only has an effect on dual-CCD CPUs with asymmetric L3 cache. |
 | `EDEN_NX2_NO_REACTIVE` | `1` (or a value starting with `1`) | Graphics → Advanced → Enable Reactive Flushing | All platforms | Disables reactive flushing for Switch 2 programs only. Other values have no effect. |
+| `EDEN_NX2_NO_SEPARATE_ARRAYS` | `1` disables; unset or `0` enables | None (emulated Vulkan renderer tuning) | All platforms | Keeps large sampled texture arrays in descriptor set 0 instead of the [separate texture array set](../nx2/separate-texture-arrays.mdx). |
 | `EDEN_NX2_COLD_HINT` | `0`/`off`, `low`/`2`, or `1`/`always` | Performance > RAM > Release uploaded guest memory | Linux and Windows; no effect on macOS | On Windows, only paging out is available. |
 
 ## Performance > GPU launch arguments

@@ -21,6 +21,35 @@ TEST_CASE("Idle texture retention never delays pressure-driven collection",
     CHECK(TextureCacheCollectionAge(false, false, ~u64{0}) == 3600);
 }
 
+TEST_CASE("Texture cache burst reserve protects scene changes on large budgets",
+          "[video_core][texture_cache_budget]") {
+    using VideoCommon::TextureCacheBurstLimit;
+    using VideoCommon::TextureCacheBurstReserve;
+    CHECK(TextureCacheBurstReserve(0, false, 0) == 0);
+    CHECK(TextureCacheBurstReserve(4_GiB, false, 0) == 0);
+    CHECK(TextureCacheBurstReserve(8_GiB - 1, false, 0) == 0);
+    CHECK(TextureCacheBurstReserve(8_GiB, false, 0) == 1_GiB);
+    CHECK(TextureCacheBurstReserve(12_GiB, false, 0) == 1_GiB);
+    CHECK(TextureCacheBurstReserve(4_GiB, true, 512_MiB) == 512_MiB);
+    CHECK(TextureCacheBurstReserve(12_GiB, true, 0) == 0);
+    CHECK(TextureCacheBurstReserve(12_GiB, true, 2_GiB) == 2_GiB);
+
+    CHECK(TextureCacheBurstLimit(5_GiB, 0) == 5_GiB);
+    CHECK(TextureCacheBurstLimit(5_GiB, 1_GiB) == 4_GiB);
+    CHECK(TextureCacheBurstLimit(10_GiB, 1_GiB) == 9_GiB);
+    CHECK(TextureCacheBurstLimit(5_GiB, 8_GiB) == 2560_MiB);
+    CHECK(TextureCacheBurstLimit(1_MiB, ~u64{0}) == 512_KiB);
+    CHECK(TextureCacheBurstLimit(0, 1_GiB) == 0);
+    for (const u64 budget : {1_GiB, 4_GiB, 8_GiB, 10_GiB, 16_GiB, 64_GiB}) {
+        const u64 limit = (std::max)(u64{5_GiB}, budget / 8 * 5);
+        const u64 reserve = TextureCacheBurstReserve(budget, false, 0);
+        const u64 bounded = TextureCacheBurstLimit(limit, reserve);
+        CAPTURE(budget);
+        CHECK(bounded <= limit);
+        CHECK(bounded >= limit / 2);
+    }
+}
+
 TEST_CASE("Native texture cache limits follow available budget and retain small card limits",
           "[video_core][texture_cache_budget]") {
     using VideoCommon::NativeTextureCacheCriticalLimit;

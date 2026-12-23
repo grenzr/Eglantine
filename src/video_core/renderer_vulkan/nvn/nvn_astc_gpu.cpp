@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
 
@@ -27,8 +28,11 @@ struct PushConstants {
     u32 block_height_mask;
     u32 native_tiling;
     u32 srgb;
+    u32 level_extent_pad;
+    std::array<u32, 2> level_extent;
 };
-static_assert(sizeof(PushConstants) == 36);
+static_assert(offsetof(PushConstants, level_extent) == 40);
+static_assert(sizeof(PushConstants) == 48);
 
 struct DirectBcConstants {
     AstcBcPushConstants geometry;
@@ -206,6 +210,8 @@ void AstcGpuDecoder::DispatchLevel(vk::CommandBuffer cmd, VkBuffer input, u64 in
         .block_height_mask = (1u << level.tile_height) - 1u,
         .native_tiling = level.native_tiling ? 1u : 0u,
         .srgb = level.srgb,
+        .level_extent_pad = 0,
+        .level_extent = {0, 0},
     };
     cmd.PushConstants(*pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, constants);
     cmd.Dispatch((level.columns + 7) / 8, (level.rows + 7) / 8, level.layers);

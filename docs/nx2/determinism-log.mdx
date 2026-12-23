@@ -294,6 +294,10 @@ With `EDEN_NX2_DETERMINISTIC=1` (with `--singlecore` and the Vulkan renderer):
   steady clock's base time and the time services' wall-clock reads use it instead of the host's
   wall-clock seconds, which differ from run to run (and split runs when a second boundary fell
   between them). The steady-clock update runs on the CPU thread at its CoreTiming time.
+- The random seed is fixed: when `rng_seed_enabled` is off, the kernel's random entropy, the `spl`
+  random generator and the code ASLR offsets of the application and KIPs use seed 0 instead of
+  host time or host randomness. Without it, Yoshi and the Mysterious Book diverged from the first
+  present. A seed set in the settings is used as before.
 - Audio in from the microphone (the raw input device or the default source) returns silence: what the host
   device captured is not reproducible.
 - The `hwacod` Opus service writes its output, the completion record and the ring's write index

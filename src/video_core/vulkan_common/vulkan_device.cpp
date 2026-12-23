@@ -28,6 +28,7 @@
 #include "common/fs/fs.h"
 #include "common/fs/path_util.h"
 #include "common/literals.h"
+#include "common/memory_detect.h"
 #include <ranges>
 #include "common/settings.h"
 #include "common/settings_enums.h"
@@ -1490,6 +1491,10 @@ void Device::RemoveUnsuitableExtensions() {
     RemoveExtensionFeatureIfUnsuitable(extensions.depth_clip_control, features.depth_clip_control,
                                        VK_EXT_DEPTH_CLIP_CONTROL_EXTENSION_NAME);
 
+    extensions.depth_clip_enable = features.depth_clip_enable.depthClipEnable;
+    RemoveExtensionFeatureIfUnsuitable(extensions.depth_clip_enable, features.depth_clip_enable,
+                                       VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME);
+
     extensions.descriptor_buffer = features.descriptor_buffer.descriptorBuffer &&
                                    std::getenv("EDEN_NX2_NO_DESCRIPTOR_BUFFER") == nullptr;
     RemoveExtensionFeatureIfUnsuitable(extensions.descriptor_buffer, features.descriptor_buffer,
@@ -1951,11 +1956,15 @@ void Device::CollectPhysicalMemoryInfo() {
         const VkMemoryHeap& main = mem_properties.memoryHeaps[main_heap];
         u64 heap_size = mem_properties.memoryHeaps[element].size;
         if (is_heap_local) {
-            if ((main.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) == 0 || heap_size > main.size) {
+            if (!is_integrated &&
+                ((main.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) == 0 || heap_size > main.size)) {
                 main_heap = element;
             }
             heap_size = limit(heap_size);
             local_memory += heap_size;
+        }
+        if (is_integrated && heap_size > limit(main.size)) {
+            main_heap = element;
         }
         if (extensions.memory_budget) {
             device_initial_usage += budget.heapUsage[element];
@@ -1967,8 +1976,20 @@ void Device::CollectPhysicalMemoryInfo() {
     }
     if (is_integrated) {
         const s64 available_memory = static_cast<s64>(device_access_memory - device_initial_usage);
-        const u64 memory_size = Settings::values.vram_usage_mode.GetValue() == Settings::VramUsageMode::Aggressive ? 6_GiB : 4_GiB;
-        device_access_memory = static_cast<u64>(std::max<s64>(std::min<s64>(available_memory - 8_GiB, memory_size), std::min<s64>(local_memory, memory_size)));
+        const u64 host_ram = Common::GetMemInfo().TotalPhysicalMemory;
+        const bool aggressive =
+            Settings::values.vram_usage_mode.GetValue() == Settings::VramUsageMode::Aggressive;
+        u64 memory_size = aggressive ? 6_GiB : 4_GiB;
+        if (host_ram != 0 && host_ram <= 10_GiB) {
+            memory_size = aggressive ? 2_GiB : 1536_MiB;
+        } else if (host_ram != 0 && host_ram <= 18_GiB) {
+            memory_size = aggressive ? 3_GiB : 2304_MiB;
+        }
+        const s64 system_share = available_memory > static_cast<s64>(8_GiB)
+                                     ? available_memory - static_cast<s64>(8_GiB)
+                                     : (available_memory * 3) / 4;
+        device_access_memory = static_cast<u64>(std::max<s64>(
+            std::min<s64>(system_share, memory_size), std::min<s64>(local_memory, memory_size)));
     } else {
         const u64 reserve_memory = Settings::GetVramReserve(device_access_memory);
         device_access_memory -= reserve_memory;

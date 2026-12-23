@@ -38,3 +38,13 @@ Delete the comment or record a decision in docs/adr, then run
 EOF
     exit 1
 fi
+
+if ! python3 -I tools/stack-lint.py; then
+    echo "Error: see docs/adr/0024-prove-fixes-with-project-tools.mdx for the allowed languages."
+    exit 1
+fi
+
+if ! python3 -I tools/formal-coverage.py check; then
+    echo "Error: a formal model no longer describes the code. Update it, then run its tests and sync it."
+    exit 1
+fi

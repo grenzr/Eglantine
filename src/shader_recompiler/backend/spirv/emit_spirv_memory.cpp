@@ -157,6 +157,11 @@ void EmitWriteGlobalS8(EmitContext& ctx, Id address, Id value) {
 }
 
 void EmitWriteGlobalU16(EmitContext& ctx, Id address, Id value) {
+    if (Sirit::ValidId(ctx.write_global_func_u16)) {
+        ctx.OpFunctionCall(ctx.void_id, ctx.write_global_func_u16, address,
+                           ctx.OpUConvert(ctx.U16, value));
+        return;
+    }
     WriteRawSubword(ctx, address, value, 16);
 }
 

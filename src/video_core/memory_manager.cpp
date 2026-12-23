@@ -88,6 +88,21 @@ void MemoryManager::SetNativeSyncpointShim(GPUVAddr address) {
     native_syncpoint_shim.store(address, std::memory_order_release);
 }
 
+bool MemoryManager::OverlapsSyncpointShim(GPUVAddr address, u64 size) const {
+    const GPUVAddr shim = native_syncpoint_shim.load(std::memory_order_acquire);
+    return shim != 0 && size != 0 && address < shim + NumShimSyncpoints * sizeof(u32) &&
+           address + size > shim;
+}
+
+std::optional<u32> MemoryManager::SyncpointShimId(GPUVAddr address) const {
+    const GPUVAddr shim = native_syncpoint_shim.load(std::memory_order_acquire);
+    if (shim == 0 || address < shim || address >= shim + NumShimSyncpoints * sizeof(u32) ||
+        !Common::IsAligned(address - shim, sizeof(u32))) {
+        return std::nullopt;
+    }
+    return static_cast<u32>((address - shim) / sizeof(u32));
+}
+
 MemoryManager::~MemoryManager() = default;
 
 void MemoryManager::SetEntry(size_t position, MemoryManager::EntryType entry, bool is_big_page) {

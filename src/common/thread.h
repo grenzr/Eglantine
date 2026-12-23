@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from https://github.com/zortos293/Lichii/pull/1016 and https://github.com/zortos293/Lichii/pull/1733
 
 // SPDX-FileCopyrightText: 2013 Dolphin Emulator Project
 // SPDX-FileCopyrightText: 2014 Citra Emulator Project
@@ -20,10 +21,19 @@ namespace Common {
 
 class Event {
 public:
+#ifdef _WIN32
+    ~Event();
+#endif
+
     void Set() {
         std::scoped_lock lk{mutex};
         if (!is_set) {
             is_set = true;
+#ifdef _WIN32
+            if (sleepers != 0) {
+                WakeSleeper();
+            }
+#endif
             condvar.notify_one();
         }
     }
@@ -35,6 +45,8 @@ public:
     }
 
     bool WaitFor(const std::chrono::nanoseconds time);
+    bool SleepFor(const std::chrono::nanoseconds time);
+    bool SpinFor(const std::chrono::nanoseconds time);
 
     template<class Clock, class Duration>
     bool WaitUntil(const std::chrono::time_point<Clock, Duration> time) {
@@ -55,9 +67,17 @@ public:
     }
 
 private:
+#ifdef _WIN32
+    void WakeSleeper();
+#endif
+
     alignas(64) std::atomic<bool> is_set{false};
     std::condition_variable condvar;
     std::mutex mutex;
+#ifdef _WIN32
+    void* sleep_wake{};
+    u32 sleepers{};
+#endif
 };
 
 class Barrier {
@@ -111,5 +131,7 @@ void SetCurrentThreadToAllCores();
 
 void RefreshThreadPolicies();
 void PollThreadPolicies();
+
+bool WaitForFlag(const std::atomic<bool>& flag, std::chrono::steady_clock::time_point deadline);
 
 }

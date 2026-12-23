@@ -303,6 +303,7 @@ DescriptorLayout BuildDescriptorLayout(std::span<const StageInfo> stages,
             entry.is_written = desc.is_written;
             entry.is_read = desc.is_read;
             entry.is_integer = desc.is_integer;
+            entry.is_atomic_target = desc.is_atomic;
             if (desc.handle_program != ~0U) {
                 ApplyHandleProgram(entry, info, desc.handle_program);
             } else {

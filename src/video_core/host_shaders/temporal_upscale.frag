@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-
 #version 450
 
 layout(binding = 0) uniform sampler2D input_color;
@@ -17,11 +16,13 @@ layout(push_constant) uniform PushConstants {
     float clip_width;
     float clip_motion;
     float kernel_motion;
+    ivec2 render_size;
+    ivec2 output_size;
+    ivec2 history_size;
 };
 
 layout(location = 0) in vec2 texcoord;
 layout(location = 0) out vec4 color;
-
 
 vec3 Compress(vec3 c) {
     return c / (1.0 + max(max(c.r, c.g), c.b));
@@ -61,18 +62,26 @@ vec3 SampleHistory(vec2 position) {
     const vec2 texel0 = texel1 - 1.0;
     const vec2 texel3 = texel1 + 2.0;
     const vec2 texel12 = texel1 + w2 / w12;
-    vec3 sum = texture(history, vec2(texel12.x, texel0.y)).rgb * (w12.x * w0.y);
-    sum += texture(history, vec2(texel0.x, texel12.y)).rgb * (w0.x * w12.y);
-    sum += texture(history, texel12).rgb * (w12.x * w12.y);
-    sum += texture(history, vec2(texel3.x, texel12.y)).rgb * (w3.x * w12.y);
-    sum += texture(history, vec2(texel12.x, texel3.y)).rgb * (w12.x * w3.y);
+    vec3 sum = textureLod(history, vec2(texel12.x, texel0.y), 0.0).rgb * (w12.x * w0.y);
+    sum += textureLod(history, vec2(texel0.x, texel12.y), 0.0).rgb * (w0.x * w12.y);
+    sum += textureLod(history, texel12, 0.0).rgb * (w12.x * w12.y);
+    sum += textureLod(history, vec2(texel3.x, texel12.y), 0.0).rgb * (w3.x * w12.y);
+    sum += textureLod(history, vec2(texel12.x, texel3.y), 0.0).rgb * (w12.x * w3.y);
     const float weight = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
     return max(sum / weight, vec3(0.0));
 }
 
 void main() {
-    const ivec2 input_size = textureSize(input_color, 0);
-    const ivec2 motion_size = textureSize(motion_vectors, 0);
+    const ivec2 input_size = render_size;
+    if (current_weight < 0.0) {
+        const vec2 position = clamp(texcoord * vec2(input_size) + jitter,
+                                    vec2(0.5), vec2(input_size) - vec2(0.5));
+        color = vec4(textureLod(input_color, position, 0.0).rgb, 1.0);
+        imageStore(next_history, ivec2(gl_FragCoord.xy), color);
+        return;
+    }
+    const bool has_region = render_size != textureSize(input_color, 0);
+    const ivec2 motion_size = has_region ? render_size : textureSize(motion_vectors, 0);
     const vec2 target = texcoord * vec2(input_size);
     const ivec2 nearest = ivec2(floor(target + jitter));
 
@@ -93,8 +102,9 @@ void main() {
         }
     }
     const vec2 previous = texcoord + motion * motion_scale;
-    const vec2 history_position = previous * vec2(textureSize(history, 0));
-    const float moved = smoothstep(0.02, 0.25, length(motion * motion_scale * vec2(textureSize(history, 0))));
+    const vec2 history_extent = vec2(history_size);
+    const vec2 history_position = previous * history_extent;
+    const float moved = smoothstep(0.02, 0.25, length(motion * motion_scale * history_extent));
     const float moving = max(moved, texture(history, history_position).a);
     const float kernel = mix(kernel_scale, kernel_motion, moving);
     const float clip = mix(clip_width, clip_motion, moving);

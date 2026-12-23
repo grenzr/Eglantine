@@ -1,0 +1,8 @@
+{
+ "title": "0400F43008C44001",
+ "game": "Pokemon Legends: Z-A - Nintendo Switch 2 Edition",
+ "notes": "",
+ "programs": [
+  {"key": "f4fbf413d158b4a1", "hash": "51230948e54ed46c", "stage": "fragment", "object": "Opening train-station slab draws (world material; cubemap and cascaded shadow arrays)", "how": "nvn_draws: 85 draws with vertex hash be72adb49bd9ac50 (key e3b5a456359465b0); nvn_draw_skip of this fragment hash clears the slabs and reveals the train/station scene; 61 of the draws are in main scene pass 20 (capture_frame).", "notes": "ZA uses upper-left window origin; slabs are nearer than the scene in reversed-Z depth. Slabs seen on VTX-HLE; emulated GPU path showed the black world in the same scene.", "source": "live nvn_draw_skip + capture_frame on nx2-experimental", "updated": "2026-12-21T17:28:50Z"}
+ ]
+}

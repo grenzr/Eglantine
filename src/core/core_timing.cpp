@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from https://github.com/zortos293/Lichii/pull/1016 and https://github.com/zortos293/Lichii/pull/1733
 
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -8,14 +9,19 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <array>
+#include <cstdlib>
 #include <limits>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <utility>
+#include <vector>
 #include "common/cpu_features.h"
 #include "common/logging.h"
+#include "common/thread_cpu_clock.h"
 
 #ifdef _WIN32
 #include "common/windows/timer_resolution.h"
@@ -25,6 +31,7 @@
 #include "core/core_timing.h"
 #include "core/det_mode.h"
 #include "core/hardware_properties.h"
+#include "core/host_wait_margin.h"
 
 namespace Core::Timing {
 
@@ -46,6 +53,57 @@ constexpr u32 CpuClockTargetMhz(Settings::CpuClock clock) {
 }
 
 namespace {
+
+struct HostWaitWindow {
+    s64 start{};
+    std::optional<u64> cpu_start;
+    u64 waits{};
+    u64 woken{};
+    s64 sleep_ns{};
+    s64 precise_ns{};
+    std::vector<s64> wake_late;
+    std::vector<s64> event_late;
+    std::vector<s64> one_shot_late;
+};
+
+thread_local HostWaitWindow t_host_wait;
+thread_local HostWaitMargin t_host_wait_margin;
+
+void LogHostWait(s64 now) {
+    HostWaitWindow& w = t_host_wait;
+    const auto percentiles = [](std::vector<s64>& late) -> std::array<s64, 3> {
+        if (late.empty()) {
+            return {};
+        }
+        std::sort(late.begin(), late.end());
+        return {late[late.size() / 2] / 1000, late[late.size() * 99 / 100] / 1000,
+                late.back() / 1000};
+    };
+    const auto wake = percentiles(w.wake_late);
+    const auto event = percentiles(w.event_late);
+    const auto one_shot = percentiles(w.one_shot_late);
+    const f64 seconds = static_cast<f64>(now - w.start) / 1e9;
+    const std::optional<u64> cpu = Common::CurrentThreadCpuTimeNs();
+    LOG_INFO(Core_Timing,
+             "HostTiming wait: {} waits, {} woken by new events, OS sleep {:.1f} ms/s, "
+             "precise wait {:.1f} ms/s, margin {} us; wake late p50/p99/max {}/{}/{} us; {} events "
+             "late p50/p99/max {}/{}/{} us, {} of them one-shot p50/p99/max {}/{}/{} us; thread "
+             "CPU {}",
+             w.waits, w.woken, static_cast<f64>(w.sleep_ns) / 1e6 / seconds,
+             static_cast<f64>(w.precise_ns) / 1e6 / seconds, t_host_wait_margin.Estimate() / 1000,
+             wake[0], wake[1], wake[2], w.event_late.size(), event[0], event[1], event[2],
+             w.one_shot_late.size(), one_shot[0], one_shot[1], one_shot[2],
+             cpu && w.cpu_start
+                 ? fmt::format("{:.1f}%", static_cast<f64>(*cpu - *w.cpu_start) / 1e7 / seconds)
+                 : std::string{"unknown"});
+    w.start = now;
+    w.cpu_start = cpu;
+    w.waits = w.woken = 0;
+    w.sleep_ns = w.precise_ns = 0;
+    w.wake_late.clear();
+    w.event_late.clear();
+    w.one_shot_late.clear();
+}
 
 struct EventRegistry {
     std::mutex mutex;
@@ -130,6 +188,11 @@ void CoreTiming::Initialize(std::function<void()>&& on_thread_init_) {
     event_fifo_id = 0;
     cpu_ticks.store(0, std::memory_order_relaxed);
     cycle_remainder = 0;
+    if (const char* stats = std::getenv("EDEN_NX2_HOSTTIMING_STATS")) {
+        host_wait_stats.store(std::strtol(stats, nullptr, 10) != 0, std::memory_order_relaxed);
+    } else {
+        host_wait_stats.store(false, std::memory_order_relaxed);
+    }
     if (is_multicore) {
         timer_thread = std::jthread([this](std::stop_token stop_token) {
             Common::SetCurrentThreadName("HostTiming");
@@ -141,11 +204,8 @@ void CoreTiming::Initialize(std::function<void()>&& on_thread_init_) {
             while (!stop_token.stop_requested()) {
                 while (!paused && !stop_token.stop_requested()) {
                     paused_set = false;
-                    if (auto const next_time = Advance(); next_time) {
-                        auto const wait_time = *next_time - GetGlobalTimeNs().count();
-                        if (wait_time > 0) {
-                            event.WaitFor(std::chrono::nanoseconds(wait_time));
-                        }
+                    if (const NextEvents next = AdvanceEvents(); next.next) {
+                        WaitForEvent(*next.next, next.one_shot);
                     } else {
                         wait_set = true;
                         event.Wait();
@@ -156,6 +216,40 @@ void CoreTiming::Initialize(std::function<void()>&& on_thread_init_) {
                 pause_event.Wait();
             }
         });
+    }
+}
+
+void CoreTiming::WaitForEvent(s64 next_time, std::optional<s64> one_shot_time) {
+    const s64 start = GetGlobalTimeNs().count();
+    if (next_time <= start) {
+        return;
+    }
+    const s64 margin = t_host_wait_margin.Get(start);
+    const bool precise = one_shot_time && *one_shot_time - margin <= start;
+    const s64 wake = one_shot_time ? (std::min)(next_time, *one_shot_time - margin) : next_time;
+    const bool signalled = precise ? event.SpinFor(std::chrono::nanoseconds{next_time - start})
+                                   : event.SleepFor(std::chrono::nanoseconds{wake - start});
+    const s64 end = GetGlobalTimeNs().count();
+    if (precise) {
+        t_host_wait_margin.OnPreciseWait(end - start);
+    } else if (!signalled) {
+        t_host_wait_margin.OnOversleep(end - wake);
+    }
+    if (!host_wait_stats.load(std::memory_order_relaxed)) {
+        return;
+    }
+    HostWaitWindow& w = t_host_wait;
+    ++w.waits;
+    w.woken += signalled;
+    (precise ? w.precise_ns : w.sleep_ns) += end - start;
+    if (!precise && !signalled) {
+        w.wake_late.push_back(end - wake);
+    }
+    if (w.start == 0) {
+        w.start = end;
+        w.cpu_start = Common::CurrentThreadCpuTimeNs();
+    } else if (end - w.start >= 1'000'000'000) {
+        LogHostWait(end);
     }
 }
 
@@ -379,8 +473,12 @@ u64 CoreTiming::GetGPUTicks() const {
 }
 
 std::optional<s64> CoreTiming::Advance() {
+    return AdvanceEvents().next;
+}
+
+CoreTiming::NextEvents CoreTiming::AdvanceEvents() {
     if (IsStopRequested()) {
-        return std::nullopt;
+        return {};
     }
 
     std::scoped_lock lock{advance_lock, basic_lock};
@@ -395,21 +493,26 @@ std::optional<s64> CoreTiming::Advance() {
         if (const auto event_type{evt.type.lock()}) {
             const auto evt_time = evt.time;
             const auto evt_sequence_num = event_type->sequence_number;
+            const std::chrono::nanoseconds late{GetGlobalTimeNs().count() - evt_time};
+            if (is_multicore && host_wait_stats.load(std::memory_order_relaxed)) {
+                t_host_wait.event_late.push_back(late.count());
+                if (evt.reschedule_time == 0) {
+                    t_host_wait.one_shot_late.push_back(late.count());
+                }
+            }
 
             if (evt.reschedule_time == 0) {
                 event_queue.pop();
 
                 basic_lock.unlock();
 
-                event_type->callback(
-                    evt_time, std::chrono::nanoseconds{GetGlobalTimeNs().count() - evt_time});
+                event_type->callback(evt_time, late);
 
                 basic_lock.lock();
             } else {
                 basic_lock.unlock();
 
-                const auto new_schedule_time{event_type->callback(
-                    evt_time, std::chrono::nanoseconds{GetGlobalTimeNs().count() - evt_time})};
+                const auto new_schedule_time{event_type->callback(evt_time, late)};
 
                 basic_lock.lock();
 
@@ -435,11 +538,16 @@ std::optional<s64> CoreTiming::Advance() {
         global_timer = GetGlobalTimeNs().count();
     }
 
-    if (!event_queue.empty()) {
-        return event_queue.top().time;
-    } else {
-        return std::nullopt;
+    if (event_queue.empty()) {
+        return {};
     }
+    NextEvents next{.next = event_queue.top().time, .one_shot = std::nullopt};
+    for (const Event& e : event_queue) {
+        if (e.reschedule_time == 0 && (!next.one_shot || e.time < *next.one_shot)) {
+            next.one_shot = e.time;
+        }
+    }
+    return next;
 }
 
 std::shared_ptr<EventType> CoreTiming::FindEventType(std::string_view name,

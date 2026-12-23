@@ -1,0 +1,103 @@
+{
+  "synced_commit": "f092d1f6ce7942e9f3ca20be8a8dc508e43d8f7c",
+  "covered": [
+    {
+      "file": "src/core/hle/service/nvdrv/devices/nvhost_gpu.cpp",
+      "what": "submit: load the suspension count, copy the words",
+      "from": "entries.snapshot_suspensions =",
+      "to": "offset += entry.size;",
+      "hash": "e058cefabd5f8781"
+    },
+    {
+      "file": "src/core/hle/service/nvdrv/devices/nvhost_gpu.cpp",
+      "what": "submit: queue the list, then its fence increment",
+      "from": "params.fence.id = channel_syncpoint;",
+      "to": "flags.raw = 0;",
+      "hash": "1d9150310850a18f"
+    },
+    {
+      "file": "src/video_core/dma_pusher.h",
+      "what": "Push: copy again when the count moved",
+      "from": "void Push(CommandList&& entries) {",
+      "to": "void DispatchCalls();",
+      "hash": "9b82eb33006871e3"
+    },
+    {
+      "file": "src/video_core/dma_pusher.cpp",
+      "what": "Step: resume and copy every queued list again",
+      "from": "bool DmaPusher::Step() {",
+      "to": "CommandList& command_list = dma_pushbuffer.front();",
+      "hash": "39b58aaa8a5fb1c7"
+    },
+    {
+      "file": "src/video_core/dma_pusher.cpp",
+      "what": "Step: choose the submitted copy or live memory",
+      "from": "const bool submitted =\n",
+      "to": "static const bool check_parsed_entries",
+      "hash": "05b56498406ac23d"
+    },
+    {
+      "file": "src/video_core/dma_pusher.cpp",
+      "what": "RefreshSnapshot",
+      "from": "void DmaPusher::RefreshSnapshot(",
+      "to": "void DmaPusher::RefreshDeferredEntries(",
+      "hash": "c2433278d8245c54"
+    },
+    {
+      "file": "src/video_core/engines/puller.cpp",
+      "what": "ResumeAcquire",
+      "from": "bool Puller::ResumeAcquire(",
+      "to": "void Puller::ProcessBindMethod(",
+      "hash": "98d69fea4a338ed7"
+    },
+    {
+      "file": "src/video_core/engines/puller.cpp",
+      "what": "suspend on an unmet acquire",
+      "from": "PendingAcquire acquire{\n            .address = regs.semaphore_address",
+      "to": "void Puller::ProcessSemaphoreRelease(",
+      "hash": "13729379320e3e4d"
+    },
+    {
+      "file": "src/video_core/control/scheduler.cpp",
+      "what": "push a list, resume waiting channels",
+      "from": "void Scheduler::Push(",
+      "to": "void Scheduler::DeclareChannel(",
+      "hash": "4fb5d3f1d7ad4dd5"
+    },
+    {
+      "file": "src/core/hle/service/nx2_gsv.h",
+      "what": "present: choose the policy from the environment and debug knob",
+      "from": "int frames_ahead = Settings::GetDebugKnobAt(1)",
+      "to": "if (frames_ahead == -1 &&",
+      "hash": "383fcb5713d9633d"
+    },
+    {
+      "file": "src/core/hle/service/nx2_gsv.h",
+      "what": "present: wait for this frame or the previous one",
+      "from": "const auto entered = std::chrono::steady_clock::now();\n        m_host_while_suspended",
+      "to": "const auto waited =",
+      "hash": "f7888c834108518d"
+    },
+    {
+      "file": "src/core/hle/service/nx2_gsv.h",
+      "what": "present: queue the display release",
+      "from": "const auto release = PresentQueue()",
+      "to": "const auto paced =",
+      "hash": "dee461bc204bf42f"
+    },
+    {
+      "file": "src/core/hle/service/nx2_gsv.h",
+      "what": "WaitForFrame",
+      "from": "bool WaitForFrame(u32",
+      "to": "bool WaitForFrameDeterministic(u32",
+      "hash": "79c5b3d09d991651"
+    },
+    {
+      "file": "src/core/hle/service/nx2_gsv.h",
+      "what": "QueueRelease and its timer",
+      "from": "std::array<u32, 4> QueueRelease(",
+      "to": "u32 m_release_syncpoint{~0U};",
+      "hash": "8d71cf6da95fea9d"
+    }
+  ]
+}

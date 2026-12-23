@@ -26,6 +26,18 @@ namespace VideoCommon {
     return aggressive ? 10 : high_priority ? 25 : (std::clamp<u64>)(idle_age, 50, 3600);
 }
 
+[[nodiscard]] constexpr u64 TextureCacheBurstReserve(u64 budget, bool overridden,
+                                                     u64 override_bytes) {
+    if (overridden) {
+        return override_bytes;
+    }
+    return budget >= (u64{8} << 30) ? (u64{1} << 30) : u64{0};
+}
+
+[[nodiscard]] constexpr u64 TextureCacheBurstLimit(u64 limit, u64 burst_reserve) {
+    return limit - (std::min)(burst_reserve, limit / 2);
+}
+
 [[nodiscard]] inline u64 NativeTextureCacheIdleAge() {
     static constexpr u64 age = 50;
     return age;

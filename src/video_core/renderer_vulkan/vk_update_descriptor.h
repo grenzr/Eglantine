@@ -11,6 +11,7 @@
 
 #include <array>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <span>
 #include <variant>
@@ -90,6 +91,14 @@ public:
 
     void AddSampledImage(VkImageView image_view, VkSampler sampler) {
         AddImageInfo(image_view, sampler);
+    }
+
+    void AddEntries(std::span<const DescriptorUpdateEntry> entries) {
+        if (entries.empty()) {
+            return;
+        }
+        std::memcpy(payload_cursor, entries.data(), entries.size() * sizeof(DescriptorUpdateEntry));
+        payload_cursor += entries.size();
     }
 
     void AddImage(VkImageView image_view) {

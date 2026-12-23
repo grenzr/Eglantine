@@ -3188,6 +3188,8 @@ public:
 
     static constexpr u32 MaxConstBufferBatch = 64;
     void ReplayConstBufferWords(Core::System& system, std::span<const u64> entries);
+    void CallConstBufferWords(Core::System& system, const u32* methods, const u32* arguments,
+                              u32 count);
 
     size_t CallStateMethodRun(const u64* entry, size_t max_words, bool tagged = false);
     void CallStateMethodBlock(u32 method, const u32* arguments, u32 count);
@@ -3277,6 +3279,7 @@ public:
 
     static bool IsFastDrawParameter(u32 method);
     bool IsFastDrawCompatibleChange(u32 method, u32 previous, u32 argument);
+    static bool IsFastDrawQueryMethod(u32 method);
     static bool IsFastDrawDeltaMethod(u32 method);
     static bool IsFastDrawVertexBuffer(u32 method);
     void NoteFastDrawConstantData(GPUVAddr begin, GPUVAddr end);
@@ -3293,6 +3296,7 @@ private:
 
     u32 ProcessShadowRam(u32 method, u32 argument);
 
+    template <bool IsConstantBufferData = false>
     void ProcessDirtyRegisters(u32 method, u32 argument);
 
     void ConsumeSinkImpl(Core::System& system) override;

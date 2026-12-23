@@ -180,6 +180,14 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
               "lower-resolution effects remain proportional. Vulkan VTX-HLE only; the emulated "
               "GPU uses the resolution multiplier. Takes effect at the next game start."));
     INSERT(Settings, scaling_filter, tr("Window Adapting Filter:"), QString());
+    INSERT(Settings, upscaler,
+           tr("DLSS Replacement:"),
+           tr("Selects what replaces a game's own DLSS network when it cannot run natively.\n"
+              "Auto lets the game's network run when available and uses AMD FSR 3.1 otherwise.\n"
+              "AMD FSR forces FSR 3.1 (or FSR 1) in place of the game's DLSS on every game.\n"
+              "Bilinear uses a bilinear copy, and NVIDIA DLSS/DLAA use NVIDIA's upscaler where "
+              "available.\n"
+              "Takes effect at the next game start."));
     INSERT(Settings, fsr_sharpening_slider, tr("RCAS Sharpness:"),
            tr("Strength of RCAS (AMD's contrast-adaptive sharpening) on the upscaler used in place "
               "of a game's DLSS (AMD FSR 3.1); 0% turns it off.\nAlso sets the sharpening "
@@ -622,6 +630,15 @@ std::unique_ptr<ComboboxTranslationMap> ComboboxEnumeration(QObject* parent) {
                           {
                               PAIR(GraphicsPath, Hle, tr("VTX-HLE (NVN)")),
                               PAIR(GraphicsPath, Emulated, tr("Emulated GPU")),
+                          }});
+    translations->insert({Settings::EnumMetadata<Settings::Upscaler>::Index(),
+                          {
+                              PAIR(Upscaler, Auto, tr("Auto")),
+                              PAIR(Upscaler, Game, tr("Game's own DLSS")),
+                              PAIR(Upscaler, Fsr, tr("AMD FSR")),
+                              PAIR(Upscaler, Bilinear, tr("Bilinear")),
+                              PAIR(Upscaler, Dlss, tr("NVIDIA DLSS")),
+                              PAIR(Upscaler, Dlaa, tr("NVIDIA DLAA")),
                           }});
     translations->insert({Settings::EnumMetadata<Settings::FrameGenType>::Index(),
                           {

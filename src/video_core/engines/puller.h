@@ -86,11 +86,13 @@ public:
         u32 operation;
         std::chrono::steady_clock::time_point since;
         std::chrono::steady_clock::time_point last_fences;
+        std::chrono::steady_clock::time_point last_drain;
         bool reported;
         bool deferred_check{};
         u64 registration_position{};
 
         [[nodiscard]] bool Matches(u32 current) const;
+        [[nodiscard]] bool WaitsToReach() const;
     };
 
     [[nodiscard]] bool HasPendingAcquire() const {

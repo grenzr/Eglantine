@@ -39,6 +39,8 @@ On VTX-HLE, ScaleForce uses area sampling for reductions up to 2× on each axis 
 
 :::note
 NVIDIA DLSS is a separate option that can replace a game's DLSS, anti-aliasing, or upscaling path. It needs NVIDIA's Streamline loader and DLSS files; Eglantine does not ship those files. The current UI describes support for The Legend of Zelda: Ocarina of Time. DLAA is one of its quality choices. Frame generation is separate and offers Lossless Scaling (LSFG) or built-in optical-flow interpolation.
+
+**DLSS Replacement** chooses what runs in place of a game's own DLSS network: **Auto** (the game's network when it can run, otherwise AMD FSR 3.1), **Game's own DLSS**, **AMD FSR** (FSR 3.1, with FSR 1 or a bilinear copy as fallback), **Bilinear**, **NVIDIA DLSS**, or **NVIDIA DLAA**. It applies globally to all titles and takes effect at the next game start.
 :::
 
 ### Resolution and aspect ratio

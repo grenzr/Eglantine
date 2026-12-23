@@ -1,0 +1,26 @@
+---
+title: NX2 Separate Texture Array Set
+---
+
+# Separate texture array set
+
+On the emulated Vulkan GPU, graphics programs route sampled texture arrays of
+64 to 4,096 non-bindless elements into descriptor set 2. Set 1 stays reserved
+for the [emulated bindless table](./bindless-table.mdx). Compute, task and mesh
+stages keep large arrays in set 0.
+
+A large array is usually a game's whole texture table, bound unchanged to many
+draws. The renderer retains its resolved view and sampler entries and caches
+the written descriptor set, so a draw with the same arrays only binds the
+retained set. Large constant-buffer handle arrays also keep their resolved
+header indices and samplers while their bytes, sampler word and sampler table
+are unchanged, and repeated texture header indices reuse the view range
+resolved earlier in the frame.
+
+The split is on by default. Set `EDEN_NX2_NO_SEPARATE_ARRAYS=1` to keep large
+arrays in set 0. Pipelines with a separate set use regular or push descriptors
+for set 0 and bind set 2 separately; they do not use descriptor buffers or the
+fast-draw delta path.
+
+The decision and its invariants are recorded in
+[ADR 0025](../adr/0025-separate-texture-array-descriptor-set.mdx).

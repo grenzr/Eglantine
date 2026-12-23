@@ -216,6 +216,9 @@ bool DescribeRasterization(KeyWriter& key, const VkPipelineRasterizationStateCre
             key.Add(As<VkPipelineRasterizationProvokingVertexStateCreateInfoEXT>(next)
                         .provokingVertexMode);
             return true;
+        case VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_DEPTH_CLIP_STATE_CREATE_INFO_EXT:
+            key.Add(As<VkPipelineRasterizationDepthClipStateCreateInfoEXT>(next).depthClipEnable);
+            return true;
         default:
             return false;
         }

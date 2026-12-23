@@ -247,6 +247,7 @@ void ThreadManager::StartThread(VideoCore::RendererBase& renderer,
                         det_quiesce();
                         continue;
                     }
+                    split.SettleIdleBack();
                     Profile::Scope scope{Profile::Zone::PendingSleep};
                     if (std::chrono::steady_clock::now() - last_progress <
                         std::chrono::microseconds{100}) {

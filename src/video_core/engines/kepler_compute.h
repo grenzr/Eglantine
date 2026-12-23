@@ -267,6 +267,8 @@ public:
         return upload_state.CanBatchLinearData(words);
     }
     bool ProcessOcarinaUpscale(u64 program_id, u64 native_key, u64 shader_hash);
+    bool ProcessLegendsZA(u64 program_id, u64 native_key);
+    bool TryLegendsZAUpscale();
     bool IsDlssDispatch() const {
         return native_mode && dlss_chain.active;
     }
@@ -352,6 +354,19 @@ private:
     std::optional<Texture::TICEntry> dlss_depth;
     GPUVAddr dlss_motion_color{};
     std::array<f32, 2> dlss_jitter{};
+    struct LegendsZAState {
+        struct Jitter {
+            GPUVAddr color{};
+            u32 width{};
+            u32 height{};
+            std::array<f32, 2> offset{};
+            std::array<u32, 2> output_size{};
+        };
+        std::optional<Jitter> jitter;
+        std::optional<Texture::TICEntry> motion;
+        std::optional<Texture::TICEntry> depth;
+    } legends_za;
+    void CaptureLegendsZAInputs();
     struct RejectedComputeProgram {
         std::string message;
         bool emulates_tensor{};

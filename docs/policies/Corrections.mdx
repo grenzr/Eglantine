@@ -1,0 +1,24 @@
+---
+title: Corrections
+---
+
+# Corrections
+
+When someone corrects an agent, the correction is made permanent in the same session, so the next person
+does not have to repeat it. Use the `correct` skill. Prefer a check that fails over a sentence that has to
+be remembered, and show that the check fails on the mistake that caused it.
+
+Add a row here for each correction. If an existing row already covers it, the guard was too weak:
+strengthen it.
+
+| Correction | Guard |
+| --- | --- |
+| Stay in the project's languages; no Java or other runtimes | `tools/stack-lint.py` in the hook and CI |
+| No code comments | `tools/comment-lint.py` in the hook and CI |
+| A clean log is not proof that a bug is fixed | `tools/nx2/prove_fix.py` verdicts, `AGENTS.md`, `prove-fix` skill |
+| A model must describe the current code | `tools/formal-coverage.py` in the hook and CI |
+| Test with the default debug knobs (0), never with others | `tools/nx2/benchmark.py` refuses other values, `tools/nx2/prove_fix.py` ignores leftovers; `tools/nx2/test_prove_fix.py` |
+| Lab runs must not stall the PC with disk writes | Captured frames go to memory and runs share one unpacked game: `tools/nx2/prove_fix.py`, `tools/nx2/benchmark.py` |
+| One utilization reading does not mean the GPU is busy | `nx2-lab-automation` skill |
+| Do not ask for a relaunch when a live switch can test it | `AGENTS.md` |
+| Work on a branch in the existing checkout; never create another folder (worktree or clone) | `tools/checkout-guard.py`: `hooks/post-checkout` fails `git worktree add` for everyone with the tracked hooks; the Claude Code hook in [Development](../Development.mdx#extra-checkouts) blocks it beforehand |

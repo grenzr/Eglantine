@@ -25,8 +25,8 @@ and linked issues. If intent is unclear, ask before fanning out.
   (OpenCode: `subagent` general; Claude Code: `Agent` general-purpose; Codex:
   `spawn_agent`). If no subagent tool exists, run the adversary pass yourself.
 - Keep reviewers read-only on the shared tree. If a reviewer needs to build or
-  run a repro, give it a separate worktree or a clearly named scratch path and
-  never let it edit the reviewed files.
+  run a repro, give it a clearly named scratch path and never let it edit the
+  reviewed files.
 - Give each reviewer the scope, intent, and this brief:
 
 > Break this change or design. Prove each finding by running against the real

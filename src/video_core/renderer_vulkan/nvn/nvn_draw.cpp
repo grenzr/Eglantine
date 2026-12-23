@@ -1985,6 +1985,9 @@ void DrawContext::FlushInlineUpdates() {
 
 void DrawContext::OnPoolWrite(const Pool& pool, u64 offset, u64 size) {
     InvalidateInlineUniformCopies(pool, offset, size);
+    if (size != 0) {
+        NoteGpuWrite(pool.address + offset, size);
+    }
     if (staged_vertex.empty() || size == 0) {
         return;
     }

@@ -4,12 +4,17 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
+#include <array>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <map>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include <QApplication>
 #ifdef Q_OS_LINUX
@@ -23,10 +28,16 @@
 #include "common/driver_shader_cache.h"
 #include "common/fs/path_util.h"
 #include "common/settings.h"
+#include "core/launch_params.h"
 #include "frontend_common/config.h"
 #include "startup_checks.h"
 #include "video_core/renderer_vulkan/nvn/nvn_debug.h"
 #include "yuzu/nx2_switches.h"
+
+#ifdef _WIN32
+#include <windows.h>
+#include "common/string_util.h"
+#endif
 
 #if YUZU_ROOM
 #include <cstring>
@@ -207,6 +218,73 @@ static void LoadNx2Switches(const char* argv0) {
     }
 }
 
+static std::vector<char*> WithoutQtArguments(int argc, char* argv[]) {
+    static constexpr std::array<std::string_view, 16> qt_options_with_value{
+        "-platform", "-platformpluginpath", "-platformtheme", "-plugin", "-qwindowgeometry",
+        "-geometry", "-qwindowtitle",       "-title",         "-qwindowicon", "-icon",
+        "-session",  "-display",            "-name",          "-style",  "-stylesheet",
+        "-qmljsdebugger"};
+    static constexpr std::array<std::string_view, 6> qt_flags{
+        "-reverse", "-testability", "-nograb", "-dograb", "-sync", "-widgetcount"};
+    std::vector<char*> args;
+    if (argc > 0) {
+        args.push_back(argv[0]);
+    }
+    for (int i = 1; i < argc; ++i) {
+        std::string_view arg{argv[i]};
+        if (arg.starts_with("--")) {
+            arg.remove_prefix(1);
+        }
+        const auto name = arg.substr(0, arg.find('='));
+        if (std::ranges::find(qt_flags, arg) != qt_flags.end()) {
+            continue;
+        }
+        if (std::ranges::find(qt_options_with_value, name) != qt_options_with_value.end()) {
+            if (name.size() == arg.size()) {
+                ++i;
+            }
+            continue;
+        }
+        args.push_back(argv[i]);
+    }
+    args.push_back(nullptr);
+    return args;
+}
+
+static void PrintInformation(const std::string& text) {
+#ifdef _WIN32
+    const HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (out == nullptr || out == INVALID_HANDLE_VALUE || GetFileType(out) == FILE_TYPE_UNKNOWN) {
+        if (!AttachConsole(ATTACH_PARENT_PROCESS)) {
+            MessageBoxW(nullptr, Common::UTF8ToUTF16W(text).c_str(), L"Eglantine",
+                        MB_OK | MB_ICONINFORMATION);
+            return;
+        }
+        FILE* stream = nullptr;
+        freopen_s(&stream, "CONOUT$", "w", stdout);
+        std::fputs("\n", stdout);
+    }
+#endif
+    std::fputs(text.c_str(), stdout);
+    std::fflush(stdout);
+}
+
+static bool PrintInformationRequested(int argc, char* argv[]) {
+#if YUZU_ROOM
+    if (std::any_of(argv + 1, argv + argc,
+                    [](const char* arg) { return std::string_view{arg} == "--room"; })) {
+        return false;
+    }
+#endif
+    auto args = WithoutQtArguments(argc, argv);
+    const auto text = Core::LaunchInformationText(static_cast<int>(args.size()) - 1, args.data());
+    if (!text) {
+        return false;
+    }
+    PrintInformation(*text);
+    return true;
+}
+
 int main(int argc, char* argv[]) {
 #ifdef ENABLE_UPDATE_CHECKER
     for (int i = 1; i < argc; i++) {
@@ -215,6 +293,9 @@ int main(int argc, char* argv[]) {
         }
     }
 #endif
+    if (PrintInformationRequested(argc, argv)) {
+        return 0;
+    }
     LoadNx2Switches(argv[0]);
     Vulkan::Nvn::Debug::Reload();
     Config::ReadGlobalSettingEarly("qt-config", Settings::values.private_driver_shader_cache);

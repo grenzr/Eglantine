@@ -626,18 +626,37 @@ public:
     static constexpr u32 AcquireEqual = 0x1;
     static constexpr u32 AcquireGequal = 0x4;
     static constexpr u32 AcquireMask = 0x8;
+    static constexpr size_t MaxWaiters = 64;
 
     static Nx2SemaphoreWaiters& Get() {
         static Nx2SemaphoreWaiters waiters;
         return waiters;
     }
 
-    void Add(const void* owner, u64 device_address, u32 value, u32 operation,
+    bool Add(const void* owner, u64 device_address, u32 value, u32 operation,
              bool latched = false) {
         std::scoped_lock lk{mutex};
-        std::erase_if(waiters, [owner](const Waiter& w) { return w.owner == owner; });
-        waiters.push_back({owner, device_address, value, operation, latched});
-        count.store(waiters.size(), std::memory_order_release);
+        Slot* free_slot = nullptr;
+        for (Slot& slot : slots) {
+            const void* const current = slot.owner.load(std::memory_order_acquire);
+            if (current == owner) {
+                slot.owner.store(nullptr, std::memory_order_release);
+                count.fetch_sub(1, std::memory_order_acq_rel);
+            }
+            if ((current == nullptr || current == owner) && free_slot == nullptr) {
+                free_slot = &slot;
+            }
+        }
+        if (free_slot == nullptr) {
+            return false;
+        }
+        free_slot->address = device_address;
+        free_slot->value = value;
+        free_slot->operation = operation;
+        free_slot->latched.store(latched, std::memory_order_relaxed);
+        free_slot->owner.store(owner, std::memory_order_release);
+        count.fetch_add(1, std::memory_order_release);
+        return true;
     }
 
     void Remove(const void* owner) {
@@ -645,17 +664,24 @@ public:
             return;
         }
         std::scoped_lock lk{mutex};
-        std::erase_if(waiters, [owner](const Waiter& w) { return w.owner == owner; });
-        count.store(waiters.size(), std::memory_order_release);
+        for (Slot& slot : slots) {
+            if (slot.owner.load(std::memory_order_acquire) == owner) {
+                slot.owner.store(nullptr, std::memory_order_release);
+                count.fetch_sub(1, std::memory_order_acq_rel);
+            }
+        }
     }
 
-    [[nodiscard]] bool Latched(const void* owner) {
+    [[nodiscard]] bool Latched(const void* owner) const {
         if (count.load(std::memory_order_acquire) == 0) {
             return false;
         }
-        std::scoped_lock lk{mutex};
-        return std::ranges::any_of(waiters,
-                                   [owner](const Waiter& w) { return w.owner == owner && w.latched; });
+        for (const Slot& slot : slots) {
+            if (slot.owner.load(std::memory_order_acquire) == owner) {
+                return slot.latched.load(std::memory_order_acquire);
+            }
+        }
+        return false;
     }
 
     enum class Event : u32 { Queued, Written, Dropped };
@@ -682,9 +708,11 @@ public:
         bool latched = false;
         {
             std::scoped_lock lk{mutex};
-            for (auto& w : waiters) {
-                if (w.address == device_address && !w.latched && Matches(w, value)) {
-                    w.latched = true;
+            for (Slot& slot : slots) {
+                if (slot.owner.load(std::memory_order_relaxed) != nullptr &&
+                    slot.address == device_address &&
+                    !slot.latched.load(std::memory_order_relaxed) && Matches(slot, value)) {
+                    slot.latched.store(true, std::memory_order_release);
                     latched = true;
                 }
             }
@@ -696,29 +724,29 @@ public:
     }
 
 private:
-    struct Waiter {
-        const void* owner;
-        u64 address;
-        u32 value;
-        u32 operation;
-        bool latched;
+    struct Slot {
+        std::atomic<const void*> owner{};
+        u64 address{};
+        u32 value{};
+        u32 operation{};
+        std::atomic<bool> latched{};
     };
 
-    static bool Matches(const Waiter& w, u32 current) {
-        switch (w.operation) {
+    static bool Matches(const Slot& slot, u32 current) {
+        switch (slot.operation) {
         case AcquireEqual:
-            return current == w.value;
+            return current == slot.value;
         case AcquireGequal:
-            return current >= w.value;
+            return current >= slot.value;
         case AcquireMask:
-            return (current & w.value) != 0;
+            return (current & slot.value) != 0;
         default:
             return false;
         }
     }
 
     std::mutex mutex;
-    std::vector<Waiter> waiters;
+    std::array<Slot, MaxWaiters> slots{};
     std::atomic<size_t> count{};
 
     struct HistorySlot {

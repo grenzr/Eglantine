@@ -7,7 +7,7 @@ When the user asks, you may create local commits, open pull requests, or file is
 ## Issue ownership
 
 - Before working on a tracked issue, read the description of its GitHub Project for project-specific instructions. Those instructions apply alongside this file.
-- When the user authorizes you to work on a GitHub issue, claim it before editing, creating a branch/worktree, or opening a PR: check assignees, Project Status, claim comments, linked PRs and remote branches matching the issue.
+- When the user authorizes you to work on a GitHub issue, claim it before editing, creating a branch, or opening a PR: check assignees, Project Status, claim comments, linked PRs and remote branches matching the issue.
 - Never start work if the issue already has any assignee, an active claim, or an open linked PR. Report the owner instead of duplicating work.
 - To claim an unassigned ready issue: assign the human user as the sole assignee, set Project Status to `In progress`, and post a timestamped comment naming your agent/run, planned branch and scope. Re-read the issue to confirm the claim succeeded; if someone else claimed it, back off.
 - Keep one issue to one branch/PR. Open the PR early and link it from the issue. Only tick acceptance/verification boxes with evidence, and disclose AI use per `docs/policies/AI.mdx`.
@@ -20,9 +20,20 @@ When the user asks, you may create local commits, open pull requests, or file is
 - Code comments are banned by `docs/adr/0001-code-comments-are-banned.mdx` and the [coding policy](docs/policies/Coding.mdx#comments). Only SPDX/license headers, formatter/linter directives and attributions of code taken from other projects (`Adapted from <url>`, with that project's SPDX lines in the file header) are allowed.
 - Put important rationale or tradeoffs in `docs/adr/` and add new records to `docs/adr/README.mdx`. Put shortcuts and missing implementations in issues, not comments.
 - Before committing, run `python3 -I tools/comment-lint.py --check`. After deleting comments, run `python3 -I tools/comment-lint.py --update` to tighten `tools/comment-lint-baseline.json`. Never increase a baseline count; new files must contain no comments.
-- Enable the tracked pre-commit hook once per clone: `git config core.hooksPath hooks`. CI also runs the check on every pull request and push via `.github/workflows/comment-lint.yml`.
+- Enable the tracked hooks once per clone: `git config core.hooksPath hooks`. CI also runs the check on every pull request and push via `.github/workflows/comment-lint.yml`.
 - Use `.claude/skills/delete-comment/SKILL.md` when auditing or deleting existing comments.
 - HLE behaviour taken from Switchbrew or libnx is indexed in `docs/developer/switchbrew.mdx`. Look there before searching the web, and add an entry when new code relies on Switchbrew.
+
+## Fixed means proven
+
+- Do not call a game bug fixed because the log is clean, the tests pass or one screenshot looks right. Follow `.claude/skills/prove-fix/SKILL.md` and give the verdict of `tools/nx2/prove_fix.py` with its GPU, driver and OS. Without one, say "untested" or "could not reproduce".
+- Trigger the bug before you fix it.
+
+## Corrections become rules
+
+- When the user corrects you, make the correction permanent in the same session with `.claude/skills/correct/SKILL.md`, and add it to `docs/policies/Corrections.mdx`. Prefer a check that fails over a written rule.
+- Work on a branch in the existing checkout. Do not run `git worktree add` or make a second clone. This also applies to subagents and is checked by `tools/checkout-guard.py`.
+- Stay in the project's languages: C and C++, Python for tools. `python3 -I tools/stack-lint.py` checks this.
 
 ## Documentation
 
@@ -41,7 +52,7 @@ lives under `docs/`. The site rebuild runs through
 - Build: `ninja -C build -j$(nproc) yuzu eden-cli tests` (`bin/eglantine` is the Qt app, `bin/eden-cli` the SDL one used for unattended runs). Lowering tests: `./build/bin/tests "[ampere]"`.
 - Skills under `.claude/skills/`: `nx2-shader-triage` (rejected native shaders, lowering, visual bugs) and `nx2-lab-automation` (booting a game hidden, scripted keys, frame capture with `tools/nx2/lab_ctl.py`).
 - Bound every unattended emulator run (`lab_ctl.py launch --max-seconds`, then `lab_ctl.py stop`): a forgotten hidden instance holds the user's GPU.
-- Live debug server (`EDEN_NX2_DEBUG_SERVER=127.0.0.1:6545`, adapter `tools/nx2/debug_mcp.py`): status, screenshots, log tail, frame captures, shader rejects, guest memory reads and input on a running game, without a relaunch. See `docs/nx2/debug-mcp.md`. Try a live experiment before asking the user for a new build or run, restore every hash you reject, and never start or stop an emulator the user launched.
+- Live debug server (Qt setting **Start Debug Session Automatically** / `EDEN_NX2_DEBUG_SERVER=127.0.0.1:6545`, adapter `tools/nx2/debug_mcp.py`): status, screenshots, log tail, frame captures, shader rejects, guest memory reads and input on a running game, without a relaunch. The Qt setting starts the server at game boot; check the port/log before saying it is unavailable. See `docs/nx2/debug-mcp.md`. Prefer a live experiment or live switch over asking the user for a restart or new build; do not propose a relaunch when a live switch can test the hypothesis. Restore every hash, skip and switch you change, and never start or stop an emulator the user launched.
 
 ## Shader catalogue
 

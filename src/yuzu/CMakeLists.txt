@@ -544,6 +544,13 @@ if (TARGET eglantine_nxformat)
 endif()
 create_target_directory_groups(yuzu)
 
+if (YUZU_TESTS)
+    add_test(NAME eglantine-launch-info
+             COMMAND ${CMAKE_COMMAND}
+                     -DEGLANTINE=$<TARGET_FILE:yuzu>
+                     -P ${CMAKE_SOURCE_DIR}/src/tests/qt_launch_info/check.cmake)
+endif()
+
 if (YUZU_QT_UI_TESTS)
     add_executable(qt-ui-tests
         tests/settings_restart_ui.cpp

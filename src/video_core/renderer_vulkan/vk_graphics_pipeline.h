@@ -84,6 +84,7 @@ class RenderAreaPushConstant;
 class Scheduler;
 
 class GraphicsPipelineLibraryCache;
+struct SeparateArraySet;
 
 struct GraphicsShaderSet {
     std::array<vk::ShaderModule, Tegra::Engines::Maxwell3D::Regs::MaxShaderStage> modules;
@@ -282,6 +283,7 @@ public:
         WritesImages,
         Mesh,
         ComputedHandles,
+        LargeTextureArrays,
         NotConfigured,
         Count,
     };
@@ -359,6 +361,8 @@ private:
 
     bool ConfigureDraw(const RescalingPushConstant& rescaling,
                        const RenderAreaPushConstant& render_are, bool is_indexed);
+
+    bool BindSeparateSet(const SeparateArrayRefs& refs);
 
     void MakePipeline(VkRenderPass render_pass, bool parts_only = false);
 
@@ -446,6 +450,13 @@ private:
 
     std::shared_ptr<const PipelineLayouts> layouts;
     VkDescriptorSetLayout descriptor_set_layout{};
+    VkDescriptorSetLayout separate_set_layout{};
+    DescriptorPool* separate_pool{};
+    std::vector<DescriptorLayoutBuilder::SeparateArray> separate_arrays;
+    std::array<bool, NUM_STAGES> stage_separates{};
+    std::shared_ptr<SeparateArraySet> current_separate_set;
+    std::shared_ptr<SeparateArraySet> last_separate_set;
+    u64 last_separate_epoch{~u64{0}};
     DescriptorAllocator descriptor_allocator;
     VkPipelineLayout pipeline_layout{};
     VkDescriptorUpdateTemplate descriptor_update_template{};

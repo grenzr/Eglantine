@@ -4,6 +4,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <span>
 #include <string>
 #include <vector>
@@ -45,6 +46,10 @@ enum class Architecture {
     AArch32,
 };
 
+struct StallGate {
+    std::atomic<u32> stalls{0};
+};
+
 class ArmInterface {
 public:
     YUZU_NON_COPYABLE(ArmInterface);
@@ -54,6 +59,8 @@ public:
     virtual ~ArmInterface() = default;
 
     virtual void Initialize() {}
+
+    virtual void RequestStallHalt() {}
 
     virtual HaltReason RunThread(Kernel::KThread* thread) = 0;
 

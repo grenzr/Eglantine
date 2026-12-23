@@ -44,9 +44,11 @@ tools/nx2/catalog.py find <key or hash>`): programs others already identified (t
   culling computes) with how they were found. Add every program you identify (`catalog.py add`, or
   the shader lab's Catalogue box), and before committing run `catalog.py status` / `merge` as
   AGENTS.md says.
-- **A running Qt build with `EDEN_NX2_DEBUG_SERVER` answers live** (`tools/nx2/debug_mcp.py --call`:
+- **A running Qt build with the debug server (Qt setting Start Debug Session Automatically or `EDEN_NX2_DEBUG_SERVER`) answers live** (`tools/nx2/debug_mcp.py --call`:
   screenshot, `reject_shaders`, `capture_frame`, `read_memory`, `input_sequence`;
-  `docs/nx2/debug-mcp.mdx`). Use it before asking for a relaunch, and restore every reject.
+  `docs/nx2/debug-mcp.mdx`). The Qt setting starts the server at game boot; check the port/log
+  before saying it is unavailable. Use it before asking for a relaunch, prefer live switches over
+  a restart, and restore every reject.
 - **Visual bugs (tint, missing effect): drive the game yourself** with `lab_ctl.py` (hidden
   `eden-cli`, scripted keys, capture plus RGB stats), not by asking the user for runs. Load
   `nx2-lab-automation` for the run mechanics; the investigation procedure is in

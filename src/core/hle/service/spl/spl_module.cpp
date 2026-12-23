@@ -9,7 +9,7 @@
 #include <ctime>
 #include <vector>
 #include "common/logging.h"
-#include "common/settings.h"
+#include "core/det_mode.h"
 #include "core/hle/api_version.h"
 #include "core/hle/service/ipc_helpers.h"
 #include "core/hle/service/server_manager.h"
@@ -21,8 +21,7 @@ namespace Service::SPL {
 Module::Interface::Interface(Core::System& system_, std::shared_ptr<Module> module_,
                              const char* name)
     : ServiceFramework{system_, name}, module{std::move(module_)},
-      rng(Settings::values.rng_seed_enabled ? Settings::values.rng_seed.GetValue()
-                                            : static_cast<u32>(std::time(nullptr))) {}
+      rng(Core::Det::RngSeed().value_or(static_cast<u32>(std::time(nullptr)))) {}
 
 Module::Interface::~Interface() = default;
 

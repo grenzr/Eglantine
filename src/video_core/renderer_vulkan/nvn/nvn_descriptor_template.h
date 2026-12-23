@@ -27,6 +27,7 @@ struct DescriptorTemplateLayout {
         case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
             return Images;
         case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
+        case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
             return Views;
         default:
             return Count;

@@ -525,12 +525,12 @@ Tegra::Texture::TICEntry GenericEnvironment::ReadTextureInfo(GPUVAddr tic_addr, 
         handle.first, tic_limit,
         Tegra::Texture::UsesHeaderByteOffsetHandles(gpu_memory->UsesNativeTiling()))};
     if (index > tic_limit) {
-        return {};
+        return Tegra::Texture::MakeNullTexture2D();
     }
     const GPUVAddr descriptor_addr{tic_addr + index * sizeof(Tegra::Texture::TICEntry)};
     Tegra::Texture::TICEntry entry{};
     gpu_memory->ReadBlock(descriptor_addr, &entry, sizeof(entry));
-    return entry;
+    return Tegra::Texture::NormalizeEmptyTextureDescriptor(entry);
 }
 
 namespace {
@@ -937,8 +937,10 @@ Tegra::Texture::TICEntry GraphicsEnvironment::ReadSnapshotDescriptor(u32 handle)
     if (index <= snapshot->texture_pool_limit) {
         snapshot->device_memory->ReadBlockUnsafe(snapshot->texture_pool + index * sizeof(entry),
                                                  &entry, sizeof(entry));
+    } else {
+        return Tegra::Texture::MakeNullTexture2D();
     }
-    return entry;
+    return Tegra::Texture::NormalizeEmptyTextureDescriptor(entry);
 }
 
 bool GraphicsEnvironment::Detach(Tegra::MaxwellDeviceMemoryManager& device_memory,

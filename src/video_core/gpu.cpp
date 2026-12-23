@@ -160,9 +160,13 @@ struct GPU::Impl {
         writes.clear();
         std::function<void(PAddr, size_t)> callback_writes(
             [&writes](PAddr address, size_t size) { writes.emplace_back(address, size); });
+        std::scoped_lock gather_lock{gather_mutex};
         system.GatherGPUDirtyMemory(callback_writes);
         if (!writes.empty()) {
             renderer->ReadRasterizer()->OnCacheInvalidations(writes);
+        }
+        for (auto& manager : system.GetGPUDirtyMemoryManager()) {
+            manager.ClearGathered();
         }
     }
 
@@ -170,6 +174,26 @@ struct GPU::Impl {
         for (auto& manager : system.GetGPUDirtyMemoryManager()) {
             manager.ForEachPending(callback);
         }
+    }
+
+    void BeginPendingCpuWriteReadback(DAddr address) {
+        for (auto& manager : system.GetGPUDirtyMemoryManager()) {
+            manager.BeginReadback(address);
+        }
+    }
+
+    void EndPendingCpuWriteReadback() {
+        for (auto& manager : system.GetGPUDirtyMemoryManager()) {
+            manager.EndReadback();
+        }
+    }
+
+    u64 PendingCpuWriteGeneration() {
+        u64 generation = 0;
+        for (auto& manager : system.GetGPUDirtyMemoryManager()) {
+            generation += manager.Generation();
+        }
+        return generation;
     }
 
     void OnCommandListEnd() {
@@ -529,6 +553,7 @@ struct GPU::Impl {
 
     Tegra::Control::Scheduler scheduler;
     std::mutex channel_mutex;
+    std::mutex gather_mutex;
     ::Common::unordered_map<s32, std::shared_ptr<Tegra::Control::ChannelState>> channels;
     std::vector<std::shared_ptr<Control::ChannelState>> retired_channels;
     Tegra::Control::ChannelState* current_channel{};
@@ -588,6 +613,18 @@ void GPU::InvalidateGPUCache() {
 
 void GPU::ForEachPendingCpuWrite(const std::function<void(DAddr, size_t)>& callback) {
     impl->ForEachPendingCpuWrite(callback);
+}
+
+void GPU::BeginPendingCpuWriteReadback(DAddr address) {
+    impl->BeginPendingCpuWriteReadback(address);
+}
+
+void GPU::EndPendingCpuWriteReadback() {
+    impl->EndPendingCpuWriteReadback();
+}
+
+u64 GPU::PendingCpuWriteGeneration() {
+    return impl->PendingCpuWriteGeneration();
 }
 
 void GPU::OnCommandListEnd() {

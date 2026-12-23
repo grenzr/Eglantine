@@ -129,6 +129,9 @@ public:
     void FlushCommands();
     void InvalidateGPUCache();
     void ForEachPendingCpuWrite(const std::function<void(DAddr, size_t)>& callback);
+    void BeginPendingCpuWriteReadback(DAddr address);
+    void EndPendingCpuWriteReadback();
+    [[nodiscard]] u64 PendingCpuWriteGeneration();
     void OnCommandListEnd();
 
     std::shared_ptr<Control::ChannelState> AllocateChannel();

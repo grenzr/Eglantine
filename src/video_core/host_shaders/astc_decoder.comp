@@ -35,6 +35,8 @@ UNIFORM(5) uint block_height;
 UNIFORM(6) uint block_height_mask;
 UNIFORM(7) uint native_tiling;
 UNIFORM(8) uint srgb;
+UNIFORM(9) uint level_extent_pad;
+UNIFORM(10) uvec2 level_extent;
 END_PUSH_CONSTANTS
 
 struct EncodingData {
@@ -1462,6 +1464,10 @@ void main() {
 
     const ivec3 coord = ivec3(gl_GlobalInvocationID * uvec3(block_dims, 1));
     if (any(greaterThanEqual(coord, imageSize(dest_image)))) {
+        return;
+    }
+    if (level_extent.x != 0u &&
+        (uint(coord.x) >= level_extent.x || uint(coord.y) >= level_extent.y)) {
         return;
     }
     local_buff = astc_data[offset / 16];

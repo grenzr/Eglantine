@@ -1,0 +1,47 @@
+---
+title: Formal Verification
+---
+
+# Formal verification
+
+Some bugs need one rare order of events between the game, the GPU threads and the display. Tests run a
+few orders; a formal model tries all of them within a small, stated scope.
+
+Models are C++ in `src/tests/formal/` and part of the `tests` target. `explorer.h` starts from an initial
+state, takes every possible next step, and stops at the first state that breaks the promise. It prints
+the shortest path there.
+
+```sh
+ninja -C build tests
+./build/bin/tests "[formal]"
+```
+
+| Model | Promise |
+| --- | --- |
+| `frame_handoff` | The GPU runs the words the game wrote for that frame, and a frame is released only after the GPU finished it |
+
+Test tags say what a result means: `[finding]` is a known break in the current code, `[candidate]` a fix
+that is not in the code, `[limit]` something a guard does not cover, `[broken]` a variant that must fail.
+
+## Models must match the code
+
+A model does not notice when the code changes. `<model>.coverage.json` lists each code region the model
+describes, with a hash. The pre-commit hook and CI run:
+
+```sh
+python3 -I tools/formal-coverage.py check
+```
+
+Formatting inside a region does not count as a change. When the check fails, read the change, update the
+model, run its tests, then record it:
+
+```sh
+python3 -I tools/formal-coverage.py sync frame_handoff
+```
+
+Do not sync only to make the check pass. The skills `create-formal-verification-skill`,
+`maintain-formal-verification-skill` and `verify-frame-handoff` describe the steps.
+
+A model shows what can go wrong, not that it causes the bug a player sees. Use a
+[fix proof](../nx2/fix-proofs) for that. For shader arithmetic, see
+[UCAS](../Development#check-shader-arithmetic-with-ucas).

@@ -179,6 +179,8 @@ add_library(
     swap.h
     thread.cpp
     thread.h
+    thread_cpu_clock.cpp
+    thread_cpu_clock.h
     driver_shader_cache.cpp
     driver_shader_cache.h
     adpf.cpp

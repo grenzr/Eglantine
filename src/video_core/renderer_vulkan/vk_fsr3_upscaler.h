@@ -106,6 +106,7 @@ private:
     VkExtent2D render_extent{};
     VkExtent2D render_capacity{};
     VkExtent2D upscale_extent{};
+    VkExtent2D upscale_capacity{};
     std::array<s32, 2> previous_render_size{};
     std::array<s32, 2> previous_upscale_size{};
     std::array<f32, 2> previous_jitter{};

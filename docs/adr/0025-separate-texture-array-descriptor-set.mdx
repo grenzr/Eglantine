@@ -1,0 +1,55 @@
+---
+title: "ADR 0025: Separate descriptor set for large texture arrays"
+sidebar_label: "0024 Separate texture arrays"
+---
+
+# ADR 0025: Separate descriptor set for large texture arrays
+
+- Status: Accepted
+- Date: 2026-12-20
+
+## Context
+
+Graphics programs can bind sampled texture arrays of 64 to 4,096 elements.
+Titles use these as their whole texture table, so many draws bind the same
+arrays with unchanged views and samplers. Writing every element into set 0 for
+each draw costs a descriptor write per element and can overflow the per-frame
+descriptor payload.
+
+The emulated bindless texture table uses descriptor set 1 (ADR 0007), so the
+two features cannot share a set index.
+
+## Decision
+
+Graphics stages put sampled texture arrays of 64 to 4,096 non-bindless
+elements in descriptor set 2 (`Shader::SEPARATE_TEXTURE_ARRAY_SET`). Set 1 is
+left for the bindless table; pipelines without a bindless table include an
+empty set 1 layout when they have a separate set. Compute, task and mesh
+stages keep their arrays in set 0. Graphics pipelines with a separate set do
+not use descriptor buffers, since the descriptor buffer ring serves set 0
+only.
+
+The shader profile field `separate_texture_arrays` controls the layout in both
+SPIR-V emission and pipeline layout creation. `EDEN_NX2_NO_SEPARATE_ARRAYS=1`
+turns the split off and keeps large arrays in set 0.
+
+Descriptors for an array are retained across draws while its resolved view and
+sampler pairs, image-view removal serial, scale epoch, sampler table,
+feedback serial and rescaling state match. A resolved descriptor set is kept
+in `SeparateSetCache` keyed by its layout and array serials, and bound again
+for draws with the same arrays. Large constant-buffer handle arrays cache their
+resolved texture-header indices and samplers, and repeated graphics texture
+header indices reuse the view range resolved earlier in the frame while no view
+was removed, no header was re-read and no sampled image needs preparing.
+
+Pipelines with large texture arrays do not take fast-draw delta reuse; they
+configure through the full path so the retained view ranges, handle arrays and
+descriptor sets are revalidated each draw.
+
+## Consequences
+
+Large texture tables stop growing the per-draw set 0 descriptor payload and
+skip most per-draw descriptor writes when a title repeats its table. Programs
+using both depth-compare bindless samples and large texture arrays use three
+descriptor sets. The split is on by default and can be disabled with
+`EDEN_NX2_NO_SEPARATE_ARRAYS=1`.

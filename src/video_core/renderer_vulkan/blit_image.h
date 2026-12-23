@@ -102,7 +102,8 @@ public:
                          std::array<f32, 2> jitter,
                          std::array<f32, 2> motion_scale, f32 current_weight,
                          f32 kernel_scale, f32 clip_width, f32 clip_motion,
-                         f32 kernel_motion);
+                         f32 kernel_motion, std::array<u32, 2> render_size,
+                         std::array<u32, 2> output_size, std::array<u32, 2> history_size);
 
     void TemporalSharpen(const Framebuffer* dst_framebuffer, VkImageView source,
                          const Region2D& dst_region, f32 sharpness);

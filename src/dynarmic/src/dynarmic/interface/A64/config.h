@@ -90,6 +90,9 @@ struct UserCallbacks {
     virtual void InstructionCacheOperationRaised(InstructionCacheOperation , VAddr ) {}
     virtual void InstructionSynchronizationBarrierRaised() {}
 
+    virtual void CompileBegin() {}
+    virtual void CompileEnd() {}
+
     virtual void AddTicks(std::uint64_t ticks) = 0;
     virtual std::uint64_t GetTicksRemaining() = 0;
     virtual std::uint64_t GetCNTPCT() = 0;

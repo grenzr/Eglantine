@@ -1,0 +1,128 @@
+---
+title: Fix Proofs
+---
+
+# Fix proofs
+
+A log without errors does not show that a visual bug or a slow scene is fixed. `tools/nx2/prove_fix.py`
+runs the game without and with the fix, measures the picture or the frame rate, and says whether the
+difference is real.
+
+## Verdicts
+
+| Verdict | Meaning |
+| --- | --- |
+| `PROVEN` | The bug appeared without the fix, never with it, and luck alone would give this result at most 5% of the time |
+| `REFUTED` | The bug appeared at least once with the fix |
+| `NOT REPRODUCED` | The bug never appeared without the fix, so the runs say nothing about it |
+| `INCONCLUSIVE` | Too few or failed runs, identical sides, or changing builds; the reason is printed |
+
+A run that fails to reach the scene counts for neither side. A verdict covers one GPU, driver and
+operating system.
+
+`check:` lines below the verdict list side effects: a different defect that got worse, or a median
+frame rate more than 5% lower.
+
+## Run a proof
+
+Linux only. Build the tools and one emulator per side:
+
+```sh
+ninja -C build eden-cli frame-check
+python3 -I tools/nx2/prove_fix.py run tools/nx2/proofs/legends-za-black-world.json \
+  --games-dir "$HOME/Games" --broken-binary /path/to/eden-cli-before \
+  --fixed-binary build/bin/eden-cli --output "$HOME/proofs/za-black-world"
+```
+
+Each run starts hidden, from a fresh copy of your keys, NAND and SD card, so saves and settings are
+not touched. It reuses the [benchmark runner](./benchmarks) for boot steps and isolation. The sides
+alternate, three runs each by default. Each side keeps its own shader cache across its runs. The tool
+stops if an emulator is already running or less than 14 GiB of memory is free (`--min-free-gib`).
+`--ignore-pid` allows one named emulator process that you know is idle.
+
+Both sides use your settings, except debug knobs: leftover knobs change how the emulator works, so the
+tool resets `debug_knobs` to 0 and says so. A proof cannot set another value.
+
+Captured frames are kept in memory (`/dev/shm`), about 3.7 MB each. Runs share the unpacked copy of a NUP
+game in `~/.cache/eglantine/nup`, so only the first run writes it to disk.
+
+After the first run the tool prints how long the rest takes. It stops early when a side cannot reach the
+scene, when the bug appears with the fix, or when half the runs without the fix (at least three) never
+show it.
+
+`results.json` holds every run: verdict, measured value, frame rate, build hash, GPU, driver, CPU and
+OS. `worst.png` in each run folder is the frame with the highest measured value. Look at it on both
+sides before you trust the verdict.
+
+An intermittent bug needs more runs. The tool suggests a number for `--runs`; start again with a new
+output folder and that number.
+
+## Other systems and testers
+
+`observe` judges a game that is already running, on Linux, Windows or macOS. Start the game with the
+[debug server](./debug-mcp), go to the scene, and run it once per attempt:
+
+```sh
+python3 -I tools/nx2/prove_fix.py observe tools/nx2/proofs/legends-za-black-world.json \
+  --side broken --gpu "Radeon RX 7800 XT" --driver "26.11.1" --output proof-windows-amd
+```
+
+Install the other build, repeat with `--side fixed` and the same folder. When both sides use one build
+with a different setting, pass `--label` with the setting. Restart the game between attempts, or they
+are not separate runs. `observe` needs `frame-check` from the same checkout (`ninja -C build frame-check`,
+or `--frame-check <path>` before `observe`). It has not been tried on Windows or macOS yet.
+
+Combine the folders of several machines into one table:
+
+```sh
+python3 -I tools/nx2/prove_fix.py report proof-linux-nvidia proof-windows-amd
+```
+
+## Write a proof
+
+Files live in `tools/nx2/proofs/`:
+
+```json
+{
+  "bug": "The 3D scene is black and only the interface is drawn.",
+  "case": {
+    "id": "legends-za-station",
+    "program_id": "0400F43008C44001",
+    "game": "Pokémon Legends Z-A.nup",
+    "boot": [{"wait_text": "press", "timeout_s": 90}, {"wait_s": 20}],
+    "measure": [{"frames": 240}]
+  },
+  "detector": {"metric": "dark", "above": 0.5, "frames": 10},
+  "sides": {"broken": {"gpu": "emulated"}, "fixed": {"gpu": "emulated"}}
+}
+```
+
+`case` uses the [benchmark case format](./benchmarks#define-a-case-per-game-and-save) and starts from
+your local save. `measure` is the input played while frames are captured. `sides` are benchmark variants
+with `gpu`, `env` and `ini`. They may be equal when the binaries differ.
+
+| Metric | Finds | Value |
+| --- | --- | --- |
+| `dark` | Black screen or black areas | Share of nearly black pixels |
+| `stripes` | Repeated bars across the frame | Share of rows or columns that are hard edges |
+| `seam` | A strip shown twice, a torn frame | Strength of the sharpest full-width or full-height line |
+| `flicker` | Something wrong for single frames | Share of pixels that jump away and back |
+| `jump` | A picture that switches between two looks for several frames, such as a change of render resolution | Change from the previous frame above the usual change around it; `run` only |
+| `difference` | Missing or wrong content | Share of the picture that does not match `reference` |
+| `fps` | Slow scene | Lowest rate held for two 2-second samples in a row during `measure`; use `below` |
+| `stops` | Crash or freeze after the scene is reached | Use without a threshold; `run` only |
+
+Image metrics take `above`, `frames` (how many frames must exceed it, default 1) and `region`
+(`[left, top, right, bottom]` from 0 to 1). `difference` needs `reference`, the path of a good image
+at the same camera position. `capture` is how many frames a run must record (default 40). Set it to at
+least two periods of a bug that repeats. A camera cut is one jump, so give `jump` a `frames` of 3 or more. Do not commit game images; keep them outside the repository.
+
+`seam` also reacts to straight edges in a scene, so its margin is the smallest. Check every detector
+on images you know before using it:
+
+```sh
+python3 -I tools/nx2/prove_fix.py calibrate <proof.json> --broken bad1.png bad2.png --good good1.png
+```
+
+The detectors are C++ in `src/tests/visual/`, with tests under the `[visual]` tag. The verdict rules are
+tested by `tools/nx2/test_prove_fix.py`.

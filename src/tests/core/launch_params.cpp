@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <initializer_list>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -25,6 +26,15 @@ Core::LaunchParams ParseArgs(Core::System& system, std::initializer_list<const c
         argv.push_back(arg.data());
     }
     return Core::ParseLaunchParams(system, static_cast<int>(argv.size()), argv.data(), nullptr);
+}
+
+std::optional<std::string> Information(std::vector<std::string> args) {
+    std::vector<char*> argv;
+    argv.reserve(args.size());
+    for (auto& arg : args) {
+        argv.push_back(arg.data());
+    }
+    return Core::LaunchInformationText(static_cast<int>(args.size()), argv.data());
 }
 
 }
@@ -91,4 +101,45 @@ TEST_CASE("Launch params: legacy launch shortcuts are parsed", "[core][launch]")
         CHECK(lp.filepath == "/games/main.nsp");
         CHECK_FALSE(lp.launch_qlaunch);
     }
+}
+
+TEST_CASE("Launch info answers -h and --help", "[core][launch]") {
+    for (const char* option : {"-h", "--help"}) {
+        const auto text = Information({"eglantine", option});
+        REQUIRE(text.has_value());
+        CHECK(text->starts_with("Usage: eglantine [options] <filename>\n"));
+        CHECK(text->find("-h, --help            Display this help and exit\n") !=
+              std::string::npos);
+    }
+}
+
+TEST_CASE("Launch info answers -v and --version", "[core][launch]") {
+    for (const char* option : {"-v", "--version"}) {
+        const auto text = Information({"eglantine", option});
+        REQUIRE(text.has_value());
+        CHECK(text->starts_with("Eglantine "));
+        CHECK(text->ends_with("\n"));
+        CHECK(text->find("Usage:") == std::string::npos);
+    }
+}
+
+TEST_CASE("Launch info finds the option among other arguments", "[core][launch]") {
+    CHECK(Information({"eglantine", "game.nsp", "-h"}).has_value());
+    CHECK(Information({"eglantine", "-f", "-g", "game.nsp", "--version"}).has_value());
+    CHECK(Information({"eglantine", "-u", "Alice", "-v"}).has_value());
+    const auto both = Information({"eglantine", "-v", "-h"});
+    REQUIRE(both.has_value());
+    CHECK(both->starts_with("Eglantine "));
+    CHECK(both->find("Usage: eglantine") != std::string::npos);
+}
+
+TEST_CASE("Launch info leaves other launches to the frontend", "[core][launch]") {
+    CHECK_FALSE(Information({"eglantine"}).has_value());
+    CHECK_FALSE(Information({"eglantine", "game.nsp"}).has_value());
+    CHECK_FALSE(Information({"eglantine", "-f", "-g", "game.nsp"}).has_value());
+    CHECK_FALSE(Information({"eglantine", "-qlaunch"}).has_value());
+    CHECK_FALSE(Information({"eglantine", "--unknown-option"}).has_value());
+    CHECK_FALSE(Information({"eglantine", "--program"}).has_value());
+    CHECK_FALSE(Information({"eglantine", "-x"}).has_value());
+    CHECK(Information({"eglantine", "--help"}).has_value());
 }

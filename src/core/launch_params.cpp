@@ -10,6 +10,8 @@
 #include <string_view>
 #include <utility>
 
+#include <fmt/format.h>
+
 #include "common/assert.h"
 #include "common/logging.h"
 #include "common/settings.h"
@@ -50,10 +52,11 @@ static std::optional<u16> ParsePort(const char* text) {
     return static_cast<u16>(port);
 }
 
-LaunchParams ParseLaunchParams(Core::System& system, int argc, char *argv[], wchar_t *argv_w[]) noexcept {
+namespace {
+LaunchParams Parse(Core::System* system, int argc, char *argv[], wchar_t *argv_w[]) noexcept {
     LaunchParams p{};
 
-    optind = 1;
+    optind = 0;
 
     int option_index = 0;
     static struct option long_options[] = {
@@ -213,14 +216,19 @@ LaunchParams ParseLaunchParams(Core::System& system, int argc, char *argv[], wch
                 break;
             }
             case 'p':
-                p.program_args = argv[optind];
-                ++optind;
+                if (optind < argc) {
+                    p.program_args = argv[optind];
+                    ++optind;
+                }
                 break;
             case 'u': {
                 bool argument_ok = isdigit(optarg[0]) != 0;
                 p.selected_user = atoi(optarg);
                 if (!argument_ok) {
-                    auto const user_idx = system.GetProfileManager().GetUserIndex(optarg);
+                    if (system == nullptr) {
+                        break;
+                    }
+                    auto const user_idx = system->GetProfileManager().GetUserIndex(optarg);
                     if (user_idx != std::nullopt) {
                         p.selected_user = static_cast<int>(user_idx.value());
                     } else {
@@ -228,7 +236,10 @@ LaunchParams ParseLaunchParams(Core::System& system, int argc, char *argv[], wch
                         break;
                     }
                 }
-                if (system.GetProfileManager().UserExistsIndex(*p.selected_user)) {
+                if (system == nullptr) {
+                    break;
+                }
+                if (system->GetProfileManager().UserExistsIndex(*p.selected_user)) {
                     Settings::values.current_user = s32(*p.selected_user);
                 } else {
                     LOG_ERROR(Frontend, "Selected user {} doesn't exist", *p.selected_user);
@@ -245,11 +256,16 @@ LaunchParams ParseLaunchParams(Core::System& system, int argc, char *argv[], wch
                 p.force_single_core = true;
                 break;
             case 'x':
-                p.log_filter = argv[optind];
-                ++optind;
+                if (optind < argc) {
+                    p.log_filter = argv[optind];
+                    ++optind;
+                }
                 break;
             }
         } else {
+            if (optind >= argc) {
+                break;
+            }
             if (strcmp(argv[optind], "-hlaunch") == 0) {
                 p.launch_hlaunch = true;
             } else if (strcmp(argv[optind], "-qlaunch") == 0) {
@@ -282,6 +298,64 @@ LaunchParams ParseLaunchParams(Core::System& system, int argc, char *argv[], wch
     return p;
 }
 
+std::string HelpText(std::string_view argv0) {
+    return fmt::format(
+        "Usage: {}"
+        " [options] <filename>\n"
+        "-c, --config          Load the specified configuration file\n"
+        "-f, --fullscreen      Start in fullscreen mode\n"
+        "-g, --game            File path of the game to load\n"
+        "-h, --help            Display this help and exit\n"
+        "-m, --multiplayer=nick:password@address:port"
+        " Nickname, password, address and port for multiplayer\n"
+        "-p, --program         Pass following string as arguments to executable\n"
+        "-u, --user            Select a specific user profile from 0 to 7\n"
+        "-d, --debug           Run the GDB stub on a port from 1 to 65535\n"
+        "-v, --version         Output version information and exit\n"
+        "--qlaunch             Qt frontend: open the Home Menu (QLaunch)\n"
+        "--hlaunch             Qt frontend: open the homebrew menu (hbl.nsp)\n"
+        "--setup               Qt frontend: open the initial setup applet\n"
+        "--mcp                 Start the built-in MCP server (loopback only)\n"
+        "--mcp-port <port>     MCP server port (default 6544), implies --mcp\n"
+        "--mcp-allow-writes    Let MCP clients send input and write memory\n"
+        "--pack-nup <dump> [<out.nup>]"
+        " Pack a loose dump with all its updates and DLC into a NUP file and exit\n"
+        "--unpack-nup <file.nup> [<out_dir>]"
+        " Extract a NUP back into a loose dump and exit\n"
+        "--edit-nup <file.nup> [--nup-name NAME --nup-icon PATH --nup-version VER"
+        " --nup-publisher NAME --clear-nup-name --clear-nup-icon --clear-nup-version"
+        " --clear-nup-publisher]"
+        " Rewrite default-language NUP metadata in place and exit\n",
+        argv0);
+}
+
+std::string VersionText() {
+    return fmt::format("Eglantine {}-{}", Common::g_scm_branch, Common::g_scm_desc);
+}
+}
+
+LaunchParams ParseLaunchParams(Core::System& system, int argc, char *argv[], wchar_t *argv_w[]) noexcept {
+    return Parse(&system, argc, argv, argv_w);
+}
+
+std::optional<std::string> LaunchInformationText(int argc, char *argv[]) {
+    const int saved_opterr = opterr;
+    opterr = 0;
+    const auto params = Parse(nullptr, argc, argv, nullptr);
+    opterr = saved_opterr;
+    if (!params.print_help && !params.print_version) {
+        return std::nullopt;
+    }
+    std::string text;
+    if (params.print_version) {
+        text += VersionText() + "\n";
+    }
+    if (params.print_help) {
+        text += HelpText(params.argv0);
+    }
+    return text;
+}
+
 void ApplyLaunchParams(LaunchParams const& lp) noexcept {
     Common::Log::Filter filter{};
     filter.ParseFilterString(lp.log_filter.value_or(Settings::values.log_filter.GetValue()));
@@ -311,38 +385,10 @@ void ApplyLaunchParams(LaunchParams const& lp) noexcept {
     }
 
     if (lp.print_version) {
-        LOG_INFO(Frontend, "Eden {} {}", Common::g_scm_branch, Common::g_scm_desc);
+        LOG_INFO(Frontend, "{}", VersionText());
     }
     if (lp.print_help) {
-        LOG_INFO(Frontend,
-            "Usage: {}"
-            " [options] <filename>\n"
-            "-c, --config          Load the specified configuration file\n"
-            "-f, --fullscreen      Start in fullscreen mode\n"
-            "-g, --game            File path of the game to load\n"
-            "-h, --help            Display this help and exit\n"
-            "-m, --multiplayer=nick:password@address:port"
-            " Nickname, password, address and port for multiplayer\n"
-            "-p, --program         Pass following string as arguments to executable\n"
-            "-u, --user            Select a specific user profile from 0 to 7\n"
-            "-d, --debug           Run the GDB stub on a port from 1 to 65535\n"
-            "-v, --version         Output version information and exit\n"
-            "--qlaunch             Qt frontend: open the Home Menu (QLaunch)\n"
-            "--hlaunch             Qt frontend: open the homebrew menu (hbl.nsp)\n"
-            "--setup               Qt frontend: open the initial setup applet\n"
-            "--mcp                 Start the built-in MCP server (loopback only)\n"
-            "--mcp-port <port>     MCP server port (default 6544), implies --mcp\n"
-            "--mcp-allow-writes    Let MCP clients send input and write memory\n"
-            "--pack-nup <dump> [<out.nup>]"
-            " Pack a loose dump with all its updates and DLC into a NUP file and exit\n"
-            "--unpack-nup <file.nup> [<out_dir>]"
-            " Extract a NUP back into a loose dump and exit\n"
-            "--edit-nup <file.nup> [--nup-name NAME --nup-icon PATH --nup-version VER"
-            " --nup-publisher NAME --clear-nup-name --clear-nup-icon --clear-nup-version"
-            " --clear-nup-publisher]"
-            " Rewrite default-language NUP metadata in place and exit\n",
-            lp.argv0
-        );
+        LOG_INFO(Frontend, "{}", HelpText(lp.argv0));
     }
 }
 

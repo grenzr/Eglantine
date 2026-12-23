@@ -303,6 +303,8 @@ function(fetch_package)
 
     file(WRITE "${abs_path}/.cpm_patch_key" ${ARG_PATCH_KEY})
 
+    file(WRITE "${abs_path}/.cpm_archive_sha512" "${ARG_HASH}")
+
     file(REMOVE_RECURSE ${file})
 endfunction()
 
@@ -953,50 +955,61 @@ function(AddCIPackage)
             set(EXTRA_ARGS MODULE_PATH)
         endif()
 
-        file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/cpmutil-checksums")
+        set(ARTIFACT_KEY "${ARTIFACT_VERSION}-${pkgname}")
+        get_cache_path(${ARTIFACT_PACKAGE} ${ARTIFACT_KEY} artifact_cache_path)
+        set(cached_sha512_file "${artifact_cache_path}/.cpm_archive_sha512")
 
-        set(sha512sum_url
-            "https://${ARTIFACT_GIT_HOST}/${ARTIFACT_REPO}/releases/download/${ARTIFACT_VERSION}/${ARTIFACT}.sha512sum")
-        set(sha512sum_file
-            "${CMAKE_CURRENT_BINARY_DIR}/.cpmutil_${ARTIFACT}_sha512sum")
-
-        file(DOWNLOAD "${sha512sum_url}" "${sha512sum_file}"
-            STATUS sha512sum_status)
-        list(GET sha512sum_status 0 sha512sum_error)
-
-        # The release CDN intermittently returns 5xx for checksum files. A package that is already
-        # provisioned locally does not need the network here, so reuse a cached checksum, or (only
-        # when CPMUTIL_ALLOW_UNVERIFIED is enabled) record that the checksum is unavailable.
-        set(sha512sum_hash "")
-        if(NOT sha512sum_error AND EXISTS "${sha512sum_file}")
-            file(READ "${sha512sum_file}" sha512sum_hash)
+        if(EXISTS "${cached_sha512_file}")
+            file(READ "${cached_sha512_file}" sha512sum_hash)
             string(STRIP "${sha512sum_hash}" sha512sum_hash)
-            file(REMOVE "${sha512sum_file}")
-            file(WRITE "${CMAKE_BINARY_DIR}/cpmutil-checksums/${ARTIFACT}.sha512sum"
-                "${sha512sum_hash}")
-        endif()
-        if(sha512sum_hash STREQUAL "")
+        else()
+            file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/cpmutil-checksums")
+            set(sha512sum_url
+                "https://${ARTIFACT_GIT_HOST}/${ARTIFACT_REPO}/releases/download/${ARTIFACT_VERSION}/${ARTIFACT}.sha512sum")
+            set(sha512sum_file
+                "${CMAKE_CURRENT_BINARY_DIR}/.cpmutil_${ARTIFACT}_sha512sum")
             set(cached_sha512sum
                 "${CMAKE_BINARY_DIR}/cpmutil-checksums/${ARTIFACT}.sha512sum")
-            if(EXISTS "${cached_sha512sum}")
-                file(READ "${cached_sha512sum}" sha512sum_hash)
+
+            file(DOWNLOAD "${sha512sum_url}" "${sha512sum_file}"
+                STATUS sha512sum_status)
+            list(GET sha512sum_status 0 sha512sum_error)
+
+            # The release CDN intermittently returns 5xx for checksum files. A package that is
+            # already provisioned locally does not need the network here, so reuse a cached
+            # checksum, or (only when CPMUTIL_ALLOW_UNVERIFIED is enabled) record that the checksum
+            # is unavailable.
+            set(sha512sum_hash "")
+            if(NOT sha512sum_error AND EXISTS "${sha512sum_file}")
+                file(READ "${sha512sum_file}" sha512sum_hash)
                 string(STRIP "${sha512sum_hash}" sha512sum_hash)
-                if(NOT sha512sum_hash STREQUAL "")
-                    message(WARNING "[CPMUtil] sha512sum download failed for ${ARTIFACT_NAME}; "
-                        "using cached checksum")
+                file(WRITE "${cached_sha512sum}" "${sha512sum_hash}")
+                if(NOT sha512sum_hash STREQUAL "" AND EXISTS "${artifact_cache_path}/.cpm_patch_key")
+                    file(WRITE "${cached_sha512_file}" "${sha512sum_hash}")
                 endif()
             endif()
-            if(sha512sum_hash STREQUAL "" AND CPMUTIL_ALLOW_UNVERIFIED)
-                # The package is already provisioned locally, so no artifact is fetched against
-                # this value. Record a placeholder because AddPackage requires a hash.
-                set(sha512sum_hash "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000")
-                message(WARNING "[CPMUtil] sha512sum unavailable for ${ARTIFACT_NAME}; "
-                    "CPMUTIL_ALLOW_UNVERIFIED is set and the package is already provisioned, "
-                    "so it continues without checksum verification")
-                file(WRITE "${cached_sha512sum}" "${sha512sum_hash}")
-            elseif(sha512sum_hash STREQUAL "")
-                message(FATAL_ERROR "[CPMUtil] Failed to download sha512sum "
-                    "for ${ARTIFACT_NAME} from ${sha512sum_url}")
+            file(REMOVE "${sha512sum_file}")
+            if(sha512sum_hash STREQUAL "")
+                if(EXISTS "${cached_sha512sum}")
+                    file(READ "${cached_sha512sum}" sha512sum_hash)
+                    string(STRIP "${sha512sum_hash}" sha512sum_hash)
+                    if(NOT sha512sum_hash STREQUAL "")
+                        message(WARNING "[CPMUtil] sha512sum download failed for ${ARTIFACT_NAME}; "
+                            "using cached checksum")
+                    endif()
+                endif()
+                if(sha512sum_hash STREQUAL "" AND CPMUTIL_ALLOW_UNVERIFIED)
+                    # The package is already provisioned locally, so no artifact is fetched against
+                    # this value. Record a placeholder because AddPackage requires a hash.
+                    string(REPEAT "0" 128 sha512sum_hash)
+                    message(WARNING "[CPMUtil] sha512sum unavailable for ${ARTIFACT_NAME}; "
+                        "CPMUTIL_ALLOW_UNVERIFIED is set and the package is already provisioned, "
+                        "so it continues without checksum verification")
+                    file(WRITE "${cached_sha512sum}" "${sha512sum_hash}")
+                elseif(sha512sum_hash STREQUAL "")
+                    message(FATAL_ERROR "[CPMUtil] Failed to download sha512sum "
+                        "for ${ARTIFACT_NAME} from ${sha512sum_url}")
+                endif()
             endif()
         endif()
 
@@ -1005,7 +1018,7 @@ function(AddCIPackage)
             REPO ${ARTIFACT_REPO}
             VERSION ${ARTIFACT_VERSION}
             ARTIFACT ${ARTIFACT}
-            CUSTOM_KEY "${ARTIFACT_VERSION}-${pkgname}"
+            CUSTOM_KEY "${ARTIFACT_KEY}"
             HASH ${sha512sum_hash}
             FORCE_BUNDLED_PACKAGE ON
             ${EXTRA_ARGS})

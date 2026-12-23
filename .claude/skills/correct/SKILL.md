@@ -1,6 +1,6 @@
 ---
 name: correct
-description: "Turn repeated agent mistakes in Eglantine into structural guards. Use after review corrections or recurring failures: fix architecture first, then types, named lints, tests, and docs last; prove every new check fails on a real past mistake."
+description: "Turn repeated agent mistakes in Eglantine into structural guards. Use as soon as the user corrects you, after review corrections, or for recurring failures: fix architecture first, then types, named lints, tests, and docs last; prove every new check fails on a real past mistake."
 version: 1.0.0
 author: Eglantine contributors
 license: MIT
@@ -15,7 +15,10 @@ next repetition impossible.
 
 Read recent commits, reverts, review comments, `AGENTS.md`,
 `docs/policies/Coding.mdx`, `docs/adr/`, and comments that explain workarounds.
-Group mistakes into classes. A class counts once it has happened twice.
+Group mistakes into classes. A mistake you find yourself counts once it has
+happened twice. A correction from the user counts at once: guard it in the same
+session, without being asked, and add a row to `docs/policies/Corrections.mdx`.
+If that page already lists it, strengthen the guard that failed.
 
 ## Fix at the highest level that works
 

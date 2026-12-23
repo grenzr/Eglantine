@@ -17,6 +17,7 @@
 #include "common/common_types.h"
 #include "video_core/control/channel_state_cache.h"
 #include "video_core/engines/maxwell_dma.h"
+#include "video_core/pending_cpu_writes.h"
 #include "video_core/rasterizer_interface.h"
 #include "video_core/renderer_opengl/blit_image.h"
 #include "video_core/renderer_opengl/gl_blit_screen.h"
@@ -220,6 +221,7 @@ private:
     StateTracker& state_tracker;
 
     StagingBufferPool staging_buffer_pool;
+    VideoCommon::PendingCpuWrites pending_cpu_writes;
     TextureCacheRuntime texture_cache_runtime;
     TextureCache texture_cache;
     BufferCacheRuntime buffer_cache_runtime;

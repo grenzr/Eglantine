@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <optional>
 #include <vector>
 #include <boost/container/small_vector.hpp>
@@ -165,9 +166,18 @@ struct ImageAllocBase {
 
 bool AddImageAlias(ImageBase& lhs, ImageBase& rhs, ImageId lhs_id, ImageId rhs_id);
 
+inline std::atomic<u64> g_sampling_change_serial{};
+
+inline void NoteSamplingChange() noexcept {
+    g_sampling_change_serial.fetch_add(1, std::memory_order_relaxed);
+}
+
 template <typename Images>
 void SetModificationTick(Images& images, ImageBase& image, u64 tick) {
     image.modification_tick = tick;
+    if (!image.aliased_images.empty()) {
+        NoteSamplingChange();
+    }
     for (const AliasedImage& alias : image.aliased_images) {
         u64& newest = images[alias.id].newest_alias_tick;
         newest = (std::max)(newest, tick);

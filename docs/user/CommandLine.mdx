@@ -48,6 +48,10 @@ Options are:
 
 The `--qlaunch`, `--hlaunch`, and `--setup` launch switches are Qt frontend shortcuts; they are not options for `eden-cli`. The single-dash forms (`-qlaunch`, `-hlaunch`, `-setup`) are still accepted so shortcuts created by older versions keep working.
 
+## Qt application
+
+`eglantine -h` / `--help` prints the Qt frontend's option summary to standard output and exits with status 0 without starting the GUI. `eglantine -v` / `--version` prints the version the same way. Arguments that Qt consumes itself (for example `-style` or `-stylesheet`) are ignored by this check, so `eglantine -style fusion --version` still prints the version. Normal launches are unchanged.
+
 Settings that can also be overridden with environment variables are listed in [Environment Variables](./EnvironmentVariables.mdx).
 
 :::note

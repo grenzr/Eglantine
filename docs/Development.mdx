@@ -64,6 +64,10 @@ See [NVN verification](./developer/nvn-verification) for the feature map,
 build commands, skip accounting, platform and vendor notes, and evidence
 rules.
 
+For visual, performance and crash bugs in a game, use a [fix proof](./nx2/fix-proofs):
+it compares runs without and with the fix. For the order of events between the game,
+GPU threads and display, see [formal verification](./developer/formal-verification).
+
 :::note
 Choose tests that exercise the changed code, and manually verify behavior that automated tests do not cover. CI builds binaries for supported platforms; it does not replace testing the affected behavior.
 :::
@@ -178,6 +182,38 @@ git config core.hooksPath hooks
 
 CI runs the same check on pull requests and pushes using
 `.github/workflows/comment-lint.yml`.
+
+## Extra checkouts
+
+Work on a branch in the existing checkout. Do not add a worktree or a second clone; this applies to
+people's agents and their subagents. To compare two builds, copy `build/bin/eden-cli` before switching.
+
+`tools/checkout-guard.py` enforces this in two places:
+
+- `hooks/post-checkout` makes `git worktree add` fail and prints the command that removes the new
+  folder. It needs `git config core.hooksPath hooks`.
+- A Claude Code hook blocks the call before it runs. `.claude/settings.json` is not tracked, so add
+  this to your own copy:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|EnterWorktree|Agent|Task|mcp__t3-code__delegate_task|mcp__t3-code__t3_thread_launch|mcp__t3-code__create_threads",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "guard=\"$CLAUDE_PROJECT_DIR/tools/checkout-guard.py\"; [ ! -f \"$guard\" ] || python3 -I \"$guard\" hook"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+If you want an extra checkout yourself, set `EGLANTINE_ALLOW_CHECKOUT=1`. Agents must not set it.
 
 ## Formatting and spelling
 

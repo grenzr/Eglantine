@@ -23,7 +23,14 @@
 #include "video_core/texture_cache/types.h"
 #include "video_core/textures/texture.h"
 
+namespace Common {
+template <typename AddressType>
+class RangeSet;
+}
+
 namespace VideoCommon {
+
+class PendingCpuWrites;
 
 using Tegra::Texture::TICEntry;
 
@@ -137,7 +144,17 @@ void ConvertImage(std::span<const u8> input, const ImageInfo& info, std::span<u8
 
 void SwizzleImage(Tegra::MemoryManager& gpu_memory, GPUVAddr gpu_addr, const ImageInfo& info,
                   std::span<const BufferImageCopy> copies, std::span<const u8> memory,
-                  Common::ScratchBuffer<u8>& tmp_buffer);
+                  Common::ScratchBuffer<u8>& tmp_buffer,
+                  PendingCpuWrites* pending_cpu_writes = nullptr,
+                  const Common::RangeSet<DAddr>* skip_ranges = nullptr,
+                  Common::ScratchBuffer<u8>* mask_buffer = nullptr);
+
+[[nodiscard]] DownloadedRows MakeDownloadedRows(VideoCore::Surface::PixelFormat format,
+                                                const BufferImageCopy& copy);
+
+void WriteDownloadedRows(Tegra::MemoryManager& gpu_memory, PendingCpuWrites& pending_cpu_writes,
+                         GPUVAddr gpu_addr, std::span<const u8> memory, const DownloadedRows& rows,
+                         const Common::RangeSet<DAddr>* skip_ranges = nullptr);
 
 [[nodiscard]] bool IsBlockLinearSizeCompatible(const ImageInfo& new_info,
                                                const ImageInfo& overlap_info, u32 new_level,

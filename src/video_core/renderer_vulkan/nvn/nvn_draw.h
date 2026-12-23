@@ -292,6 +292,7 @@ public:
     void OnSegmentBegin(bool keep_shadows = false);
     void OnSegmentEnd();
     void OnPoolWrite(const Pool& pool, u64 offset, u64 size);
+    void ForgetGpuWrites(u64 guest, u64 bytes);
     void OnCpuWrite(Pool& pool, u64 offset, u64 size);
     void OnEventWaitPassed(u64 event_address);
 
@@ -1366,6 +1367,30 @@ private:
                                                            const VC::HandleRef& second,
                                                            VC::HandleWordKind kind) const;
     [[nodiscard]] VkBufferView TexelBufferView(const Texture* texture);
+    struct StorageTexelView {
+        u64 address;
+        u64 size;
+        VkFormat format;
+        VkBuffer buffer;
+        u64 offset;
+        VkBufferView view;
+    };
+    std::vector<StorageTexelView> storage_texel_views;
+    std::vector<std::pair<BufferRef, u64>> storage_texel_writes;
+    std::vector<std::pair<BufferRef, u64>> uniform_texel_reads;
+    std::vector<std::pair<u64, u64>> storage_texel_written;
+    std::map<u64, u64> gpu_write_ranges;
+    u64 storage_texel_views_seq{~u64{0}};
+    [[nodiscard]] VkBufferView PoolTexelBufferView(const Texture* texture, BufferRef& ref,
+                                                   u64& bytes, u64& guest,
+                                                   VkFormatFeatureFlags feature,
+                                                   DrawPlan* copy_plan = nullptr);
+    [[nodiscard]] bool GpuWritten(u64 begin, u64 bytes) const;
+    [[nodiscard]] bool InlineUpdateOverlaps(const BufferRef& ref, u64 guest, u64 bytes) const;
+    [[nodiscard]] bool TexelBufferGpuWritten(const Texture& texture) const;
+    [[nodiscard]] bool GpuWrittenRuns(const Texture& texture, u64 guest,
+                                               u64 bytes) const;
+    void NoteGpuWrite(u64 guest, u64 bytes);
     DrawPlan draw_plan;
     std::array<u32, 2> fallback_logged{};
 

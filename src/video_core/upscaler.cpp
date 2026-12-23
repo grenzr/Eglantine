@@ -3,10 +3,12 @@
 
 #include "video_core/upscaler.h"
 
+#include "common/settings.h"
+
 namespace VideoCore::Upscaler {
 
 Settings::Upscaler Effective() {
-    return Settings::Upscaler::Auto;
+    return Settings::values.upscaler.GetValue();
 }
 
 void ResetSession() noexcept {}

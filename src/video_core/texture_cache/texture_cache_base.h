@@ -20,6 +20,7 @@
 #include <type_traits>
 #include <unordered_map>
 #include "video_core/page_filter.h"
+#include "video_core/pending_cpu_writes.h"
 #include "common/container/unordered_map.h"
 #include "common/container/unordered_set.h"
 #include <vector>
@@ -48,6 +49,7 @@
 #include "video_core/texture_cache/image_info.h"
 #include "video_core/texture_cache/image_view_base.h"
 #include "video_core/texture_cache/render_targets.h"
+#include "video_core/texture_cache/sampled_views.h"
 #include "video_core/texture_cache/types.h"
 #include "video_core/texture_cache/util.h"
 #include "video_core/textures/texture.h"
@@ -318,6 +320,10 @@ public:
 
     [[nodiscard]] ImageView& GetImageView(ImageViewId id) noexcept;
 
+    [[nodiscard]] ImageView* TryGetImageView(ImageViewId id) noexcept {
+        return slot_image_views.Contains(id) ? &slot_image_views[id] : nullptr;
+    }
+
     [[nodiscard]] ImageView& GetImageView(u32 index) noexcept;
 
     bool PublishComputeCollisionImage(u32 index);
@@ -338,6 +344,58 @@ public:
     [[nodiscard]] bool FeedbackReplaced() const noexcept {
         return feedback_replaced;
     }
+
+    void ResetFeedbackReplaced() noexcept {
+        feedback_replaced = false;
+    }
+
+    [[nodiscard]] u64 FeedbackSerial() const noexcept {
+        return feedback_serial;
+    }
+
+    [[nodiscard]] u64 ImageViewRemovalSerial() const noexcept {
+        return image_view_removal_serial;
+    }
+
+    [[nodiscard]] u64 ScaleEpoch() const noexcept {
+        return scale_epoch;
+    }
+
+    [[nodiscard]] bool SampledViewsChange(std::span<const ImageViewInOut> views) const noexcept {
+        return VideoCommon::SampledViewsChange(views, slot_image_views, slot_images);
+    }
+
+    [[nodiscard]] const void* GraphicsSamplerTableKey() const noexcept {
+        return &channel_state->graphics_sampler_table;
+    }
+
+    [[nodiscard]] u64 GraphicsSamplerTableChanges() const noexcept {
+        return channel_state->graphics_sampler_table.changes;
+    }
+
+    using SamplerSnapshot = typename DescriptorTable<TSCEntry, SamplerId>::Snapshot;
+
+    void CaptureGraphicsSamplers(std::span<u32> indices, std::span<const SamplerId> ids,
+                                 SamplerSnapshot& snapshot) const {
+        const auto& table = channel_state->graphics_sampler_table;
+        for (size_t i = 0; i < indices.size(); ++i) {
+            if (table.ContainsIndex(indices[i]) && table.bound_ids[indices[i]] != ids[i]) {
+                snapshot.valid = false;
+                return;
+            }
+        }
+        table.CaptureSnapshot(indices, snapshot);
+    }
+
+    [[nodiscard]] bool GraphicsSamplersMatch(const SamplerSnapshot& snapshot) const noexcept {
+        return channel_state->graphics_sampler_table.MatchesSnapshot(*gpu_memory, snapshot);
+    }
+
+    [[nodiscard]] const std::vector<ImageViewInOut>* ReuseImageViewRange(
+        std::span<ImageViewInOut> views, u64 key = 0, u64* fill_serial = nullptr);
+
+    const std::vector<ImageViewInOut>* KeepImageViewRange(std::span<const ImageViewInOut> views,
+                                                          u64 key = 0, u64* fill_serial = nullptr);
 
     void ReplaceAttachmentFeedbackViews(std::span<ImageViewInOut> views,
                                         DepthFeedback depth_feedback = DepthFeedback::None);
@@ -371,10 +429,11 @@ public:
     Framebuffer* GetFramebuffer(u8 color_slots = 0xff);
 
     [[nodiscard]] bool ColorTargetHasPriorFrameOutput() noexcept;
+    [[nodiscard]] bool AllActiveColorTargetsHavePriorFrameOutput() noexcept;
     [[nodiscard]] bool ColorTargetWrittenBeforeThisFrame() noexcept;
 
 private:
-    [[nodiscard]] bool ColorTargetWrittenBefore(bool require_uncleared) noexcept;
+    [[nodiscard]] bool ColorTargetWrittenBefore(bool require_uncleared, size_t index = 0) noexcept;
 
 public:
 
@@ -387,6 +446,10 @@ public:
     }
 
     void WriteMemory(DAddr cpu_addr, size_t size, std::string_view source = "unspecified");
+
+    void SetPendingCpuWrites(PendingCpuWrites* source) {
+        pending_cpu_writes = source ? source : &default_pending_cpu_writes;
+    }
 
     void DownloadMemory(DAddr cpu_addr, size_t size);
 
@@ -406,7 +469,9 @@ public:
                          const Tegra::Engines::Fermi2D::Surface& src,
                          const Tegra::Engines::Fermi2D::Surface& motion_vectors,
                          const Tegra::Texture::TICEntry* depth, std::array<f32, 2> jitter,
-                         std::array<f32, 2> motion_scale);
+                         std::array<f32, 2> motion_scale, bool use_history = true,
+                         std::optional<std::array<u32, 2>> render_region = std::nullopt,
+                         std::optional<std::array<u32, 2>> output_region = std::nullopt);
 
     bool CameraMotionUpscale(const Tegra::Engines::Fermi2D::Surface& dst,
                              const Tegra::Engines::Fermi2D::Surface& src,
@@ -621,7 +686,7 @@ private:
 
     DAddr virtual_invalid_space{};
 
-    void ApplyThresholdOverrides(bool log = true);
+    void ApplyThresholdOverrides(bool log = true, u64 burst_reserve = 0);
 
     [[nodiscard]] std::optional<DAddr> ImageCpuAddress(GPUVAddr gpu_addr, size_t size) const;
 
@@ -644,6 +709,7 @@ private:
         GPUVAddr address;
         size_t size;
         DAddr device_address;
+        DownloadedRows rows;
     };
 
     using PendingDownload = PendingImageDownload<Image>;
@@ -693,11 +759,35 @@ private:
     ::Common::unordered_map<GPUVAddr, ImageAllocId> image_allocs_table;
 
     Common::ScratchBuffer<u8> swizzle_data_buffer;
+    Common::ScratchBuffer<u8> swizzle_mask_buffer;
     Common::ScratchBuffer<u8> unswizzle_data_buffer;
+
+    struct KeptViewRange {
+        std::vector<u32> indices;
+        std::vector<ImageViewId> ids;
+        std::vector<ImageViewInOut> distinct;
+        typename DescriptorTable<TICEntry, ImageViewId>::Snapshot headers;
+        u64 frame{};
+        std::optional<u64> sampling_serial;
+        u64 fill_serial{};
+        u64 removal_serial{};
+        u64 image_changes{};
+        u64 epoch{};
+        const void* image_table{};
+        const void* memory{};
+    };
 
     u64 modification_tick = 0;
     u64 frame_start_modification_tick = 0;
     u64 frame_tick = 0;
+    u64 image_view_removal_serial{};
+    u64 feedback_serial{};
+    u64 scale_epoch{};
+    u64 next_fill_serial{};
+    std::unordered_map<u64, KeptViewRange> kept_view_ranges;
+    std::vector<u32> view_range_scratch;
+    std::vector<u32> view_header_scratch;
+    u64 ViewRangeKey(std::span<const ImageViewInOut> views, u64 key);
     struct BindlessDepthScan {
         std::vector<TICEntry> entries;
         std::vector<TICEntry> previous;
@@ -712,6 +802,14 @@ private:
 
     std::deque<PendingUnswizzle> unswizzle_queue;
     u8 current_unswizzle_frame{};
+
+    PendingCpuWrites default_pending_cpu_writes;
+    PendingCpuWrites* pending_cpu_writes{&default_pending_cpu_writes};
+    size_t queued_download_count{};
+
+    PendingCpuWrites& PendingWrites() noexcept {
+        return pending_cpu_writes ? *pending_cpu_writes : default_pending_cpu_writes;
+    }
 
     struct FeedbackShadow {
         ImageId id;

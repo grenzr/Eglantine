@@ -202,8 +202,11 @@ def validate_variant(variant):
                 and not key.startswith("EDEN_NX2_BENCH") and isinstance(value, str)
                 and "\0" not in value, f"invalid or managed environment variable: {key}")
     for section, settings in ini.items():
-        require(section in {"Renderer", "Cpu", "Core", "System"}, f"unsupported section: {section}")
+        require(section in {"Renderer", "Cpu", "Core", "System", "Debugging"},
+                f"unsupported section: {section}")
         require(isinstance(settings, dict), f"{section} must be an object")
+        require(section != "Debugging" or settings == {"debug_knobs": 0},
+                "Debugging accepts only debug_knobs = 0; tests run with the default knobs")
         for key, value in settings.items():
             require(re.fullmatch(r"[A-Za-z0-9_]+", key) and key != "current_user"
                     and type(value) in (str, bool, int, float)
@@ -358,12 +361,25 @@ def benchmark_environment(scratch, cache, variant, capture_env):
     return env
 
 
-def check_idle(binary):
+def share_unpacked_games(cache):
+    """Every isolated run would otherwise unpack the whole game to disk again."""
+    shared = Path.home() / ".cache/eglantine/nup"
+    link = cache / "eglantine/nup"
+    shared.mkdir(parents=True, exist_ok=True)
+    link.parent.mkdir(parents=True, exist_ok=True)
+    if link.is_dir() and not link.is_symlink() and not any(link.iterdir()):
+        link.rmdir()
+    if not link.exists():
+        link.symlink_to(shared, target_is_directory=True)
+
+
+def check_idle(binary, ignored=()):
     names = {"eglantine", "eden-cli", "yuzu", "yuzu-cmd", "eden", binary.name[:15]}
     for path in Path("/proc").glob("[0-9]*/comm"):
         try:
             name = path.read_text(errors="replace").strip()
-            if name in names and (path.parent / "cmdline").read_bytes():
+            if (name in names and int(path.parent.name) not in ignored
+                    and (path.parent / "cmdline").read_bytes()):
                 raise RuntimeError(f"an emulator is already running ({name}, PID {path.parent.name})")
         except (FileNotFoundError, ProcessLookupError, PermissionError):
             continue
@@ -675,11 +691,13 @@ def measure(capture_module, client, pid, out, case, name, variant, args, deadlin
         metadata["result"][f"median_{metric}"] = statistics.median(values) if values else None
 
 
-def run_trial(args, capture_module, seed, case, name, variant, out, metadata, shared_cache):
+def run_trial(args, capture_module, seed, case, name, variant, out, metadata, shared_cache,
+              measure=measure):
     with tempfile.TemporaryDirectory(prefix="eglantine-trial-", dir=args.scratch_dir) as temporary:
         scratch = Path(temporary)
         profile = scratch / "data" / "eglantine"
         copy_tree(seed, profile)
+        share_unpacked_games(Path(shared_cache))
         (profile / "play_time").mkdir()
         if "save" in case:
             target = profile / "nand" / case["save"]["target"]
@@ -699,7 +717,7 @@ def run_trial(args, capture_module, seed, case, name, variant, out, metadata, sh
         cache = shared_cache if shared_cache is not None else scratch / "cache"
         cache.mkdir(parents=True, exist_ok=True)
         env = benchmark_environment(scratch, cache, variant, capture_env)
-        check_idle(args.binary)
+        check_idle(args.binary, getattr(args, "ignored_pids", ()))
         deadline = time.monotonic() + max_seconds
         log_path = out / "emulator.log"
         client = None

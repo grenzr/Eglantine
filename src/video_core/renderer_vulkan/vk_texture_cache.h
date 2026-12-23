@@ -123,7 +123,8 @@ public:
     bool TemporalUpscale(Framebuffer* dst_framebuffer, ImageView& dst, ImageView& input_color,
                          ImageView& motion_vectors, ImageView* depth,
                          std::array<u32, 2> render_size, std::array<f32, 2> jitter,
-                         std::array<f32, 2> motion_scale);
+                         std::array<f32, 2> motion_scale, bool use_history = true,
+                         std::optional<std::array<u32, 2>> output_region = std::nullopt);
 
     void ResetTemporalHistory();
 
@@ -232,16 +233,21 @@ public:
     ComputePassDescriptorQueue& compute_pass_descriptor_queue;
 
     bool UpscaleWithFsr3(Framebuffer* dst_framebuffer, ImageView& input_color,
-                         ImageView& motion_vectors, ImageView& depth,
+                         ImageView& motion_vectors, ImageView* depth, VkImageView depth_view,
                          std::array<u32, 2> render_size, std::array<f32, 2> jitter,
-                         std::array<f32, 2> motion_scale);
+                         std::array<f32, 2> motion_scale,
+                         std::optional<std::array<u32, 2>> output_region = std::nullopt);
+    VkImageView DummyDepthView();
+    vk::Image dummy_depth_image;
+    vk::ImageView dummy_depth_view;
     std::unique_ptr<Fsr3Upscaler> fsr3_upscaler;
     bool fsr3_unsupported{};
     std::unique_ptr<DlssNetworkProbe> dlss_network_probe;
     std::optional<std::chrono::steady_clock::time_point> fsr3_last_evaluation;
 
     void DrawUpscaledOutput(Framebuffer* dst_framebuffer, VkImageView view, VkImage image,
-                            VkSampler sampler);
+                            VkSampler sampler,
+                            std::optional<std::array<u32, 2>> output_region = std::nullopt);
 #ifdef EGLANTINE_STREAMLINE
     bool UpscaleWithDlss(Framebuffer* dst_framebuffer, ImageView& input_color,
                          ImageView& motion_vectors, ImageView& depth,
@@ -259,6 +265,7 @@ public:
         size_t current{};
         VkFormat format{};
         VkExtent2D extent{};
+        VkExtent2D content_size{};
     } temporal_history;
     bool temporal_history_stale{};
 

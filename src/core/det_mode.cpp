@@ -48,6 +48,16 @@ std::optional<s64> WallSeconds(Core::System& system) {
     return Epoch + offset + system.CoreTiming().GetGlobalTimeNs().count() / 1'000'000'000;
 }
 
+std::optional<u32> RngSeed() {
+    if (Settings::values.rng_seed_enabled.GetValue()) {
+        return Settings::values.rng_seed.GetValue();
+    }
+    if (ModeActive() || ModeEligible()) {
+        return 0;
+    }
+    return std::nullopt;
+}
+
 namespace {
 
 using Clock = std::chrono::steady_clock;
