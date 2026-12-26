@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <functional>
+#include <iterator>
+#include <map>
 #include <optional>
 #include <string_view>
 
@@ -21,26 +23,79 @@ enum class TimestampMode : u8 {
 
 inline constexpr TimestampMode DefaultTimestampMode = TimestampMode::Real;
 
+class GpuBusyTimeline {
+public:
+    static constexpr size_t MaxIntervals = 4096;
+
+    void Add(u64 begin_ns, u64 end_ns) {
+        end_ns = (std::max)(begin_ns, end_ns);
+        auto it = intervals.upper_bound(begin_ns);
+        if (it != intervals.begin() && std::prev(it)->second >= begin_ns) {
+            --it;
+            begin_ns = it->first;
+        }
+        while (it != intervals.end() && it->first <= end_ns) {
+            end_ns = (std::max)(end_ns, it->second);
+            it = intervals.erase(it);
+        }
+        intervals.emplace_hint(it, begin_ns, end_ns);
+        if (intervals.size() > MaxIntervals) {
+            intervals.erase(intervals.begin());
+        }
+    }
+
+    [[nodiscard]] u64 IdleBetween(u64 from_ns, u64 to_ns) const {
+        auto it = intervals.upper_bound(from_ns);
+        if (it != intervals.begin()) {
+            --it;
+        }
+        u64 idle = 0;
+        while (it != intervals.end() && it->second < to_ns) {
+            const u64 gap_begin = (std::max)(it->second, from_ns);
+            if (++it == intervals.end()) {
+                break;
+            }
+            const u64 gap_end = (std::min)(it->first, to_ns);
+            idle += (std::max)(gap_end, gap_begin) - gap_begin;
+        }
+        return idle;
+    }
+
+private:
+    std::map<u64, u64> intervals;
+};
+
 class FrameReportClock {
 public:
-    [[nodiscard]] u64 Map(u64 guest_ns, Settings::GpuClock clock) {
-        if (clock == Settings::GpuClock::Normal) {
-            return guest_ns;
-        }
+    [[nodiscard]] u64 Map(u64 guest_ns, Settings::GpuClock clock,
+                          std::optional<u64> gpu_ns = std::nullopt) {
         if (!origin) {
             origin = guest_ns;
+            gpu_origin = gpu_ns;
         }
+        const u64 idle = gpu_origin && gpu_ns ? busy_spans.IdleBetween(*gpu_origin, *gpu_ns) : 0;
         const u64 elapsed = (std::max)(guest_ns, *origin) - *origin;
-        last = (std::max)(last, *origin + elapsed / Tegra::AmpereClockDivisor(clock));
+        const u64 busy = elapsed - (std::min)(elapsed, idle);
+        if (clock == Settings::GpuClock::Normal) {
+            return idle == 0 ? guest_ns : *origin + busy;
+        }
+        last = (std::max)(last, *origin + busy / Tegra::AmpereClockDivisor(clock));
         return last;
+    }
+
+    void NoteGpuSpan(u64 begin_ns, u64 end_ns) {
+        busy_spans.Add(begin_ns, end_ns);
     }
 
     void EndFrame() {
         origin.reset();
+        gpu_origin.reset();
     }
 
 private:
+    GpuBusyTimeline busy_spans;
     std::optional<u64> origin;
+    std::optional<u64> gpu_origin;
     u64 last{};
 };
 

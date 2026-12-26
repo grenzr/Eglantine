@@ -7,6 +7,9 @@
 #pragma once
 
 #include <array>
+#include <memory>
+#include <span>
+#include <vector>
 #include "video_core/renderer_vulkan/present/anti_alias_pass.h"
 #include "video_core/vulkan_common/vulkan_memory_allocator.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
@@ -19,11 +22,15 @@ class StagingBufferPool;
 
 class SMAA final : public AntiAliasPass {
 public:
-    explicit SMAA(const Device& device, MemoryAllocator& allocator, size_t image_count, VkExtent2D extent);
+    explicit SMAA(const Device& device, MemoryAllocator& allocator, size_t image_count,
+                  VkExtent2D extent, VkImageUsageFlags extra_usage = 0);
     ~SMAA() override;
 
     void Draw(const Device& device, Scheduler& scheduler, size_t image_index, VkImage* inout_image,
               VkImageView* inout_image_view) override;
+
+    void Record(const Device& device, vk::CommandBuffer cmdbuf, VkImage* inout_image,
+                VkImageView* inout_image_view, std::vector<std::shared_ptr<void>>& keepalive);
 
 private:
     enum SMAAStage {
@@ -46,7 +53,7 @@ private:
         MaxDynamicImage = 3,
     };
 
-    void CreateImages(const Device& device);
+    void CreateImages(const Device& device, VkImageUsageFlags extra_usage);
     void CreateRenderPasses(const Device& device);
     void CreateSampler(const Device& device);
     void CreateShaders(const Device& device);
@@ -55,8 +62,11 @@ private:
     void CreateDescriptorSets(const Device& device);
     void CreatePipelineLayouts(const Device& device);
     void CreatePipelines(const Device& device);
-    void UpdateDescriptorSets(const Device& device, VkImageView image_view, size_t image_index);
+    void UpdateDescriptorSets(const Device& device, VkImageView image_view, size_t image_index,
+                              const vk::DescriptorSets& sets);
     void UploadImages(const Device& device, Scheduler& scheduler);
+    void RecordDraw(vk::CommandBuffer& cmdbuf, VkImage input_image, size_t image_index,
+                    const std::array<VkDescriptorSet, MaxSMAAStage>& sets) const;
 
     MemoryAllocator& m_allocator;
     const VkExtent2D m_extent;

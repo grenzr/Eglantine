@@ -1,0 +1,54 @@
+# Testing Switch 2 Controllers on Windows, macOS & Linux
+
+This guide covers a 5-minute verification pass for Eglantine's built-in `switch2_native` driver across Windows (`WinRT` / `WinUSB HCI` + USB), macOS (`CoreBluetooth` + USB), and Linux (`BlueZ L2CAP` + USB).
+
+## Platform Setup Notes
+
+### macOS (Apple Silicon)
+
+- **First launch (unnotarized `.dmg`):** Drag `eglantine.app` to **Applications**, then right-click `eglantine.app` and click **Open** (or allow it in **System Settings > Privacy & Security**).
+- **Bluetooth permission:** On first launch, macOS prompts for Bluetooth access (`NSBluetoothAlwaysUsageDescription`). Approve it so CoreBluetooth can discover Joy-Con 2, Pro Controller 2, and NSO GameCube pads without DriverKit or `sudo`.
+- **Regional controllers:** CoreBluetooth automatically resolves the input characteristic dynamically (including AU-market pads streaming on `...f8` instead of `...f9`).
+- **Wired USB-C Pro Controller 2:** Plug in directly; no kernel extensions or DriverKit required.
+
+### Linux (X11, Wayland, SteamOS / Steam Deck)
+
+- **Bluetooth service:** Ensure `bluetooth.service` is running (`systemctl status bluetooth`).
+- **KDE Connect pitfall:** On KDE Plasma / SteamOS Desktop Mode, disable KDE Connect's Bluetooth plugin if Joy-Con 2 reconnections stall or drop immediately after wake.
+- **USB permissions without `sudo`:** Install the bundled `dist/72-eglantine-input.rules` (which includes Switch 2 PIDs `057e:2066`, `2067`, `2069`, `2073`):
+  ```bash
+  sudo cp 72-eglantine-input.rules /etc/udev/rules.d/72-eglantine-input.rules
+  sudo udevadm control --reload-rules && sudo udevadm trigger
+  ```
+- **Zero OS cursor hijacking:** Optical mouse mode writes directly to guest Switch 2 `Nmouse` / `Jcms` memory, so Wayland, X11, and Game Mode require no Accessibility or desktop input permissions.
+
+## 5-Minute Verification Checklist
+
+1. **Pairing & Multi-Controller Startup:**
+   - Hold **SYNC** on Joy-Con 2 (L & R) and Pro Controller 2 (BLE), then open **Emulation > Configure > Controls > Advanced > Switch 2 Controllers** and click **Find Controllers**.
+   - Verify Player LEDs (`0x09:0x07`), transport (`BLE` / `CoreBluetooth` / `BlueZ` / `USB`), rolling `Hz`, `ci_ms`, avg/worst gap (ms), stalls/min, and battery %.
+   - Restart Eglantine with **Auto-Connect Saved Controllers on Launch** enabled and confirm controllers reconnect into their saved player slots.
+2. **HD Rumble 2 & Switch 1 Parity:**
+   - Open **Controls > Vibration > HD Rumble...** and confirm the **Native Switch 2 HD Rumble 2 Ready (`switch2_native`)** banner appears.
+   - Run **5-Part Check**, **Test Left**, **Test Right**, **Test Pro 2**, **Test Both (Sync)**, **Test 1-Up**, and **Test Coin**. Verify smooth, crackle-free dual L+R output.
+   - Adjust **Joy-Con 2 HD Rumble 2 Gain** and **Pro Controller 2 HD Rumble 2 Gain** independently and test both a Switch 1 game (`mode 0`) and a Switch 2 game (`mode 2`).
+3. **Physical Optical Mouse Mode (Dual & Hybrid):**
+   - Place a Joy-Con 2 on a desk and confirm the live table updates from `Lifted` to `On Surface` without moving your OS desktop cursor.
+   - Test **Off**, **Auto Surface Detect**, **Always On**, and **Right-Only Hybrid Overlay**, plus **Sensitivity**, **Raw / Stable / VStable**, **1000 Hz Smoothing**, and **Lift-Off Threshold**.
+   - Confirm HD Rumble 2 continues streaming smoothly while sliding the Joy-Con 2 on the desk.
+4. **9-Axis / 6-Axis Gyro, Horizon Lock, DJG & Calibration:**
+   - Toggle **9-Axis Assist** vs. **6-Axis Only**, **Horizon Lock**, **Soft Deadzone**, and **Dual Joy-Con Gyro (DJG)** (testing Dominant Side and DJG Trigger actions).
+   - Run **Calibrate Gyro (2 s Stationary)** and **Calibrate Magnetometer (Figure-8)** and verify settings persist in `qt-config.ini`.
+5. **Programmable `GL`, `GR`, `C` Buttons & Power/Sleep:**
+   - Test a named preset (**Shooter**, **Action**, **Mouse Hybrid**) and a custom chord (`L + R`).
+   - Test **Join / Split Joy-Con 2 Pair** (button and `Ctrl+J` hotkey) and **Put Switch 2 Controllers to Sleep** / **Sleep Controllers on Exit**.
+
+## Log File Paths
+
+- **Windows:** `%APPDATA%\eglantine\log\eglantine_log.txt`
+- **Linux:** `~/.local/share/eglantine/log/eglantine_log.txt`
+- **macOS:** `~/Library/Application Support/eglantine/log/eglantine_log.txt`
+
+## Credits
+
+Built on Eglantine (`nx2-experimental`), including **VTX-HLE by Vortex727** (https://github.com/Vortex727/FUKKO).

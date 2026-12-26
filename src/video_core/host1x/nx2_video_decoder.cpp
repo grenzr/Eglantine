@@ -332,6 +332,51 @@ void PrependVideoParameterSets(std::string_view mime, const std::vector<std::vec
     packet = std::move(out);
 }
 
+namespace {
+
+bool StartsWithAv1KeyFrame(std::span<const u8> data) {
+    constexpr u32 ObuSequenceHeader = 1;
+    constexpr u32 ObuFrameHeader = 3;
+    constexpr u32 ObuFrame = 6;
+    bool has_sequence = false;
+    bool reduced_header = false;
+    while (!data.empty()) {
+        const u8 header = data[0];
+        const u32 type = (header >> 3) & 0xF;
+        const bool has_extension = (header & 4) != 0;
+        const bool has_size = (header & 2) != 0;
+        size_t offset = has_extension ? 2 : 1;
+        if ((header & 0x80) != 0 || offset > data.size()) {
+            return false;
+        }
+        u64 size = data.size() - offset;
+        if (has_size) {
+            size = 0;
+            bool complete = false;
+            for (u32 i = 0; i < 8 && offset < data.size() && !complete; ++i) {
+                const u8 byte = data[offset++];
+                size |= static_cast<u64>(byte & 0x7F) << (i * 7);
+                complete = (byte & 0x80) == 0;
+            }
+            if (!complete || size > data.size() - offset) {
+                return false;
+            }
+        }
+        const auto payload = data.subspan(offset, static_cast<size_t>(size));
+        if (type == ObuSequenceHeader && !payload.empty()) {
+            has_sequence = true;
+            reduced_header = (payload[0] & 0x08) != 0;
+        } else if (type == ObuFrameHeader || type == ObuFrame) {
+            return has_sequence && !payload.empty() &&
+                   (reduced_header || (payload[0] & 0xF0) == 0x10);
+        }
+        data = data.subspan(offset + static_cast<size_t>(size));
+    }
+    return false;
+}
+
+}
+
 bool CanDetectVideoKeyframe(std::string_view mime) {
     if (mime.empty()) {
         return true;
@@ -339,7 +384,8 @@ bool CanDetectVideoKeyframe(std::string_view mime) {
     const auto codec = CodecFromMime(mime);
     return codec == NvdecCommon::VideoCodec::H264 ||
            codec == NvdecCommon::VideoCodec::VP9 ||
-           codec == NvdecCommon::VideoCodec::VP8;
+           codec == NvdecCommon::VideoCodec::VP8 ||
+           codec == NvdecCommon::VideoCodec::AV1;
 }
 
 VideoRecoveryPacket ClassifyVideoRecoveryPacket(std::string_view mime, std::span<const u8> data) {
@@ -388,6 +434,10 @@ VideoRecoveryPacket ClassifyVideoRecoveryPacket(std::string_view mime, std::span
             return VideoRecoveryPacket::Drop;
         }
         return ((b >> (bit - 1)) & 1) == 0 ? VideoRecoveryPacket::Keyframe
+                                           : VideoRecoveryPacket::Drop;
+    }
+    if (codec == NvdecCommon::VideoCodec::AV1) {
+        return StartsWithAv1KeyFrame(data) ? VideoRecoveryPacket::Keyframe
                                            : VideoRecoveryPacket::Drop;
     }
     if (codec == NvdecCommon::VideoCodec::VP8) {

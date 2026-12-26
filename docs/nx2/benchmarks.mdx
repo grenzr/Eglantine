@@ -6,7 +6,7 @@ title: NX2 Benchmarks
 
 `tools/nx2/benchmark.py` replays the same controller input from the same save
 across a settings matrix. Its default variants are **Emulated GPU** and
-**VTX-HLE (NVN)**. Each trial starts a fresh `eden-cli` and checks the actual
+**NVN (VTX-HLE)**. Each trial starts a fresh `eden-cli` and checks the actual
 graphics path through the NX2 debug server. A fallback, failed checkpoint, or
 timed-out route is recorded as a failure and excluded from the comparison.
 
@@ -83,17 +83,37 @@ the suite's game paths. Rainbow Road requires a profile with Special Cup
 unlocked. The English course names are for the North American locale.
 
 The suite is unattended, including in background mode. Each trial drives the
-menus to **Single Player → Time Trials**, confirms the default character and
-kart, then selects the requested course on the world map. Selection zooms the
-map out (`X`), moves the yellow selection brackets with the left stick, checks
-that the course card names the requested course, and confirms **Solo Race**
-before waiting for the race timer and holding accelerate for 360 presents.
-These presets measure the opening of each standalone race; they do not replay
-full laps, connecting routes, rallies, or battle arenas.
+menus to **Single Player → Time Trials**, confirms whatever character and kart
+the save preselects, then selects the requested course on the world map.
+Selection zooms the map out (`X`), moves the yellow selection brackets with the
+left stick, checks that the course card names the requested course, and
+confirms **Solo Race** and **Start Time Trial?** with five `A` presses 2 s apart
+(extra presses only skip the intro) before waiting for the race timer and
+holding accelerate for 360 presents. These presets measure the opening of each standalone race;
+they do not replay full laps, connecting routes, rallies, or battle arenas.
+
+`wait_select` waits for the character or kart selection screen without naming
+a character or kart, so a save with Bowser Jr. and Explorer works like one with
+Mario and Standard Kart. The character screen is recognized by its **X Sort**
+hint at the bottom right with L/R arrows; the kart screen by **Y Details** and
+**X Settings/Controller** at the bottom right. The trial then confirms the
+highlighted choice with `A`.
+
+`mkw-grand-prix` is disabled by default. It reads no text after the title
+screen: it opens the menu with `L` + `R`, sends eight `A` presses separated by
+fixed waits, waits 39 seconds for the course intro movie (which plays at 60 fps
+even when unlocked) and the loading after it, then holds `A` for 1500 presents
+to measure a race. Enable it with
+`--case mkw-grand-prix` or in your manifest and check `start.png` before comparing results.
 
 Course screen positions live in
 `tools/nx2/benchmarks/mkw-course-map.json`. Regenerate the table if a game
-update moves the map, or when adding the v1.9 remixes:
+update moves the map. Calibration visits the 30 course icons on the zoomed-out
+map and records the name on each card. It gives up after five icons in a row
+without a card, and keeps the old table unless all 30 courses were found.
+The SNES courses and the numbered remixes have no icon of their own there, so
+the table does not contain them. Those 18 cases are disabled and cannot be
+selected yet:
 
 ```sh
 python3 -I tools/nx2/benchmark.py tools/nx2/benchmarks/mkw-calibrate.json \
@@ -119,6 +139,42 @@ python3 -I tools/nx2/benchmark.py tools/nx2/benchmarks/example.json \
   --repeats 1 --output "$HOME/benchmarks/oot-first-pass"
 ```
 
+### Debug a menu without relaunching
+
+A launch takes a minute or more to get back to a menu, so do not relaunch for
+every fix. Work in this order:
+
+1. **Saved screenshots.** `tools/nx2/benchmark_screens.py` checks the menu, timer
+   and map readers on screenshots in seconds, without the game.
+2. **One held game.** `--hold` boots one case and keeps the game open, also after
+   a boot stage failed. `tools/nx2/benchmark_step.py` then repeats single boot
+   stages with the current code.
+3. **A fresh run**, only for the final check or a measurement.
+
+```sh
+python3 -I tools/nx2/benchmark_screens.py show checkpoint-failed.png
+python3 -I tools/nx2/benchmark_screens.py add checkpoint-failed.png --expect "menu=Solo Race" --expect timer=false
+python3 -I tools/nx2/benchmark_screens.py check
+
+python3 -I tools/nx2/benchmark.py tools/nx2/benchmarks/mario-kart-world.json \
+  --games-dir "$HOME/Nextcloud/SwitchGames" --case mkw-crown-city --repeats 1 \
+  --background --hold --output "$HOME/benchmarks/held"
+python3 -I tools/nx2/benchmark_step.py "$HOME/benchmarks/held/mkw-crown-city/emulated/01" --list
+python3 -I tools/nx2/benchmark_step.py "$HOME/benchmarks/held/mkw-crown-city/emulated/01" --press B --stages 8:10 --shot now.png
+python3 -I tools/nx2/benchmark_step.py "$HOME/benchmarks/held/mkw-crown-city/emulated/01" --stop
+```
+
+Screenshots are game images, so they stay in
+`~/.local/share/eglantine/benchmark-screens` (`EGLANTINE_BENCH_SCREENS` selects
+another directory) and never go into the repository. A suite that reads the
+screen checks them before it launches the game and refuses to start if one is
+read wrongly; `--skip-screens` skips this. Every passed checkpoint saves its
+screenshot in the trial's `screens` directory; `benchmark_screens.py import
+<output directory>` lists them and `--yes` adds them after you have looked at them.
+
+A held game closes after 20 minutes (`--hold-minutes`), with `--stop`, or when the
+benchmark is interrupted. A held trial has no result and is not a measurement.
+
 ### Background runs
 
 Add `--background` to run every trial with a hidden window and no video. Boot
@@ -139,6 +195,9 @@ recorded suite. There is no `run.mp4` and no EGL PERF panel, and FFmpeg, X11 and
 the Qt overlay are not needed. Minimizing the window instead of hiding it stops
 the renderer from compositing, so a minimized window is not a supported
 background mode.
+
+A suite stops at its first failed trial, because the next one usually fails for
+the same reason. `--keep-going` runs the rest anyway.
 
 The output directory must be new. Remove `--case` to run every enabled case;
 the example defaults to two repeats and rotates variant order. `--binary`
@@ -214,6 +273,14 @@ screen checkpoints support `timeout_s`. A text checkpoint may also include
 dialogue.
 `{"wait_menu": "Single Player"}` reads stylized menu panels with OCR and
 fuzzy matching, for screens `wait_text` cannot read.
+`{"wait_select": "character"}` and `{"wait_select": "kart"}` wait for a Mario
+Kart World selection screen by OCR of its bottom-right hint: **X Sort** for the
+character screen and **Y Details** / **X Settings/Controller** for the kart
+screen. They accept only `character` or `kart` and do not depend on the
+preselected choice. `menu_select` finds the yellow entry on its dark banner and
+compares its row with the known menu rows. `wait_menu` retries OCR readings. Both
+retry a screenshot error while the previous screenshot is still pending until
+the stage deadline instead of failing the trial.
 `{"wait_screen": "shots/menu.png", "crop": [240, 240, 400, 335]}` waits for a
 cropped region of a 640×360 screenshot to match a reference crop without OCR:
 it masks pixels brighter than 150, compares the masks by intersection over
@@ -222,8 +289,8 @@ threshold. `crop` is `[left, top, right, bottom]` in 640×360 coordinates and
 `wait_screen` is resolved relative to the suite manifest. Use it for
 image-based menu checkpoints where Tesseract is unavailable or unreliable.
 `{"select_course": "Rainbow Road"}` drives the Mario Kart World map to a
-calibrated course and verifies its card. `{"calibrate": true}` sweeps the map
-and rewrites the course table; the calibration suite uses it.
+calibrated course and verifies its card. `{"calibrate": true}` visits every course
+icon and rewrites the course table; the calibration suite uses it.
 `{"wait_manual": ["Rainbow Road", "Solo Race"]}` still prompts the user and
 waits for those exact text lines on the same screen. `{"wait_race_timer": true}`
 waits for a nonzero Mario Kart World Time Trial timer in the top-right HUD.
@@ -278,6 +345,50 @@ settings and NX2 environment overrides. The runner writes the INI keys with
 their default flags cleared. It owns the environment switches that select the
 graphics path, input, debug server, and capture.
 
+In `boot`, a step's `frames` are 1/60 s of real time. The debug server counts
+presents, and an unlocked menu presents over 300 times per second, so the runner
+scales presses to the measured present rate. In `measure`, `frames` are presents.
+
+### Frame rate and pacing
+
+The runner measures frame rate unlocked by default. After the variant INI is
+applied, it forces `Core.use_speed_limit=false` and `Renderer.use_vsync=0`
+(Immediate), so a 60 fps cap inherited from your settings does not hide frame
+cost. Pass `--capped` (or tick **Capped frame rate (pacing check)** in the
+launcher) to force `Core.use_speed_limit=true`, `Core.speed_limit=100` and
+`Core.current_speed_mode=Standard` for pacing checks; it leaves
+`Renderer.use_vsync` alone. A variant may not set `use_speed_limit`,
+`speed_limit` or `current_speed_mode`; the runner rejects it and names
+`--capped`.
+
+`suite.json` and every trial result record `frame_limit` as `unlocked` or
+`capped`. A game may still pace itself at 30 or 60 fps even when the emulator
+is unlocked, and Mario Kart World's movies always play at 60. `cap_share` is the
+share of samples within 3% of 30 or 60 fps. When it reaches 25% in an unlocked
+trial, `result.json` sets `"at_cap": true` and the runner prints a warning that
+a cost could be hidden. Report "no difference visible at the cap", never
+"no cost", when that warning appears.
+
+### Build identity and startup
+
+`suite.json` and every trial result record `binary_sha256`, the SHA-256 of the
+emulator executable hashed once per suite. Use `binary_sha256`, not `scm_rev`,
+to identify the build: the reported revision is taken at CMake configure time
+and can be wrong for an incrementally rebuilt binary.
+
+`result.json` of a `--capped` trial records `startup`: the seconds from the
+first row of the emulator's `benchmark-perf.<pid>.csv` trace (written under
+`EDEN_NX2_BENCHMARK_DIR`; its first line may be a bare `0` before the CSV
+header) to reaching 60, 300, 600 and 1200 presents, as keys `"60"`, `"300"`,
+`"600"`, and `"1200"`. Only milestones reached before the measurement started
+are included. Unlocked trials have no `startup`, because splash screens then
+present hundreds of frames per second and a present count says nothing about
+loading. If the trace does not exist in a recorded (non-background) run,
+the `startup` field is omitted. `comparison.csv` reports `startup_600_s`.
+Compare startup with these present-count times, never with emulator uptime or
+with the time a menu checkpoint matched: OCR polling varied by up to 14 s where
+the real startup difference was 1 s.
+
 ```json
 {
   "baseline": "emulated",
@@ -296,12 +407,13 @@ hitches, host resource and thread load, and limiter estimate. The recorder
 composites the panel snapshots after the measured input ends. Background
 trials have no `run.mp4`.
 `samples.csv` contains the quarter-second SDL readings; `result.json` includes
-the build, input result and route metrics, and `emulator.log` contains boot
-and failure details. A timed-out visual checkpoint saves its last screenshot
-as `checkpoint-failed.png` when one was available.
-`comparison.csv` compares the median presents per second
-across successful repeats and reports the percentage change from the baseline.
-It also includes median game FPS, emulation speed, and core frame time.
+the build identity (`binary_sha256`), `frame_limit`, `startup`, `at_cap`,
+input result and route metrics, and `emulator.log` contains boot and failure
+details. A timed-out visual checkpoint saves its last screenshot as
+`checkpoint-failed.png` when one was available. `comparison.csv` compares the
+median presents per second across successful repeats and reports the
+percentage change from the baseline. It also includes median game FPS,
+emulation speed, core frame time, and `startup_600_s`.
 `start.png` is taken before capture starts, so it may predate the first
 measured input. Very short routes can complete between SDL samples; these
 report presents per second with no sampled game FPS. The panel graph shows
@@ -313,3 +425,6 @@ On the command line, use `--overlay-corner bottom-right`, for example, and
 `--overlay-layout=stats,graph,specs,resources,temps,-threads,limiter` to reorder
 or hide sections. List each section once, with a leading `-` for a hidden
 section. Temperature readings depend on the host's available sensors.
+
+Use `--capped` for a paced baseline, for example `--capped --repeats 3`, and
+leave it off for frame-rate comparisons.

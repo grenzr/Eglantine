@@ -11,7 +11,7 @@ if (NOT libusb_ADDED)
 endif()
 
 # TODO: *BSD fails to compile--may need different configs/symbols
-if (MINGW OR LINUX OR APPLE)
+if (LINUX OR APPLE)
     set(LIBUSB_FOUND ON CACHE BOOL "libusb is present" FORCE)
     set(LIBUSB_VERSION "1.0.24" CACHE STRING "libusb version string" FORCE)
 
@@ -32,30 +32,10 @@ if (MINGW OR LINUX OR APPLE)
     set(LIBUSB_PREFIX "${libusb_BINARY_DIR}")
     set(LIBUSB_SRC_DIR "${libusb_SOURCE_DIR}")
 
-    # Workarounds for MSYS/MinGW
-    if (MSYS)
-        # CMake on Windows passes `C:/`, but we need `/C/` or `/c/` to use `configure`
-        string(REPLACE ":/" "/" LIBUSB_SRC_DIR "${LIBUSB_SRC_DIR}")
-        set(LIBUSB_SRC_DIR "/${LIBUSB_SRC_DIR}")
-
-        # And now that we are using /C/ for srcdir but everything else is using C:/, we need to
-        # compile everything in the source directory, else `configure` won't think the build
-        # environment is sane.
-        set(LIBUSB_PREFIX "${LIBUSB_SRC_DIR}")
-    endif()
-
     set(LIBUSB_CONFIGURE "${LIBUSB_SRC_DIR}/configure")
     set(LIBUSB_MAKEFILE "${LIBUSB_PREFIX}/Makefile")
 
-    if (MINGW)
-        set(LIBUSB_LIBRARIES "${LIBUSB_PREFIX}/libusb/.libs/libusb-1.0.dll.a" CACHE PATH "libusb library path" FORCE)
-        set(LIBUSB_SHARED_LIBRARY "${LIBUSB_PREFIX}/libusb/.libs/libusb-1.0.dll")
-        set(LIBUSB_SHARED_LIBRARY_DEST "${CMAKE_BINARY_DIR}/bin/libusb-1.0.dll")
-
-        set(LIBUSB_CONFIGURE_ARGS --host=x86_64-w64-mingw32 --build=x86_64-windows)
-    else()
-        set(LIBUSB_LIBRARIES "${LIBUSB_PREFIX}/libusb/.libs/libusb-1.0.a" CACHE PATH "libusb library path" FORCE)
-    endif()
+    set(LIBUSB_LIBRARIES "${LIBUSB_PREFIX}/libusb/.libs/libusb-1.0.a" CACHE PATH "libusb library path" FORCE)
 
     set(LIBUSB_INCLUDE_DIRS "${LIBUSB_SRC_DIR}/libusb" CACHE PATH "libusb headers path" FORCE)
 
@@ -94,21 +74,12 @@ if (MINGW OR LINUX OR APPLE)
             "${LIBUSB_SRC_DIR}"
     )
 
-    add_custom_command(
-        OUTPUT
-            "${LIBUSB_SHARED_LIBRARY_DEST}"
-        COMMAND
-            cp "${LIBUSB_SHARED_LIBRARY}" "${LIBUSB_SHARED_LIBRARY_DEST}"
-    )
-
     add_custom_target(usb-bootstrap DEPENDS "${LIBUSB_CONFIGURE}")
     add_custom_target(usb-configure DEPENDS "${LIBUSB_MAKEFILE}" usb-bootstrap)
     add_custom_target(usb-build ALL DEPENDS "${LIBUSB_LIBRARIES}" usb-configure)
-    # Workaround since static linking didn't work out -- We need to copy the DLL to the bin directory
-    add_custom_target(usb-copy ALL DEPENDS "${LIBUSB_SHARED_LIBRARY_DEST}" usb-build)
 
     add_library(usb INTERFACE)
-    add_dependencies(usb usb-copy)
+    add_dependencies(usb usb-build)
     target_link_libraries(usb INTERFACE "${LIBUSB_LIBRARIES}")
     target_include_directories(usb INTERFACE "${LIBUSB_INCLUDE_DIRS}")
 
@@ -121,14 +92,13 @@ if (MINGW OR LINUX OR APPLE)
             target_link_libraries(usb INTERFACE "${LIBUDEV_STATIC_LIBRARIES}")
         endif()
     endif()
-else() # MINGW OR (${CMAKE_SYSTEM_NAME} MATCHES "Linux")
+else()
     # Ensure libusb compiles with UTF-8 encoding on MSVC
     if(MSVC)
         add_compile_options(/utf-8)
     endif()
 
     add_library(usb
-        ${libusb_SOURCE_DIR}/libusb/core.c
         ${libusb_SOURCE_DIR}/libusb/core.c
         ${libusb_SOURCE_DIR}/libusb/descriptor.c
         ${libusb_SOURCE_DIR}/libusb/hotplug.c
@@ -147,9 +117,7 @@ else() # MINGW OR (${CMAKE_SYSTEM_NAME} MATCHES "Linux")
               "${CMAKE_CURRENT_BINARY_DIR}"
         )
 
-        if (NOT MINGW)
-            target_include_directories(usb BEFORE PRIVATE ${libusb_SOURCE_DIR}/msvc)
-        endif()
+        target_include_directories(usb BEFORE PRIVATE ${libusb_SOURCE_DIR}/msvc)
 
     else()
         target_include_directories(usb
@@ -165,7 +133,7 @@ else() # MINGW OR (${CMAKE_SYSTEM_NAME} MATCHES "Linux")
         )
     endif()
 
-    if(WIN32 OR CYGWIN)
+    if(WIN32)
         target_sources(usb PRIVATE
           ${libusb_SOURCE_DIR}/libusb/os/threads_windows.c
           ${libusb_SOURCE_DIR}/libusb/os/windows_winusb.c
@@ -281,6 +249,6 @@ else() # MINGW OR (${CMAKE_SYSTEM_NAME} MATCHES "Linux")
 
 
     configure_file(config.h.in config.h)
-endif() # MINGW OR (${CMAKE_SYSTEM_NAME} MATCHES "Linux")
+endif()
 
 add_library(libusb::usb ALIAS usb)

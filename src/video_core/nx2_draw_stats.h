@@ -76,13 +76,13 @@ inline const bool g_bind_stats_hash = [] {
 struct Probe {
     std::atomic<u64> calls{0};
     std::atomic<u64> hits{0};
-    std::atomic<u64> cycles{0};
+    std::atomic<u64> ticks{0};
 };
 
 inline std::array<Probe, static_cast<size_t>(Site::Count)> g_probes{};
 inline std::atomic<u64> g_draws{0};
 
-[[nodiscard]] inline u64 Cycles() {
+[[nodiscard]] inline u64 Ticks() {
 #if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
     return __rdtsc();
 #elif defined(__x86_64__) || defined(__i386__)
@@ -91,6 +91,14 @@ inline std::atomic<u64> g_draws{0};
     return static_cast<u64>(std::chrono::steady_clock::now().time_since_epoch().count());
 #endif
 }
+
+#if defined(_M_X64) || defined(_M_IX86) || defined(__x86_64__) || defined(__i386__)
+inline constexpr u64 UncontendedLockTicks = 1500;
+#else
+inline constexpr u64 UncontendedLockTicks = static_cast<u64>(
+    std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::nanoseconds{500})
+        .count());
+#endif
 
 inline thread_local Site t_find_site = Site::FindBufferOther;
 
@@ -113,7 +121,7 @@ class Timer {
 public:
     explicit Timer(Site site_) : site{site_}, enabled{Enabled()} {
         if (enabled) {
-            start = Cycles();
+            start = Ticks();
         }
     }
     ~Timer() {
@@ -122,7 +130,7 @@ public:
         }
         Probe& probe = g_probes[static_cast<size_t>(site)];
         probe.calls.fetch_add(1, std::memory_order_relaxed);
-        probe.cycles.fetch_add(Cycles() - start, std::memory_order_relaxed);
+        probe.ticks.fetch_add(Ticks() - start, std::memory_order_relaxed);
         if (hit) {
             probe.hits.fetch_add(1, std::memory_order_relaxed);
         }
@@ -142,18 +150,18 @@ class LockTimer {
 public:
     explicit LockTimer(Site site_) : site{site_}, enabled{Enabled()} {
         if (enabled) {
-            start = Cycles();
+            start = Ticks();
         }
     }
     void Acquired() {
         if (!enabled) {
             return;
         }
-        const u64 waited = Cycles() - start;
+        const u64 waited = Ticks() - start;
         Probe& probe = g_probes[static_cast<size_t>(site)];
         probe.calls.fetch_add(1, std::memory_order_relaxed);
-        probe.cycles.fetch_add(waited, std::memory_order_relaxed);
-        if (waited < 1500) {
+        probe.ticks.fetch_add(waited, std::memory_order_relaxed);
+        if (waited < UncontendedLockTicks) {
             probe.hits.fetch_add(1, std::memory_order_relaxed);
         }
     }
@@ -206,9 +214,7 @@ inline void OnDraw() {
         return;
     }
     static const auto first_time = std::chrono::steady_clock::now();
-    static const u64 first_cycles = Cycles();
-    static std::atomic<u64> window_cycles{0};
-    static std::atomic<std::chrono::steady_clock::rep> window_time{0};
+    static const u64 first_ticks = Ticks();
     const u64 draws = g_draws.fetch_add(1, std::memory_order_relaxed) + 1;
     if (draws % 20000 != 0) {
         return;
@@ -217,21 +223,21 @@ inline void OnDraw() {
         std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() -
                                                              first_time)
             .count());
-    const double cycles_per_ns = static_cast<double>(Cycles() - first_cycles) / elapsed_ns;
+    const double ticks_per_ns = static_cast<double>(Ticks() - first_ticks) / elapsed_ns;
     std::string text;
     for (size_t i = 0; i < g_probes.size(); ++i) {
         Probe& probe = g_probes[i];
         const u64 calls = probe.calls.exchange(0);
         const u64 hits = probe.hits.exchange(0);
-        const u64 cycles = probe.cycles.exchange(0);
+        const u64 ticks = probe.ticks.exchange(0);
         if (calls == 0) {
             continue;
         }
         text += fmt::format("\n  {:<26} {:6.2f}/draw  hit {:5.1f}%  {:6.0f} ns/call  {:6.2f} us/draw",
                             SiteNames[i], static_cast<double>(calls) / 20000.0,
                             100.0 * static_cast<double>(hits) / static_cast<double>(calls),
-                            static_cast<double>(cycles) / static_cast<double>(calls) / cycles_per_ns,
-                            static_cast<double>(cycles) / cycles_per_ns / 1000.0 / 20000.0);
+                            static_cast<double>(ticks) / static_cast<double>(calls) / ticks_per_ns,
+                            static_cast<double>(ticks) / ticks_per_ns / 1000.0 / 20000.0);
     }
     LOG_INFO(HW_GPU, "nx2 draw probes (20000 draws):{}", text);
 }

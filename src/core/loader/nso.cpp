@@ -453,7 +453,7 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
         if (process.IsApplication()) {
             const Settings::NvnHleChoice choice = Settings::ResolveNvnHle();
             LOG_INFO(Loader, "[nvn] graphics path: {} ({})",
-                     choice.hle ? "VTX-HLE (NVN)" : "emulated GPU", Settings::NvnHleReasonText(choice.reason));
+                     choice.hle ? "NVN (VTX-HLE)" : "emulated GPU", Settings::NvnHleReasonText(choice.reason));
             Core::NvnHle::Bridge::Instance().SetHle(choice.hle);
             if (choice.hle) {
                 Core::NvnHle::Hle::RegisterAll(Core::NvnHle::Bridge::Instance());

@@ -65,6 +65,8 @@ SPDX-License-Identifier: GPL-2.0-or-later
     <true/>
 
     <!-- NS -->
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>Eglantine uses Bluetooth to connect directly to Nintendo Switch 2 controllers for input, motion, optical mouse, and HD Rumble 2.</string>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
     <key>NSHighResolutionCapable</key>

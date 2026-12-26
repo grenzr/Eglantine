@@ -58,11 +58,11 @@ constexpr const char g_build_release_platform[] = BUILD_RELEASE_PLATFORM;
 constexpr const char g_build_follow_branch[] = BUILD_FOLLOW_BRANCH;
 
 std::string BuildDisplayName() {
-    if (g_display_version[0] != '\0') {
+    if constexpr (sizeof(g_display_version) > 1) {
         std::string name{g_build_name};
         name += ' ';
         name += g_display_version;
-        if (g_build_flavour[0] != '\0') {
+        if constexpr (sizeof(g_build_flavour) > 1) {
             name += " (";
             name += g_build_flavour;
             name += ')';

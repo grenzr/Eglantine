@@ -16,10 +16,13 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "common/literals.h"
+#include "shader_recompiler/shader_info.h"
 #include "video_core/nvn/guest_memory.h"
 #include "video_core/nvn/record.h"
 #include "video_core/nvn/sink.h"
 #include "video_core/renderer_vulkan/nvn/nvn_context.h"
+#include "video_core/renderer_vulkan/nvn/nvn_draw.h"
+#include "video_core/renderer_vulkan/nvn/nvn_impl.h"
 #include "video_core/renderer_vulkan/nvn/nvn_texture_layout.h"
 #include "video_core/renderer_vulkan/nvn/nvn_viewport.h"
 #include "video_core/vulkan_common/vulkan_device.h"
@@ -236,6 +239,41 @@ TEST_CASE("NVN render target views with no layer count cover the remaining layer
     CHECK(RenderTargetLayerCount(true, 1, 3, 6) == 1);
     CHECK(RenderTargetLayerCount(true, 4, 3, 6) == 3);
     CHECK(RenderTargetLayerCount(true, 0, 0, 1) == 1);
+}
+
+TEST_CASE("NVN draw: a mipmapped 2D texture can be bound through a typed placeholder",
+          "[nvn][draw]") {
+    using T = Shader::TextureType;
+    auto source = std::make_shared<Vulkan::Nvn::Storage>();
+    source->type = VK_IMAGE_TYPE_2D;
+    source->extent = {256, 256, 1};
+    source->levels = 9;
+    source->layers = 1;
+    source->aspect = VK_IMAGE_ASPECT_COLOR_BIT;
+    source->samples = VK_SAMPLE_COUNT_1_BIT;
+
+    CHECK(Vulkan::Nvn::CanBindAsTypedPlaceholder(*source, T::ColorCube, false, true));
+    CHECK(Vulkan::Nvn::CanBindAsTypedPlaceholder(*source, T::ColorArrayCube, false, true));
+    CHECK(Vulkan::Nvn::CanBindAsTypedPlaceholder(*source, T::Color3D, false, true));
+    CHECK(Vulkan::Nvn::CanBindAsTypedPlaceholder(*source, T::Color1D, false, true));
+    CHECK_FALSE(Vulkan::Nvn::CanBindAsTypedPlaceholder(*source, T::Color2D, false, true));
+    CHECK_FALSE(Vulkan::Nvn::CanBindAsTypedPlaceholder(*source, T::ColorCube, true, true));
+
+    source->extent.height = 128;
+    CHECK_FALSE(Vulkan::Nvn::CanBindAsTypedPlaceholder(*source, T::ColorCube, false, true));
+    CHECK(Vulkan::Nvn::CanBindAsTypedPlaceholder(*source, T::Color3D, false, true));
+    CHECK(Vulkan::Nvn::CanBindAsTypedPlaceholder(*source, T::Color1D, false, true));
+    CHECK_FALSE(Vulkan::Nvn::CanBindAsTypedPlaceholder(*source, T::Color1D, false, false));
+
+    source->extent.height = 256;
+    source->samples = VK_SAMPLE_COUNT_2_BIT;
+    CHECK_FALSE(Vulkan::Nvn::CanBindAsTypedPlaceholder(*source, T::ColorCube, false, true));
+    source->samples = VK_SAMPLE_COUNT_1_BIT;
+    source->layers = 6;
+    CHECK_FALSE(Vulkan::Nvn::CanBindAsTypedPlaceholder(*source, T::ColorCube, false, true));
+    source->layers = 1;
+    source->host.depth = true;
+    CHECK_FALSE(Vulkan::Nvn::CanBindAsTypedPlaceholder(*source, T::ColorCube, false, true));
 }
 
 TEST_CASE("NVN draw: a render target pass clears with a scissor", "[nvn]") {

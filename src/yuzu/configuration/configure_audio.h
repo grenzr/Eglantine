@@ -1,30 +1,33 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2018 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
 
 #include <functional>
-#include <memory>
+#include <string>
 #include <vector>
-#include <QWidget>
-#include "yuzu/configuration/configuration_shared.h"
 
-class QComboBox;
+#include <QVariantList>
+
+#include "common/settings_enums.h"
+#include "yuzu/configuration/qml_tab.h"
 
 namespace Core {
 class System;
 }
 
-namespace Ui {
-class ConfigureAudio;
-}
-
 namespace ConfigurationShared {
 class Builder;
+class SettingRow;
 }
 
-class ConfigureAudio : public ConfigurationShared::Tab {
+class ConfigureAudio : public ConfigurationShared::QmlTab {
     Q_OBJECT
+
+    Q_PROPERTY(QVariantList rows READ rows CONSTANT)
 
 public:
     explicit ConfigureAudio(const Core::System& system_,
@@ -35,32 +38,27 @@ public:
     void ApplyConfiguration() override;
     void SetConfiguration() override;
 
+    [[nodiscard]] QVariantList rows() const;
+
 private:
-    void changeEvent(QEvent* event) override;
-
-    void InitializeAudioSinkComboBox();
-
-    void RetranslateUI();
-
-    void UpdateAudioDevices(int sink_index);
-
-    void SetOutputSinkFromSinkID();
-    void SetOutputDevicesFromDeviceID();
-    void SetInputDevicesFromDeviceID();
-
     void Setup(const ConfigurationShared::Builder& builder);
-
-    std::unique_ptr<Ui::ConfigureAudio> ui;
+    void InitializeAudioSinkOptions();
+    void UpdateAudioDevices();
+    void SelectDeviceFromSettings(ConfigurationShared::SettingRow* row, const std::string& device_id);
+    void OnSinkChanged();
+    void OnOutputDeviceChanged();
+    void OnInputDeviceChanged();
+    void RestoreSink();
+    void RestoreOutputDevice();
+    void RestoreInputDevice();
+    [[nodiscard]] bool GlobalSinkMatch() const;
 
     const Core::System& system;
-
-    std::vector<std::function<void(bool)>> apply_funcs{};
-
-    bool updating_devices = false;
-    QComboBox* sink_combo_box;
-    QPushButton* restore_sink_button;
-    QComboBox* output_device_combo_box;
-    QPushButton* restore_output_device_button;
-    QComboBox* input_device_combo_box;
-    QPushButton* restore_input_device_button;
+    std::vector<std::function<void(bool)>> apply_funcs;
+    std::vector<ConfigurationShared::SettingRow*> row_list;
+    ConfigurationShared::SettingRow* sink_row_{};
+    ConfigurationShared::SettingRow* output_row_{};
+    ConfigurationShared::SettingRow* input_row_{};
+    bool updating_sink_{};
+    bool updating_devices_{};
 };

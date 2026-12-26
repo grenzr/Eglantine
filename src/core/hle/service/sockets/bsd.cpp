@@ -280,6 +280,10 @@ struct BSD_USA::EventFdState {
     }
 };
 
+namespace {
+std::atomic<bool> end_waits{false};
+}
+
 struct BSD_USA::SelectRequest {
     size_t nfds = 0;
     std::array<std::vector<u8>, 3> fd_sets;
@@ -289,6 +293,7 @@ struct BSD_USA::SelectRequest {
     u32 messages_done = 0;
     size_t message_offset = 0;
     std::vector<u8> reply;
+    bool can_end_early = false;
 };
 
 struct BSD_USA::SelectWait {
@@ -310,6 +315,10 @@ class BSD_USA::SelectNotifier {
 public:
     SelectNotifier(Core::System& system, Kernel::KEvent* deferral_event_)
         : kernel{system.Kernel()}, deferral_event{deferral_event_} {
+        {
+            std::scoped_lock lock{notifiers_mutex};
+            notifiers.push_back(this);
+        }
         if (const Network::Errno host_errno = OpenSignalSocket(wake_socket);
             host_errno != Network::Errno::SUCCESS) {
             LOG_ERROR(Service, "Failed to open the wake socket of Select, which cannot wait: {}",
@@ -322,6 +331,10 @@ public:
 
     ~SelectNotifier() {
         {
+            std::scoped_lock lock{notifiers_mutex};
+            std::erase(notifiers, this);
+        }
+        {
             std::scoped_lock lock{mutex};
             stopped = true;
             Wake();
@@ -330,6 +343,14 @@ public:
             thread.join();
         }
         deferral_event->Close(kernel);
+    }
+
+    static void WakeAll() {
+        std::scoped_lock lock{notifiers_mutex};
+        for (SelectNotifier* const notifier : notifiers) {
+            std::scoped_lock notifier_lock{notifier->mutex};
+            notifier->Wake();
+        }
     }
 
     std::optional<SelectRequest> Take(const HLERequestContext& ctx) {
@@ -460,6 +481,7 @@ private:
                     }
                     if (stopped || now >= deferred.request.deadline ||
                         now >= deferred.wait.recheck || !IsCurrent(deferred.wait) ||
+                        (deferred.request.can_end_early && end_waits.load()) ||
                         HasEmulatedReady(deferred.wait)) {
                         deferred.armed = false;
                         retry = true;
@@ -566,7 +588,17 @@ private:
     bool stopped = false;
 
     std::jthread thread;
+
+    inline static std::mutex notifiers_mutex;
+    inline static std::vector<SelectNotifier*> notifiers;
 };
+
+void EndSocketWaits(bool end) {
+    end_waits.store(end);
+    if (end) {
+        BSD_USA::SelectNotifier::WakeAll();
+    }
+}
 
 std::shared_ptr<BSD_USA::SelectNotifier> BSD_USA::CreateSelectNotifier(
     Core::System& system, ServerManager& server_manager) {
@@ -768,6 +800,7 @@ void BSD_USA::Select(HLERequestContext& ctx) {
             return;
         }
         request.emplace();
+        request->can_end_early = true;
         request->nfds = (std::min)(static_cast<size_t>(input.nfds), MAX_FD);
         const size_t set_size = (request->nfds + 63) / 64 * 8;
         bool bad_descriptor = false;
@@ -1309,6 +1342,7 @@ std::optional<std::pair<s32, Errno>> BSD_USA::PollImpl(HLERequestContext& ctx,
             return Outcome{-1, Errno::INVAL};
         }
         request.emplace();
+        request->can_end_early = true;
         request->pollfds.resize(static_cast<size_t>(nfds));
         std::memcpy(request->pollfds.data(), read_buffer.data(), size);
         if (timeout >= 0) {
@@ -1395,7 +1429,7 @@ std::optional<std::pair<s32, Errno>> BSD_USA::PollImpl(HLERequestContext& ctx,
     const s32 count = static_cast<s32>(std::count_if(
         fds.begin(), fds.end(), [](const PollFD& pollfd) { return True(pollfd.revents); }));
     const auto now = SelectClock::now();
-    if (count == 0 && now < request->deadline) {
+    if (count == 0 && now < request->deadline && !end_waits.load()) {
         if (Network::SocketOperationsCancelled()) {
             return Outcome{-1, Errno::INTR};
         }
@@ -1521,7 +1555,7 @@ std::optional<std::pair<s32, Errno>> BSD_USA::SelectImpl(const SelectRequest& re
     for (const std::array<bool, 3>& found : ready) {
         count += static_cast<s32>(std::count(found.begin(), found.end(), true));
     }
-    if (count == 0 && now < request.deadline) {
+    if (count == 0 && now < request.deadline && !end_waits.load()) {
         if (Network::SocketOperationsCancelled()) {
             return Outcome{-1, Errno::INTR};
         }

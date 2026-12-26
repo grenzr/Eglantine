@@ -6,19 +6,15 @@ sidebar_label: Dependencies
 
 To build Eglantine, you MUST have a C++ compiler.
 
-- On Linux, this is usually [GCC](https://gcc.gnu.org/) 11+ or [Clang](https://clang.llvm.org/) v14+
-  - GCC 12 also requires Clang 14+
-- On Windows, we support:
-  - **[clang-cl](https://learn.microsoft.com/en-us/cpp/build/clang-support-msbuild)** (default; release builds use it)
-    - Install **[Visual Studio 2026 (18)](https://visualstudio.microsoft.com/downloads/)** or the free **[Build Tools for Visual Studio](https://visualstudio.microsoft.com/downloads/)**
-    - Select the **[Desktop development with C++](https://learn.microsoft.com/en-us/cpp/build/vscpp-step-0-installation)** workload and the **C++ Clang tools for Windows** component
-    - clang-cl uses Visual Studio's headers, libraries and linker, so the MSVC tools stay installed alongside it
-    - Use the Clang that comes with Visual Studio: its STL rejects older Clang versions (Visual Studio 18 needs Clang 22+), so a standalone LLVM earlier in `PATH` fails with `STL1000`
-  - **[MSVC](https://visualstudio.microsoft.com/downloads/)** (cl.exe)
-    - Same installation as above; the Clang component is not needed
-  - **[MSYS2](https://www.msys2.org)**
+- On Linux and Unix, use [Clang](https://clang.llvm.org/) (`clang` and `clang++`).
+- On Windows, use **[clang-cl](https://learn.microsoft.com/en-us/cpp/build/clang-support-msbuild)**:
+  - Install **[Visual Studio 2026 (18)](https://visualstudio.microsoft.com/downloads/)** or the free **[Build Tools for Visual Studio](https://visualstudio.microsoft.com/downloads/)**
+  - Select the **[Desktop development with C++](https://learn.microsoft.com/en-us/cpp/build/vscpp-step-0-installation)** workload and the **C++ Clang tools for Windows** component
+  - clang-cl uses Visual Studio's headers, libraries and linker, so the MSVC tools stay installed alongside it
+  - Use the Clang that comes with Visual Studio: its STL rejects older Clang versions (Visual Studio 18 needs Clang 22+), so a standalone LLVM earlier in `PATH` fails with `STL1000`
 - On macOS, this is Apple Clang
   - This can be installed with `xcode-select --install`
+- On Android, use the Clang toolchain from the Android NDK.
 
 The following additional tools are also required:
 
@@ -35,19 +31,20 @@ If you are on desktop and plan to use the Qt frontend, you *must* install Qt 6, 
 
 - On Linux, *BSD and macOS, this can be done by the package manager
   - If you wish to use Qt Creator, append `qtcreator` or `qt-creator` to the commands seen below.
-- MSVC/clang-cl users on Windows must install through the official [Qt](https://www.qt.io/download-qt-installer-oss) installer
+- clang-cl users on Windows must install through the official [Qt](https://www.qt.io/download-qt-installer-oss) installer
 - Linux and macOS users may choose to use the installer as well.
-- MSYS2 can also install Qt 6 via the package manager
 
 * For help setting up Qt Creator, run `./install.sh -h qtcreator`
 
 * To build with clang-cl from Qt Creator or the command line, open a Visual C++ development environment and pass `-DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl` to CMake (see [Build](./Build)). `clang-cl --version` should report Clang 22 or newer; if an older standalone LLVM comes first in `PATH`, put Visual Studio's `VC\Tools\Llvm\x64\bin` before it.
 
-If you are on **Windows** and building with **MSVC** or **clang-cl**, you may go [back home](./Build) and continue.
+If you are on **Windows** and building with **clang-cl**, you may go [back home](./Build) and continue.
 
 ## Externals
 
 Dependencies are declared in [`cpmfile.json`](https://github.com/Eglantine-Community/Eglantine/blob/nx2/cpmfile.json). CPM downloads missing dependencies; on supported Unix-like builds, packages may be resolved from the system unless CPM is forced to bundle. `CPMUTIL_FORCE_SYSTEM=ON` requests system packages.
+
+The public-domain [tzdb_to_nx 230326 release archive](https://git.eden-emu.dev/eden-emu/tzdb_to_nx/releases/tag/230326) is bundled in `externals/nx_tzdb/230326.tar.gz` so clean builds do not depend on the archive server. CMake verifies its SHA-512 against the existing pin in `cpmfile.json` before extraction. Nix uses the same bundled archive. An explicit `YUZU_TZDB_PATH` or `nx_tzdb_CUSTOM_DIR` still takes precedence; a future version without a bundled archive uses the ordinary dependency download path. The archive contains generated IANA timezone data, not console firmware; see the [upstream licensing statement](https://git.eden-emu.dev/eden-emu/tzdb_to_nx).
 
 | Dependency | Minimum version / condition |
 | --- | --- |
@@ -129,12 +126,12 @@ Required USE flags:
 <summary>Arch Linux</summary>
 
 ```sh
-sudo pacman -Syu --needed base-devel boost catch2 cmake enet ffmpeg fmt git glslang libzip lz4 ninja nlohmann-json openssl opus qt6-base qt6-multimedia qt6-charts sdl3 zlib zstd zip unzip vulkan-headers vulkan-utility-libraries libusb spirv-tools spirv-headers
+sudo pacman -Syu --needed base-devel clang lld boost catch2 cmake enet ffmpeg fmt git glslang libzip lz4 ninja nlohmann-json openssl opus qt6-base qt6-multimedia qt6-charts sdl3 zlib zstd zip unzip vulkan-headers vulkan-utility-libraries libusb spirv-tools spirv-headers
 ```
 
 * Building with QT Web Engine requires `qt6-webengine` as well.
 * Proper Wayland support requires `qt6-wayland`
-* GCC 11 or later is required.
+* Clang is required (`clang`, `lld`).
 
 </details>
 
@@ -142,7 +139,7 @@ sudo pacman -Syu --needed base-devel boost catch2 cmake enet ffmpeg fmt git glsl
 <summary>Ubuntu, Debian, Mint Linux</summary>
 
 ```sh
-sudo apt-get install autoconf cmake g++ gcc git glslang-tools libglu1-mesa-dev libhidapi-dev libpulse-dev libtool libudev-dev libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libxcb-xkb1 libxext-dev libxkbcommon-x11-0 mesa-common-dev nasm ninja-build qt6-base-private-dev catch2 libfmt-dev liblz4-dev nlohmann-json3-dev libzstd-dev libssl-dev libavfilter-dev libavcodec-dev libswscale-dev pkg-config zlib1g-dev libva-dev libvdpau-dev qt6-tools-dev qt6-charts-dev libvulkan-dev spirv-tools spirv-headers libusb-1.0-0-dev libxbyak-dev libboost-dev libboost-fiber-dev libboost-context-dev libsdl3-dev libopus-dev libasound2t64 vulkan-utility-libraries-dev
+sudo apt-get install autoconf cmake clang lld git glslang-tools libglu1-mesa-dev libhidapi-dev libpulse-dev libtool libudev-dev libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libxcb-xkb1 libxext-dev libxkbcommon-x11-0 mesa-common-dev nasm ninja-build qt6-base-private-dev catch2 libfmt-dev liblz4-dev nlohmann-json3-dev libzstd-dev libssl-dev libavfilter-dev libavcodec-dev libswscale-dev pkg-config zlib1g-dev libva-dev libvdpau-dev qt6-tools-dev qt6-charts-dev libvulkan-dev spirv-tools spirv-headers libusb-1.0-0-dev libxbyak-dev libboost-dev libboost-fiber-dev libboost-context-dev libsdl3-dev libopus-dev libasound2t64 vulkan-utility-libraries-dev
 ```
 
 * Ubuntu 26.04, Linux Mint 22.3, or Debian 13 or later is required.
@@ -156,7 +153,7 @@ sudo apt-get install autoconf cmake g++ gcc git glslang-tools libglu1-mesa-dev l
 **Fedora:**
 
 ```sh
-sudo dnf install autoconf cmake fmt-devel gcc{,-c++} glslang hidapi-devel json-devel libtool libusb1-devel libzstd-devel lz4-devel nasm ninja-build openssl-devel pulseaudio-libs-devel qt6-linguist qt6-qtbase{-private,}-devel qt6-qtwebengine-devel qt6-qtmultimedia-devel qt6-charts-devel speexdsp-devel wayland-devel zlib-devel ffmpeg-devel libXext-devel boost jq
+sudo dnf install autoconf cmake fmt-devel clang lld glslang hidapi-devel json-devel libtool libusb1-devel libzstd-devel lz4-devel nasm ninja-build openssl-devel pulseaudio-libs-devel qt6-linguist qt6-qtbase{-private,}-devel qt6-qtwebengine-devel qt6-qtmultimedia-devel qt6-charts-devel speexdsp-devel wayland-devel zlib-devel ffmpeg-devel libXext-devel boost jq
 ```
 
 **AlmaLinux** (CPM-managed dependencies are used where needed):
@@ -166,7 +163,7 @@ sudo dnf install autoconf cmake fmt-devel gcc{,-c++} glslang hidapi-devel json-d
 sudo dnf install epel-release dnf-utils
 # (run rpmfusion installation afterwards)
 # vvv - This will work for most systems
-sudo dnf install autoconf cmake libtool libudev cmake gcc gcc-c++ qt6-qtbase-devel zlib-devel openssl-devel boost SDL3 ffmpeg-devel libdrm glslang jq patch
+sudo dnf install autoconf cmake libtool libudev clang lld qt6-qtbase-devel zlib-devel openssl-devel boost SDL3 ffmpeg-devel libdrm glslang jq patch
 # Qt6 private GUI must be taken from CRB repos
 sudo dnf config-manager --enable crb
 sudo dnf install qt6-qtbase-private-devel
@@ -176,7 +173,7 @@ For systems like OpenEuler or derivates, don't forget to also install: `SDL3-dev
 
 * [RPM Fusion](https://rpmfusion.org/Configuration) is required for `ffmpeg-devel`
 * Fedora 32 or later is required.
-* Fedora 36+ users with GCC 12 need Clang and should configure CMake with: `cmake -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_C_COMPILER=clang -B build`
+* Configure with Clang: `cmake -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_C_COMPILER=clang -B build`
 
 </details>
 
@@ -189,7 +186,7 @@ First, enable the community repository; [see here](https://wiki.alpinelinux.org/
 # Enable the community repository
 setup-apkrepos -c
 # Install
-apk add g++ git cmake make mesa-dev qt6-qtbase-dev qt6-qtbase-private-dev libquazip1-qt6 ffmpeg-dev qt6-charts-dev libusb-dev libtool boost-dev sdl3-dev zstd-dev vulkan-utility-libraries spirv-tools-dev openssl-dev nlohmann-json lz4-dev opus-dev jq patch
+apk add clang lld git cmake make mesa-dev qt6-qtbase-dev qt6-qtbase-private-dev libquazip1-qt6 ffmpeg-dev qt6-charts-dev libusb-dev libtool boost-dev sdl3-dev zstd-dev vulkan-utility-libraries spirv-tools-dev openssl-dev nlohmann-json lz4-dev opus-dev jq patch
 ```
 
 </details>
@@ -240,7 +237,7 @@ brew install molten-vk
 
 As root run:
 ```sh
-pkg install devel/cmake devel/sdl3 devel/boost-libs devel/catch2 devel/libfmt devel/nlohmann-json devel/ninja devel/nasm devel/autoconf devel/pkgconf devel/qt6-base x11-toolkits/qt6-charts devel/simpleini net/enet multimedia/ffnvcodec-headers multimedia/ffmpeg audio/opus archivers/liblz4 lang/gcc12 graphics/glslang graphics/vulkan-utility-libraries graphics/spirv-tools www/cpp-httplib graphics/vulkan-utility-libraries graphics/vulkan-headers graphics/spirv-headers quazip-qt6
+pkg install devel/cmake devel/sdl3 devel/boost-libs devel/catch2 devel/libfmt devel/nlohmann-json devel/ninja devel/nasm devel/autoconf devel/pkgconf devel/qt6-base x11-toolkits/qt6-charts devel/simpleini net/enet multimedia/ffnvcodec-headers multimedia/ffmpeg audio/opus archivers/liblz4 lang/clang graphics/glslang graphics/vulkan-utility-libraries graphics/spirv-tools www/cpp-httplib graphics/vulkan-utility-libraries graphics/vulkan-headers graphics/spirv-headers quazip-qt6
 ```
 
 If using FreeBSD 12 or prior, use `devel/pkg-config` instead.
@@ -278,7 +275,7 @@ pkg_add cmake nasm git boost unzip--iconv autoconf-2.72p0 bash ffmpeg glslang gm
 <summary>DragonFlyBSD</summary>
 
 ```sh
-pkg install gcc14 git cmake unzip nasm autoconf bash pkgconf ffmpeg glslang gmake jq nlohmann-json enet spirv-tools sdl3 vulkan-utility-libraries vulkan-headers catch2 libfmt openssl liblz4 boost-libs cpp-httplib qt6-base qt6-charts quazip-qt6 libva-vdpau-driver libva-utils libva-intel-driver
+pkg install clang git cmake unzip nasm autoconf bash pkgconf ffmpeg glslang gmake jq nlohmann-json enet spirv-tools sdl3 vulkan-utility-libraries vulkan-headers catch2 libfmt openssl liblz4 boost-libs cpp-httplib qt6-base qt6-charts quazip-qt6 libva-vdpau-driver libva-utils libva-intel-driver
 ```
 
 [Caveats](./Caveats#dragonflybsd).
@@ -300,41 +297,10 @@ sudo pkg install git cmake qt6 boost glslang libzip library/lz4 libusb-1 nlohman
 <summary>OmniOS</summary>
 
 ```sh
-sudo pkgin install git cmake autoconf build-essential libusb-1 nasm gcc13
+sudo pkgin install git cmake autoconf build-essential libusb-1 nasm clang
 ```
 
 [Caveats](./Caveats#omnios).
-
-</details>
-
-<details>
-<summary>MSYS2</summary>
-
-* Open the `MSYS2 MinGW 64-bit` shell (`mingw64.exe`)
-* Download and install all dependencies:
-
-```sh
-BASE="git make autoconf libtool automake-wrapper jq patch"
-MINGW="qt6-base qt6-charts qt6-tools qt6-translations qt6-svg cmake toolchain clang python-pip openssl vulkan-memory-allocator vulkan-devel glslang boost fmt lz4 nlohmann-json zlib zstd enet opus libusb openssl SDL3"
-# Either x86_64 or clang-aarch64 (Windows on ARM)
-packages="$BASE"
-for pkg in $MINGW; do
-    packages="$packages mingw-w64-x86_64-$pkg"
-    #packages="$packages mingw-w64-clang-aarch64-$pkg"
-done
-pacman -Syuu --needed --noconfirm $packages
-```
-
-* Notes:
-  - Using `qt6-static` is possible as well, provided you build with `-DYUZU_STATIC_BUILD=ON`.
-  - Other environments are entirely untested, but should theoretically work provided you install all the necessary packages.
-  - GCC is proven to work better with the MinGW environment. On ARM, only Clang is available through the CLANGARM64 environment, so use that until a GNU ARM environment is available.
-  - Add `qt-creator` to the `MINGW` variable to install Qt Creator. You can then create a Start Menu shortcut to the MinGW Qt Creator by running `powershell "\$s=(New-Object -COM WScript.Shell).CreateShortcut('C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Qt Creator.lnk');\$s.TargetPath='C:\\msys64\\mingw64\\bin\\qtcreator.exe';\$s.Save()"` in Git Bash or MSYS2.
-* Add MinGW binaries to the PATH if they aren't already:
-  - `echo 'PATH=/mingw64/bin:$PATH' >> ~/.bashrc`
-  - or `echo 'PATH=/mingw64/bin:$PATH' >> ~/.zshrc`
-
-[Caveats](./Caveats#msys2).
 
 </details>
 

@@ -4,31 +4,26 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: 2016 Citra Emulator Project
+// SPDX-FileCopyrightText: Copyright 2016 Citra Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include <chrono>
-#include <optional>
-#include <vector>
+#include "yuzu/configuration/configure_system.h"
 
-#include <QCheckBox>
-#include <QComboBox>
-#include <QDateTimeEdit>
-#include <QFileDialog>
-#include <QGraphicsItem>
-#include <QLineEdit>
-#include <QMessageBox>
-#include <QPushButton>
-#include <QSignalBlocker>
-#include <QSpinBox>
+#include <array>
+#include <chrono>
+#include <map>
+#include <utility>
+
+#include <QQuickWidget>
+#include <QUrl>
+#include <QVariant>
 
 #include "common/settings.h"
 #include "core/core.h"
-#include "qt_common/qt_compat.h"
-#include "ui_configure_system.h"
-#include "yuzu/configuration/configuration_shared.h"
-#include "yuzu/configuration/configure_system.h"
+#include "yuzu/configuration/setting_row.h"
 #include "yuzu/configuration/shared_widget.h"
+
+namespace {
 
 constexpr std::array<u32, 7> LOCALE_BLOCKLIST{
     0b0100011100001100000,
@@ -40,207 +35,204 @@ constexpr std::array<u32, 7> LOCALE_BLOCKLIST{
     0b0100111100001000000,
 };
 
-static bool IsValidLocale(u32 region_index, u32 language_index) {
+bool IsValidLocale(u32 region_index, u32 language_index) {
     if (region_index >= LOCALE_BLOCKLIST.size()) {
         return false;
     }
     return ((LOCALE_BLOCKLIST.at(region_index) >> language_index) & 1) == 0;
 }
 
+QVariantList ToVariantList(const std::vector<ConfigurationShared::SettingRow*>& rows) {
+    QVariantList list;
+    list.reserve(static_cast<qsizetype>(rows.size()));
+    for (auto* row : rows) {
+        list.push_back(QVariant::fromValue(static_cast<QObject*>(row)));
+    }
+    return list;
+}
+
+}
+
 ConfigureSystem::ConfigureSystem(Core::System& system_,
                                  std::shared_ptr<std::vector<ConfigurationShared::Tab*>> group_,
                                  const ConfigurationShared::Builder& builder, QWidget* parent)
-    : Tab(group_, parent), ui{std::make_unique<Ui::ConfigureSystem>()}, system{system_} {
-    ui->setupUi(this);
+    : QmlTab(std::move(group_), parent), system{system_} {
+    setAccessibleName(tr("System"));
 
     if (!Settings::IsConfiguringGlobal()) {
-        rtc_using_global = Settings::values.custom_rtc_offset.UsingGlobal() &&
-                           Settings::values.custom_rtc_enabled.UsingGlobal();
+        rtc_using_global_ = Settings::values.custom_rtc_offset.UsingGlobal() &&
+                            Settings::values.custom_rtc_enabled.UsingGlobal();
     }
-
-    rtc_offset = Settings::values.custom_rtc_offset.GetValue();
-
-    const auto posix_time = std::chrono::system_clock::now().time_since_epoch();
-    const auto current_time_s =
-        std::chrono::duration_cast<std::chrono::seconds>(posix_time).count();
-    previous_time = static_cast<u64>((std::max<s64>)(0, current_time_s + rtc_offset));
+    rtc_offset_ = Settings::values.custom_rtc_offset.GetValue();
 
     Setup(builder);
-
-    const auto locale_check = [this]() {
-        const auto region_index = combo_region->currentIndex();
-        const auto language_index = combo_language->currentIndex();
-        const bool valid_locale = IsValidLocale(region_index, language_index);
-        ui->label_warn_invalid_locale->setVisible(!valid_locale);
-        if (!valid_locale) {
-            ui->label_warn_invalid_locale->setText(
-                tr("Warning: \"%1\" is not a valid language for region \"%2\"")
-                    .arg(combo_language->currentText())
-                    .arg(combo_region->currentText()));
-        }
-    };
-
-    const auto update_date_offset = [this]() {
-        if (!checkbox_rtc || !checkbox_rtc->isChecked()) {
-            return;
-        }
-        const auto now_s = std::chrono::duration_cast<std::chrono::seconds>(
-                               std::chrono::system_clock::now().time_since_epoch())
-                               .count();
-        const auto selected_s = date_rtc->dateTime().toSecsSinceEpoch();
-        rtc_offset = static_cast<s64>(selected_s - now_s);
-        previous_time = static_cast<u64>((std::max<s64>)(0, selected_s));
-        rtc_using_global = false;
-
-        if (!Settings::IsConfiguringGlobal() && widget_rtc && widget_rtc->restore_button) {
-            widget_rtc->restore_button->setEnabled(true);
-            widget_rtc->restore_button->setVisible(true);
-        }
-    };
-    const auto update_rtc_date = [this](int _) {
-        if (!Settings::IsConfiguringGlobal() && widget_rtc && widget_rtc->restore_button) {
-            rtc_using_global = false;
-            widget_rtc->restore_button->setEnabled(true);
-            widget_rtc->restore_button->setVisible(true);
-        }
-        UpdateRtcTime();
-    };
-
-    connect(combo_language, qOverload<int>(&QComboBox::currentIndexChanged), this, locale_check);
-    connect(combo_region, qOverload<int>(&QComboBox::currentIndexChanged), this, locale_check);
-    if (checkbox_rtc) {
-        connect(checkbox_rtc, qOverload<CHECKSTATE_TYPE>(&QCheckBox::STATE_CHANGED), this,
-                update_rtc_date);
-    }
-    if (date_rtc) {
-        connect(date_rtc, &QDateTimeEdit::dateTimeChanged, this, update_date_offset);
-    }
-
-    if (!Settings::IsConfiguringGlobal() && widget_rtc && widget_rtc->restore_button) {
-        connect(widget_rtc->restore_button, &QAbstractButton::clicked, this, [this]() {
-            rtc_using_global = true;
-            rtc_offset = Settings::values.custom_rtc_offset.GetValue(true);
-            const bool global_enabled = Settings::values.custom_rtc_enabled.GetValue(true);
-            if (checkbox_rtc) {
-                const QSignalBlocker blocker(checkbox_rtc);
-                checkbox_rtc->setChecked(global_enabled);
-            }
-            UpdateRtcTime();
-        });
-    }
-
-    ui->label_warn_invalid_locale->setVisible(false);
-    locale_check();
-
     SetConfiguration();
     UpdateRtcTime();
+    Expose(QStringLiteral("page"), this);
+    LoadQml(QUrl(QStringLiteral("qrc:/qml/ConfigureSystem.qml")));
 }
 
 ConfigureSystem::~ConfigureSystem() = default;
 
-void ConfigureSystem::changeEvent(QEvent* event) {
-    if (event->type() == QEvent::LanguageChange) {
-        RetranslateUI();
-    }
-
-    QWidget::changeEvent(event);
-}
-
-void ConfigureSystem::RetranslateUI() {
-    ui->retranslateUi(this);
-}
-
 void ConfigureSystem::Setup(const ConfigurationShared::Builder& builder) {
-    auto& core_layout = *ui->core_widget->layout();
-    auto& system_layout = *ui->system_widget->layout();
-
-    std::map<u32, QWidget*> core_hold{};
-    std::map<u32, QWidget*> system_hold{};
+    std::map<u32, ConfigurationShared::SettingRow*> core_hold{};
+    std::map<u32, ConfigurationShared::SettingRow*> system_hold{};
 
     std::vector<Settings::BasicSetting*> settings;
-    auto push = [&settings](auto& list) {
-        for (auto setting : list) {
+    const auto push = [&settings](const auto& list) {
+        for (auto* setting : list) {
             settings.push_back(setting);
         }
     };
-
     push(Settings::values.linkage.by_category[Settings::Category::Core]);
     push(Settings::values.linkage.by_category[Settings::Category::System]);
 
-    for (auto setting : settings) {
+    for (auto* setting : settings) {
         if (setting->Id() == Settings::values.use_docked_mode.Id() &&
             Settings::IsConfiguringGlobal()) {
             continue;
         }
-
         if (setting->Id() == Settings::values.custom_rtc_offset.Id()) {
             continue;
         }
 
-        ConfigurationShared::Widget* widget = builder.BuildWidget(setting, apply_funcs);
-
-        if (widget == nullptr) {
+        auto* row = builder.BuildRow(setting, apply_funcs, View());
+        if (row == nullptr) {
             continue;
         }
-        if (!widget->Valid()) {
-            widget->deleteLater();
+        if (!row->Valid()) {
+            row->deleteLater();
             continue;
         }
 
         if (setting->Id() == Settings::values.region_index.Id()) {
-            combo_region = widget->combobox;
+            region_row_ = row;
+            connect(row, &ConfigurationShared::SettingRow::currentIndexChanged, this,
+                    &ConfigureSystem::UpdateLocaleWarning);
         }
-
         if (setting->Id() == Settings::values.language_index.Id()) {
-            combo_language = widget->combobox;
+            language_row_ = row;
+            connect(row, &ConfigurationShared::SettingRow::currentIndexChanged, this,
+                    &ConfigureSystem::UpdateLocaleWarning);
         }
-
         if (setting->Id() == Settings::values.custom_rtc.Id()) {
-            widget_rtc = widget;
-            checkbox_rtc = widget->checkbox;
-            date_rtc = widget->date_time_edit;
+            rtc_row_ = row;
         }
 
         switch (setting->GetCategory()) {
         case Settings::Category::Core:
-            core_hold.emplace(setting->Id(), widget);
+            row->SetSearchGroup(tr("Core"));
+            core_hold.emplace(setting->Id(), row);
             break;
         case Settings::Category::System:
-            system_hold.emplace(setting->Id(), widget);
+            row->SetSearchGroup(tr("System"));
+            system_hold.emplace(setting->Id(), row);
             break;
         default:
-            widget->deleteLater();
+            row->deleteLater();
+            break;
         }
     }
-    for (const auto& [label, widget] : core_hold) {
-        core_layout.addWidget(widget);
+
+    for (const auto& [id, row] : system_hold) {
+        system_rows_.push_back(row);
     }
-    for (const auto& [id, widget] : system_hold) {
-        system_layout.addWidget(widget);
+    for (const auto& [id, row] : core_hold) {
+        core_rows_.push_back(row);
+    }
+
+    if (rtc_row_ != nullptr) {
+        connect(rtc_row_, &ConfigurationShared::SettingRow::otherCheckedChanged, this,
+                &ConfigureSystem::OnRtcEnabledChanged);
+        connect(rtc_row_, &ConfigurationShared::SettingRow::dateTimeSecondsChanged, this,
+                &ConfigureSystem::OnRtcDateChanged);
+        if (!Settings::IsConfiguringGlobal()) {
+            rtc_row_->EnableRestore();
+            rtc_row_->SetRestoreHandler([this] { RestoreRtc(); });
+            rtc_row_->SetCustomized(!rtc_using_global_);
+        }
     }
 }
 
+void ConfigureSystem::UpdateLocaleWarning() {
+    QString warning;
+    if (region_row_ != nullptr && language_row_ != nullptr) {
+        const auto region_index = static_cast<u32>(region_row_->currentIndex());
+        const auto language_index = static_cast<u32>(language_row_->currentIndex());
+        if (!IsValidLocale(region_index, language_index)) {
+            warning = tr("Warning: \"%1\" is not a valid language for region \"%2\"")
+                          .arg(language_row_->currentOptionText(),
+                               region_row_->currentOptionText());
+        }
+    }
+    if (locale_warning_ == warning) {
+        return;
+    }
+    locale_warning_ = warning;
+    emit localeWarningChanged();
+}
+
 void ConfigureSystem::UpdateRtcTime() {
-    if (!checkbox_rtc || !date_rtc) {
+    if (rtc_row_ == nullptr) {
         return;
     }
 
     const auto posix_time = std::chrono::system_clock::now().time_since_epoch();
-    const auto current_time_s =
+    const s64 current_time_s =
         std::chrono::duration_cast<std::chrono::seconds>(posix_time).count();
-
     s64 target_time = current_time_s;
-    if (checkbox_rtc->isChecked()) {
-        target_time += rtc_offset;
+    if (rtc_row_->otherChecked()) {
+        target_time += rtc_offset_;
     }
-    previous_time = static_cast<u64>((std::max<s64>)(0, target_time));
+    if (target_time < 0) {
+        target_time = 0;
+    }
 
-    const auto date = QDateTime::fromSecsSinceEpoch(static_cast<qint64>(previous_time));
-    const QSignalBlocker blocker(date_rtc);
-    date_rtc->setDateTime(date);
+    updating_rtc_ = true;
+    rtc_row_->SetDateTimeSecondsProgrammatic(target_time);
+    updating_rtc_ = false;
 }
 
-void ConfigureSystem::SetConfiguration() {}
+void ConfigureSystem::OnRtcEnabledChanged() {
+    if (updating_rtc_ || rtc_row_ == nullptr) {
+        return;
+    }
+    if (!Settings::IsConfiguringGlobal()) {
+        rtc_using_global_ = false;
+    }
+    UpdateRtcTime();
+}
+
+void ConfigureSystem::OnRtcDateChanged() {
+    if (updating_rtc_ || rtc_row_ == nullptr || !rtc_row_->otherChecked()) {
+        return;
+    }
+    const auto now_s = std::chrono::duration_cast<std::chrono::seconds>(
+                           std::chrono::system_clock::now().time_since_epoch())
+                           .count();
+    const auto selected_s = static_cast<s64>(rtc_row_->dateTimeSeconds());
+    rtc_offset_ = selected_s - now_s;
+    if (!Settings::IsConfiguringGlobal()) {
+        rtc_using_global_ = false;
+    }
+}
+
+void ConfigureSystem::RestoreRtc() {
+    if (Settings::IsConfiguringGlobal() || rtc_row_ == nullptr) {
+        return;
+    }
+    rtc_using_global_ = true;
+    rtc_offset_ = Settings::values.custom_rtc_offset.GetValue(true);
+    const bool global_enabled = Settings::values.custom_rtc_enabled.GetValue(true);
+    updating_rtc_ = true;
+    rtc_row_->setOtherChecked(global_enabled);
+    updating_rtc_ = false;
+    UpdateRtcTime();
+}
+
+void ConfigureSystem::SetConfiguration() {
+    UpdateLocaleWarning();
+}
 
 void ConfigureSystem::ApplyConfiguration() {
     const bool powered_on = system.IsPoweredOn();
@@ -249,14 +241,22 @@ void ConfigureSystem::ApplyConfiguration() {
     }
 
     if (Settings::IsConfiguringGlobal()) {
-        Settings::values.custom_rtc_offset.SetValue(rtc_offset);
+        Settings::values.custom_rtc_offset.SetValue(rtc_offset_);
     } else {
-        Settings::values.custom_rtc.SetGlobal(rtc_using_global);
-        Settings::values.custom_rtc_offset.SetGlobal(rtc_using_global);
-        if (!rtc_using_global) {
-            Settings::values.custom_rtc_offset.SetValue(rtc_offset);
+        Settings::values.custom_rtc.SetGlobal(rtc_using_global_);
+        Settings::values.custom_rtc_offset.SetGlobal(rtc_using_global_);
+        if (!rtc_using_global_) {
+            Settings::values.custom_rtc_offset.SetValue(rtc_offset_);
         }
     }
 
     UpdateRtcTime();
+}
+
+QVariantList ConfigureSystem::systemRows() const {
+    return ToVariantList(system_rows_);
+}
+
+QVariantList ConfigureSystem::coreRows() const {
+    return ToVariantList(core_rows_);
 }

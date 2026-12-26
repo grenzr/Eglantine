@@ -1,0 +1,50 @@
+---
+title: "ADR 0030: Dynarmic is removed only after ScarletNX is stable"
+sidebar_label: "0030 Dynarmic stability gate"
+---
+
+# ADR 0030: Dynarmic is removed only after ScarletNX is stable
+
+- Status: Accepted
+- Date: 2026-12-24
+
+## Context
+
+ScarletNX AOT is the target AArch64 CPU backend, but it is experimental and
+does not yet have recorded coverage for every supported workload and
+configuration. Removing Dynarmic too early would remove the working fallback
+before there is evidence for its replacement.
+
+## Decision
+
+Dynarmic stays in the build as the existing fallback until a recorded stability
+gate passes. Until then, Dynarmic feature work is frozen to bug fixes needed by
+current users; its options, tests, dependencies and `src/dynarmic` sources are
+not deleted.
+
+The gate requires recorded results for all of the following before the removal
+commit:
+
+- Boot and run the supported workload matrix on every supported platform the
+  CPU backend supports, using Clang builds, with no regressions in save states,
+  CPU tests, NVN/Amberlith runs and representative game boot benchmarks.
+- Resolve every unsupported configuration with an implementation or an explicit
+  approved retirement and clear user-facing error: A32/32-bit guest modes
+  (see ADR 0029), single-core/debugger/no-fastmem/reactive-flushing modes and
+  unsupported host architectures.
+- Show equal or better performance on the agreed benchmark set, including
+  cold-cache and warmed-cache measurements.
+- Record the evidence and the removal decision in an ADR update or a new record.
+
+After the gate passes, make ScarletNX the only CPU backend and remove Dynarmic,
+superseded NCE paths, backend selection and fallback logic, Dynarmic-only
+options, tests, CI jobs, documentation and dependencies (`xbyak`, `oaknut`,
+`biscuit`, `lagoon` after auditing remaining users).
+
+## Consequences
+
+- Build-time savings from deleting Dynarmic wait for the gate.
+- The CPU backend cannot silently switch under users; every retirement is
+  explicit and documented.
+- The project keeps two CPU implementations until the stability evidence is
+  complete.

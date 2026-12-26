@@ -8,18 +8,29 @@ agents can inspect and drive the running emulator.
 The server is **off by default**. Turn it on in one of these ways:
 
 - **Tools > MCP Server > Enabled** (remembered as the `enable_mcp_server` setting), or
-- start the emulator with `--mcp` (this run only; `--mcp-port <port>` implies `--mcp`).
+- start the emulator with `--mcp` (this run only; `--mcp-port <port>` and `--mcp-address <address>`
+  imply `--mcp`).
 
-It listens on `http://127.0.0.1:6544/mcp` (Streamable HTTP, loopback only, so only programs on
-this PC can reach it). The **Tools > MCP Server** menu also has *Allow Writes* (lets agents change
+It listens on `http://127.0.0.1:6544/mcp` (Streamable HTTP). By default it accepts only
+programs on this PC; see [Other computers](#other-computers). The **Tools > MCP Server** menu also has *Allow Writes* (lets agents change
 emulator state), *Routes*, *Open Dashboard* and actions that copy the URL or the `claude mcp add`
 command to the clipboard. A status-bar label shows whether it is running and what agents are doing.
 
-Settings: `enable_mcp_server` (default off), `mcp_port` (6544), `mcp_allow_writes` (off),
-`mcp_token` (optional bearer token). Command line: `--mcp`, `--mcp-port <port>`,
-`--mcp-allow-writes`.
+Settings: `enable_mcp_server` (default off), `mcp_address` (`127.0.0.1`), `mcp_port` (6544),
+`mcp_allow_writes` (off), `mcp_token` (bearer token, optional on a loopback address). Command line:
+`--mcp`, `--mcp-address <address>`, `--mcp-port <port>`, `--mcp-allow-writes`.
 
 Builds include the server unless configured with `-DENABLE_MCP_SERVER=OFF`.
+
+## Other computers
+
+Set the listening address to `0.0.0.0` (every IPv4 interface), `::` (IPv6) or the address of one
+interface to accept connections from other computers. The server refuses to start on a non-loopback
+address without a token. On such an address it accepts any `Host` header, because clients use this
+PC's name or address, and every request must carry the token. Requests that a web page on another
+origin sends are still rejected. The connection is plain HTTP: the token and all data are readable on
+the network, so use it only on a network you trust, or keep the loopback address and forward the port
+over SSH.
 
 ## Connect
 
@@ -110,7 +121,7 @@ With `mcp_token` set, pass `Authorization: Bearer <token>` (or `?token=` in a br
 
 ## eden-cli
 
-`eden-cli --mcp [--mcp-port N] [--mcp-allow-writes] -g <game>` serves the same tools for
+`eden-cli --mcp [--mcp-address A] [--mcp-port N] [--mcp-allow-writes] -g <game>` serves the same tools for
 unattended runs (no game list: the game is the one on the command line; `stop`/`quit_emulator`
 end the process). eden-cli starts the server only with `--mcp`.
 

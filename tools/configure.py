@@ -17,7 +17,6 @@ ones you care about, then let the script run CMake to generate the build files.
 from __future__ import annotations
 
 import argparse
-import os
 import platform
 import shlex
 import shutil
@@ -52,7 +51,7 @@ def detect_preset() -> str:
     if system == "Darwin":
         return "macos"
     if system == "Windows":
-        return "mingw" if os.environ.get("MSYSTEM") else "msvc"
+        return "windows"
     return "linux"
 
 
@@ -84,12 +83,10 @@ def detect_cache() -> str:
 def default_options(preset: str) -> list[Option]:
     linux = preset == "linux"
     macos = preset == "macos"
-    windows = preset in ("msvc", "mingw")
-    msvc = preset == "msvc"
+    windows = preset == "windows"
     scarletnx_supported = (
         (linux and host_arch() in ("x86_64", "arm64", "aarch64"))
-        or (preset == "mingw" and host_arch() in ("x86_64", "arm64", "aarch64"))
-        or (msvc and host_arch() == "x86_64")
+        or (windows and host_arch() == "x86_64")
         or (macos and host_arch() in ("arm64", "aarch64"))
     )
 
@@ -157,10 +154,10 @@ def default_options(preset: str) -> list[Option]:
                "Dependencies", not macos),
         Option("VulkanHeaders_FORCE_BUNDLED", "Bundled Vulkan headers",
                "Download Vulkan-Headers instead of using the system copy.",
-               "Dependencies", not msvc),
+               "Dependencies", not windows),
         Option("VulkanUtilityLibraries_FORCE_BUNDLED", "Bundled Vulkan utilities",
                "Download Vulkan-Utility-Libraries instead of using the system copy.",
-               "Dependencies", not msvc),
+               "Dependencies", not windows),
     ]
 
     if linux:
@@ -176,8 +173,6 @@ class Configurator:
     def __init__(self, args: argparse.Namespace) -> None:
         self.args = args
         self.preset = args.preset if args.preset != "auto" else detect_preset()
-        if self.preset == "windows":
-            self.preset = "msvc"
         self.build_dir = args.build_dir
         self.generator = args.generator or detect_generator()
         self.build_type = args.build_type
@@ -247,6 +242,10 @@ class Configurator:
         if self.generator:
             command += ["-G", self.generator]
         command.append(f"-DCMAKE_BUILD_TYPE={self.build_type}")
+        if self.preset == "windows":
+            command += ["-DCMAKE_C_COMPILER=clang-cl", "-DCMAKE_CXX_COMPILER=clang-cl"]
+        else:
+            command += ["-DCMAKE_C_COMPILER=clang", "-DCMAKE_CXX_COMPILER=clang++"]
 
         for option in self.options:
             value = "ON" if self.values[option.key] and self.option_enabled(option) else "OFF"
@@ -530,7 +529,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("-G", "--generator", default=None,
                         help="CMake generator (default: Ninja when available)")
     parser.add_argument("--preset", default="auto",
-                        choices=("auto", "linux", "macos", "windows", "msvc", "mingw"),
+                        choices=("auto", "linux", "macos", "windows"),
                         help="platform preset for the defaults (default: auto)")
     parser.add_argument("--build-type", default="Release", choices=BUILD_TYPES,
                         help="CMAKE_BUILD_TYPE (default: Release)")

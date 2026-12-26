@@ -80,10 +80,7 @@ void KWorkerTaskManager::ReleaseDeterministicTasks(KernelCore& kernel) {
         std::scoped_lock lk{m_det_mutex};
         tasks.swap(m_det_tasks);
     }
-    if (tasks.empty()) {
-        return;
-    }
-    {
+    if (!tasks.empty()) {
         KScopedSchedulerLock sl(kernel);
         for (KWorkerTask* task : tasks) {
             m_waiting_thread.QueueWork([&kernel, task]() {

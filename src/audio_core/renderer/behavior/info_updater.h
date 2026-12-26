@@ -50,6 +50,7 @@ public:
                          Kernel::KProcess* process_handle, BehaviorInfo& behaviour);
 
     bool adopt_attached_pools{};
+    bool renew_effects{};
 
     Result UpdateVoiceChannelResources(VoiceContext& voice_context);
 

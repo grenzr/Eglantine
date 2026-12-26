@@ -33,34 +33,27 @@ endif()
 
 if(NOT YUZU_TZDB_PATH STREQUAL "")
     set(NX_TZDB_BASE_DIR "${YUZU_TZDB_PATH}")
-elseif (MSVC AND NOT CXX_CLANG AND ENABLE_LTO)
-    # TODO(crueter): boot up the windows vm
-    set(NX_TZDB_VERSION "250725")
-    set(NX_TZDB_ARCHIVE "${CPM_SOURCE_CACHE}/nx_tzdb/${NX_TZDB_VERSION}.zip")
-
-    set(NX_TZDB_BASE_DIR "${CPM_SOURCE_CACHE}/nx_tzdb/tz")
-
-    set(NX_TZDB_DOWNLOAD_URL "https://git.crueter.xyz/misc/tzdb_to_nx/releases/download/${NX_TZDB_VERSION}/${NX_TZDB_VERSION}.zip")
-
-    message(STATUS "Downloading time zone data from ${NX_TZDB_DOWNLOAD_URL}...")
-    file(DOWNLOAD ${NX_TZDB_DOWNLOAD_URL} ${NX_TZDB_ARCHIVE}
-        STATUS NX_TZDB_DOWNLOAD_STATUS)
-
-    list(GET NX_TZDB_DOWNLOAD_STATUS 0 NX_TZDB_DOWNLOAD_STATUS_CODE)
-    if (NOT NX_TZDB_DOWNLOAD_STATUS_CODE EQUAL 0)
-        message(FATAL_ERROR "Time zone data download failed (status code ${NX_TZDB_DOWNLOAD_STATUS_CODE})")
-    endif()
-
-    file(ARCHIVE_EXTRACT
-        INPUT
-            ${NX_TZDB_ARCHIVE}
-        DESTINATION
-            ${NX_TZDB_BASE_DIR})
 else()
-    message(STATUS "Downloading time zone data...")
-    AddJsonPackage(tzdb)
-
-    set(NX_TZDB_BASE_DIR "${nx_tzdb_SOURCE_DIR}")
+    string(JSON NX_TZDB_VERSION GET "${CPMFILE_CONTENT}" tzdb version)
+    set(NX_TZDB_ARCHIVE "${CMAKE_CURRENT_SOURCE_DIR}/${NX_TZDB_VERSION}.tar.gz")
+    if(EXISTS "${NX_TZDB_ARCHIVE}" AND "${nx_tzdb_CUSTOM_DIR}" STREQUAL "")
+        string(JSON NX_TZDB_SHA512 GET "${CPMFILE_CONTENT}" tzdb hash)
+        file(SHA512 "${NX_TZDB_ARCHIVE}" NX_TZDB_ACTUAL_SHA512)
+        if(NOT NX_TZDB_ACTUAL_SHA512 STREQUAL NX_TZDB_SHA512)
+            message(FATAL_ERROR "Bundled timezone archive SHA512 mismatch: ${NX_TZDB_ARCHIVE}")
+        endif()
+        set(NX_TZDB_DEPENDS "${NX_TZDB_ARCHIVE}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${NX_TZDB_ARCHIVE}")
+        set(NX_TZDB_EXTRACT_DIR "${CMAKE_CURRENT_BINARY_DIR}/tzdb")
+        file(REMOVE_RECURSE "${NX_TZDB_EXTRACT_DIR}")
+        file(ARCHIVE_EXTRACT INPUT "${NX_TZDB_ARCHIVE}" DESTINATION "${NX_TZDB_EXTRACT_DIR}")
+        set(NX_TZDB_BASE_DIR "${NX_TZDB_EXTRACT_DIR}/nx-tzdb-${NX_TZDB_VERSION}")
+        message(STATUS "Using bundled timezone data ${NX_TZDB_VERSION}")
+    else()
+        message(STATUS "Downloading time zone data...")
+        AddJsonPackage(tzdb)
+        set(NX_TZDB_BASE_DIR "${nx_tzdb_SOURCE_DIR}")
+    endif()
 endif()
 
 set(NX_TZDB_TZ_DIR "${NX_TZDB_BASE_DIR}/zoneinfo")
@@ -82,7 +75,8 @@ function(CreateHeader ZONE_PATH HEADER_NAME)
                 ${CMAKE_CURRENT_SOURCE_DIR}
         DEPENDS
             tzdb_template.h.in
-            NxTzdbCreateHeader.cmake)
+            NxTzdbCreateHeader.cmake
+            ${NX_TZDB_DEPENDS})
 
     target_sources(nx_tzdb PRIVATE ${HEADER_PATH})
 endfunction()

@@ -5,9 +5,10 @@
 
 #include <algorithm>
 #include <array>
-#include <cstdlib>
 #include <mutex>
+#include <span>
 
+#include "common/frame_stats.h"
 #include "video_core/nvn/record.h"
 #include "video_core/nvn/uniform_snapshot.h"
 #include "video_core/nvn_draw_probe.h"
@@ -119,14 +120,6 @@ void AssignPools(std::vector<Range>& ranges, const UniformSnapshotPools& pools) 
     ranges.resize(kept);
 }
 
-u64 HotPresents() {
-    static const u64 value = [] {
-        const char* const text = std::getenv("EDEN_NX2_UBO_HOT_PRESENTS");
-        return text != nullptr ? std::strtoull(text, nullptr, 10) : UNIFORM_SNAPSHOT_HOT_PRESENTS;
-    }();
-    return value;
-}
-
 void MarkWrittenRuns(const std::vector<std::pair<u64, u64>>& runs, UniformSnapshotCpuPages& cpu,
                      u64 stamp) {
     for (const auto& [begin, end] : runs) {
@@ -136,11 +129,85 @@ void MarkWrittenRuns(const std::vector<std::pair<u64, u64>>& runs, UniformSnapsh
     }
 }
 
-void MarkHotRuns(const std::vector<std::pair<u64, u64>>& runs, UniformSnapshotCpuPages& cpu,
-                 u64 hot_until) {
+void ArmPages(GuestMemory& memory, u64 track_id, std::span<const u64> pages) {
+    size_t i = 0;
+    while (i < pages.size()) {
+        size_t j = i + 1;
+        while (j < pages.size() && pages[j] == pages[j - 1] + 1) {
+            ++j;
+        }
+        memory.Arm(track_id, pages[i] << PAGE_BITS, u64{j - i} << PAGE_BITS);
+        i = j;
+    }
+}
+
+void WatchExpiredPages(UniformSnapshotPools& pools, UniformSnapshotCpuPages& cpu,
+                       GuestMemory& memory, u64 stamp) {
+    if (stamp <= cpu.last_probe) {
+        return;
+    }
+    const u64 first = stamp - (std::min)(stamp - cpu.last_probe, UNIFORM_SNAPSHOT_PROBE_SLOTS) + 1;
+    cpu.last_probe = stamp;
+    cpu.rearm.clear();
+    for (u64 present = first; present <= stamp; ++present) {
+        std::vector<u64>& slot = cpu.probes[present % UNIFORM_SNAPSHOT_PROBE_SLOTS];
+        for (const u64 page : slot) {
+            const auto it = cpu.written.find(page);
+            if (it == cpu.written.end() || it->second.unwatched_until == 0 ||
+                it->second.unwatched_until > stamp) {
+                continue;
+            }
+            it->second.unwatched_until = 0;
+            it->second.written = stamp;
+            it->second.armed_at = stamp;
+            cpu.rearm.push_back(page);
+        }
+        slot.clear();
+    }
+    std::ranges::sort(cpu.rearm);
+    const std::span<const u64> pages{cpu.rearm};
+    size_t i = 0;
+    while (i < pages.size()) {
+        auto pool = pools.upper_bound(pages[i] << PAGE_BITS);
+        if (pool == pools.begin()) {
+            ++i;
+            continue;
+        }
+        --pool;
+        size_t j = i;
+        while (j < pages.size() && (pages[j] << PAGE_BITS) < pool->second.end) {
+            ++j;
+        }
+        if (j == i) {
+            ++i;
+            continue;
+        }
+        if (pool->second.track_id != 0) {
+            ArmPages(memory, pool->second.track_id, pages.subspan(i, j - i));
+        }
+        i = j;
+    }
+}
+
+void SortWrittenPages(const std::vector<std::pair<u64, u64>>& runs, UniformSnapshotCpuPages& cpu,
+                      u64 stamp) {
+    cpu.rearm.clear();
     for (const auto& [begin, end] : runs) {
         for (u64 page = begin >> PAGE_BITS; page < (end >> PAGE_BITS); ++page) {
-            cpu.written[page].hot_until = hot_until;
+            UniformSnapshotPageState& state = cpu.written[page];
+            state.written = stamp;
+            if (stamp - state.armed_at > UNIFORM_SNAPSHOT_QUICK_REWRITE) {
+                state.quick_rewrites = 0;
+            } else if (state.quick_rewrites < UNIFORM_SNAPSHOT_REWRITES_TO_UNWATCH) {
+                ++state.quick_rewrites;
+            }
+            if (state.quick_rewrites < UNIFORM_SNAPSHOT_REWRITES_TO_UNWATCH) {
+                state.armed_at = stamp;
+                cpu.rearm.push_back(page);
+                continue;
+            }
+            state.unwatched_until = stamp + UNIFORM_SNAPSHOT_UNWATCHED_PRESENTS + page % 8;
+            cpu.probes[state.unwatched_until % UNIFORM_SNAPSHOT_PROBE_SLOTS].push_back(page);
         }
     }
 }
@@ -150,8 +217,10 @@ void MarkHotRuns(const std::vector<std::pair<u64, u64>>& runs, UniformSnapshotCp
 void RearmUniformSnapshotPools(UniformSnapshotPools& pools, UniformSnapshotCpuPages& cpu,
                                GuestMemory& memory, std::vector<std::pair<u64, u64>>& runs,
                                u64 stamp_presents) {
-    const u64 hot = HotPresents();
-    const bool soft = hot != 0 && memory.SupportsDisarmWritten();
+    const bool can_unwatch = memory.SupportsDisarmWritten();
+    if (can_unwatch) {
+        WatchExpiredPages(pools, cpu, memory, stamp_presents);
+    }
     for (auto& [pool_begin, pool] : pools) {
         if (pool.track_id == 0) {
             continue;
@@ -164,19 +233,13 @@ void RearmUniformSnapshotPools(UniformSnapshotPools& pools, UniformSnapshotCpuPa
             }
         }
         runs.clear();
-        if (soft) {
-            // Collect the pages the CPU wrote and leave them writable. Re-trapping every page
-            // each present costs two VirtualProtect calls per page and frame on the submit
-            // thread; instead KeepCpuWritten treats a written page as CPU-written for a grace
-            // period (still refreshing its snapshot bytes each capture) and only re-arms it when
-            // that period ends.
+        if (can_unwatch) {
             memory.DisarmWritten(pool.track_id, pool_begin, pool.end - pool_begin, runs);
+            SortWrittenPages(runs, cpu, stamp_presents);
+            ArmPages(memory, pool.track_id, cpu.rearm);
         } else {
             memory.TakeWritten(pool.track_id, pool_begin, pool.end - pool_begin, runs);
-        }
-        MarkWrittenRuns(runs, cpu, stamp_presents);
-        if (soft) {
-            MarkHotRuns(runs, cpu, stamp_presents + hot);
+            MarkWrittenRuns(runs, cpu, stamp_presents);
         }
         if (pool.write_epoch) {
             pool.epoch_clean = ep;
@@ -230,38 +293,24 @@ u64 KeepCpuWritten(std::vector<Range>& ranges, UniformSnapshotPools& pools,
                     arm_count = 0;
                 }
             };
-            const auto arm_page = [&](u64 page) {
-                if (arm_count == 0 || arm_from + arm_count != page) {
-                    flush_arm();
-                    arm_from = page;
-                }
-                ++arm_count;
-            };
             for (u64 page = first; page <= last; ++page) {
                 const auto [it, inserted] =
                     cpu.written.try_emplace(page, UniformSnapshotPageState{});
-                UniformSnapshotPageState& state = it->second;
                 if (inserted) {
+                    it->second.armed_at = cpu.presents;
                     if (pool.write_epoch) {
-                        state.checked = cur_epoch;
+                        it->second.checked = cur_epoch;
                     }
-                    arm_page(page);
-                } else if (state.hot_until >= current_present) {
-                    // Still within the grace period after a CPU write: keep the page's ranges in
-                    // the snapshot without trapping it. The snapshot copies current bytes anyway.
-                    state.written = current_present;
-                } else if (state.hot_until != 0) {
-                    // Grace period over: trap the page again to see whether it is still written
-                    // every frame.
-                    state.hot_until = 0;
-                    if (pool.write_epoch) {
-                        state.checked = cur_epoch;
+                    if (arm_count == 0 || arm_from + arm_count != page) {
+                        flush_arm();
+                        arm_from = page;
                     }
-                    arm_page(page);
-                } else if (state.written < current_present && !epoch_unchanged &&
-                           (!pool.write_epoch || state.checked != cur_epoch)) {
+                    ++arm_count;
+                } else if (it->second.unwatched_until == 0 &&
+                           it->second.written < current_present && !epoch_unchanged &&
+                           (!pool.write_epoch || it->second.checked != cur_epoch)) {
                     if (pool.write_epoch) {
-                        state.checked = cur_epoch;
+                        it->second.checked = cur_epoch;
                     }
                     need_first = (std::min)(need_first, page);
                     need_last = page;
@@ -299,8 +348,9 @@ u64 KeepCpuWritten(std::vector<Range>& ranges, UniformSnapshotPools& pools,
             }
             while (!blocked && checked_end <= last) {
                 const auto it = cpu.written.find(checked_end);
-                if (it == cpu.written.end() || it->second.written == 0 ||
-                    it->second.written < recent) {
+                if (it == cpu.written.end() ||
+                    (it->second.unwatched_until == 0 &&
+                     (it->second.written == 0 || it->second.written < recent))) {
                     blocked = true;
                     break;
                 }
@@ -586,6 +636,7 @@ std::shared_ptr<UniformSnapshot> CaptureUniformSnapshot(
     if (ranges.empty()) {
         return nullptr;
     }
+    const Common::FrameStats::Scope timing{Common::FrameStats::Cause::GuestSnapshotCopy};
     std::shared_ptr<UniformSnapshot> snapshot = Recycler().Acquire();
     snapshot->completed_seq = completed_seq;
     u64 total = 0;

@@ -675,7 +675,8 @@ AppLoader_DeconstructedRomDirectory::LoadResult AppLoader_DeconstructedRomDirect
                          bounds.region_end > bounds.code_base &&
                          code_size_u64 <= bounds.region_end - bounds.code_base &&
                          *pinned <= bounds.region_end - bounds.code_base - code_size_u64 &&
-                         *pinned <= static_cast<u64>(std::numeric_limits<std::uintptr_t>::max());
+                         std::cmp_less_equal(*pinned,
+                                             std::numeric_limits<std::uintptr_t>::max());
         if (valid_pin && bounds.is_39bit) {
             using Type = Kernel::KAddressSpaceInfo::Type;
             const u64 layout_program_id = metadata.GetTitleID();

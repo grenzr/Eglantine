@@ -45,27 +45,7 @@ constexpr u32 MacroRegistersStart = 0xE00;
 
 static const bool g_trace_first_method_writes = std::getenv("EDEN_NX2_3D_METHODS") != nullptr;
 
-Maxwell3D::Maxwell3D(MemoryManager& memory_manager_)
-    : draw_manager()
-    , memory_manager{memory_manager_}
-#ifdef ARCHITECTURE_x86_64
-    , macro_engine(bool(Settings::values.disable_macro_jit))
-#else
-    , macro_engine(true)
-#endif
-    , upload_state{memory_manager, regs.upload}
-{
-    dirty.flags.flip();
-    InitializeRegisterDefaults();
-    reports_fast_draw_breaks = true;
-    execution_mask.reset();
-    for (size_t i = 0; i < execution_mask.size(); i++)
-        execution_mask[i] = IsMethodExecutable(u32(i));
-    fast_maxwell3d = VideoCommon::Nx2Perf::On(VideoCommon::Nx2Perf::Opt::Method) && !record_write_history &&
-                     !g_trace_first_method_writes && !VideoCommon::Nx2Profile::FastPathsDisabled();
-}
 
-Maxwell3D::~Maxwell3D() = default;
 
 void Maxwell3D::BindRasterizer(VideoCore::RasterizerInterface* rasterizer_) {
     rasterizer = rasterizer_;
@@ -1676,6 +1656,28 @@ struct Maxwell3D::FrontState {
     bool draw_window_writer{};
     u64 draw_window_epoch{};
 };
+
+Maxwell3D::Maxwell3D(MemoryManager& memory_manager_)
+    : draw_manager()
+    , memory_manager{memory_manager_}
+#ifdef ARCHITECTURE_x86_64
+    , macro_engine(bool(Settings::values.disable_macro_jit))
+#else
+    , macro_engine(true)
+#endif
+    , upload_state{memory_manager, regs.upload}
+{
+    dirty.flags.flip();
+    InitializeRegisterDefaults();
+    reports_fast_draw_breaks = true;
+    execution_mask.reset();
+    for (size_t i = 0; i < execution_mask.size(); i++)
+        execution_mask[i] = IsMethodExecutable(u32(i));
+    fast_maxwell3d = VideoCommon::Nx2Perf::On(VideoCommon::Nx2Perf::Opt::Method) && !record_write_history &&
+                     !g_trace_first_method_writes && !VideoCommon::Nx2Profile::FastPathsDisabled();
+}
+
+Maxwell3D::~Maxwell3D() = default;
 
 namespace {
 

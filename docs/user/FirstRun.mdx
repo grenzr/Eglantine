@@ -1,0 +1,142 @@
+---
+title: First Launch and Quick Start
+sidebar_label: First Launch
+---
+
+import welcome from './images/first-run/01-welcome.png';
+import importData from './images/first-run/02-import.png';
+import quickSettings from './images/first-run/03-quick-settings.png';
+import games from './images/first-run/04-games.png';
+import controllers from './images/first-run/05-controllers.png';
+import firmwareKeys from './images/first-run/06-firmware-keys.png';
+import firmwareKeysInstalled from './images/first-run/06-firmware-keys-installed.png';
+import allSet from './images/first-run/07-all-set.png';
+import themeSystem from './images/first-run/theme-system.png';
+import themeDefaultLight from './images/first-run/theme-default-light.png';
+import themeDefaultDark from './images/first-run/theme-default-dark.png';
+import themeEglantineLight from './images/first-run/theme-eglantine-light.png';
+import themeEglantineDark from './images/first-run/theme-eglantine-dark.png';
+
+# First Launch and Quick Start
+
+On a fresh Eglantine configuration, the desktop app opens the **Quick Start** window before the main window. It walks through import, appearance, graphics, game folders, controller choice and optional firmware and keys, then saves the choices when you press **Finish**.
+
+Open it again at any time from **Help → Quick Start...**. It is disabled while a game is running.
+
+The screenshots below show each page in the **Eglantine Dark** theme with sample data.
+
+## Visual guide
+
+### 1. Welcome
+
+<figure>
+  <img src={welcome} alt="Quick Start Welcome page with the theme selector, version and overview of the setup steps" width="720" />
+  <figcaption>The Welcome page shows the version and a theme selector. Choosing a theme previews it immediately across the window.</figcaption>
+</figure>
+
+The Welcome page explains what Eglantine is and lists what the wizard will cover. Use **Skip setup** to close it without applying the settings pages. Everything shown here can be changed later in **Emulation → Configure**.
+
+### 2. Import data
+
+<figure>
+  <img src={importData} alt="Import from another emulator page with an emulator, import method and Clear shader cache option" width="720" />
+  <figcaption>Pick a detected emulator and an import method. Copy is selected by default; Move and Share folder trade safety and sharing for disk space.</figcaption>
+</figure>
+
+Eglantine checks `Eden`, `Lichii`, `Yuzu`, `Sudachi`, `Suyu` and `Citron` directories and lists the ones that exist. Unrelated folders are not shown.
+
+- **Copy** copies the other emulator's data and leaves its directory untouched. It uses the most disk space.
+- **Move** imports the data and keeps a backup of both the old emulator directory and the previous Eglantine directory.
+- **Share folder** links Eglantine's data directory to the other emulator's directory. Both apps then read and write the same data, so **Clear shader cache** is unavailable.
+- **Clear shader cache** is on by default for Copy and Move because shaders from another emulator or an older build can be stale.
+
+The import runs in the background with a progress bar. Navigation and closing are locked until it finishes, then the remaining pages refresh with the imported settings.
+
+### 3. Quick settings
+
+<figure>
+  <img src={quickSettings} alt="Quick settings page with theme, language, graphics path, console mode and profile name" width="720" />
+  <figcaption>Choose the theme, language, graphics path, console mode and profile name. Theme changes preview instantly.</figcaption>
+</figure>
+
+- **Theme** and **Language** set the interface appearance and language.
+- **Graphics path** offers **Emulated GPU** and **NVN (VTX-HLE)**. Switch 1 games always use the emulated GPU; the graphics path takes effect the next time a game starts.
+- **Console mode** chooses **Docked** or **Handheld**.
+- **Profile name** is shown in the emulator and in games that read the user name. It is required and limited to 32 bytes.
+
+Theme previews affect the whole app straight away. Closing or skipping the window restores the previous theme unless you press **Finish**.
+
+### 4. Games
+
+<figure>
+  <img src={games} alt="Games page with game folders, per-folder subfolder checkbox and discovered games list" width="720" />
+  <figcaption>Add game folders with Add Folder. Each custom folder has its own checkbox for scanning subfolders; built-in system folders do not.</figcaption>
+</figure>
+
+The page lists the active game folders and the games discovered by the game list scan. Supported files include NSP, XCI, NCA, NRO and NX.
+
+Check a custom folder to scan its subdirectories, or leave it unchecked to scan only the top level. Built-in folders such as SDMC and NAND are not checkable. The scan runs in the background and updates the game list and count when it finishes.
+
+Switch 1 game files need decryption keys. If Switch 1 games do not appear, the hint on this page points to the **Firmware & keys** step.
+
+### 5. Controllers
+
+<figure>
+  <img src={controllers} alt="Controllers page with the Player 1 device selector and Refresh devices button" width="720" />
+  <figcaption>Choose the Player 1 device. Keyboard only works out of the box; connect a controller before choosing it, or use Refresh devices.</figcaption>
+</figure>
+
+Detected controllers are listed next to **Keyboard only** and **Keyboard and mouse**. Use **Refresh devices** after connecting a controller while Eglantine is running. Detailed button remapping remains in **Emulation → Configure → Controls**.
+
+### 6. Firmware & keys
+
+<figure>
+  <img src={firmwareKeys} alt="Firmware and keys page before installation with Not installed status and install buttons" width="720" />
+  <figcaption>The optional Firmware &amp; keys step starts with Not installed status and buttons for keys, a firmware folder and a firmware ZIP.</figcaption>
+</figure>
+
+This step is optional. Switch 2 games do not need keys or firmware; install them only when you want to play Switch 1 games or use features that need them.
+
+<figure>
+  <img src={firmwareKeysInstalled} alt="Firmware and keys page after installing keys and firmware, showing Installed status and firmware version 23.0.0" width="720" />
+  <figcaption>After installing, the page shows the installed keys status and firmware version. Installing keys also rescans the game folders so Switch 1 games appear.</figcaption>
+</figure>
+
+The page shows whether decryption keys and firmware are installed and provides:
+
+- **Install Decryption Keys...**
+- **Install Firmware from Folder...**
+- **Install Firmware from ZIP...**
+
+Installing keys rescans the game folders automatically. You can also install or change these later from **Tools → Install Decryption Keys** and **Tools → Install Firmware → From Folder** or **From ZIP**.
+
+### 7. All set
+
+<figure>
+  <img src={allSet} alt="All set page summarizing theme, language, graphics path, console mode, profile, folders, games, controller, keys and firmware" width="720" />
+  <figcaption>Review the summary, then press Finish to save the choices and open Eglantine.</figcaption>
+</figure>
+
+The final page summarizes the selected theme, language, graphics path, console mode, profile name, game folders, discovered games, Player 1 controller, decryption keys status and firmware version. Press **Finish** to apply and save them.
+
+## Themes
+
+The Quick settings page and the Welcome page both preview the five built-in themes. These screenshots show the same page in each theme:
+
+| Theme | Preview |
+| --- | --- |
+| **System** | <img src={themeSystem} alt="Quick settings page in the System theme" width="360" /> |
+| **Default Light** | <img src={themeDefaultLight} alt="Quick settings page in the Default Light theme" width="360" /> |
+| **Default Dark** | <img src={themeDefaultDark} alt="Quick settings page in the Default Dark theme" width="360" /> |
+| **Eglantine Light** | <img src={themeEglantineLight} alt="Quick settings page in the Eglantine Light theme" width="360" /> |
+| **Eglantine Dark** | <img src={themeEglantineDark} alt="Quick settings page in the Eglantine Dark theme" width="360" /> |
+
+**System** follows the desktop's light or dark preference. The Default themes use a blue accent, and the Eglantine themes use the documentation site's rose palette. See [Settings](./Settings.mdx#theme) for how themes apply to the main window and title bar.
+
+## Skipping and reopening
+
+**Skip setup**, Escape and closing the window leave the Quick Start without applying the settings pages and restore the theme that was active before the preview. Folders added and imports already started from the Quick Start are kept. The Quick Start does not appear again automatically after it is closed or finished.
+
+## Data safety
+
+Imports write into staging directories beside the destination, verify every file, then swap the staged directory into place. Previous Eglantine data is moved to an `.eglantine-import-<id>.backup` directory beside the destination; in Move mode the old emulator directory is moved to a matching backup beside the original path. Imported `.ini` files have their storage paths remapped to the imported profile. If Eglantine stops during an import, the next launch recovers the unfinished journal before reading configuration or user data.

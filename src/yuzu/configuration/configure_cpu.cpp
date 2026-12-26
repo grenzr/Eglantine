@@ -7,50 +7,48 @@
 // SPDX-FileCopyrightText: Copyright 2020 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include <memory>
-#include <typeinfo>
-#include <vector>
-#include <QComboBox>
-#include "common/common_types.h"
-#include "common/settings.h"
-#include "common/settings_enums.h"
-#include "configuration/shared_widget.h"
-#include "core/core.h"
-#include "ui_configure_cpu.h"
-#include "yuzu/configuration/configuration_shared.h"
 #include "yuzu/configuration/configure_cpu.h"
 
+#include <algorithm>
+#include <utility>
+
+#include <QQuickWidget>
+#include <QUrl>
+#include <QVariant>
+
+#include "common/settings.h"
+#include "core/core.h"
+#include "yuzu/configuration/setting_row.h"
+#include "yuzu/configuration/shared_widget.h"
+
+namespace {
+
+QVariantList ToVariantList(const std::vector<ConfigurationShared::SettingRow*>& rows) {
+    QVariantList list;
+    list.reserve(static_cast<qsizetype>(rows.size()));
+    for (auto* row : rows) {
+        list.push_back(QVariant::fromValue(static_cast<QObject*>(row)));
+    }
+    return list;
+}
+
+}
+
 ConfigureCpu::ConfigureCpu(const Core::System& system_,
-                           std::shared_ptr<std::vector<ConfigurationShared::Tab*>> group_,
+                           std::shared_ptr<std::vector<ConfigurationShared::Tab*>> group,
                            const ConfigurationShared::Builder& builder, QWidget* parent)
-    : Tab(group_, parent), ui{std::make_unique<Ui::ConfigureCpu>()}, system{system_},
-      combobox_translations(builder.ComboboxTranslations()) {
-    ui->setupUi(this);
-
+    : QmlTab(std::move(group), parent), system{system_} {
+    setAccessibleName(tr("CPU"));
     Setup(builder);
-
-    SetConfiguration();
-
-    connect(accuracy_combobox, qOverload<int>(&QComboBox::currentIndexChanged), this,
-            &ConfigureCpu::UpdateGroup);
-
-    connect(backend_combobox, qOverload<int>(&QComboBox::currentIndexChanged), this,
-            &ConfigureCpu::UpdateGroup);
-
-#if defined(HAS_NCE) || defined(HAS_SCARLETNX)
-    ui->backend_group->setVisible(true);
-#endif
+    Expose(QStringLiteral("page"), this);
+    LoadQml(QUrl(QStringLiteral("qrc:/qml/ConfigureCpu.qml")));
 }
 
 ConfigureCpu::~ConfigureCpu() = default;
 
 void ConfigureCpu::SetConfiguration() {}
-void ConfigureCpu::Setup(const ConfigurationShared::Builder& builder) {
-    auto* accuracy_layout = ui->widget_accuracy->layout();
-    auto* backend_layout = ui->widget_backend->layout();
-    auto* unsafe_layout = ui->unsafe_widget->layout();
-    std::map<u32, QWidget*> unsafe_hold{};
 
+void ConfigureCpu::Setup(const ConfigurationShared::Builder& builder) {
     std::vector<Settings::BasicSetting*> settings;
     const auto push = [&](Settings::Category category) {
         for (const auto setting : Settings::values.linkage.by_category[category]) {
@@ -61,46 +59,62 @@ void ConfigureCpu::Setup(const ConfigurationShared::Builder& builder) {
     push(Settings::Category::Cpu);
     push(Settings::Category::CpuUnsafe);
 
+    std::vector<ConfigurationShared::SettingRow*> unsafe_hold;
     for (const auto setting : settings) {
         if (setting == &Settings::values.jit_code_cache_size) {
             continue;
         }
-        auto* widget = builder.BuildWidget(setting, apply_funcs);
-
-        if (widget == nullptr) {
+        auto* row = builder.BuildRow(setting, apply_funcs, View());
+        if (row == nullptr) {
             continue;
         }
-        if (!widget->Valid()) {
-            widget->deleteLater();
+        if (!row->Valid()) {
+            row->deleteLater();
             continue;
         }
 
         if (setting->Id() == Settings::values.cpu_accuracy.Id()) {
-            accuracy_layout->addWidget(widget);
-            accuracy_combobox = widget->combobox;
+            row->SetSearchGroup(tr("General"));
+            accuracy_row_ = row;
+            accuracy_rows.push_back(row);
+            connect(row, &ConfigurationShared::SettingRow::currentIndexChanged, this,
+                    &ConfigureCpu::UpdateGroup);
         } else if (setting->Id() == Settings::values.cpu_backend.Id()) {
-            backend_layout->addWidget(widget);
-            backend_combobox = widget->combobox;
+            row->SetSearchGroup(tr("CPU Backend"));
+            backend_row_ = row;
+            backend_rows.push_back(row);
+            connect(row, &ConfigurationShared::SettingRow::currentIndexChanged, this,
+                    &ConfigureCpu::UpdateGroup);
         } else if (setting->Id() == Settings::values.cpu_ticks.Id() ||
                    setting->Id() == Settings::values.prefer_3d_vcache.Id()) {
-            ui->general_layout->addWidget(widget);
+            row->SetSearchGroup(tr("General"));
+            general_rows.push_back(row);
         } else {
-            unsafe_hold.insert({setting->Id(), widget});
+            row->SetSearchGroup(tr("Unsafe CPU Optimization Settings"));
+            unsafe_hold.push_back(row);
         }
     }
 
-    for (const auto& [label, widget] : unsafe_hold) {
-        unsafe_layout->addWidget(widget);
-    }
-
+    std::sort(unsafe_hold.begin(), unsafe_hold.end(),
+              [](ConfigurationShared::SettingRow* lhs, ConfigurationShared::SettingRow* rhs) {
+                  return lhs->Setting()->Id() < rhs->Setting()->Id();
+              });
+    unsafe_rows = std::move(unsafe_hold);
     UpdateGroup();
 }
 
 void ConfigureCpu::UpdateGroup() {
-    const u32 accuracy = accuracy_combobox->currentIndex();
-    const auto backend = static_cast<Settings::CpuBackend>(backend_combobox->currentData().toUInt());
-    ui->unsafe_group->setVisible(accuracy == (u32)Settings::CpuAccuracy::Unsafe &&
-                                 backend == Settings::CpuBackend::Dynarmic);
+    bool visible = false;
+    if (accuracy_row_ != nullptr && backend_row_ != nullptr) {
+        const u32 accuracy = accuracy_row_->currentOptionValue();
+        const auto backend = static_cast<Settings::CpuBackend>(backend_row_->currentOptionValue());
+        visible = accuracy == static_cast<u32>(Settings::CpuAccuracy::Unsafe) &&
+                  backend == Settings::CpuBackend::Dynarmic;
+    }
+    if (visible != unsafe_visible_) {
+        unsafe_visible_ = visible;
+        emit unsafeVisibleChanged();
+    }
 }
 
 void ConfigureCpu::ApplyConfiguration() {
@@ -110,14 +124,26 @@ void ConfigureCpu::ApplyConfiguration() {
     }
 }
 
-void ConfigureCpu::changeEvent(QEvent* event) {
-    if (event->type() == QEvent::LanguageChange) {
-        RetranslateUI();
-    }
-
-    QWidget::changeEvent(event);
+QVariantList ConfigureCpu::accuracyRows() const {
+    return ToVariantList(accuracy_rows);
 }
 
-void ConfigureCpu::RetranslateUI() {
-    ui->retranslateUi(this);
+QVariantList ConfigureCpu::backendRows() const {
+    return ToVariantList(backend_rows);
+}
+
+QVariantList ConfigureCpu::generalRows() const {
+    return ToVariantList(general_rows);
+}
+
+QVariantList ConfigureCpu::unsafeRows() const {
+    return ToVariantList(unsafe_rows);
+}
+
+bool ConfigureCpu::showBackend() const {
+#if defined(HAS_NCE) || defined(HAS_SCARLETNX)
+    return true;
+#else
+    return false;
+#endif
 }

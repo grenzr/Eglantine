@@ -200,9 +200,12 @@ struct GraphicsRequest {
 
 [[nodiscard]] bool StoresGlobalMemory(const GraphicsRequest& request) noexcept;
 
+[[nodiscard]] bool ShadesEarlierDepth(const GraphicsFixedState& state) noexcept;
+
 [[nodiscard]] constexpr bool MaySkipUnbuiltDraw(bool stores_memory, bool depth_target,
-                                                u32 element_count) noexcept {
-    if (stores_memory) {
+                                                u32 element_count,
+                                                bool shades_earlier_depth) noexcept {
+    if (stores_memory || shades_earlier_depth) {
         return false;
     }
     return depth_target || element_count > 6;

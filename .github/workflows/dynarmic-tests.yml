@@ -22,6 +22,9 @@ on:
 permissions:
   contents: read
 
+env:
+  LLVM_VERSION: "23"
+
 concurrency:
   group: dynarmic-tests-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -41,14 +44,22 @@ jobs:
 
       - name: Install dependencies
         run: |
+          set -euo pipefail
+          codename=$(lsb_release -cs)
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key |
+            sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc > /dev/null
+          echo "deb http://apt.llvm.org/$codename/ llvm-toolchain-$codename-$LLVM_VERSION main" |
+            sudo tee /etc/apt/sources.list.d/llvm.list > /dev/null
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            autoconf cmake g++ gcc git glslang-tools libglu1-mesa-dev \
+            autoconf cmake git glslang-tools libglu1-mesa-dev \
             libpulse-dev libtool libudev-dev mesa-common-dev nasm ninja-build \
             libavfilter-dev libavcodec-dev libswscale-dev pkg-config zlib1g-dev \
             libva-dev libvdpau-dev spirv-tools spirv-headers libusb-1.0-0-dev \
             libboost-dev libboost-fiber-dev libboost-context-dev \
-            libopus-dev libasound2-dev ccache catch2 mold
+            libopus-dev libasound2-dev ccache catch2 \
+            "clang-$LLVM_VERSION" "lld-$LLVM_VERSION" "libclang-rt-$LLVM_VERSION-dev"
+          "clang-$LLVM_VERSION" --version
 
       # Informational only: the x64 backend picks AVX-512 code paths from the host CPU, and
       # hosted runners vary. This lists what the host offers; it does not say what the tests ran.
@@ -87,7 +98,9 @@ jobs:
         run: |
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_EXE_LINKER_FLAGS="-fuse-ld=mold" \
+            -DCMAKE_C_COMPILER=clang-$LLVM_VERSION \
+            -DCMAKE_CXX_COMPILER=clang++-$LLVM_VERSION \
+            -DCMAKE_EXE_LINKER_FLAGS="-B/usr/lib/llvm-$LLVM_VERSION/bin -fuse-ld=lld" \
             -DDYNARMIC_TESTS=ON \
             -DENABLE_QT=OFF \
             -DYUZU_CMD=OFF \

@@ -7,31 +7,42 @@
 // SPDX-FileCopyrightText: Copyright 2020 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include <vector>
-#include <QCheckBox>
-#include <QLabel>
-#include <QSlider>
-#include <qnamespace.h>
+#include "yuzu/configuration/configure_graphics_extensions.h"
+
+#include <algorithm>
+#include <utility>
+
+#include <QQuickWidget>
+#include <QUrl>
+#include <QVariant>
+
 #include "common/settings.h"
 #include "core/core.h"
-#include "qt_common/config/shared_translation.h"
-#include "ui_configure_graphics_extensions.h"
-#include "yuzu/configuration/configuration_shared.h"
 #include "yuzu/configuration/configure_performance.h"
-#include "yuzu/configuration/configure_graphics_extensions.h"
+#include "yuzu/configuration/setting_row.h"
 #include "yuzu/configuration/shared_widget.h"
 
+namespace {
+
+QVariantList ToVariantList(const std::vector<ConfigurationShared::SettingRow*>& rows) {
+    QVariantList list;
+    list.reserve(static_cast<qsizetype>(rows.size()));
+    for (auto* row : rows) {
+        list.push_back(QVariant::fromValue(static_cast<QObject*>(row)));
+    }
+    return list;
+}
+
+}
+
 ConfigureGraphicsExtensions::ConfigureGraphicsExtensions(
-    const Core::System& system_, std::shared_ptr<std::vector<ConfigurationShared::Tab*>> group_,
+    const Core::System& system_, std::shared_ptr<std::vector<ConfigurationShared::Tab*>> group,
     const ConfigurationShared::Builder& builder, QWidget* parent)
-    : Tab(group_, parent), ui{std::make_unique<Ui::ConfigureGraphicsExtensions>()},
-      system{system_} {
-
-    ui->setupUi(this);
-
+    : QmlTab(std::move(group), parent), system{system_} {
+    setAccessibleName(tr("Extras"));
     Setup(builder);
-
-    SetConfiguration();
+    Expose(QStringLiteral("page"), this);
+    LoadQml(QUrl(QStringLiteral("qrc:/qml/ConfigureGraphicsExtensions.qml")));
 }
 
 ConfigureGraphicsExtensions::~ConfigureGraphicsExtensions() = default;
@@ -39,70 +50,59 @@ ConfigureGraphicsExtensions::~ConfigureGraphicsExtensions() = default;
 void ConfigureGraphicsExtensions::SetConfiguration() {}
 
 void ConfigureGraphicsExtensions::Setup(const ConfigurationShared::Builder& builder) {
-    auto& layout = *ui->populate_target->layout();
-
-    std::map<u32, QWidget*> hold{};
-
-    for (auto setting :
+    for (auto* setting :
          Settings::values.linkage.by_category[Settings::Category::RendererExtensions]) {
-        ConfigurationShared::Widget* widget = [&]() {
+        auto* row = [&]() {
             if (setting->Id() == Settings::values.sample_shading.Id()) {
-                return builder.BuildWidget(
-                    setting, apply_funcs, ConfigurationShared::RequestType::Slider, true, 1.0f,
-                    nullptr, tr("%", "Sample Shading percentage (e.g. 50%)"));
-            } else {
-                return builder.BuildWidget(setting, apply_funcs);
+                return builder.BuildRow(
+                    setting, apply_funcs, View(), ConfigurationShared::RequestType::Slider, true,
+                    1.0f, nullptr, tr("%", "Sample Shading percentage (e.g. 50%)"));
             }
+            return builder.BuildRow(setting, apply_funcs, View());
         }();
-
-        if (widget == nullptr) {
+        if (row == nullptr) {
             continue;
         }
-        if (!widget->Valid()) {
-            widget->deleteLater();
+        if (!row->Valid()) {
+            row->deleteLater();
             continue;
         }
-
-        hold.emplace(setting->Id(), widget);
-
+        row->SetSearchGroup(tr("Vulkan Extensions"));
+        extension_rows.push_back(row);
 #ifdef __APPLE__
         if (setting->Id() == Settings::values.dyna_state.Id()) {
-            widget->setEnabled(false);
-            widget->setToolTip(tr("Extended Dynamic State is disabled on macOS due to MoltenVK "
-                                  "compatibility issues that cause black screens."));
+            row->setEnabled(false);
+            row->SetToolTipText(tr("Extended Dynamic State is disabled on macOS due to MoltenVK "
+                                   "compatibility issues that cause black screens."));
         }
 #endif
     }
+    std::sort(extension_rows.begin(), extension_rows.end(),
+              [](ConfigurationShared::SettingRow* lhs, ConfigurationShared::SettingRow* rhs) {
+                  return lhs->Setting()->Id() < rhs->Setting()->Id();
+              });
 
-    for (const auto& [id, widget] : hold) {
-        layout.addWidget(widget);
-    }
-
-    auto& hacks = *ui->hacks_target->layout();
-    std::map<u32, QWidget*> hacks_hold{};
-
-    for (auto setting : Settings::values.linkage.by_category[Settings::Category::RendererHacks]) {
+    for (auto* setting :
+         Settings::values.linkage.by_category[Settings::Category::RendererHacks]) {
         if (Settings::IsConfiguringGlobal() &&
             ConfigureShaders::IsShaderSetting(setting->Id())) {
             continue;
         }
-        auto* widget = builder.BuildWidget(setting, apply_funcs);
-
-        if (widget == nullptr) {
+        auto* row = builder.BuildRow(setting, apply_funcs, View());
+        if (row == nullptr) {
             continue;
         }
-
-        if (!widget->Valid()) {
-            widget->deleteLater();
+        if (!row->Valid()) {
+            row->deleteLater();
             continue;
         }
-
-        hacks_hold.emplace(setting->Id(), widget);
+        row->SetSearchGroup(tr("Hacks"));
+        hack_rows.push_back(row);
     }
-
-    for (const auto& [id, widget] : hacks_hold) {
-        hacks.addWidget(widget);
-    }
+    std::sort(hack_rows.begin(), hack_rows.end(),
+              [](ConfigurationShared::SettingRow* lhs, ConfigurationShared::SettingRow* rhs) {
+                  return lhs->Setting()->Id() < rhs->Setting()->Id();
+              });
 }
 
 void ConfigureGraphicsExtensions::ApplyConfiguration() {
@@ -112,14 +112,10 @@ void ConfigureGraphicsExtensions::ApplyConfiguration() {
     }
 }
 
-void ConfigureGraphicsExtensions::changeEvent(QEvent* event) {
-    if (event->type() == QEvent::LanguageChange) {
-        RetranslateUI();
-    }
-
-    QWidget::changeEvent(event);
+QVariantList ConfigureGraphicsExtensions::extensionRows() const {
+    return ToVariantList(extension_rows);
 }
 
-void ConfigureGraphicsExtensions::RetranslateUI() {
-    ui->retranslateUi(this);
+QVariantList ConfigureGraphicsExtensions::hackRows() const {
+    return ToVariantList(hack_rows);
 }

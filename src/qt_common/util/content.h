@@ -4,6 +4,8 @@
 #pragma once
 
 #include <QObject>
+
+class QWidget;
 #include "common/common_types.h"
 #include "frontend_common/data_manager.h"
 #include "frontend_common/firmware_manager.h"
@@ -29,14 +31,14 @@ inline const QString GetKeyInstallResultString(FirmwareManager::KeyInstallResult
     return LOOKUP_ENUM(result, KeyInstallSuccess);
 }
 
-void InstallFirmware(const QString& location, bool recursive);
+void InstallFirmware(const QString& location, bool recursive, QWidget* parent = nullptr);
 QString UnzipFirmwareToTmp(const QString& location);
 
-bool CheckKeys();
-void InstallFirmware();
-void InstallFirmwareZip();
+bool CheckKeys(QWidget* parent = nullptr);
+void InstallFirmware(QWidget* parent = nullptr);
+void InstallFirmwareZip(QWidget* parent = nullptr);
 
-void InstallKeys();
+void InstallKeys(QWidget* parent = nullptr);
 
 void VerifyGameContents(const std::string& game_path);
 void VerifyInstalledContents();

@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 if (ANDROID OR CMAKE_CROSSCOMPILING OR
-    NOT ((LINUX OR (WIN32 AND MINGW)) AND (ARCHITECTURE_x86_64 OR ARCHITECTURE_arm64)
-         OR (WIN32 AND MSVC AND ARCHITECTURE_x86_64)
+    NOT ((LINUX AND (ARCHITECTURE_x86_64 OR ARCHITECTURE_arm64))
+         OR (WIN32 AND CXX_CLANG_CL AND ARCHITECTURE_x86_64)
          OR (CMAKE_SYSTEM_NAME STREQUAL "FreeBSD" AND ARCHITECTURE_x86_64)
          OR (CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND ARCHITECTURE_arm64)))
-    message(FATAL_ERROR "ScarletNX requires native Linux or MinGW (x86-64/ARM64), MSVC or FreeBSD x86-64, or macOS ARM64")
+    message(FATAL_ERROR "ScarletNX requires native Linux (x86-64/ARM64), Windows clang-cl x86-64, FreeBSD x86-64, or macOS ARM64")
 endif()
 
 include(ExternalProject)
@@ -41,7 +41,7 @@ endif()
 if (WIN32)
     list(APPEND snx_patches sail-win64.patch)
 endif()
-if (MSVC)
+if (CXX_CLANG_CL)
     list(APPEND snx_patches sail-msvc.patch)
     list(APPEND snx_platform_args
         -DCMAKE_C_COMPILER_TARGET=x86_64-pc-windows-msvc

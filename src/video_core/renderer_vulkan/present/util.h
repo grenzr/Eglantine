@@ -26,6 +26,10 @@ void UploadImage(const Device& device, MemoryAllocator& allocator, Scheduler& sc
 void DownloadColorImage(vk::CommandBuffer& cmdbuf, VkImage image, VkBuffer buffer,
                         VkExtent3D extent);
 void ClearColorImage(vk::CommandBuffer& cmdbuf, VkImage image);
+void RecordClearImages(vk::CommandBuffer& cmdbuf, std::span<const VkImage> images);
+[[nodiscard]] vk::Buffer RecordUploadImage(vk::CommandBuffer& cmdbuf, MemoryAllocator& allocator,
+                                           VkImage image, VkExtent2D dimensions,
+                                           std::span<const u8> initial_contents);
 
 vk::ImageView CreateWrappedImageView(const Device& device, vk::Image& image, VkFormat format);
 vk::RenderPass CreateWrappedRenderPass(const Device& device, VkFormat format,

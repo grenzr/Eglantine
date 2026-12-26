@@ -253,6 +253,25 @@ QMenuBar::item:selected {
     background: palette(midlight);
 }
 
+QLabel#titleBarTitle {
+    color: palette(window-text);
+    font-weight: 600;
+}
+
+QToolButton[titleBarButton="true"] {
+    background: transparent;
+    border: 0;
+    border-radius: 7px;
+}
+
+QToolButton[titleBarButton="true"]:hover {
+    background: palette(midlight);
+}
+
+QToolButton[titleBarButton="true"]:pressed {
+    background: palette(mid);
+}
+
 QMenu {
     background: palette(window);
     border: 1px solid palette(mid);
@@ -475,6 +494,8 @@ QLabel#settingsFooterNote {
 QStatusBar {
     background: palette(alternate-base);
     border-top: 1px solid palette(midlight);
+    border-bottom-left-radius: 8px;
+    border-bottom-right-radius: 8px;
     padding: 3px 5px;
 }
 
@@ -591,4 +612,93 @@ QPushButton#colorSwatch {
     padding: 0;
     border: 0;
     background: transparent;
+}
+
+QListWidget#quickStartSteps {
+    background: palette(alternate-base);
+    border: 1px solid palette(midlight);
+    border-radius: 12px;
+    padding: 8px;
+    outline: 0;
+}
+
+QListWidget#quickStartSteps::item {
+    background: transparent;
+    border-radius: 8px;
+    padding: 0 10px;
+}
+
+QListWidget#quickStartSteps::item:hover:!selected {
+    background: palette(midlight);
+}
+
+QListWidget#quickStartSteps::item:selected {
+    background: palette(highlight);
+    color: palette(highlighted-text);
+}
+
+QFrame#quickStartHero, QFrame#quickStartCard, QFrame#quickStartFooter {
+    background: palette(alternate-base);
+    border: 1px solid palette(midlight);
+    border-radius: 12px;
+}
+
+QFrame#quickStartHero {
+    border-radius: 14px;
+}
+
+QLabel#quickStartSubtitle, QLabel#quickImportHint, QLabel#quickGraphicsHint,
+QLabel#quickControllerHint, QLabel#quickGamesSummary, QLabel#quickStartHint {
+    color: palette(placeholder-text);
+}
+
+QLabel#quickImportEmpty {
+    background: palette(alternate-base);
+    border: 1px solid palette(midlight);
+    border-radius: 12px;
+    padding: 18px;
+}
+
+QLabel#welcomeVersion {
+    background: palette(highlight);
+    color: palette(highlighted-text);
+    border-radius: 10px;
+    padding: 3px 10px;
+    font-weight: 600;
+}
+
+QLabel#quickProfileError {
+    color: palette(highlight);
+    font-weight: 600;
+}
+
+QPushButton#quickStartSkipButton {
+    background: transparent;
+    color: palette(window-text);
+}
+
+QPushButton#quickStartSkipButton:enabled:hover, QPushButton#quickStartSkipButton:focus {
+    background: palette(midlight);
+    border-color: transparent;
+}
+
+QPushButton#quickStartNextButton:enabled, QPushButton#quickImportButton:enabled {
+    background: palette(highlight);
+    color: palette(highlighted-text);
+    font-weight: 600;
+}
+
+QPushButton#quickStartNextButton:enabled:hover, QPushButton#quickStartNextButton:focus,
+QPushButton#quickImportButton:enabled:hover, QPushButton#quickImportButton:focus {
+    border-color: palette(text);
+}
+
+QPushButton#quickStartNextButton:pressed, QPushButton#quickImportButton:pressed {
+    border-color: palette(text);
+}
+
+QPushButton#quickStartNextButton:disabled, QPushButton#quickImportButton:disabled {
+    background: palette(midlight);
+    border-color: palette(midlight);
+    color: palette(placeholder-text);
 }

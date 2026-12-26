@@ -41,6 +41,7 @@ If the build directory is missing or tests are disabled, configure it:
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
   -DBUILD_TESTING=ON -DYUZU_TESTS=ON
 ninja -C build -j"$(nproc)" tests
 ```
@@ -50,7 +51,7 @@ not MSVC, as described in `docs/Build.mdx`:
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DBUILD_TESTING=ON -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl
+  -DBUILD_TESTING=ON -DYUZU_TESTS=ON -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl
 cmake --build build --target tests --parallel
 ```
 

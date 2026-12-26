@@ -808,7 +808,7 @@ bool TesterBuildRunner::OfferClangComponent() {
     constexpr double GiB = 1024.0 * 1024.0 * 1024.0;
     if (free_bytes < TesterBuild::VsClangMinFreeBytes) {
         Log(tr("Only %1 GB of disk space is free, and adding Visual Studio's Clang tools needs "
-               "about %2 GB, so they are not offered; building with cl.exe.")
+               "about %2 GB, so they are not offered; commits that require clang-cl will stop without them.")
                 .arg(static_cast<double>(free_bytes) / GiB, 0, 'f', 1)
                 .arg(static_cast<double>(TesterBuild::VsClangMinFreeBytes) / GiB, 0, 'f', 0));
         return !IsCanceled();
@@ -819,16 +819,17 @@ bool TesterBuildRunner::OfferClangComponent() {
     const bool accepted = Consent(
         items,
         tr("Release builds are compiled with clang-cl. Your Visual Studio Build Tools do not "
-           "have its Clang component, so this build would use cl.exe, which can stop on errors "
-           "that release builds do not have. The Visual Studio Installer can add the component "
-           "to your installation; nothing else is changed or removed. This can download a few "
-           "GB and needs administrator approval: Windows will ask for it."),
-        {}, tr("Add Clang Tools"), tr("Build with cl.exe"));
+           "have its Clang component, so this build cannot use clang-cl; commits that require "
+           "clang-cl will stop, while older commits can still use cl.exe. The Visual Studio "
+           "Installer can add the component to your installation; nothing else is changed or "
+           "removed. This can download a few GB and needs administrator approval: Windows will "
+           "ask for it."),
+        {}, tr("Add Clang Tools"), tr("Skip Clang Tools"));
     if (IsCanceled()) {
         return false;
     }
     if (!accepted) {
-        Log(tr("Building with cl.exe."));
+        Log(tr("Continuing without Visual Studio's Clang tools."));
         return true;
     }
 
@@ -844,7 +845,7 @@ bool TesterBuildRunner::OfferClangComponent() {
     }
     DetectWindows();
     if (m_clang_cl.empty()) {
-        Log(tr("Visual Studio's Clang tools are still missing; building with cl.exe."));
+        Log(tr("Visual Studio's Clang tools are still missing; commits that require clang-cl will stop."));
     }
     return !IsCanceled();
 }
@@ -892,8 +893,8 @@ std::optional<int> TesterBuildRunner::RunElevatedWindows(const QString& program,
 
 bool TesterBuildRunner::DetectLinux(Missing& missing) {
     const auto path = PathEnv(m_base_env);
-    m_tools.compiler = !TesterBuild::FindProgram("g++", path).empty() ||
-                       !TesterBuild::FindProgram("c++", path).empty();
+    m_tools.compiler = !TesterBuild::FindProgram("clang++", path).empty() ||
+                       !TesterBuild::FindProgram("clang", path).empty();
 
     QFile release{QStringLiteral("/etc/os-release")};
     if (release.open(QIODevice::ReadOnly)) {
@@ -918,7 +919,7 @@ bool TesterBuildRunner::DetectLinux(Missing& missing) {
         return true;
     }
     if (!m_tools.compiler) {
-        missing.provides.emplace_back("g++");
+        missing.provides.emplace_back("clang");
     }
     if (m_tools.git.empty()) {
         missing.provides.emplace_back("git");
@@ -1404,9 +1405,15 @@ void TesterBuildRunner::ChooseQt() {
 
 bool TesterBuildRunner::Build() {
     ChooseQt();
+    const bool needs_clang_cl = TesterBuild::SourceBuildsWithClangCl(m_layout);
+    if (needs_clang_cl && m_clang_cl.empty()) {
+        Log(tr("This commit requires Visual Studio's C++ Clang tools for Windows (clang-cl). "
+               "Install the C++ Clang tools component and run the build again."));
+        return false;
+    }
     m_compiler = m_cl;
     if (!m_clang_cl.empty()) {
-        if (TesterBuild::SourceBuildsWithClangCl(m_layout)) {
+        if (needs_clang_cl) {
             m_compiler = m_clang_cl;
         } else {
             Log(tr("This commit's release builds use cl.exe, so it is built with cl.exe."));

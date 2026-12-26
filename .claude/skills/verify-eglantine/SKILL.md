@@ -21,6 +21,7 @@ build:
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
   -DBUILD_TESTING=ON -DYUZU_TESTS=ON -DYUZU_QT_UI_TESTS=ON
 ninja -C build -j"$(nproc)" qt-ui-tests
 ```

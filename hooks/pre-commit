@@ -29,8 +29,13 @@ EOF
     exit 1
 fi
 
+. "$(git rev-parse --show-toplevel)/hooks/find-python.sh"
+if [ -z "$PYTHON" ]; then
+    exit 0
+fi
+
 # Enforce the comment ban and keep the ratchet baseline in sync.
-if ! python3 -I tools/comment-lint.py --check; then
+if ! "$PYTHON" -I tools/comment-lint.py --check; then
     cat<<EOF
 Error: comments changed outside the ratchet baseline (see docs/adr/0001-code-comments-are-banned.mdx).
 Delete the comment or record a decision in docs/adr, then run
@@ -39,12 +44,17 @@ EOF
     exit 1
 fi
 
-if ! python3 -I tools/stack-lint.py; then
+if ! "$PYTHON" -I tools/stack-lint.py; then
     echo "Error: see docs/adr/0024-prove-fixes-with-project-tools.mdx for the allowed languages."
     exit 1
 fi
 
-if ! python3 -I tools/formal-coverage.py check; then
+if ! "$PYTHON" -I tools/formal-coverage.py check; then
     echo "Error: a formal model no longer describes the code. Update it, then run its tests and sync it."
+    exit 1
+fi
+
+if ! "$PYTHON" -I tools/knowledge.py check; then
+    echo "Error: a document names something that no longer exists. See docs/developer/knowledge-check.mdx."
     exit 1
 fi

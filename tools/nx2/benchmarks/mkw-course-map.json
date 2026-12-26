@@ -3,11 +3,126 @@
     1280,
     720
   ],
-  "grid": {
-    "cols": 30,
-    "rows": 18,
-    "step_ms": 110,
-    "down_ms": 100
-  },
-  "courses": {}
+  "courses": {
+    "Acorn Heights": [
+      640,
+      63
+    ],
+    "Airship Fortress": [
+      325,
+      223
+    ],
+    "Boo Cinema": [
+      759,
+      117
+    ],
+    "Bowser's Castle": [
+      431,
+      123
+    ],
+    "Cheep Cheep Falls": [
+      755,
+      384
+    ],
+    "Choco Mountain": [
+      531,
+      383
+    ],
+    "Crown City": [
+      535,
+      529
+    ],
+    "DK Pass": [
+      849,
+      313
+    ],
+    "DK Spaceport": [
+      544,
+      629
+    ],
+    "Dandelion Depths": [
+      751,
+      263
+    ],
+    "Desert Hills": [
+      304,
+      520
+    ],
+    "Dino Dino Jungle": [
+      773,
+      653
+    ],
+    "Dry Bones Burnout": [
+      536,
+      120
+    ],
+    "Faraway Oasis": [
+      749,
+      512
+    ],
+    "Great ? Block Ruins": [
+      877,
+      605
+    ],
+    "Koopa Troopa Beach": [
+      636,
+      605
+    ],
+    "Mario Bros. Circuit": [
+      400,
+      443
+    ],
+    "Mario Circuit": [
+      645,
+      193
+    ],
+    "Moo Moo Meadows": [
+      640,
+      309
+    ],
+    "Peach Beach": [
+      952,
+      517
+    ],
+    "Peach Stadium": [
+      643,
+      424
+    ],
+    "Rainbow Road": [
+      640,
+      525
+    ],
+    "Salty Salty Speedway": [
+      851,
+      451
+    ],
+    "Shy Guy Bazaar": [
+      309,
+      371
+    ],
+    "Sky-High Sundae": [
+      949,
+      249
+    ],
+    "Starview Peak": [
+      849,
+      167
+    ],
+    "Toad's Factory": [
+      543,
+      251
+    ],
+    "Wario Shipyard": [
+      960,
+      397
+    ],
+    "Wario Stadium": [
+      427,
+      309
+    ],
+    "Whistlestop Summit": [
+      407,
+      600
+    ]
+  }
 }

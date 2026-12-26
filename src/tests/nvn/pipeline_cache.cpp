@@ -39,6 +39,7 @@
 #include "video_core/load_progress.h"
 #include "video_core/native_tensor_programs.h"
 #include "video_core/pipeline_cache_files.h"
+#include "video_core/shader_environment.h"
 #include "video_core/shader_notify.h"
 #include "video_core/renderer_vulkan/nvn/nvn_pipeline_cache.h"
 #include "video_core/renderer_vulkan/nvn/nvn_format.h"
@@ -481,15 +482,40 @@ TEST_CASE("Vulkan cache removal includes NVN caches and preserves other files",
 
 TEST_CASE("MaySkipUnbuiltDraw follows the emulated path's async skip rule", "[nvn]") {
     using Vulkan::Nvn::MaySkipUnbuiltDraw;
-    static_assert(!MaySkipUnbuiltDraw(true, true, 1000));
-    static_assert(!MaySkipUnbuiltDraw(true, false, 1000));
-    static_assert(MaySkipUnbuiltDraw(false, true, 0));
-    static_assert(MaySkipUnbuiltDraw(false, true, 3));
-    static_assert(!MaySkipUnbuiltDraw(false, false, 0));
-    static_assert(!MaySkipUnbuiltDraw(false, false, 1));
-    static_assert(!MaySkipUnbuiltDraw(false, false, 6));
-    static_assert(MaySkipUnbuiltDraw(false, false, 7));
+    static_assert(!MaySkipUnbuiltDraw(true, true, 1000, false));
+    static_assert(!MaySkipUnbuiltDraw(true, false, 1000, false));
+    static_assert(MaySkipUnbuiltDraw(false, true, 0, false));
+    static_assert(MaySkipUnbuiltDraw(false, true, 3, false));
+    static_assert(!MaySkipUnbuiltDraw(false, false, 0, false));
+    static_assert(!MaySkipUnbuiltDraw(false, false, 1, false));
+    static_assert(!MaySkipUnbuiltDraw(false, false, 6, false));
+    static_assert(MaySkipUnbuiltDraw(false, false, 7, false));
+    static_assert(!MaySkipUnbuiltDraw(false, true, 1000, true));
     SUCCEED();
+}
+
+TEST_CASE("ShadesEarlierDepth finds opaque draws that rely on a depth pre-pass", "[nvn]") {
+    using VideoCommon::Nvn::ColorState;
+    using VideoCommon::Nvn::DepthStencilState;
+    const auto state = [](u64 test, u64 write, u64 func, u32 blend) {
+        Vulkan::Nvn::GraphicsFixedState out{};
+        out.channel_mask = 0xffffffff;
+        out.color = ColorState::WithBlendEnableMask(0, blend);
+        out.depth_stencil = DepthStencilState::WithDepthTestEnable(0, test);
+        out.depth_stencil = DepthStencilState::WithDepthWriteEnable(out.depth_stencil, write);
+        out.depth_stencil = DepthStencilState::WithDepthFunc(out.depth_stencil, func);
+        return out;
+    };
+    constexpr u64 LESS = VideoCommon::Nvn::STATE_DEPTH_FUNC_LESS;
+    constexpr u64 EQUAL = LESS + 1;
+    CHECK(Vulkan::Nvn::ShadesEarlierDepth(state(1, 0, EQUAL, 0)));
+    CHECK_FALSE(Vulkan::Nvn::ShadesEarlierDepth(state(1, 0, EQUAL, 1)));
+    CHECK_FALSE(Vulkan::Nvn::ShadesEarlierDepth(state(1, 1, EQUAL, 0)));
+    CHECK_FALSE(Vulkan::Nvn::ShadesEarlierDepth(state(0, 0, EQUAL, 0)));
+    CHECK_FALSE(Vulkan::Nvn::ShadesEarlierDepth(state(1, 0, LESS, 0)));
+    auto depth_only = state(1, 0, EQUAL, 0);
+    depth_only.channel_mask = 0;
+    CHECK_FALSE(Vulkan::Nvn::ShadesEarlierDepth(depth_only));
 }
 
 TEST_CASE("StoresGlobalMemory reads the DoesGlobalStore bit of each present stage's header",
@@ -2224,6 +2250,45 @@ TEST_CASE("NVN patches compile control stores and evaluation coordinates", "[nvn
     const auto reversed = cache.GetGraphics(request);
     REQUIRE(reversed);
     CHECK(reversed != pipeline);
+}
+
+TEST_CASE("NVN geometry stages are rejected before the driver sees them when it cannot use them",
+          "[nvn][geometry]") {
+    if (std::getenv("EDEN_NX2_EXPERIMENTAL_GEOMETRY") != nullptr) {
+        SKIP("EDEN_NX2_EXPERIMENTAL_GEOMETRY overrides the driver default");
+    }
+    const auto vulkan = MakeHeadlessVulkan();
+    if (!vulkan || !vulkan->device->SupportsExperimentalGeometry()) {
+        SKIP("no Vulkan device that may use geometry stages");
+    }
+    PipelineCache cache{*vulkan->device, {}};
+    SCOPE_EXIT {
+        VideoCommon::SetNativeGeometryAllowed(vulkan->device->SupportsExperimentalGeometry());
+    };
+    const auto vertex = MakeAddProgram(0, 11);
+    const auto fragment = MakeAddProgram(1, 22);
+    auto geometry = MakeTestProgram(2, EXIT_INSTRUCTION);
+    PutWord(geometry.code, 0, 4u << 10);
+    PutWord(geometry.code, 8, 1u << 24);
+    PutWord(geometry.code, 12, 7u << 24);
+    PutWord(geometry.code, 16, 3);
+    geometry.hash = HashProgramStage(geometry.control, geometry.code);
+    auto request = MakeGraphicsRequest(vertex, fragment, nullptr);
+    request.stages[2] = geometry.View();
+
+    SECTION("allowed") {
+        const auto pipeline = cache.GetGraphics(request);
+        REQUIRE(pipeline);
+        CHECK(pipeline->stages[2].present);
+    }
+    SECTION("not allowed") {
+        VideoCommon::SetNativeGeometryAllowed(false);
+        CHECK(cache.GetGraphics(request) == nullptr);
+        CHECK(cache.Stats().rejected_shaders == 1);
+        CHECK(cache.Stats().graphics_pipelines == 0);
+        request.stages[2] = {};
+        CHECK(cache.GetGraphics(request) != nullptr);
+    }
 }
 
 TEST_CASE("Compute shader cache separates identical code with different bank layouts",

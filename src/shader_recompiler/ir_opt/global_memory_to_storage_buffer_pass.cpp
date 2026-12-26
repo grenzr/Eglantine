@@ -660,7 +660,9 @@ struct TrackingConditions {
                         const auto mask = extract->Arg(arg).Resolve();
                         if (mask.IsImmediate() && std::has_single_bit(mask.U32())) {
                             if (auto result = Bit(extract->Arg(1 - arg),
-                                                  std::countr_zero(mask.U32()), depth - 1)) {
+                                                  static_cast<u32>(
+                                                      std::countr_zero(mask.U32())),
+                                                  depth - 1)) {
                                 result->second = result->second != is_zero;
                                 return *result;
                             }

@@ -89,16 +89,17 @@ UTIL_OVERRIDES(Critical)
 UTIL_OVERRIDES(Question)
 
 const QString GetOpenFileName(const QString& title, const QString& dir, const QString& filter,
-                              QString* selectedFilter = nullptr);
+                              QString* selectedFilter = nullptr, QWidget* parent = nullptr);
 
 const QStringList GetOpenFileNames(const QString& title, const QString& dir, const QString& filter,
-                                   QString* selectedFilter = nullptr);
+                                   QString* selectedFilter = nullptr, QWidget* parent = nullptr);
 
 const QString GetSaveFileName(const QString& title, const QString& dir, const QString& filter,
-                              QString* selectedFilter = nullptr);
+                              QString* selectedFilter = nullptr, QWidget* parent = nullptr);
 
 const QString GetExistingDirectory(const QString& caption = QString(),
-                                   const QString& dir = QString());
+                                   const QString& dir = QString(),
+                                   QWidget* parent = nullptr);
 
 int Choice(const QString& title = QString(), const QString& caption = QString(),
            const QStringList& options = {});

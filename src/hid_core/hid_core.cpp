@@ -218,6 +218,14 @@ void HIDCore::ReloadInputMappings(const std::vector<std::size_t>& player_indices
     }
 }
 
+void HIDCore::SetNmouseInUse(bool in_use) {
+    nmouse_in_use.store(in_use, std::memory_order_release);
+}
+
+bool HIDCore::IsNmouseInUse() const {
+    return nmouse_in_use.load(std::memory_order_acquire);
+}
+
 void HIDCore::UnloadInputDevices() {
     player_1->UnloadInput();
     player_2->UnloadInput();

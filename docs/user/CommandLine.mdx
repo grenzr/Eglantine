@@ -25,6 +25,7 @@ Options are:
 | `-x`, `--filter` | `<filter>` | Set the debug log filter, overriding the configured filter. |
 | `--mcp` | — | Start the built-in MCP server. |
 | `--mcp-port` | `<port>` | Set the MCP server port; implies `--mcp`. The default port is `6544`. |
+| `--mcp-address` | `<address>` | Set the MCP server's listening address; implies `--mcp`. The default is `127.0.0.1`, which accepts only programs on this computer. `0.0.0.0` accepts other computers and requires a saved MCP token. |
 | `--mcp-allow-writes` | — | Allow MCP clients to send input and write memory. |
 | `--pack-nup` | `<dump> [output.nup]` | Pack a loose dump and its updates and DLC into a NUP file, then exit. |
 | `--unpack-nup` | `<file.nup> [output-directory]` | Extract a NUP file into a loose dump, then exit. |
@@ -46,7 +47,9 @@ Options are:
 `--mcp-allow-writes` lets MCP clients send input and write emulated memory. Only enable it when you trust the connected client.
 :::
 
-The `--qlaunch`, `--hlaunch`, and `--setup` launch switches are Qt frontend shortcuts; they are not options for `eden-cli`. The single-dash forms (`-qlaunch`, `-hlaunch`, `-setup`) are still accepted so shortcuts created by older versions keep working.
+`eden-cli` closes when the game exits by itself.
+
+The `--qlaunch`, `--hlaunch`, `--setup`, and `--quickstart` launch switches are Qt frontend shortcuts; they are not options for `eden-cli`. The single-dash forms (`-qlaunch`, `-hlaunch`, `-setup`) are still accepted so shortcuts created by older versions keep working. `--quickstart` opens the Quick Start guide on launch, even after it has been completed.
 
 ## Qt application
 

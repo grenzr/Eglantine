@@ -16,6 +16,7 @@ Reconfigure an existing test build or create a new one:
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
   -DBUILD_TESTING=ON -DYUZU_TESTS=ON -DYUZU_QT_UI_TESTS=ON
 ninja -C build -j"$(nproc)" qt-ui-tests
 ```
@@ -36,6 +37,14 @@ QT_QPA_PLATFORM=offscreen ./build/bin/qt-ui-tests -functions
 
 `ctest --test-dir build -R qt-ui-tests --output-on-failure` also runs the
 target when `YUZU_QT_UI_TESTS` is enabled.
+
+The same option builds `titlebar-ui-tests` (`src/yuzu/tests/title_bar_ui.cpp`),
+which drives the custom QML title bar and decorated dialogs in an isolated
+temporary directory:
+
+```sh
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software ./build/bin/titlebar-ui-tests
+```
 
 The test executable creates a temporary directory for the run, sets
 `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `HOME`, and the working

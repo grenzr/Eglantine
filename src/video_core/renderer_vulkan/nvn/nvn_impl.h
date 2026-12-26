@@ -59,6 +59,7 @@
 #include "video_core/renderer_vulkan/nvn/nvn_frame_gen.h"
 #include "video_core/renderer_vulkan/nvn/nvn_host_import.h"
 #include "video_core/renderer_vulkan/nvn/nvn_pool_mirror.h"
+#include "video_core/renderer_vulkan/nvn/nvn_present_chain.h"
 #include "video_core/renderer_vulkan/nvn/nvn_screenshot.h"
 #include "video_core/renderer_vulkan/nvn/nvn_rescale.h"
 #include "video_core/renderer_vulkan/nvn/nvn_sparse_writes.h"
@@ -96,7 +97,6 @@ class SparsePagePool;
 struct DrawResources;
 struct TextureViews;
 class DrawContext;
-class PresentChain;
 
 namespace VC = VideoCommon::Nvn;
 
@@ -403,6 +403,11 @@ struct Storage : std::enable_shared_from_this<Storage> {
     TextureLayout layout;
     u64 vram_bytes{};
     StorageOrigin origin{StorageOrigin::None};
+    u32 gpu_levels{0};
+    std::vector<u64> gpu_level_hashes;
+    [[nodiscard]] bool HasGuestLevels() const {
+        return origin == StorageOrigin::Gpu && gpu_levels != 0;
+    }
     u64 gpu_write_gen{0};
     u64 sync_gen{0};
     u64 feedback_epoch{0};
@@ -564,6 +569,7 @@ struct InFlight {
     std::vector<std::shared_ptr<ShadowChunk>> scratch_shadows;
     std::vector<std::shared_ptr<vk::DescriptorPool>> descriptor_pools;
     std::unique_ptr<CounterFlight> counters;
+    std::unique_ptr<GpuSpanFlight> gpu_spans;
     std::unique_ptr<GpuProf::Flight> gpu_prof;
     std::unique_ptr<BcUploadTimes> bc_times;
 
@@ -698,10 +704,20 @@ struct CmdRestoreCompletedSync {
     u64 serial;
     bool clear{};
 };
+struct SaveStateJob {
+    enum State : u32 { Queued, Running, Cancelled };
+    std::atomic<u32> state{Queued};
+    bool ok{};
+    std::function<bool()> run;
+    std::promise<void> done;
+};
+struct CmdSaveStateJob {
+    std::shared_ptr<SaveStateJob> job;
+};
 using Command = std::variant<CmdCreatePool, CmdCreateTexture, CmdCreateSampler, CmdCreateProgram,
                              CmdDestroy, CmdSubmit, CmdPresent, CmdSetTitle, CmdMapVirtual,
                              CmdCpuWrite, CmdTextureWritten, CmdFlushTexture, CmdEventCpu,
-                             CmdTextureHolders, CmdRestoreCompletedSync>;
+                             CmdTextureHolders, CmdRestoreCompletedSync, CmdSaveStateJob>;
 
 struct QueueState {
     vk::Semaphore timeline;
@@ -815,6 +831,7 @@ struct Context::Impl {
     std::unordered_map<u64, bool> program_decodes_srgb;
     vk::Queue queue;
     vk::CommandPool command_pool;
+    std::vector<vk::CommandPool> segment_command_pools;
 
     std::atomic<VC::GuestMemory*> guest{nullptr};
     std::atomic<u32> device_window_origin{0};
@@ -900,6 +917,7 @@ struct Context::Impl {
         std::atomic<u64> astc_bc_encodes{};
         std::atomic<u64> untile_gpu_uploads{};
         std::atomic<u64> untile_gpu_direct{};
+        std::atomic<u64> sparse_imported_tiles{};
         std::atomic<u64> untile_gpu_bytes{};
         std::atomic<u64> untile_cpu_fallbacks{};
         std::atomic<u64> upload_bytes{};
@@ -965,8 +983,8 @@ struct Context::Impl {
     std::atomic<u64> format_list_upgrades{0};
     std::atomic<const char*> replay_stage{"starting"};
     std::atomic<u64> replay_seq{0};
-    std::array<std::atomic<u64>, 15> command_count{};
-    std::array<std::atomic<u64>, 15> command_ns{};
+    std::array<std::atomic<u64>, std::variant_size_v<Command>> command_count{};
+    std::array<std::atomic<u64>, std::variant_size_v<Command>> command_ns{};
     std::atomic<u64> pool_ns_pointer{0};
     std::atomic<u64> pool_ns_import{0};
     std::atomic<u64> pool_ns_buffer{0};
@@ -1052,6 +1070,7 @@ struct Context::Impl {
     VkBufferUsageFlags pool_usage{POOL_BUFFER_USAGE};
 
     bool mario_kart_world{};
+    bool replay_core_reserved{};
     bool limited_amd_vram{};
     bool mkw_lazy_raw{true};
     bool storage_snapshot{};
@@ -1069,6 +1088,12 @@ struct Context::Impl {
     bool mkw_coalesce_early_submit{};
     VkSemaphore last_replay_submit_semaphore{VK_NULL_HANDLE};
     u64 last_replay_submit_value{};
+    bool async_submit{true};
+    bool async_release{true};
+    u64 early_idle_us{2000};
+    bool gpu_idle_seen{};
+    std::chrono::steady_clock::time_point gpu_idle_polled{};
+    [[nodiscard]] bool ReplayGpuIdle(std::chrono::steady_clock::time_point now);
     struct SparseBindFlight {
         u64 value{};
         std::shared_ptr<const Storage> storage;
@@ -1171,6 +1196,7 @@ struct Context::Impl {
     std::unordered_map<u64, SyncPoint> syncs;
     VC::StreamScheduler streams{options.parked_timeout};
     std::atomic<size_t> streams_pending{0};
+    std::atomic<bool> streams_wait_for_event{false};
     VC::EventModel events{[this](u64 address) -> std::optional<u32> {
         VC::GuestMemory* memory = guest.load(std::memory_order_acquire);
         u32 word = 0;
@@ -1353,7 +1379,8 @@ struct Context::Impl {
     WindowFilter window_filter;
     WindowFilter area_filter;
     WindowFilter aligned_area_filter;
-
+    WindowFilter bicubic_reduction_filter;
+    std::unique_ptr<PresentChain> present_chain;
 
     std::unique_ptr<CounterEngine> counters_engine;
     /// Replay thread: the report clock of the timestamp previews of the stereo early fence.
@@ -1534,6 +1561,7 @@ struct Context::Impl {
 
     void Enqueue(Command&& command, std::shared_ptr<InFlight> flight);
     void ReplayMain();
+    void PlaceReplayThreads(bool reserve);
     void CompleteMain();
     void Dispatch(Command& command);
     void RetireCompleted();
@@ -1565,7 +1593,29 @@ struct Context::Impl {
         std::chrono::steady_clock::time_point ready_since{};
         bool batching{false};
     } submit_batch;
+    struct SubmitJob {
+        std::vector<SubmitBatch::Entry> entries;
+        std::vector<SubmitBatch::Mark> marks;
+        std::vector<VkCommandBuffer> cmds;
+        std::vector<VkSubmitInfo> submits;
+        std::unique_ptr<SubmitJob> next;
+        VkSemaphore prior_semaphore{VK_NULL_HANDLE};
+        u64 prior_value{};
+    };
+    std::atomic<VkResult> encode_error{VK_SUCCESS};
+    std::unique_ptr<SubmitJob> failed_submits;
+    bool async_submits_pending{};
     void FlushSubmitBatch();
+    void FlushSubmitBatchAsync();
+    void DeferEndCommandBuffer(VkCommandBuffer cmd);
+    void NoteEncodeError(VkResult result) noexcept;
+    [[nodiscard]] std::unique_ptr<SubmitJob> TakeSubmitBatch();
+    void PrepareSubmitJob(SubmitJob& job);
+    void RunSubmitJob(SubmitJob& job);
+    void RunDeferredSubmit(std::unique_ptr<SubmitJob> job) noexcept;
+    void FailSubmitJob(SubmitJob& job);
+    void RestoreLastSubmit(const SubmitJob& job);
+    [[nodiscard]] VkResult SettleDeferredSubmits();
     void NoteDeviceLost(const char* where);
     void NoteIfDeviceLost(const char* where);
     void DescribeDeviceFault();
@@ -1670,6 +1720,7 @@ struct Context::Impl {
     void MapVirtualNow(u64 pool_serial, const std::vector<VC::VirtualMapping>& mappings);
     [[nodiscard]] static bool VirtualRangeMapped(const Pool& virtual_pool, u64 offset, u64 size);
     void VerifySparse(Storage& s);
+    bool VerifySparseTile(Storage& s, const Pool& virtual_pool, u32 id);
     void NotifyCpuWriteNow(u64 address, u64 size, bool host_write = false);
     void FlushedRuns(Pool& pool, u64 begin, u64 size, std::vector<std::pair<u64, u64>>& runs);
     void NotifyHostWriteNow(u64 address, u64 size);
@@ -1715,6 +1766,26 @@ struct Context::Impl {
     void RecordScaleBlit(vk::CommandBuffer cmd, Storage& native, bool to_scaled,
                          bool eyes = false) const;
     void FlushTextureNow(CmdFlushTexture& command);
+    void ArmGpuTakeover(Storage& s);
+    [[nodiscard]] bool GuestRewroteGpuImage(Storage& s, u64 begin, u64 end, const char*& how);
+    [[nodiscard]] bool GuestRewroteGpuImage(Storage& s);
+    void CaptureVirtualMappingsNow(std::vector<VC::VirtualPoolMapping>& out) const;
+    bool CaptureGpuContentsNow(const VC::GpuContentEmit& emit, VC::GpuContentStats& content_stats);
+    [[nodiscard]] std::vector<Pool*> LoadedCpuNoAccessPools() const;
+    bool ReloadCpuNoAccessPoolsNow();
+    VC::GpuContentRestore RestorePoolPagesNow(const VC::GpuContentHeader& header,
+                                              std::span<const u8> bytes, std::string& reason);
+    VC::GpuContentRestore RestoreTextureImageNow(const VC::GpuContentHeader& header,
+                                                 std::span<const u8> bytes, std::string& reason);
+    VC::GpuContentRestore RestoreSparseTilesNow(const VC::GpuContentHeader& header,
+                                                std::span<const u8> bytes, std::string& reason);
+    void NoteRestoredImage(Storage& s, const VC::GpuContentHeader& header);
+    [[nodiscard]] std::vector<u64> GuestLevelHashes(const Storage& s) const;
+    void RestoreGuestLevels(Storage& s, u32 gpu_levels);
+    vk::Buffer DownloadImageNow(const Storage& s, std::span<const VkBufferImageCopy> regions,
+                                u64 size);
+    bool CaptureSparseTilesNow(Storage& s, u64 serial, const VC::GpuContentEmit& emit,
+                               VC::GpuContentStats& content_stats);
     void HintColdGuestSpan(const Pool& pool, u64 offset, u64 size) const;
     void HintColdUploadedGuestRanges(u64 presents);
     u64 cold_hint_next_present{0};

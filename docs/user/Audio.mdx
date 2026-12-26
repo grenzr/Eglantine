@@ -16,9 +16,21 @@ The build determines which engines are available, so this list may be shorter in
 some builds. Android defaults to SDL3; other platforms default to Auto.
 
 :::note[Auto is not a latency control]
-Auto's backend choice uses the backend's reported latency. There is no user-facing
-latency slider in the current audio settings.
+Auto's backend choice uses the backend's reported latency. To ask for shorter buffers, see
+[Low audio latency](#low-audio-latency).
 :::
+
+## Low audio latency
+
+**Low audio latency (SDL3)** is a desktop option, off by default. When a game opens its audio
+output through the **SDL3** engine, it asks the system for 256-frame buffers (about 5 ms at 48 kHz)
+instead of the system default. Cubeb ignores it, so with **Auto** it applies only when Auto selects
+SDL3. It takes effect the next time a game starts.
+
+The system decides the final size. On PipeWire the request can lower the period for every program
+that shares the output. On one Windows 11 PC the default device kept 480 frames (10 ms) with or
+without the request. The log line `Opening SDL stream` shows the buffer that was granted. Turn the
+option off if audio crackles.
 
 ## Devices and sound mode
 

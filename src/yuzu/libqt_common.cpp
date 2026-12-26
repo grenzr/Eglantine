@@ -84,15 +84,17 @@ void WidgetsProgressDialog::show() {
 
 std::unique_ptr<QtProgressDialog> newProgressDialog(const QString& labelText,
                                                     const QString& cancelButtonText, int minimum,
-                                                    int maximum, Qt::WindowFlags f) {
-    return std::make_unique<WidgetsProgressDialog>(labelText, cancelButtonText, minimum, maximum,
-                                                   (QWidget*)rootObject, f);
+                                                    int maximum, Qt::WindowFlags f,
+                                                    QWidget* parent) {
+    return std::make_unique<WidgetsProgressDialog>(
+        labelText, cancelButtonText, minimum, maximum, parent ? parent : (QWidget*)rootObject, f);
 }
 
 QtProgressDialog* newProgressDialogPtr(const QString& labelText, const QString& cancelButtonText,
-                                       int minimum, int maximum, Qt::WindowFlags f) {
+                                       int minimum, int maximum, Qt::WindowFlags f,
+                                       QWidget* parent) {
     return new WidgetsProgressDialog(labelText, cancelButtonText, minimum, maximum,
-                                     (QWidget*)rootObject, f);
+                                     parent ? parent : (QWidget*)rootObject, f);
 }
 
 int Choice(const QString& title, const QString& caption, const QStringList& options) {

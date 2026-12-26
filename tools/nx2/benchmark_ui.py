@@ -155,6 +155,11 @@ class BenchmarkWindow(QMainWindow):
         self.clear_shader_cache.setToolTip(
             "Start each trial with an empty benchmark cache. Your emulator cache is untouched.")
         graphics.addWidget(self.clear_shader_cache)
+        self.capped = QCheckBox("Capped frame rate (pacing check)")
+        self.capped.setToolTip(
+            "Run with the 60 fps speed limiter and Standard speed mode. Leave off to measure "
+            "unlocked frame rate; a frame-rate cap can hide cost.")
+        graphics.addWidget(self.capped)
         graphics.addStretch()
         layout.addLayout(graphics)
 
@@ -521,6 +526,8 @@ class BenchmarkWindow(QMainWindow):
             args.extend(["--resolution", resolution])
         if self.clear_shader_cache.isChecked():
             args.append("--clear-shader-cache")
+        if self.capped.isChecked():
+            args.append("--capped")
         if self.games.text().strip():
             args.extend(["--games-dir", str(Path(self.games.text().strip()).expanduser())])
         for option, values in (("--case", cases), ("--variant", variants)):
@@ -548,7 +555,7 @@ class BenchmarkWindow(QMainWindow):
                 if "running" in event:
                     number = self.trial_progress.value() + 1
                     self.trial_status.setText(f"Trial {number}: {event['running']}")
-                elif event["status"] in ("ok", "failed"):
+                elif event["status"] in ("ok", "failed", "held"):
                     self.failed_trials += event["status"] == "failed"
                     self.trial_progress.setValue(self.trial_progress.value() + 1)
             else:

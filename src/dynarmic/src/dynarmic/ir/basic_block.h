@@ -12,10 +12,10 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include <boost/container/container_fwd.hpp>
 #include <boost/container/static_vector.hpp>
-#include <boost/container/stable_vector.hpp>
 #include "dynarmic/mcl/intrusive_list.hpp"
 #include "common/common_types.h"
 
@@ -116,7 +116,7 @@ public:
 
     boost::container::static_vector<Inst, 30> inlined_inst;
     instruction_list_type instructions;
-    boost::container::stable_vector<boost::container::static_vector<Inst, 32>> pooled_inst;
+    std::vector<std::unique_ptr<boost::container::static_vector<Inst, 32>>> pooled_inst;
     std::optional<LocationDescriptor> cond_failed = {};
     LocationDescriptor location;
     LocationDescriptor end_location;

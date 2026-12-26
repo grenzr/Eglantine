@@ -1261,12 +1261,19 @@ TEST_CASE("UsableSystemQt and the configure flags it adds", "[tester]") {
         const std::string name = "Qt6" + module;
         Write(libs / "cmake" / name / (name + "Config.cmake"), "");
     };
-    for (const char* module : {"", "Core", "Gui", "Widgets", "Charts", "Concurrent"}) {
+    for (const char* module :
+         {"", "Core", "Gui", "Widgets", "Charts", "Concurrent", "Qml", "Quick", "QuickWidgets",
+          "QuickControls2"}) {
         add_module(module);
     }
     const auto libs_text = PathToUtf8(libs) + "\n";
     CHECK(UsableSystemQt("6.12.0\n", libs_text).empty());
     add_module("DBus");
+    CHECK(UsableSystemQt("6.12.0\n", libs_text) == libs / "cmake");
+    const auto qml_config = libs / "cmake" / "Qt6Qml" / "Qt6QmlConfig.cmake";
+    fs::remove(qml_config);
+    CHECK(UsableSystemQt("6.12.0\n", libs_text).empty());
+    add_module("Qml");
     CHECK(UsableSystemQt("6.12.0\n", libs_text) == libs / "cmake");
     CHECK(UsableSystemQt("6.11.1", libs_text) == libs / "cmake");
     CHECK(UsableSystemQt("6.10.2", libs_text).empty());

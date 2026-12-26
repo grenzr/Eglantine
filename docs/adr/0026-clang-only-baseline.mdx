@@ -1,0 +1,43 @@
+---
+title: "ADR 0026: Clang is the only compiler family"
+sidebar_label: "0026 Clang-only baseline"
+---
+
+# ADR 0026: Clang is the only compiler family
+
+- Status: Accepted
+- Date: 2026-12-24
+
+## Context
+
+The build carried separate GCC, MSVC `cl.exe`, MinGW/MSYS2, AppleClang and
+clang-cl compiler paths, different warning and exception flags, and compiler
+conditionals spread across the tree. A behaviour that passed on one compiler
+could fail or become undefined on another, and every flag change had to be
+repeated for each toolchain.
+
+## Decision
+
+- CMake accepts only the Clang compiler family: `CMAKE_CXX_COMPILER_ID` must be
+  `Clang` or `AppleClang`, and the C compiler must be accepted by the same
+  rule. Configure fails with a clear message for GCC, MSVC `cl.exe`, MinGW,
+  MSYS2 and other compilers.
+- Unix targets use `clang` and `clang++`. Windows uses `clang-cl` with the
+  Visual Studio headers, libraries and linker (the MSVC ABI). macOS uses
+  AppleClang/Clang.
+- Compiler conditionals are expressed as Clang/AppleClang or clang-cl, never as
+  GCC or MSVC `cl.exe`. The CMake `MSVC` variable may still identify the
+  MSVC-ABI platform under clang-cl; it is not permission for a second compiler
+  frontend.
+- CI and developer presets always select a Clang compiler explicitly. GCC,
+  `cl.exe` and MinGW/MSYS2 jobs, scripts and flags are removed.
+
+## Consequences
+
+- GCC, MSVC `cl.exe` and MinGW/MSYS2 builds are unsupported.
+- Windows still requires Visual Studio's C++ tools and LLVM/Clang component
+  because clang-cl uses the MSVC ABI, headers, libraries and linker.
+- New compiler work must be validated on the Clang family across the supported
+  platform matrix before it lands.
+- Third-party build recipes may retain their own compiler support, but project
+  code and CMake paths do not add non-Clang branches.

@@ -380,6 +380,15 @@ bool ProfileManager::SetProfileBaseAndData(Common::UUID uuid, const ProfileBase&
     return false;
 }
 
+bool ProfileManager::SavedUserExists(UUID uuid) {
+    const auto save_path(FS::GetEdenPath(FS::EdenPath::NANDDir) / ACC_SAVE_AVATORS_BASE_PATH /
+                         "profiles.dat");
+    const FS::IOFile save(save_path, FS::FileAccessMode::Read, FS::FileType::BinaryFile);
+    ProfileDataRaw data;
+    return uuid.IsValid() && save.IsOpen() && save.ReadObject(data) &&
+           std::ranges::find(data.users, uuid, &UserRaw::uuid) != data.users.end();
+}
+
 void ProfileManager::ParseUserSaveFile() {
     const auto save_path(FS::GetEdenPath(FS::EdenPath::NANDDir) / ACC_SAVE_AVATORS_BASE_PATH /
                          "profiles.dat");

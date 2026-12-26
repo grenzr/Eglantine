@@ -19,6 +19,9 @@
   `nvn_uniform_snapshot.h`, `src/video_core/nvn/uniform_snapshot.*`
 - Shared guest memory and layouts: `src/video_core/nvn/guest_memory.h`,
   `guest_layouts.h`, `state_layouts.h`, `records` in `src/video_core/nvn/`
+- Save-state GPU contents: `src/video_core/renderer_vulkan/nvn/nvn_save_state.cpp`
+  captures and restores pools, textures and sparse tiles with the
+  `src/video_core/nvn/gpu_contents.*` encoding
 - Context integration: `nvn_context.cpp`, `nvn_exec.cpp`, `DESIGN.md`
   sections on memory pools, mirrors, textures, virtual pools and write-back
 
@@ -177,6 +180,9 @@ per `docs/Build.mdx`.
 - ASTC/BC encoder tests can skip while CPU fallback tests pass; report both.
 - GPU mirror/write-back tests use headless single-device contexts and do not
   replace bounded game visual checks for every title.
+- `nvn_save_state.cpp` has no direct replay test for capture and restore of GPU
+  contents; its page encoding is covered by `src/tests/nvn/gpu_contents.cpp`,
+  listed in `recorder-queue-sync.md`.
 - Hidden stress/bench/filter tests are opt-in and not part of the public
   `[nvn]` filter result.
 

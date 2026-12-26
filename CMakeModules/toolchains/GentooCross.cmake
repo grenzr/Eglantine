@@ -3,8 +3,6 @@
 
 set(CROSS_TARGET "" CACHE STRING "Cross-compilation target (aarch64, etc)")
 set(CROSS_PLATFORM "unknown-linux-gnu" CACHE STRING "Cross-compilation platform (e.g. unknown-linux-gnu)")
-set(CROSS_COMPILER "gcc" CACHE STRING "Cross compiler type (gcc or clang)")
-
 if (NOT CROSS_TARGET)
     message(FATAL_ERROR "GentooCross used without a valid CROSS_TARGET")
 endif()
@@ -12,16 +10,8 @@ endif()
 set(prefix ${CROSS_TARGET}-${CROSS_PLATFORM})
 
 set(CMAKE_SYSROOT /usr/${prefix})
-
-if (CROSS_COMPILER STREQUAL "gcc")
-    set(CMAKE_C_COMPILER ${prefix}-gcc)
-    set(CMAKE_CXX_COMPILER ${prefix}-g++)
-elseif (CROSS_COMPILER STREQUAL "clang")
-    set(CMAKE_C_COMPILER ${prefix}-clang)
-    set(CMAKE_CXX_COMPILER ${prefix}-clang++)
-else()
-    message(FATAL_ERROR "Unsupported cross compiler type ${CROSS_COMPILER}")
-endif()
+set(CMAKE_C_COMPILER ${prefix}-clang)
+set(CMAKE_CXX_COMPILER ${prefix}-clang++)
 
 set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 

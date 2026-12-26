@@ -84,6 +84,7 @@ public:
     std::size_t GetUserCount() const;
     std::size_t GetOpenUserCount() const;
     bool UserExists(Common::UUID uuid) const;
+    [[nodiscard]] static bool SavedUserExists(Common::UUID uuid);
     bool UserExistsIndex(std::size_t index) const;
     void OpenUser(Common::UUID uuid);
     void CloseUser(Common::UUID uuid);

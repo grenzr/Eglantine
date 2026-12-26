@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <memory>
 #include <vector>
 
@@ -57,6 +58,9 @@ public:
 
     NpadIdType GetLastActiveController() const;
 
+    void SetNmouseInUse(bool in_use);
+    bool IsNmouseInUse() const;
+
     void EnableAllControllerConfiguration();
 
     void DisableAllControllerConfiguration();
@@ -84,6 +88,7 @@ public:
     Kernel::KernelCore& kernel;
     NpadStyleTag supported_style_tag{NpadStyleSet::All};
     NpadIdType last_active_controller{NpadIdType::Handheld};
+    std::atomic<bool> nmouse_in_use{false};
 };
 
 }

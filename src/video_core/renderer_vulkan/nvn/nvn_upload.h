@@ -67,6 +67,8 @@ void CopyUploadBytes(u8* destination, const u8* source, size_t size);
                                    size_t size);
 
 [[nodiscard]] u64 HashGuestBytes(const u8* data, u64 size);
+[[nodiscard]] u64 HashGuestLevel(const Storage& s, const UploadPlan& plan, u32 level,
+                                 const u8* data, u64 size);
 
 [[nodiscard]] u64 SampleGuestBytes(const u8* data, u64 size, bool batch_lines = false);
 

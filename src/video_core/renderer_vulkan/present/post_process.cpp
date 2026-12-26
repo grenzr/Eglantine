@@ -324,20 +324,21 @@ vk::Pipeline CreateFxPipeline(const Device& device, vk::RenderPass& renderpass,
 }
 
 PostProcessChain::PostProcessChain(const Device& device, MemoryAllocator& allocator,
-                                   Scheduler& scheduler, size_t image_count, VkExtent2D extent)
+                                   size_t image_count, VkExtent2D extent,
+                                   VkImageUsageFlags extra_usage)
     : m_extent(extent)
     , m_image_count(u32(image_count))
 {
     m_start = std::chrono::steady_clock::now();
     m_previous = m_start;
 
-    CreatePingPongImages(device, allocator);
+    CreatePingPongImages(device, allocator, extra_usage);
 
     m_fallback_sampler = CreateWrappedSampler(device);
     m_fallback_image = CreateWrappedImage(allocator, VkExtent2D{1, 1}, VK_FORMAT_R8G8B8A8_UNORM);
     m_fallback_view = CreateWrappedImageView(device, m_fallback_image, VK_FORMAT_R8G8B8A8_UNORM);
 
-    if (!BuildEffects(device, allocator, scheduler)) {
+    if (!BuildEffects(device, allocator)) {
         m_effects.clear();
     }
 }
@@ -348,18 +349,19 @@ bool PostProcessChain::Empty() const {
     return m_effects.empty();
 }
 
-void PostProcessChain::CreatePingPongImages(const Device& device, MemoryAllocator& allocator) {
+void PostProcessChain::CreatePingPongImages(const Device& device, MemoryAllocator& allocator,
+                                            VkImageUsageFlags extra_usage) {
     m_frames.resize(m_image_count);
     for (auto& frame : m_frames) {
         for (size_t i = 0; i < frame.images.size(); ++i) {
-            frame.images[i] = CreateWrappedImage(allocator, m_extent, BACKBUFFER_FORMAT);
+            frame.images[i] =
+                CreateWrappedImage(allocator, m_extent, BACKBUFFER_FORMAT, extra_usage);
             frame.views[i] = CreateWrappedImageView(device, frame.images[i], BACKBUFFER_FORMAT);
         }
     }
 }
 
-bool PostProcessChain::BuildEffects(const Device& device, MemoryAllocator& allocator,
-                                    Scheduler& scheduler) {
+bool PostProcessChain::BuildEffects(const Device& device, MemoryAllocator& allocator) {
     const auto snapshot = VideoCore::FxChain::Instance().Snapshot();
     if (snapshot.entries.empty()) {
         return true;
@@ -570,8 +572,9 @@ bool PostProcessChain::BuildEffects(const Device& device, MemoryAllocator& alloc
                 binding_count = std::max<u32>(binding_count, binding.entry_point_binding + 1);
             }
 
+            out.sampler_descriptors = std::max<size_t>(binding_count, 1);
             const std::vector<VkDescriptorType> sampler_types(
-                std::max<size_t>(binding_count, 1), VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
+                out.sampler_descriptors, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
             out.sampler_layout = CreateWrappedDescriptorSetLayout(
                 device, sampler_types, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT);
 
@@ -682,7 +685,7 @@ void PostProcessChain::PrepareImages(const Device& device, Scheduler& scheduler)
     m_images_ready = true;
 }
 
-void PostProcessChain::UpdateUniforms(Effect& effect, size_t image_index, f32 delta_seconds) {
+void PostProcessChain::UpdateUniforms(Effect& effect, vk::Buffer& buffer, f32 delta_seconds) {
     if (effect.uniform_size == 0) {
         return;
     }
@@ -765,20 +768,20 @@ void PostProcessChain::UpdateUniforms(Effect& effect, size_t image_index, f32 de
         }
     }
 
-    const std::span<u8> mapped = effect.uniform_buffers[image_index].Mapped();
+    const std::span<u8> mapped = buffer.Mapped();
     if (mapped.size() >= staging.size()) {
         std::memcpy(mapped.data(), staging.data(), staging.size());
-        effect.uniform_buffers[image_index].Flush();
+        buffer.Flush();
     }
 }
 
-void PostProcessChain::UpdateDescriptors(const Device& device, Effect& effect, Pass& pass,
-                                         size_t image_index, VkImageView backbuffer_view) {
+void PostProcessChain::UpdateDescriptors(const Device& device, const Effect& effect,
+                                         const Pass& pass, VkBuffer uniform_buffer,
+                                         VkDescriptorSet uniform_set, VkDescriptorSet sampler_set,
+                                         VkImageView backbuffer_view) {
     std::vector<VkDescriptorImageInfo> image_infos;
     std::vector<VkWriteDescriptorSet> writes;
     image_infos.reserve(pass.sampler_bindings.size() + 1);
-
-    const VkDescriptorSet sampler_set = pass.sampler_sets[image_index];
 
     for (const auto& binding : pass.sampler_bindings) {
         VkImageView view = *m_fallback_view;
@@ -804,7 +807,7 @@ void PostProcessChain::UpdateDescriptors(const Device& device, Effect& effect, P
     }
 
     const VkDescriptorBufferInfo buffer_info{
-        .buffer = *effect.uniform_buffers[image_index],
+        .buffer = uniform_buffer,
         .offset = 0,
         .range = VK_WHOLE_SIZE,
     };
@@ -812,7 +815,7 @@ void PostProcessChain::UpdateDescriptors(const Device& device, Effect& effect, P
     writes.push_back(VkWriteDescriptorSet{
         .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
         .pNext = nullptr,
-        .dstSet = effect.uniform_sets[image_index],
+        .dstSet = uniform_set,
         .dstBinding = 0,
         .dstArrayElement = 0,
         .descriptorCount = 1,
@@ -825,6 +828,55 @@ void PostProcessChain::UpdateDescriptors(const Device& device, Effect& effect, P
     device.GetLogical().UpdateDescriptorSets(writes, {});
 }
 
+f32 PostProcessChain::AdvanceFrame() {
+    const auto now = std::chrono::steady_clock::now();
+    const f32 delta_seconds = std::chrono::duration<f32>(now - m_previous).count();
+    m_previous = now;
+    ++m_frame_count;
+    return delta_seconds;
+}
+
+PostProcessChain::PassDraw PostProcessChain::NextDraw(const Effect& effect, const Pass& pass,
+                                                      size_t image_index,
+                                                      VkDescriptorSet uniform_set,
+                                                      VkDescriptorSet sampler_set,
+                                                      Cursor& cursor) const {
+    PassDraw draw{
+        .source_image = cursor.image,
+        .renderpass = *pass.renderpass,
+        .pipeline = *pass.pipeline,
+        .layout = *pass.pipeline_layout,
+        .uniform_set = uniform_set,
+        .sampler_set = sampler_set,
+        .extent = pass.extent,
+        .vertices = pass.num_vertices,
+    };
+    if (pass.writes_backbuffer) {
+        const FrameImages& frame = m_frames[image_index];
+        cursor.slot = (cursor.slot + 1) % 2;
+        cursor.image = *frame.images[cursor.slot];
+        cursor.view = *frame.views[cursor.slot];
+        draw.framebuffer = *pass.framebuffers[image_index * 2 + cursor.slot];
+        draw.target_image = cursor.image;
+    } else {
+        draw.framebuffer = *pass.framebuffers[0];
+        draw.target_image = *effect.textures[pass.target_texture].image;
+    }
+    return draw;
+}
+
+void PostProcessChain::RecordDraw(vk::CommandBuffer& cmdbuf, const PassDraw& draw) {
+    TransitionImageLayout(cmdbuf, draw.source_image, VK_IMAGE_LAYOUT_GENERAL);
+    TransitionImageLayout(cmdbuf, draw.target_image, VK_IMAGE_LAYOUT_GENERAL);
+    BeginRenderPass(cmdbuf, draw.renderpass, draw.framebuffer, draw.extent);
+    cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, draw.pipeline);
+    cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_GRAPHICS, draw.layout, 0,
+                              std::array{draw.uniform_set, draw.sampler_set}, {});
+    cmdbuf.Draw(draw.vertices, 1, 0, 0);
+    cmdbuf.EndRenderPass();
+    TransitionImageLayout(cmdbuf, draw.target_image, VK_IMAGE_LAYOUT_GENERAL);
+}
+
 void PostProcessChain::Draw(const Device& device, Scheduler& scheduler, size_t image_index,
                             VkImage* inout_image, VkImageView* inout_image_view) {
     if (m_effects.empty()) {
@@ -833,67 +885,104 @@ void PostProcessChain::Draw(const Device& device, Scheduler& scheduler, size_t i
 
     PrepareImages(device, scheduler);
 
-    const auto now = std::chrono::steady_clock::now();
-    const f32 delta_seconds = std::chrono::duration<f32>(now - m_previous).count();
-    m_previous = now;
-    ++m_frame_count;
-
-    FrameImages& frame = m_frames[image_index];
-    VkImage current_image = *inout_image;
-    VkImageView current_view = *inout_image_view;
-    u32 slot = 0;
+    const f32 delta_seconds = AdvanceFrame();
+    Cursor cursor{.image = *inout_image, .view = *inout_image_view};
 
     for (auto& effect : m_effects) {
-        UpdateUniforms(effect, image_index, delta_seconds);
+        vk::Buffer& uniform_buffer = effect.uniform_buffers[image_index];
+        const VkDescriptorSet uniform_set = effect.uniform_sets[image_index];
+        UpdateUniforms(effect, uniform_buffer, delta_seconds);
 
-        for (size_t pass_index = 0; pass_index < effect.passes.size(); ++pass_index) {
-            Pass& pass = effect.passes[pass_index];
-
-            UpdateDescriptors(device, effect, pass, image_index, current_view);
-
-            VkFramebuffer framebuffer{};
-            VkImage target_image{};
-            if (pass.writes_backbuffer) {
-                const u32 target_slot = (slot + 1) % 2;
-                framebuffer = *pass.framebuffers[image_index * 2 + target_slot];
-                target_image = *frame.images[target_slot];
-            } else {
-                framebuffer = *pass.framebuffers[0];
-                target_image = *effect.textures[pass.target_texture].image;
-            }
-
-            const VkImage source_image = current_image;
-            const VkRenderPass renderpass = *pass.renderpass;
-            const VkPipeline pipeline = *pass.pipeline;
-            const VkPipelineLayout layout = *pass.pipeline_layout;
-            const VkDescriptorSet uniform_set = effect.uniform_sets[image_index];
+        for (const Pass& pass : effect.passes) {
             const VkDescriptorSet sampler_set = pass.sampler_sets[image_index];
-            const VkExtent2D extent = pass.extent;
-            const u32 vertices = pass.num_vertices;
+            UpdateDescriptors(device, effect, pass, *uniform_buffer, uniform_set, sampler_set,
+                              cursor.view);
+            const PassDraw draw =
+                NextDraw(effect, pass, image_index, uniform_set, sampler_set, cursor);
 
             scheduler.RequestOutsideRenderPassOperationContext();
-            scheduler.Record([=](vk::CommandBuffer cmdbuf) {
-                TransitionImageLayout(cmdbuf, source_image, VK_IMAGE_LAYOUT_GENERAL);
-                TransitionImageLayout(cmdbuf, target_image, VK_IMAGE_LAYOUT_GENERAL);
-                BeginRenderPass(cmdbuf, renderpass, framebuffer, extent);
-                cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-                cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0,
-                                          std::array{uniform_set, sampler_set}, {});
-                cmdbuf.Draw(vertices, 1, 0, 0);
-                cmdbuf.EndRenderPass();
-                TransitionImageLayout(cmdbuf, target_image, VK_IMAGE_LAYOUT_GENERAL);
-            });
-
-            if (pass.writes_backbuffer) {
-                slot = (slot + 1) % 2;
-                current_image = *frame.images[slot];
-                current_view = *frame.views[slot];
-            }
+            scheduler.Record([draw](vk::CommandBuffer cmdbuf) { RecordDraw(cmdbuf, draw); });
         }
     }
 
-    *inout_image = current_image;
-    *inout_image_view = current_view;
+    *inout_image = cursor.image;
+    *inout_image_view = cursor.view;
+}
+
+void PostProcessChain::Record(const Device& device, MemoryAllocator& allocator,
+                              vk::CommandBuffer cmdbuf, VkImage* inout_image,
+                              VkImageView* inout_image_view,
+                              std::vector<std::shared_ptr<void>>& keepalive) {
+    if (m_effects.empty()) {
+        return;
+    }
+
+    struct Resources {
+        std::vector<vk::Buffer> uniform_buffers;
+        vk::DescriptorPool pool;
+        vk::DescriptorSets sets;
+    };
+    auto resources = std::make_shared<Resources>();
+    std::vector<VkDescriptorSetLayout> layouts;
+    size_t descriptors = m_effects.size();
+    for (const Effect& effect : m_effects) {
+        resources->uniform_buffers.push_back(allocator.CreateBuffer(
+            VkBufferCreateInfo{
+                .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                .pNext = nullptr,
+                .flags = 0,
+                .size = std::max<u32>(effect.uniform_size, 4),
+                .usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+                .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+                .queueFamilyIndexCount = 0,
+                .pQueueFamilyIndices = nullptr,
+            },
+            MemoryUsage::Upload));
+        layouts.push_back(*effect.uniform_layout);
+        for (const Pass& pass : effect.passes) {
+            layouts.push_back(*pass.sampler_layout);
+            descriptors += pass.sampler_descriptors;
+        }
+    }
+    resources->pool = CreateWrappedDescriptorPool(
+        device, descriptors, layouts.size(),
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER});
+    resources->sets = CreateWrappedDescriptorSets(resources->pool, layouts);
+
+    if (!m_images_ready) {
+        std::vector<VkImage> images{*m_fallback_image, *m_frames[0].images[0],
+                                    *m_frames[0].images[1]};
+        for (const Effect& effect : m_effects) {
+            for (const Texture& texture : effect.textures) {
+                if (texture.image) {
+                    images.push_back(*texture.image);
+                }
+            }
+        }
+        RecordClearImages(cmdbuf, images);
+        m_images_ready = true;
+    }
+
+    const f32 delta_seconds = AdvanceFrame();
+    Cursor cursor{.image = *inout_image, .view = *inout_image_view};
+    size_t next_set = 0;
+    for (size_t effect_index = 0; effect_index < m_effects.size(); ++effect_index) {
+        Effect& effect = m_effects[effect_index];
+        vk::Buffer& uniform_buffer = resources->uniform_buffers[effect_index];
+        const VkDescriptorSet uniform_set = resources->sets[next_set++];
+        UpdateUniforms(effect, uniform_buffer, delta_seconds);
+
+        for (const Pass& pass : effect.passes) {
+            const VkDescriptorSet sampler_set = resources->sets[next_set++];
+            UpdateDescriptors(device, effect, pass, *uniform_buffer, uniform_set, sampler_set,
+                              cursor.view);
+            RecordDraw(cmdbuf, NextDraw(effect, pass, 0, uniform_set, sampler_set, cursor));
+        }
+    }
+    keepalive.push_back(std::move(resources));
+
+    *inout_image = cursor.image;
+    *inout_image_view = cursor.view;
 }
 
 }

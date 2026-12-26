@@ -213,6 +213,9 @@ public:
 
     bool IsConnected(bool get_temporary_value = false) const;
 
+    void FeedJoyCon2MouseSample(int side, s32 dx, s32 dy, u16 quality_mq, u16 surface_ms,
+                                bool on_surface, u32 buttons) const;
+
     void UnloadInput();
 
     void EnableConfiguration();

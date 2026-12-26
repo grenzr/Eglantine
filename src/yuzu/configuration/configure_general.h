@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: 2016 Citra Emulator Project
+// SPDX-FileCopyrightText: Copyright 2016 Citra Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -9,26 +9,27 @@
 #include <functional>
 #include <memory>
 #include <vector>
-#include <QWidget>
-#include "yuzu/configuration/configuration_shared.h"
+
+#include <QStringList>
+#include <QVariantList>
+
+#include "yuzu/configuration/qml_tab.h"
 
 namespace Core {
 class System;
 }
 
-class ConfigureDialog;
-class HotkeyRegistry;
-
-namespace Ui {
-class ConfigureGeneral;
-}
-
 namespace ConfigurationShared {
 class Builder;
+class SettingRow;
 }
 
-class ConfigureGeneral : public ConfigurationShared::Tab {
+class ConfigureGeneral : public ConfigurationShared::QmlTab {
     Q_OBJECT
+
+    Q_PROPERTY(QVariantList rows READ rows CONSTANT)
+    Q_PROPERTY(QStringList externalDirectories READ externalDirectories NOTIFY externalDirectoriesChanged)
+    Q_PROPERTY(bool canReset READ canReset CONSTANT)
 
 public:
     explicit ConfigureGeneral(const Core::System& system_,
@@ -41,28 +42,32 @@ public:
     void ResetDefaults();
     void ApplyConfiguration() override;
     void SetConfiguration() override;
-    QWidget* UpdatesPage() const;
+    [[nodiscard]] QWidget* UpdatesPage() const;
+
+    [[nodiscard]] QVariantList rows() const;
+    [[nodiscard]] QStringList externalDirectories() const {
+        return external_directories_;
+    }
+    [[nodiscard]] bool canReset() const;
+
+    Q_INVOKABLE void addExternalContentDirectory();
+    Q_INVOKABLE void removeExternalContentDirectory(int index);
+    Q_INVOKABLE void resetDefaults();
 
 signals:
     void ExternalContentDirsChanged();
     void OpenVersionManagerRequested();
     void LaunchExperimentalBuildRequested(const QString& install_dir);
+    void externalDirectoriesChanged();
 
 private:
     void Setup(const ConfigurationShared::Builder& builder);
-
-    void changeEvent(QEvent* event) override;
-    void RetranslateUI();
-
     void UpdateExternalContentList();
-    void AddExternalContentDirectory();
-    void RemoveSelectedExternalContentDirectory();
 
     std::function<void()> reset_callback;
-
-    std::unique_ptr<Ui::ConfigureGeneral> ui;
-
-    std::vector<std::function<void(bool)>> apply_funcs{};
+    std::vector<std::function<void(bool)>> apply_funcs;
+    std::vector<ConfigurationShared::SettingRow*> row_list;
+    QStringList external_directories_;
 
     const Core::System& system;
 

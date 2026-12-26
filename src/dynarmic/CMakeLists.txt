@@ -39,7 +39,7 @@ CMAKE_DEPENDENT_OPTION(DYNARMIC_USE_LLVM "Support disassembly of jitted x86_64 c
 option(DYNARMIC_INSTALL "Install dynarmic headers and CMake files" OFF)
 option(DYNARMIC_USE_BUNDLED_EXTERNALS "Use all bundled externals (useful when e.g. cross-compiling)" OFF)
 
-set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD 26)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
@@ -90,10 +90,6 @@ else()
         -Wno-missing-braces
         -fno-rtti
     )
-    if (CXX_GCC)
-        list(APPEND DYNARMIC_CXX_FLAGS -Wno-array-bounds)
-        list(APPEND DYNARMIC_CXX_FLAGS -Wstack-usage=16384)
-    endif()
     if (CXX_CLANG)
         list(APPEND DYNARMIC_CXX_FLAGS -fbracket-depth=1024)
         list(APPEND DYNARMIC_CXX_FLAGS -Wno-unused-command-line-argument)

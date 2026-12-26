@@ -1531,7 +1531,13 @@ std::unique_ptr<Service> MaybeStartService(System& system, std::string title, u6
             return nullptr;
         }
     } else if (Settings::values.mcp_debug_server.GetValue()) {
-        endpoint = Endpoint{"127.0.0.1", Settings::values.mcp_debug_server_port.GetValue()};
+        std::string host = Settings::values.mcp_debug_server_bind_address.GetValue();
+        if (host.empty()) {
+            host = "127.0.0.1";
+        } else if (host == "localhost") {
+            host = "127.0.0.1";
+        }
+        endpoint = Endpoint{std::move(host), Settings::values.mcp_debug_server_port.GetValue()};
     } else {
         return nullptr;
     }

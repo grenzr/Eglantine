@@ -121,6 +121,8 @@ public:
     void AdvanceGuestGeneration();
     u64 GuestGeneration() const;
 
+    void ReleasePcMouseLock();
+
 public slots:
     void OnFramebufferSizeChanged();
 
@@ -177,6 +179,10 @@ private:
 
     QTimer mouse_constrain_timer;
     QTimer mouse_update_timer;
+    bool has_last_pc_jc2_pos{false};
+    bool pc_jc2_cursor_locked{false};
+    QPoint last_pc_jc2_pos{};
+    u32 pc_jc2_buttons{0};
 
 protected:
     void showEvent(QShowEvent* event) override;

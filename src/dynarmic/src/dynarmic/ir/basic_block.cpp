@@ -36,10 +36,9 @@ Block::iterator Block::PrependNewInst(iterator insertion_point, Opcode opcode, s
         inlined_inst.emplace_back(opcode);
         inst = &inlined_inst[inlined_inst.size() - 1];
     } else {
-        if (pooled_inst.empty() || pooled_inst.back().size() == pooled_inst.back().max_size())
-            pooled_inst.emplace_back();
-        pooled_inst.back().emplace_back(opcode);
-        inst = &pooled_inst.back()[pooled_inst.back().size() - 1];
+        if (pooled_inst.empty() || pooled_inst.back()->size() == pooled_inst.back()->max_size())
+            pooled_inst.push_back(std::make_unique<boost::container::static_vector<Inst, 32>>());
+        inst = &pooled_inst.back()->emplace_back(opcode);
     }
     DEBUG_ASSERT(args.size() == inst->NumArgs());
     std::for_each(args.begin(), args.end(), [&inst, index = size_t(0)](const auto& arg) mutable {

@@ -14,6 +14,10 @@
   `nvn_types.h`, `nvn_enums.inc`, `nvn_functions.inc`,
   `nvn_signatures.inc`, `timestamp_mode.cpp`, `timestamp_mode.h`
 - `src/video_core/nvn/tools/gen_nvn_functions.py`
+- `src/video_core/nvn/gpu_contents.cpp`, `gpu_contents.h`: save-state page runs
+  and GPU content header checks
+- `src/video_core/nvn/submit_hashes.cpp`, `submit_hashes.h`: bound buffer
+  hashes captured at submit
 - `src/core/hle/nvn/hle_runtime.cpp` for boot lifetime around the recorder and
   sink gate
 
@@ -56,6 +60,14 @@ surface as a later replay crash, hang or stale pixels.
   of submit calls, merging per pool, nested lists, off-by-default behavior,
   sorted bindings around GPU writes, duplicate bindings, stale slots, reuse,
   page eligibility and peek/rearm.
+- `src/tests/nvn/gpu_contents.cpp`: `[nvn]` CPU tests: changed page runs encode
+  and round trip, unreadable guest memory stores everything, malformed payloads
+  are rejected, and texture headers with an unknown stand-in class or a
+  multi-bit `gpu_written` flag are refused. Uses recorder save-state objects.
+- `src/tests/nvn/submit_hashes.cpp`: `[nvn]` CPU test: captures UBO, storage,
+  vertex and index bound buffer hashes at submit and detects a guest change
+  after submit through `NvnDrawProbe::Switch::SubmitHashes`. Uses fake guest
+  memory and a fake sink.
 - `src/tests/nvn/lifecycle.cpp`: `[nvn][lifecycle]` spans the recorder, sink
   gate and runtime across boots and renderer destruction.
 - `src/tests/nvn/types.cpp`: `[nvn]` shared opaque/plain/guest layout and enum

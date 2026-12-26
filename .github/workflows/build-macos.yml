@@ -152,11 +152,12 @@ jobs:
       # publishes no macOS library of its own.
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
+
       - name: Build RenHDrum library
         shell: bash
         run: |
           set -euo pipefail
-          git clone --depth 1 --branch v0.5.0 \
+          git clone --depth 1 --branch v0.8.0 \
             https://github.com/trzz1214/RenHDrum "$RUNNER_TEMP/renhdrum"
           cd "$RUNNER_TEMP/renhdrum"
           cargo build --release --locked

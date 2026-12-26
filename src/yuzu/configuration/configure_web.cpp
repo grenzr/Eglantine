@@ -1,134 +1,123 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: 2017 Citra Emulator Project
+// SPDX-FileCopyrightText: Copyright 2017 Citra Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include <QIcon>
-#include <QMessageBox>
 #include "yuzu/configuration/configure_web.h"
 
-#if QT_VERSION_MAJOR >= 6
-#include <QRegularExpressionValidator>
-#else
-#include <QRegExpValidator>
-#endif
+#include <QQuickWidget>
+#include <QRegularExpression>
+#include <QUrl>
 
-#include <QtConcurrentRun>
 #include "common/settings.h"
 #include "qt_common/config/uisettings.h"
-#include "qt_common/icons.h"
-#include "ui_configure_web.h"
 
 ConfigureWeb::ConfigureWeb(QWidget* parent)
-    : QWidget(parent), ui(std::make_unique<Ui::ConfigureWeb>()), m_rng{QRandomGenerator::system()} {
-    ui->setupUi(this);
-
-    QString user_regex = QStringLiteral(".{4,20}");
-    QString token_regex = QStringLiteral("[a-z]{48}");
-
-#if QT_VERSION_MAJOR >= 6
-    QRegularExpressionValidator* username_validator = new QRegularExpressionValidator(this);
-    QRegularExpressionValidator* token_validator = new QRegularExpressionValidator(this);
-
-    username_validator->setRegularExpression(QRegularExpression(user_regex));
-    token_validator->setRegularExpression(QRegularExpression(token_regex));
-#else
-    QRegExpValidator* username_validator = new QRegExpValidator(this);
-    QRegExpValidator* token_validator = new QRegExpValidator(this);
-
-    username_validator->setRegExp(QRegExp(user_regex));
-    token_validator->setRegExp(QRegExp(token_regex));
-#endif
-
-    ui->edit_username->setValidator(username_validator);
-    ui->edit_token->setValidator(token_validator);
-
-    connect(ui->button_generate, &QPushButton::clicked, this, &ConfigureWeb::GenerateToken);
-
-#ifndef USE_DISCORD_PRESENCE
-    ui->discord_group->setVisible(false);
-#endif
-
+    : QmlTab(nullptr, parent), m_rng{QRandomGenerator::system()} {
+    setAccessibleName(tr("Web"));
+    Expose(QStringLiteral("page"), this);
+    LoadQml(QUrl(QStringLiteral("qrc:/qml/ConfigureWeb.qml")));
     SetConfiguration();
-    RetranslateUI();
 }
 
 ConfigureWeb::~ConfigureWeb() = default;
 
-void ConfigureWeb::changeEvent(QEvent* event) {
-    if (event->type() == QEvent::LanguageChange) {
-        RetranslateUI();
-    }
-
-    QWidget::changeEvent(event);
-}
-
-void ConfigureWeb::RetranslateUI() {
-    ui->retranslateUi(this);
-}
-
 void ConfigureWeb::SetConfiguration() {
-    connect(ui->edit_username, &QLineEdit::textChanged, this, &ConfigureWeb::VerifyLogin);
-    connect(ui->edit_token, &QLineEdit::textChanged, this, &ConfigureWeb::VerifyLogin);
-
-    ui->edit_username->setText(QString::fromStdString(Settings::values.eden_username.GetValue()));
-    ui->edit_token->setText(QString::fromStdString(Settings::values.eden_token.GetValue()));
-
+    username_ = QString::fromStdString(Settings::values.eden_username.GetValue());
+    token_ = QString::fromStdString(Settings::values.eden_token.GetValue());
+    discord_presence_ = UISettings::values.enable_discord_presence.GetValue();
+    steamgriddb_key_ =
+        QString::fromStdString(UISettings::values.steamgriddb_api_key.GetValue());
     VerifyLogin();
-
-    ui->toggle_discordrpc->setChecked(UISettings::values.enable_discord_presence.GetValue());
-    ui->edit_steamgriddb_key->setText(
-        QString::fromStdString(UISettings::values.steamgriddb_api_key.GetValue()));
+    emit usernameChanged();
+    emit tokenChanged();
+    emit discordPresenceChanged();
+    emit steamgriddbKeyChanged();
 }
 
-void ConfigureWeb::GenerateToken() {
+void ConfigureWeb::generateToken() {
     constexpr size_t length = 48;
-    QString set = QStringLiteral("abcdefghijklmnopqrstuvwxyz");
+    const QString set = QStringLiteral("abcdefghijklmnopqrstuvwxyz");
     QString result;
-
+    result.reserve(length);
     for (size_t i = 0; i < length; ++i) {
-        size_t idx = m_rng->bounded(set.length());
-        result.append(set.at(idx));
+        result.append(set.at(static_cast<qsizetype>(m_rng->bounded(set.length()))));
     }
-
-    ui->edit_token->setText(result);
+    setToken(result);
 }
 
 void ConfigureWeb::ApplyConfiguration() {
-    UISettings::values.enable_discord_presence = ui->toggle_discordrpc->isChecked();
-    Settings::values.eden_username = ui->edit_username->text().toStdString();
-    Settings::values.eden_token = ui->edit_token->text().toStdString();
-    UISettings::values.steamgriddb_api_key =
-        ui->edit_steamgriddb_key->text().trimmed().toStdString();
+    UISettings::values.enable_discord_presence = discord_presence_;
+    Settings::values.eden_username = username_.toStdString();
+    Settings::values.eden_token = token_.toStdString();
+    UISettings::values.steamgriddb_api_key = steamgriddb_key_.trimmed().toStdString();
 }
 
 void ConfigureWeb::VerifyLogin() {
-    const QPixmap checked = QtCommon::Icons::Pixmap(QStringLiteral("checked"), 16);
-    const QPixmap failed = QtCommon::Icons::Pixmap(QStringLiteral("failed"), 16);
-
-    const bool username_good = ui->edit_username->hasAcceptableInput();
-    const bool token_good = ui->edit_token->hasAcceptableInput();
-
-    if (username_good) {
-        ui->label_username_verified->setPixmap(checked);
-        ui->label_username_verified->setToolTip(tr("All Good", "Tooltip"));
+    const QRegularExpression user_regex(QStringLiteral("^.{4,20}$"));
+    const QRegularExpression token_regex(QStringLiteral("^[a-z]{48}$"));
+    const bool username_good = user_regex.match(username_).hasMatch();
+    const bool token_good = token_regex.match(token_).hasMatch();
+    if (username_valid_ != username_good || token_valid_ != token_good) {
+        username_valid_ = username_good;
+        token_valid_ = token_good;
+        emit validationChanged();
     } else {
-        ui->label_username_verified->setPixmap(failed);
-        ui->label_username_verified->setToolTip(tr("Must be between 4-20 characters", "Tooltip"));
-    }
-
-    if (token_good) {
-        ui->label_token_verified->setPixmap(checked);
-        ui->label_token_verified->setToolTip(tr("All Good", "Tooltip"));
-    } else {
-        ui->label_token_verified->setPixmap(failed);
-        ui->label_token_verified->setToolTip(
-            tr("Must be 48 characters, and lowercase a-z", "Tooltip"));
+        username_valid_ = username_good;
+        token_valid_ = token_good;
     }
 }
 
+void ConfigureWeb::setUsername(const QString& username) {
+    if (username_ == username) {
+        return;
+    }
+    username_ = username;
+    emit usernameChanged();
+    VerifyLogin();
+}
+
+void ConfigureWeb::setToken(const QString& token) {
+    if (token_ == token) {
+        return;
+    }
+    token_ = token;
+    emit tokenChanged();
+    VerifyLogin();
+}
+
+void ConfigureWeb::setSteamgriddbKey(const QString& key) {
+    if (steamgriddb_key_ == key) {
+        return;
+    }
+    steamgriddb_key_ = key;
+    emit steamgriddbKeyChanged();
+}
+
+void ConfigureWeb::setDiscordPresence(bool enabled) {
+    if (discord_presence_ == enabled) {
+        return;
+    }
+    discord_presence_ = enabled;
+    emit discordPresenceChanged();
+}
+
 void ConfigureWeb::SetWebServiceConfigEnabled(bool enabled) {
-    ui->label_disable_info->setVisible(!enabled);
-    ui->groupBoxWebConfig->setEnabled(enabled);
+    if (web_config_enabled_ == enabled) {
+        return;
+    }
+    web_config_enabled_ = enabled;
+    emit webConfigEnabledChanged();
+}
+
+bool ConfigureWeb::discordAvailable() const {
+#ifdef USE_DISCORD_PRESENCE
+    return true;
+#else
+    return false;
+#endif
 }

@@ -18,13 +18,13 @@ EDEN_NX2_DEBUG_SERVER=127.0.0.1:6545 ./bin/eglantine
 python3 -I tools/nx2/debug_mcp.py
 ```
 
-In the Qt app you can instead check **Tools → MCP Server → Start Debug Session Automatically**, or **Start Debug Session Automatically** under **Emulation → Configure → General → Debug → MCP**. The server then starts on `127.0.0.1` at each game start; the default port is `6545`, and the configuration page lets you change it. The setting (`mcp_debug_server`, `mcp_debug_server_port`) applies at the next game start. `EDEN_NX2_DEBUG_SERVER`, when set, takes precedence over it. MCP agents cannot read or change these settings.
+In the Qt app you can instead check **Tools → MCP Server → Start Debug Session Automatically**, or **Start Debug Session Automatically** under **Emulation → Configure → General → Debug → MCP**. The server then starts on the configured listen address (default `127.0.0.1`) at each game start; the default port is `6545`, and the configuration page lets you change the address and port. Setting the listen address to `0.0.0.0` accepts connections from other devices on your network; only do that on a network you trust. The settings (`mcp_debug_server`, `mcp_debug_server_bind_address`, `mcp_debug_server_port`) apply at the next game start. `EDEN_NX2_DEBUG_SERVER`, when set, takes precedence over them. MCP agents cannot read or change these settings.
 
-The Qt app binary is `eglantine`; the CLI build is `eden-cli`. The server accepts a port alone or a host and port, but only loopback addresses are permitted. The adapter defaults to `127.0.0.1:6545`; override it with `--server`.
+The Qt app binary is `eglantine`; the CLI build is `eden-cli`. The server accepts a port alone or a host and port with any numeric IP address, including `0.0.0.0` to listen on all interfaces. The adapter defaults to `127.0.0.1:6545`; override it with `--server`.
 
 | Setting | Purpose |
 | --- | --- |
-| `EDEN_NX2_DEBUG_SERVER=<port>` or `<host>:<port>` | Starts the in-process debug server. Only loopback hosts are accepted. |
+| `EDEN_NX2_DEBUG_SERVER=<port>` or `<host>:<port>` | Starts the in-process debug server. Any numeric IP address is accepted, including `0.0.0.0` for all interfaces. |
 | `EDEN_NX2_DEBUG_WRITE=1` | Enables the `write_memory` tool. Disabled by default. |
 | `EDEN_NX2_FRAME_DUMP=<dir>` | Arms a Vulkan frame dump at startup. |
 | `EDEN_NX2_FRAME_DUMP_AT=<seconds>\|<frame>f\|file` | Selects when the startup dump runs; defaults to 60 seconds. `file` waits for `<dir>/capture.now`, checked every 30 presented frames. |
@@ -38,8 +38,8 @@ The Qt app binary is `eglantine`; the CLI build is `eden-cli`. The server accept
 | `EDEN_NX2_READBACK_SPLIT_TRACE=1` | Adds a GPU wait immediately before each texture readback batch, reporting its duration separately from the copy wait and logging a few host call stacks on Linux. This changes submission timing and can slow the game; use only for diagnosis. |
 | `EDEN_NX2_HOSTTIMING_STATS=1` | Logs one `HostTiming wait` line per second from the multicore timing thread: waits, events that woke it, OS sleep and precise hardware wait ms/s, the current one-shot wait margin, late wake and event percentiles, and thread CPU. |
 
-:::warning[Keep the server local]
-The debug endpoint can inspect and control a running game. It accepts loopback hosts only; do not expose it through a network proxy or port forward.
+:::warning[Keep the server trusted]
+The debug endpoint can inspect and control a running game. It listens on `127.0.0.1` by default, which accepts only this computer. Binding it to `0.0.0.0` or a LAN address exposes it to other devices on your network; do that only on a network you trust, and do not expose it through a public proxy or port forward.
 :::
 
 ## Runtime tools

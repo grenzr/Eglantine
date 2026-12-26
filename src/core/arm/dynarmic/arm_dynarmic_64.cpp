@@ -19,6 +19,7 @@
 #include "core/arm/dynarmic/arm_dynarmic.h"
 #include "core/arm/dynarmic/arm_dynarmic_64.h"
 #include "core/arm/dynarmic/dynarmic_exclusive_monitor.h"
+#include "core/arm/dynarmic/jit_block_journal.h"
 #include "core/arm/dynarmic/nvn_scalar_svc.h"
 #include "core/core_timing.h"
 #include "core/debugger/det_log.h"
@@ -528,6 +529,34 @@ void DynarmicCallbacks64::CompileEnd() {
     }
 }
 
+void DynarmicCallbacks64::BlockCompiled(u64 descriptor) {
+    if (JitBlockJournal* journal = m_parent.m_journal.get()) {
+        const u64 pc = descriptor & ((u64{1} << 56) - 1);
+        if (const auto word = MemoryReadCode(pc)) {
+            journal->Note(descriptor, *word);
+        }
+    }
+}
+
+bool ArmDynarmic64::CompileAhead() {
+    if (m_journal == nullptr) {
+        return false;
+    }
+    const auto block = m_journal->Next(m_journal_cursor);
+    if (!block) {
+        return false;
+    }
+    const auto word = m_cb->MemoryReadCode(block->descriptor & ((u64{1} << 56) - 1));
+    if (word != block->first_word) {
+        return true;
+    }
+    if (!m_jit->CompileAhead(block->descriptor)) {
+        --m_journal_cursor;
+        return false;
+    }
+    return true;
+}
+
 void ArmDynarmic64::RequestStallHalt() {
     if (m_gate != nullptr) {
         m_jit->HaltExecution(StallHalt);
@@ -568,10 +597,12 @@ void ArmDynarmic64::RewindBreakpointInstruction() {
     this->SetContext(m_breakpoint_context);
 }
 
-ArmDynarmic64::ArmDynarmic64(System& system, bool uses_wall_clock, Kernel::KProcess* process, DynarmicExclusiveMonitor& exclusive_monitor, std::size_t core_index)
+ArmDynarmic64::ArmDynarmic64(System& system, bool uses_wall_clock, Kernel::KProcess* process, DynarmicExclusiveMonitor& exclusive_monitor, std::size_t core_index,
+                             std::shared_ptr<JitBlockJournal> journal)
     : ArmInterface{uses_wall_clock}, m_system{system}, m_exclusive_monitor{exclusive_monitor}
     , m_cb(std::make_optional<DynarmicCallbacks64>(*this, process))
     , m_core_index{core_index}
+    , m_journal{std::move(journal)}
 {
     if (uses_wall_clock && process->IsApplication()) {
         m_gate = &process->GetStallGate();

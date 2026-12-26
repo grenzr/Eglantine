@@ -76,6 +76,8 @@ add_library(hid_core STATIC
     resources/mouse/mouse.cpp
     resources/mouse/mouse.h
     resources/mouse/mouse_types.h
+    resources/mouse/nmouse.cpp
+    resources/mouse/nmouse.h
     resources/npad/npad.cpp
     resources/npad/npad.h
     resources/npad/npad_data.cpp
@@ -157,7 +159,7 @@ else()
         $<$<CXX_COMPILER_ID:Clang>:-fsized-deallocation>)
 endif()
 
-if (NOT MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
+if (NOT MSVC)
     target_compile_options(hid_core PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>)
 endif()
 

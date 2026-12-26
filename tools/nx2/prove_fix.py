@@ -355,7 +355,10 @@ def boot_side(benchmark, args, proof, seed, side, out, cache):
             images.extend(captured)
             rate.append(fps)
 
-        trial = argparse.Namespace(**{**vars(args), "binary": binary, "background": True})
+        unlocked = detector["metric"] == "fps"
+        trial = argparse.Namespace(**{**vars(args), "binary": binary, "background": True,
+                                      "capped": not unlocked,
+                                      "frame_limit": "unlocked" if unlocked else "capped"})
         try:
             benchmark.run_trial(trial, Capture, seed, proof["case"], side, variant, out, {}, cache,
                                 measure=measure)

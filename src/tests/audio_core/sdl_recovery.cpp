@@ -69,6 +69,8 @@ void __real_SDL_DestroyAudioStream(SDL_AudioStream*);
 bool __real_SDL_ResumeAudioStreamDevice(SDL_AudioStream*);
 bool __real_SDL_PauseAudioStreamDevice(SDL_AudioStream*);
 bool __real_SDL_GetAudioStreamFormat(SDL_AudioStream*, SDL_AudioSpec*, SDL_AudioSpec*);
+SDL_AudioDeviceID __real_SDL_GetAudioStreamDevice(SDL_AudioStream*);
+bool __real_SDL_GetAudioDeviceFormat(SDL_AudioDeviceID, SDL_AudioSpec*, int*);
 
 SDL_InitFlags __wrap_SDL_WasInit(SDL_InitFlags flags) {
     return device ? flags : __real_SDL_WasInit(flags);
@@ -152,6 +154,14 @@ bool __wrap_SDL_PauseAudioStreamDevice(SDL_AudioStream* stream) {
 
 bool __wrap_SDL_GetAudioStreamFormat(SDL_AudioStream* stream, SDL_AudioSpec* in, SDL_AudioSpec* out) {
     return stream == fake_stream || __real_SDL_GetAudioStreamFormat(stream, in, out);
+}
+
+SDL_AudioDeviceID __wrap_SDL_GetAudioStreamDevice(SDL_AudioStream* stream) {
+    return stream == fake_stream ? 0 : __real_SDL_GetAudioStreamDevice(stream);
+}
+
+bool __wrap_SDL_GetAudioDeviceFormat(SDL_AudioDeviceID id, SDL_AudioSpec* spec, int* frames) {
+    return !device && __real_SDL_GetAudioDeviceFormat(id, spec, frames);
 }
 }
 

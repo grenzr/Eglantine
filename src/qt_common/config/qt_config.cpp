@@ -73,6 +73,15 @@ QtConfig::~QtConfig() {
 }
 
 void QtConfig::ReloadAllValues() {
+    UISettings::values.game_dirs.clear();
+    UISettings::values.recent_files.clear();
+    Settings::values.external_content_dirs.clear();
+    UISettings::values.favorited_ids.clear();
+    UISettings::values.ryujinx_link_paths.clear();
+    UISettings::values.recent_home_backgrounds.clear();
+    UISettings::values.shortcuts.clear();
+    UISettings::values.skipped_recommended_settings.clear();
+    UISettings::values.multiplayer_ban_list = {};
     Reload();
     ReadQtValues();
     SaveQtValues();

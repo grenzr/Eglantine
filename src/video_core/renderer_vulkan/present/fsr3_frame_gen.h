@@ -7,6 +7,7 @@
 #pragma once
 
 #include <array>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -32,11 +33,31 @@ public:
     void Generate(const Device& device, Scheduler& scheduler, VkImage destination,
                   VkImageView destination_storage_view, float blend_factor, float flow_scale);
 
+    void RecordProcess(const Device& device, vk::CommandBuffer cmdbuf, VkImage current_frame,
+                       u64 frame_count);
+
+    void RecordGenerate(const Device& device, vk::CommandBuffer cmdbuf, VkImage destination,
+                        VkImageView destination_storage_view, float blend_factor, float flow_scale,
+                        std::vector<std::shared_ptr<void>>& keepalive);
+
     [[nodiscard]] bool IsReady() const {
         return m_initialized && m_has_history && m_flow_valid;
     }
 
 private:
+    enum class FrameStep {
+        Skip,
+        History,
+        Flow,
+    };
+
+    [[nodiscard]] FrameStep NextStep(const Device& device, u64 frame_count);
+    void RecordStep(vk::CommandBuffer cmdbuf, FrameStep step, VkImage current_frame) const;
+    void WriteInterpolationSet(const Device& device, VkDescriptorSet set,
+                               VkImageView destination_storage_view) const;
+    void RecordInterpolation(vk::CommandBuffer cmdbuf, VkDescriptorSet set, VkImage destination,
+                             float blend_factor, float flow_scale) const;
+
     void CreateResources(const Device& device);
     void CreateShaders(const Device& device);
     void CreatePipelines(const Device& device);

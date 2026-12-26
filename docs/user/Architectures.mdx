@@ -73,7 +73,7 @@ While all modern Linux distributions are supported (Fedora >40, Ubuntu >24.04, D
 
 Intel and NVIDIA GPU support is limited. AMD (RADV) drivers receive first-class testing and are known to provide the most stable Eden experience possible.
 
-Wayland is not recommended. Testing has shown significantly worse performance on most Wayland compositors compared to X11, alongside mysterious bugs and compatibility errors. For now, set `QT_QPA_PLATFORM=xcb` when running Eden, or pass `-platform xcb` to the launch arguments.
+Wayland is the default desktop backend and is used without a startup prompt. If a driver or compositor causes problems, enable **Emulation → Configure → General → Force X11 as Graphics Backend**, or set `QT_QPA_PLATFORM=xcb` for one launch.
 
 </TabItem>
 <TabItem value="windows" label="Windows">

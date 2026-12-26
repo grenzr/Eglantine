@@ -26,53 +26,6 @@ from debug_mcp import Emulator, EmulatorError
 import benchmark_mkw as mkw
 
 
-def suite_names(path):
-    suite = json.loads(Path(path).read_text())
-    names = []
-    for case in suite["cases"]:
-        scene = case.get("expected_scene")
-        if scene and scene not in names:
-            names.append(scene)
-    return names
-
-
-def probe(client, names, found, verbose):
-    png = mkw.screenshot(client)
-    ring = mkw.find_ring(png)
-    if ring is None:
-        return None
-    name = mkw.read_course(png, ring, names)
-    if name is not None and name not in found:
-        found[name] = [round(ring[0] / 1280, 5), round(ring[1] / 720, 5)]
-        print(f"  {name:32} {found[name]}", flush=True)
-    elif verbose and name is None and mkw.card_whiteness(png, ring) > 0.55:
-        print("  card without a matched name near", ring[:2], flush=True)
-    return ring
-
-
-def scan(client, names, step_frames=6):
-    mkw.normalize(client)
-    found = {}
-    direction = 1
-    rows = 0
-    while True:
-        rows += 1
-        while True:
-            ring = probe(client, names, found, verbose=False)
-            mkw.stick(client, direction, 0, step_frames)
-            following = mkw.find_ring(mkw.screenshot(client))
-            if ring and following and abs(following[0] - ring[0]) < 5:
-                break
-        before = mkw.find_ring(mkw.screenshot(client))
-        mkw.stick(client, 0, 1, 12)
-        after = mkw.find_ring(mkw.screenshot(client))
-        if before and after and abs(after[1] - before[1]) < 5:
-            break
-        direction = -direction
-        print(f"  row {rows}: {len(found)} courses", flush=True)
-    return found
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--address", required=True)
@@ -90,10 +43,12 @@ def main():
         status = client.call("status", {}, 5)
         if not status.get("title") or "Mario Kart" not in status.get("title", ""):
             raise SystemExit(f"not Mario Kart World: {status.get('title')!r}")
-        names = suite_names(args.suite)
+        names = mkw.course_names(args.suite)
         if args.scan:
             deadline = time.monotonic() + args.timeout
-            found = mkw.scan(client, names)
+            found = mkw.scan(client, names, deadline)
+            if not found:
+                raise SystemExit("no course was found on the map")
             table = {"screen": [1280, 720], "courses": dict(sorted(found.items()))}
             path = Path(args.out)
             path.write_text(json.dumps(table, indent=2) + "\n")
@@ -106,14 +61,10 @@ def main():
             target = table["courses"].get(args.select)
             if target is None:
                 raise SystemExit(f"{args.select!r} is not in {args.out}")
-            point = (target[0] * 1280, target[1] * 720)
-            mkw.normalize(client)
-            if not mkw.hover_course(client, point, args.select, names):
+            if (not mkw.open_map(client, names)
+                    or mkw.go_to(client, tuple(target), names) != args.select):
                 raise SystemExit(f"could not hover {args.select!r}")
-            png = mkw.screenshot(client)
-            ring = mkw.find_ring(png)
-            print(f"hovered {args.select!r} at {ring[:2]}; card:",
-                  mkw.read_course(png, ring, names))
+            print(f"hovered {args.select!r}")
         else:
             raise SystemExit("choose --scan or --select")
     finally:

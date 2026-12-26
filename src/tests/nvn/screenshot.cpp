@@ -232,6 +232,21 @@ TEST_CASE("NVN chooses area sampling for bounded reduction of the visible crop",
           ScalingFilter::NearestNeighbor);
 }
 
+TEST_CASE("NVN reduces a ScaleForce picture by a fraction with the bicubic kernel",
+          "[nvn][screenshot]") {
+    using Settings::ScalingFilter;
+    using Vulkan::Nvn::WindowKernel;
+    using Vulkan::Nvn::WindowKernelFor;
+    CHECK(WindowKernelFor(ScalingFilter::ScaleForce, ScalingFilter::Area, 2560, 1440, 2390, 1344) ==
+          WindowKernel::BicubicReduction);
+    CHECK(WindowKernelFor(ScalingFilter::ScaleForce, ScalingFilter::Area, 2560, 1440, 1280, 720) ==
+          WindowKernel::AlignedArea);
+    CHECK(WindowKernelFor(ScalingFilter::Area, ScalingFilter::Area, 2560, 1440, 2390, 1344) ==
+          WindowKernel::Setting);
+    CHECK(WindowKernelFor(ScalingFilter::ScaleForce, ScalingFilter::ScaleForce, 2560, 1440, 2560,
+                          1440) == WindowKernel::Setting);
+}
+
 TEST_CASE("NVN linear blit covers whole one or two texels on each axis", "[nvn][screenshot]") {
     using Vulkan::Nvn::AreaBlitMatches;
     using Vulkan::Nvn::AreaHasAlignedKernel;

@@ -18,13 +18,15 @@ add_library(frontend_common STATIC
     play_time_manager.h
     settings_generator.h settings_generator.cpp
     mod_manager.h mod_manager.cpp
-    nx_archive.h nx_archive.cpp)
+    nx_archive.h nx_archive.cpp
+    profile_import.cpp profile_import.h)
 
-if (NOT MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
+if (NOT MSVC)
     target_compile_options(frontend_common PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>)
     set_property(SOURCE
         mod_manager.cpp
         nx_archive.cpp
+        profile_import.cpp
         tester_build.cpp
         update_checker.cpp
         APPEND PROPERTY COMPILE_OPTIONS -fexceptions

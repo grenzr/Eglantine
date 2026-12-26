@@ -54,6 +54,10 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
     INSERT(Settings, sink_id, tr("Output Engine:"), QString());
     INSERT(Settings, audio_output_device_id, tr("Output Device:"), QString());
     INSERT(Settings, audio_input_device_id, tr("Input Device:"), QString());
+    INSERT(Settings, low_audio_latency, tr("Low audio latency (SDL3)"),
+           tr("Asks the audio driver for 256-frame buffers, about 5 ms, instead of its default.\n"
+              "Only the SDL3 output engine uses this, and drivers may keep a longer period.\n"
+              "Turn it off if audio crackles."));
     INSERT(Settings, audio_muted, tr("Mute audio"), QString());
     INSERT(Settings, volume, tr("Volume:"), QString());
     INSERT(Settings, dump_audio_commands, QString(), QString());
@@ -147,29 +151,29 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
     INSERT(Settings, graphics_path, tr("Graphics path:"),
            tr("Selects how Switch 2 games' graphics run.\n"
               "Emulated GPU (the default) emulates the console's GPU instruction by instruction.\n"
-              "VTX-HLE (NVN) replays the game's own NVN graphics calls directly on Vulkan: much "
+              "NVN (VTX-HLE) replays the game's own NVN graphics calls directly on Vulkan: much "
               "faster in the games it supports, but it does not apply every graphics setting "
               "(those are greyed out while it is selected).\n"
-              "Switch 1 games, games without NVN and Vulkan devices that cannot run VTX-HLE always "
+              "Switch 1 games, games without NVN and Vulkan devices that cannot run it always "
               "use the emulated GPU. Takes effect at the next game start."));
     INSERT(Settings, nvn_in_pass_queries, tr("Occlusion queries inside render passes"),
            tr("Keeps the game's occlusion queries inside the GPU's render passes instead of ending "
               "the pass at each result: faster GPU work in games that use many occlusion queries, "
-              "same picture. VTX-HLE only. Takes effect at the next game start."));
+              "same picture. NVN (VTX-HLE) only. Takes effect at the next game start."));
     INSERT(Settings, nvn_pipeline_library,
            tr("Fast-linked pipelines (no skipped draws while compiling)"),
            tr("Draws whose shaders are still compiling use a quickly linked pipeline instead of "
-              "being skipped: less pop-in and stutter in new areas, still under test. VTX-HLE "
-              "only. Takes effect at the next game start."));
+              "being skipped: less pop-in and stutter in new areas, still under test. NVN "
+              "(VTX-HLE) only. Takes effect at the next game start."));
     INSERT(Settings, nvn_sync_diet, tr("Fewer GPU syncs between render passes"),
            tr("Drops the two full GPU syncs each render pass carried at its start and end; the one "
               "barrier between passes stays, so the picture is the same. Slightly less GPU time per "
-              "frame. VTX-HLE only. Takes effect at the next game start."));
+              "frame. NVN (VTX-HLE) only. Takes effect at the next game start."));
     INSERT(Settings, nvn_shader_refresh, tr("Refresh shaders every minute"),
            tr("Starts with fresh shaders and rebuilds them every 60 seconds while playing. "
               "Use to test black areas that appear after continued play. May cause brief stutters; "
-              "draws wait for compilation. Existing disk caches are left untouched. VTX-HLE only. "
-              "Takes effect at the next game start."));
+              "draws wait for compilation. Existing disk caches are left untouched. NVN (VTX-HLE) "
+              "only. Takes effect at the next game start."));
     INSERT(Settings, resolution_setup, tr("Resolution multiplier:"),
            tr("Forces to render at a different resolution.\n"
               "Higher resolutions require more VRAM and bandwidth.\n"
@@ -177,7 +181,7 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
     INSERT(Settings, nx2_render_target, tr("Switch 2 render target:"),
            tr("Nominal target for Switch 2 games. Eligible render targets scale relative to the "
               "console's nominal 1440p docked or 1080p handheld image. Dynamic resolution and "
-              "lower-resolution effects remain proportional. Vulkan VTX-HLE only; the emulated "
+              "lower-resolution effects remain proportional. NVN (VTX-HLE) only; the emulated "
               "GPU uses the resolution multiplier. Takes effect at the next game start."));
     INSERT(Settings, scaling_filter, tr("Window Adapting Filter:"), QString());
     INSERT(Settings, upscaler,
@@ -244,14 +248,16 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
               "intermediate format: RGBA8.\n"
               "BC1/BC3: The intermediate format will be recompressed to BC1 or BC3 format,\n"
               " saving VRAM but degrading image quality."));
-    INSERT(Settings, nvn_smart_bc, tr("Smart BC stand-ins (VTX-HLE only)"),
+    INSERT(Settings, nvn_smart_bc, tr("Smart BC stand-ins (NVN only)"),
            tr("Holds each ASTC texture in the BC format its channels need: BC4 for luminance,\n"
               "BC5 for luminance and alpha, BC1 for opaque colour (half the VRAM of BC3) and\n"
-              "BC3 for the rest. Off: BC3 everywhere. Applied when the graphics path is VTX-HLE\n"
-              "and ASTC recompression is BC3; needs a restart."));
+              "BC3 for the rest. Off: BC3 everywhere. Applied when the graphics path is NVN\n"
+              "(VTX-HLE) and ASTC recompression is BC3; needs a restart."));
     INSERT(Settings, frame_pacing_mode, tr("Frame Pacing Mode (Vulkan only)"),
            tr("Controls how the emulator manages frame pacing to reduce stuttering and make the "
-              "frame rate smoother and more consistent."));
+              "frame rate smoother and more consistent.\nWith NVN (VTX-HLE), 90 FPS and 120 FPS let "
+              "games that run at 60 FPS go higher. Games that tie their speed to the frame rate run "
+              "too fast; use Frame Generation for those and for Mario Kart World."));
     INSERT(Settings, vram_usage_mode, tr("VRAM Usage Mode:"),
            tr("Selects whether the emulator should prefer to conserve memory or make maximum usage "
               "of available video memory for performance.\nAggressive mode may impact performance "
@@ -332,7 +338,8 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
               "Compute fallback: compute dispatches instead, for a driver that draws that "
               "geometry wrong or crashes.\n"
               "Auto: the compute fallback on AMD drivers, which lose the device with these task "
-              "shaders, and the GPU's own stages elsewhere.\n"
+              "shaders, and the GPU's own stages elsewhere. Mario Kart World on NVN (VTX-HLE) keeps "
+              "the GPU's own stages on AMD's Windows driver.\n"
               "GPUs without VK_EXT_mesh_shader always use the compute fallback.\n"
               "Takes effect when a game starts."));
     INSERT(Settings, graphics_pipeline_library, tr("Link pipelines from shared parts (experimental)"),
@@ -474,8 +481,15 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
     INSERT(UISettings, enable_gamemode, tr("Enable Gamemode"), QString());
 #ifdef __unix__
     INSERT(UISettings, gui_force_x11, tr("Force X11 as Graphics Backend"), QString());
-    INSERT(UISettings, gui_hide_backend_warning, QString(), QString());
 #endif
+    INSERT(UISettings, check_legacy_paths, tr("Check legacy paths for user data"),
+           tr("Looks for saves and settings from older Eglantine installations when migrating "
+              "user data."));
+    INSERT(UISettings, quickstart_completed, tr("Quick Start completed"),
+           tr("Shows the Quick Start guide on the next launch when unchecked."));
+    INSERT(UISettings, custom_window_decoration, tr("Use the custom window title bar"),
+           tr("Draws the title bar in the app theme instead of the system one.\n"
+              "Requires a restart."));
 
 
 
@@ -628,7 +642,7 @@ std::unique_ptr<ComboboxTranslationMap> ComboboxEnumeration(QObject* parent) {
                           }});
     translations->insert({Settings::EnumMetadata<Settings::GraphicsPath>::Index(),
                           {
-                              PAIR(GraphicsPath, Hle, tr("VTX-HLE (NVN)")),
+                              PAIR(GraphicsPath, Hle, tr("NVN (VTX-HLE)")),
                               PAIR(GraphicsPath, Emulated, tr("Emulated GPU")),
                           }});
     translations->insert({Settings::EnumMetadata<Settings::Upscaler>::Index(),

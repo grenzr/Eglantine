@@ -1,0 +1,90 @@
+# Switch 2 Controllers
+
+Eglantine includes a built-in native driver (`switch2_native`) for Nintendo Switch 2 controllers over Bluetooth LE and wired USB-C without external bridge tools.
+
+## Supported Hardware
+
+- **Joy-Con 2 (Left & Right)** over Bluetooth LE (`057e:2067` / `057e:2066`), including simultaneous multi-pair setups.
+- **Switch 2 Pro Controller** over Bluetooth LE and wired USB-C (`057e:2069`).
+- **NSO Switch 2 GameCube Controller** (`057e:2073`) and Switch 2-protocol third-party controllers.
+
+## Opening Switch 2 Settings
+
+Switch 2 controls live under **Emulation > Configure > Controls > Advanced > Switch 2 Controllers**. The card shows connected controllers, **Find Controllers** / **Stop Searching**, **Join / Split Joy-Con**, Joy-Con 2 mouse options and mouse sensitivity. **Open Settings...** contains the remaining connection, motion, vibration and GL/GR/C settings, while **Show advanced settings** reveals the tuning options in the card. Per-game overrides for Joy-Con 2 mouse and GL/GR/C buttons are available under **Properties > Input**. All settings apply live in-game without restarting and are saved to `qt-config.ini`.
+
+### BLE Scanner Auto-Stop, Pairing & Live Pairing Help
+
+- **Find Controllers**: Starts a manual search from the **Switch 2 Controllers** card in **Configure > Controls > Advanced** (or from **Open Settings...**). Connected controllers and search progress appear in the card.
+- **Auto-Stop After Connect (Recommended, Default)**: On launch, BLE scanning stops automatically as soon as your Joy-Con 2 pair or Pro Controller 2 connects (or after a 25-second startup window), freeing 100% of 2.4 GHz radio airtime for HD Rumble 2 and optical mouse tracking. Stopping the scanner never disconnects active controllers.
+- **Drop Recovery**: If one half of an active Joy-Con 2 pair or a connected Pro Controller 2 drops unexpectedly, scanning reopens automatically for up to 30 seconds until it reconnects, then stops again. Intentional sleep does not reopen scanning.
+- **Scan / Add Controller (Stop Scanning)**: Opens a 30-second manual scan window anytime so you can add a second Joy-Con 2 pair or a Pro Controller 2 on demand without disrupting active controllers.
+- **Always Scan (Hot-Join)**: Optional continuous background scanning available in **Configure > Controls > Advanced > Switch 2 BLE Scanner Mode**.
+- **Auto-Connect Saved Controllers on Launch**: Automatically reconnects previously paired controllers into their saved player slots when Eglantine starts.
+- **Join / Split Pair**: Switches live between Player 1 Dual Joy-Con 2 and split Player 1 (Left) + Player 2 (Right). A configurable hotkey (**Toggle Switch 2 Joy-Con Join/Split**, default `Ctrl+J`) is available under **Configure > Hotkeys**.
+- **Rumble Diagnostics**: Includes **Check All**, **Left**, **Right**, **Pro Controller**, **Both**, **1-Up**, and **Coin** under **Controls > Advanced > Switch 2 Controllers > Open Settings...**.
+
+### Joy-Con 2 Optical Mouse Mode & Built-In PC Mouse Emulation
+
+Physical Joy-Con 2 optical sensors feed directly into Eglantine's guest Switch 2 `Nmouse` / `Jcms` mouse subsystem without moving the host OS desktop cursor. Users without physical Joy-Con 2 hardware (or playing with DualSense, Xbox, Pro 1, or Keyboard in **Dual Joycons (Joy-Con 2 Pair)** mode) can also use their regular PC mouse directly as a virtual Joy-Con 2 mouse.
+
+- **Mouse input** (live in **Configure > Controls > Advanced > Switch 2 Controllers**):
+  - **Auto (Joy-Con 2 / PC Mouse)** *(Default)*: Physical Joy-Con 2 optical sensors own the stream whenever placed on a surface; otherwise, relative PC mouse movement inside the focused game window feeds `Nmouse` / `Jcms` automatically.
+  - **Physical Joy-Con 2 Only**: Uses physical Joy-Con 2 optical sensors exclusively.
+  - **PC Mouse Only**: Always drives guest Joy-Con 2 mouse input from your PC mouse (completely independent of legacy **Mouse Panning** and **USB Mouse** toggles).
+  - **Off**: Disables Joy-Con 2 mouse input.
+- **Map PC Mouse Clicks to R/ZR (or L/ZL)** (in **Controls > Advanced**, default ON): Maps Left/Right PC mouse clicks to Joy-Con 2 shoulder buttons (`R`/`ZR`, or `L`/`ZL` when **Force Left Joy-Con 2** is selected) only while the game window is focused and PC mouse emulation is active.
+- **Quick Toggle Hotkey**: Press `F9` (**Toggle Switch 2 PC Mouse Mode**, configurable under **Configure > Hotkeys**) to pause or resume PC mouse emulation mid-game without leaving fullscreen.
+
+- **Mouse hand** (live in **Configure > Controls > Advanced > Switch 2 Controllers** and per-game **Properties > Input**):
+  - **Auto (Dual / Surface Detect)**: Default real Switch 2 behavior — both Left and Right Joy-Con 2 sensors report natively when placed on a surface (`surface < Lift-Off Threshold`).
+  - **Force Right Joy-Con 2**: Routes the Right Joy-Con 2 optical sensor as the primary active mouse (including games that only read mouse slot 0) and suppresses Left optical noise.
+  - **Force Left Joy-Con 2**: Routes the Left Joy-Con 2 optical sensor as the primary active mouse (ideal for left-handed play or single-cursor games) and suppresses Right optical noise.
+  - **Swap Left/Right Mouse**: Swaps Left and Right optical mouse slots cleanly.
+  - **Right-Only Hybrid**: Uses the Right Joy-Con 2 as a mouse while the Left Joy-Con 2 stays a standard gamepad half.
+  - **Off**: Disables physical Joy-Con 2 optical mouse input so host PC mouse fallback is used.
+- **Sensitivity**: Scales optical mouse speed linearly from `0.25x` (`25%`) to `3.00x` (`300%`) live in-game without affecting HD Rumble 2.
+- **Optical Stabilizer**: `Raw`, `Stable` (default), or `VStable` delta filtering (in **Controls > Advanced**).
+- **1000 Hz Optical Mouse Smoothing**: Smoothly interpolates BLE optical deltas between reports for high-refresh displays (in **Controls > Advanced**).
+- **Lift-Off Threshold**: Adjusts the surface distance cutoff (`100` to `2500`, default `1000`) so lifting the controller zeroes motion without cursor jumps (in **Controls > Advanced**).
+
+### 9-Axis / 6-Axis Gyro & Dual Joy-Con Gyro (DJG)
+
+- **Gyro Mode**:
+  - **6-Axis Only**: Uses calibrated ICM-42670-P gyroscope and accelerometer data with stationary bias removal.
+  - **9-Axis Assist**: Fuses calibrated AK09919C magnetometer heading data to cancel yaw drift, with magnetic-interference confidence gating and seamless fallback to 6-axis stabilization if interference is detected or magnetometer data is absent.
+- **Horizon Lock**: Removes roll tilt while keeping pitch and yaw aligned to the horizontal plane.
+- **Soft Deadzone**: Smoothly ramps angular velocity from zero above the threshold without step jumps.
+- **Dual Joy-Con Gyro (DJG)**: Combines motion from both Joy-Con 2 halves with selectable **Dominant Side** (`Left`, `Right`, or `None`), opposite-direction jitter rejection, `2x` sub-side acceleration cap, automatic sub-side promotion, and configurable **DJG Trigger Action** (`Switch Dominant Side`, `Switch Gyro Side`, or `Single Side Toggle`).
+- **Calibration**: Run **Calibrate Gyro (2 s Stationary)** or **Calibrate Magnetometer (Figure-8)** to save per-controller biases to `qt-config.ini`.
+
+### Programmable GL, GR & C Buttons (Charging Grip & Pro Controller 2)
+
+Eglantine enables Joy-Con 2 Charging Grip back buttons (`0x08:0x02`) automatically during initialization and supports `GL` (Left Charging Grip / Pro 2), `GR` (Right Charging Grip / Pro 2), and `C` across both BLE and wired USB. Assign `GL`, `GR`, and `C` globally in **Configure > Controls** or per-game in **Properties > Input** to their native Switch 2 inputs, any standard controller button (including cross-half bindings in Dual Joy-Con 2 mode), a multi-button chord (`L + R`, `ZL + ZR`, `A + B`, `X + Y`, `Plus + Minus`), **DJG Trigger**, **Mouse Sensitivity Cycle**, **Right-Only Mouse Overlay**, or **L/R Mouse Override Toggle**, or pick a preset in **Controls > Advanced**.
+
+### Sticks & Native HD Rumble 2 Tuning
+
+- **Stick Radial Deadzone**: Adjustable `0%` to `20%` radial deadzone applied live to connected Switch 2 controllers.
+- **HD Rumble 2 Weak Boost (`0%–100%`, default `0%`)** (`switch2_rumble_weak_boost`): Smooth soft-knee gamma lift applied only to subtle amplitudes (`0.001..0.35`) **after** the `<= 0.001` silence gate, so quiet menus and idle games never buzz.
+- **Joy-Con 2 HD Rumble 2 Strength (`0%–150%`, default `100%`)** (`switch2_jc2_rumble_strength`): Scales Joy-Con 2 amplitude cleanly with a smooth soft-limiter above `100%` into the hard combined-band ceiling (`lf_amp + hf_amp <= 450 / 1023`) enforced last so Joy-Con 2 actuators can never mechanically rattle.
+- **Pro Controller 2 HD Rumble 2 Strength (`0%–150%`, default `100%`)** (`switch2_pro2_rumble_strength`): Independent strength slider for Pro Controller 2's larger LRAs (bounded by the console `1002 / 1023` combined cap). All three sliders live under **Configure > Controls > Advanced** (and **Controls > Vibration > HD Rumble...**) under dedicated `switch2_*` INI keys, completely isolated from legacy `Controls.hd_rumble_gain` / `Controls.hd_rumble_low_boost`.
+
+### Power, Sleep & PC Suspend/Resume
+
+- **Put Switch 2 Controllers to Sleep**: Sends the Switch 2 BLE power-off/sleep sequence (`0x01:0x06` / `0x06:0x02`) and cleanly disconnects all connected wireless Switch 2 controllers.
+- **Sleep Controllers on Exit / PC Sleep** (default ON): Automatically puts connected wireless Switch 2 controllers to sleep when Eglantine exits or Windows enters suspend (`WM_POWERBROADCAST`), and restarts Bluetooth discovery automatically on resume.
+- **Inactivity Sleep Timer** (`Off`, `5`, `10`, `15`, or `30` minutes): Automatically puts idle wireless controllers to sleep to preserve battery.
+- **Single-Half Recovery**: If one Joy-Con 2 in a Dual pair sleeps or drops, only that half's buttons, stick, mouse sensor, and rumble are cleared; waking it with any button reattaches it to the same Player slot and LED.
+
+### Optional Windows 133 Hz Mode (WinUSB Direct HCI)
+
+By default, Eglantine uses **Standard WinRT (No Driver)** and requires zero external drivers. Users who want locked `7.5 ms` (`133 Hz`) wireless BLE polling and `8 ms` HD Rumble 2 pacing can optionally select **WinUSB Direct HCI (133 Hz Dongle)** under **Windows BLE Backend**:
+
+:::warning[External Spare Dongle Only]
+Only bind a **separate external USB Bluetooth dongle** with a compatible **CSR8510** chipset (`0A12:0001`, such as a genuine TP-Link UB400) to `WinUSB` in [Zadig](https://zadig.akeo.ie/). **Never** replace the driver on your laptop's built-in Intel (`8087:*`), Realtek (`0BDA:*` / UB500 `2357:0604`), MediaTek (`0E8D:*` / `13D3:*`), Qualcomm (`0CF3:*` / `0489:*`), or Barrot (`33FA:0001`) Bluetooth adapter — those require Windows host firmware and are automatically rejected. If no compatible WinUSB dongle is detected, Eglantine automatically falls back to **Standard WinRT (No Driver)**.
+:::
+
+### Windows Bluetooth Troubleshooting
+
+- **Adapter Off / Unavailable**: Ensure Windows Bluetooth is enabled in system settings; Eglantine displays live adapter status in the Switch 2 Controllers dialog.
+- **Stale Windows Pairing**: If a Joy-Con 2 or Pro Controller 2 refuses to connect, remove any old pairing entry in Windows **Bluetooth & devices** settings and wait ~10 seconds for the controller's pairing cooldown before pressing Sync.
+- **BLE Link Health**: Check the live **Avg/Worst Gap (ms)** and **Stalls/min** columns in **Switch 2 Controllers** (`>= 50 ms` gap counts as a stall) to diagnose RF interference or USB 3.0 dongle proximity.

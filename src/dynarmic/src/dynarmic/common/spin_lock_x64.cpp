@@ -20,6 +20,7 @@ void EmitSpinLockLock(Xbyak::CodeGenerator& code, Xbyak::Reg64 ptr, Xbyak::Reg32
     code.L(loop);
 
     if (waitpkg) {
+        Xbyak::Label released;
         code.push(Xbyak::util::rax);
         code.push(Xbyak::util::rbx);
         code.push(Xbyak::util::rdx);
@@ -29,10 +30,13 @@ void EmitSpinLockLock(Xbyak::CodeGenerator& code, Xbyak::Reg64 ptr, Xbyak::Reg32
         code.db(0x0F); code.db(0xAE);
         code.db(uint8_t((3 << 6) | ((6 & 7) << 3) | (ptr.getIdx() & 7)));
 
+        code.cmp(code.dword[ptr], 0);
+        code.je(released);
         code.mov(Xbyak::util::eax, 0xFFFFFFFF);
         code.mov(Xbyak::util::edx, Xbyak::util::eax);
         code.mov(Xbyak::util::ebx, 1);
         code.umwait(Xbyak::util::ebx);
+        code.L(released);
         code.pop(Xbyak::util::rdx);
         code.pop(Xbyak::util::rbx);
         code.pop(Xbyak::util::rax);

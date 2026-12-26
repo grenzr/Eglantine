@@ -141,12 +141,17 @@ before `SVCI` runs, because replayed service handlers read those globals.
 fresh boot by replaying recorded IPC/TIPC creation and setup commands
 (`CreationNode`) in parent-before-child order. A parent's children are ordered by
 `parent_setup_count` so setup commands (such as `hid` applet-resource setup)
-run before dependent children.
+run before dependent children. `PMAP` has already re-applied the lock of a
+service's transfer memory by then, so `SVCI` releases it before recreating the
+`KTransferMemory`, which takes the lock itself. The hardware audio decoder
+(`IHwacodManager`) keeps the last setup command of each decoder; its decoders
+start with an empty Opus history after a load.
 
-When one IPC call returns multiple objects recorded as consecutive
-`CreationNode` entries (such as `nx2:gsv` TIPC 204), `SVCI` reuses the cached
-outgoing copy/domain objects from the preceding replay when no objects were
-moved, instead of invoking the command twice.
+When one IPC call returned several objects (such as `nx2:gsv` TIPC 204, or a
+session together with its event), each is a `CreationNode` with the same call id.
+`SVCI` takes them from one replay instead of invoking the command twice. States
+from `SVCI` v3 have no call ids; there it uses the newest replay of an identical
+request whose object is still free.
 
 Fresh-boot replay runs on `am`'s service thread (core 3) with
 `kernel.SetCurrentEmuThread` temporarily switched to the application's unstarted
@@ -183,22 +188,31 @@ event signals because buffer timestamps count from the device's played sample
 total; same-boot loads stop and drop post-save buffers before restoring.
 `IAudioRenderer` saves voice state and dirty-only splitters/in-use mixes
 (replaying mixes through `MixInfo::Update` and adopting `Attached` memory
-pools), and `IAudioDevice` saves event signals and output volume.
+pools) and the write positions of circular buffer sinks, and `IAudioDevice` saves event signals and output volume. A same-boot
+load gives a changed `IAudioRenderer` a new, empty work buffer before it restores
+the saved state. The audio thread finishes the command list it is processing and
+then waits while a state is saved or applied, so it does not write guest memory
+in between. A load drops the list that is still waiting.
 
 Video decoder sessions (`nx2:vdecsvc`) wait up to 500 ms for the decode thread
 to go idle and save client-visible queues, images, fences, and decoder
 syncpoint state without the host FFmpeg decoder context. After a load, the
 session drops queued/incoming packets until a keyframe
-(`CanDetectVideoKeyframe` supports H.264 IDR, VP8, and VP9, while passing
+(`CanDetectVideoKeyframe` supports H.264 IDR, VP8, VP9, and AV1 key
+frames with a sequence header, while passing
 H.264 parameter sets through), and frames decoded but not yet written to an
 output image are lost.
 
 ### GPU state and nvdrv replay (GPUS)
 
 Saving and same-boot validation drain the GPU thread (`DrainBeforeSave`) and
-refuse if channels do not go idle, ensuring queued semaphore releases and GPU
-writes reach guest memory before `PMEM` reads it and cannot overwrite restored
-state afterward.
+refuse if channels do not go idle. An NVN replay that stops at an event the
+paused game has not set yet can't go idle, so the game runs for a few
+milliseconds at a time until the replay gets past it. The save or load is
+refused if the replay still waits after 600 such runs. A replay held back for a
+fence is left to the drain. The drain ensures queued semaphore releases
+and GPU writes reach guest memory before `PMEM` reads it and cannot overwrite
+restored state afterward.
 
 `IoctlJournal` records state-building `nvdrv` ioctls and compacts them in place
 (dropping matched unmaps/frees, closed fds, closed channel binds, and
@@ -249,10 +263,42 @@ waiters (`m_restore_waiters`/`m_restore_signals`) and restores `HasWaiterFlag`
 on the condition-variable key word so early signals before the waiter re-queues
 are not lost.
 
+### NVN GPU contents
+
+`NVNH` v4 stores what guest memory does not have, read back on the replay thread
+after the drain:
+
+- `MapVirtual` runs of every virtual pool, checked against the saved pools.
+- CPU-no-access pools: only the 4 KiB pages that differ from guest memory. The
+  pool uploads its guest storage on first use, so a fresh boot uploads that and
+  then writes the saved pages over it. Guest memory itself is never changed,
+  because the game may already use it for something else.
+- GPU-written images in their host format, ordered by last GPU write so
+  overlapping textures resolve as before. An image that was uploaded from a
+  CPU-no-access pool is stored too when its bytes changed there. An image the GPU
+  wrote only some levels of keeps that split: its other levels load from guest
+  memory again. An image whose guest memory the CPU has written since is marked,
+  so that it is not copied into newer textures over the same memory.
+- GPU-written sparse images: only the mapped tiles that are bound and current.
+  A tile the CPU wrote since its upload, or one still waiting for an upload, is
+  read from guest memory again after the load. A saved tile that gets no device
+  memory on load counts as a block that cannot be restored; the image's other
+  tiles are restored anyway.
+
+A fresh boot recreates pools, mappings and textures, then restores the contents.
+A texture block whose layout or host format no longer fits is skipped with a
+warning; any other block that cannot be restored fails the load. A same-boot
+load restores the same blocks over the live objects, because it marks all guest
+memory as written and sparse tiles would otherwise be read from there again. It
+first uploads the restored guest memory to every CPU-no-access pool, because the
+saved pages only cover what differed and the GPU may have written other pages
+since. A block it cannot restore keeps its current contents, except that a
+sparse image short of device memory takes the tiles that fit.
+
 ### Refused states
 
-- Saving and loading are refused when save states were not enabled at boot or
-  when the VTX-HLE (`NVN`) graphics path is active (`Result::Unsupported`).
+- Saving and loading are refused when save states were not enabled at boot
+  (`Result::Unsupported`).
 - Saving is refused when the GPU fails to go idle, open GPU channels run without
   Switch 2 macros (`!Tegra::g_nx2_ampere`), or the `nvdrv` ioctl journal is
   tainted by an unreplayable ioctl.
@@ -260,7 +306,7 @@ are not lost.
   or pending sparse block backings (whose data lives outside guest memory), or
   when `nx2:gsv` has decoder images with outstanding GPU mappings.
 - Saving is refused when a `nx2:vdecsvc` session uses a codec without keyframe
-  detection (such as AV1) or its decode thread does not go idle within 500 ms.
+  detection or its decode thread does not go idle within 500 ms.
 - Saving is refused when a host dummy thread is in the application thread list,
   a thread waits in a non-idempotent SVC (`ReplyAndReceive*`,
   `SendSyncRequestWithUserBuffer`, `SendSyncRequestLight`,
@@ -273,8 +319,14 @@ are not lost.
 - Loading is refused when header checks fail, `CTIM` must advance a non-native
   host clock or finds missing non-service timing events, `PMAP`/`KRNL`/`SVCI`/
   `SVST`/`GPUS` detect incompatible layouts or changed non-restorable objects, a
-  same-boot load sees live pending IPC sync requests or missing non-thread
+  same-boot load still sees live pending IPC sync requests after 600 short runs
+  of the game or missing non-thread
   handles, or `SVST` sees syncpoints ahead on fresh boot or behind on rewind.
+
+Before a same-boot load, the game runs for a few milliseconds at a time until no
+thread waits inside an IPC request. Socket `Poll` and `Select` calls report a
+timeout during these runs, because a network thread can otherwise wait in them
+forever.
 
 ## Consequences
 
@@ -284,17 +336,21 @@ sync whenever new services, SVCs, or ioctls are added.
 
 ### Known gaps
 
-- VTX-HLE (`NVN`) graphics path has no save-state section and is refused on both
-  save and load.
+- VTX-HLE (`NVN`) states (`NVNH` v4) do not hold multisampled images, images
+  over 512 MiB, or images whose texture was destroyed.
 - GPU-only backings, `nx2:gpu`-backed sparse blocks, and `nx2:gsv` decoder
   images with active GPU mappings are refused rather than serialized.
 - Switch 1 GPU macros are not saved when open GPU channels are present.
-- Video codecs without keyframe detection (such as AV1) are refused, and
+- Video codecs without keyframe detection are refused, and
   supported codecs lose decoded frames not yet copied to an output image.
+- Files in temporary save data are not saved; a load in a new session starts
+  with empty temporary storage.
 - Non-idempotent waits, post-signal `WaitProcessWideKeyAtomic` mutex hand-offs,
   and host dummy threads in the application thread list cannot be saved.
 - `IAudioRenderer` DSP effect history (such as delay lines) starts empty on
-  restore.
+  restore. The first update after a load treats every effect as new, so its
+  work buffers are attached and its state is initialized again; the DSP also
+  initializes an enabled limiter, delay or reverb whose state is still empty.
 - Backing-hole skipping (`IsUntouched`) is Linux-only (`memfd` `SEEK_DATA`);
   other platforms read and write zeroed blocks normally.
 - Same-boot loads cannot recreate closed or altered GPU objects, `nvdrv` fds, or

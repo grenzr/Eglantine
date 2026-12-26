@@ -11,13 +11,21 @@ CPMUtil is a wrapper around CPM that reduces boilerplate and adds utility functi
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `CPMUTIL_FORCE_SYSTEM` | `OFF` | Prefer system packages and fail if one cannot be found. |
-| `CPMUTIL_FORCE_BUNDLED` | `ON` on MSVC, Android, and iOS; `OFF` elsewhere | Prefer bundled packages. |
+| `CPMUTIL_FORCE_BUNDLED` | `ON` on Windows, Android, and iOS; `OFF` elsewhere | Prefer bundled packages. |
 | `CPMUTIL_PATCH_DIR` | `${CPMUTIL_ROOT}/.patch` | Directory for package patches, stored under `<patch-dir>/<JSON-key>/`. |
 | `CPM_SOURCE_CACHE` | `${CPMUTIL_ROOT}/.cache/cpm` | Cache for downloaded dependencies. |
 
 `CPMUTIL_ROOT` is `${PROJECT_SOURCE_DIR}` in project mode. In CMake script mode, it defaults to `${CMAKE_SOURCE_DIR}` and can be set explicitly.
 
 CPMUtil uses `cpmfile.json` as its dependency manifest; the implementation does not read or generate a lockfile.
+
+`ci: true` entries name prebuilt per-platform artifact overrides for builds that set
+`YUZU_USE_BUNDLED_*` options or use the Windows/Android defaults. They are kept as
+explicit platform overrides next to the canonical source entry: `openssl-ci`
+with `openssl`, `sdl3-ci` with `sdl3`, `sirit-ci` with `sirit`, and the
+`ffmpeg-ci*` entries with `ffmpeg`. Local and system-package builds use the
+source entry; changing a prebuilt artifact requires a new release tag in the
+artifact repository rather than rewriting the source pin.
 
 ## About
 
@@ -331,13 +339,13 @@ From here, calling `find_package(OpenSSL)` will use the bundled OpenSSL.
 
 If you'd like to use customized Qt builds, CPMUtil provides a convenience function that allows you to add Qt builds. This usage and setup is subject to change.
 
-See [crueter-ci/Qt](https://github.com/crueter-ci/Qt) for an example of how one might build customized Qt. To add a Qt build to your project, use `AddQt(<repository> <version>)`, e.g.:
+See [crueter-ci/Qt](https://github.com/crueter-ci/Qt) for an example of how one might build customized Qt. To add a Qt build to your project, use `AddQt(<repository> <version> [<artifact-version>])`. The optional third argument selects the asset version when the release tag differs, e.g.:
 
 ```cmake
-AddQt(Eden-CI/Qt 6.11.1)
+AddQt(crueter-ci/Qt v6.9.3 6.9.3)
 ```
 
-Then, call `find_package(Qt6 ...)` and it will pull Qt from your downloaded source.
+Then, call `find_package(Qt6 ...)` and it will pull Qt from your downloaded source. `AddQt` clears cached Qt directory variables before finding the new package, so reconfiguring an existing build tree after a package change does not keep the previous Qt.
 
 ## Addendum: Package-Specific Overrides
 

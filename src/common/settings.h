@@ -200,6 +200,7 @@ struct Values {
                                        Specialization::Scalar | Specialization::Percentage,
                                        true,
                                        true};
+    SwitchableSetting<bool> low_audio_latency{linkage, false, "low_audio_latency", Category::Audio};
     Setting<bool, false> audio_muted{
                                      linkage, false, "audio_muted", Category::Audio, Specialization::Default, true, true};
     Setting<bool, false> dump_audio_commands{
@@ -451,7 +452,7 @@ struct Values {
                                                       true};
 
     SwitchableSetting<AntiAliasing> anti_aliasing{linkage,
-                                                  AntiAliasing::Fxaa,
+                                                  AntiAliasing::None,
                                                   "anti_aliasing",
                                                   Category::Renderer,
                                                   Specialization::Default,
@@ -945,6 +946,65 @@ struct Values {
     SwitchableSetting<int> hd_rumble_gain{linkage, 100, "hd_rumble_gain", Category::Controls};
     SwitchableSetting<int> hd_rumble_low_boost{linkage, 0, "hd_rumble_low_boost",
                                                Category::Controls};
+    Setting<int> sw2_rumble_gain{linkage, 100, "sw2_rumble_gain", Category::Controls};
+    Setting<int> sw2_jc2_rumble_gain{linkage, 100, "sw2_jc2_rumble_gain", Category::Controls};
+    Setting<int> sw2_pro2_rumble_gain{linkage, 100, "sw2_pro2_rumble_gain", Category::Controls};
+    Setting<int> switch2_rumble_weak_boost{linkage, 0, "switch2_rumble_weak_boost",
+                                           Category::Controls};
+    Setting<int> switch2_jc2_rumble_strength{linkage, 100, "switch2_jc2_rumble_strength",
+                                             Category::Controls};
+    Setting<int> switch2_pro2_rumble_strength{linkage, 100, "switch2_pro2_rumble_strength",
+                                              Category::Controls};
+    Setting<bool> sw2_auto_connect{linkage, true, "sw2_auto_connect", Category::Controls};
+    Setting<int> sw2_ble_scan_mode{linkage, 0, "sw2_ble_scan_mode", Category::Controls};
+    Setting<int> sw2_ble_backend{linkage, 0, "sw2_ble_backend", Category::Controls};
+    Setting<bool> sw2_sleep_on_exit{linkage, true, "sw2_sleep_on_exit", Category::Controls};
+    Setting<int> sw2_inactivity_sleep_min{linkage, 15, "sw2_inactivity_sleep_min",
+                                          Category::Controls};
+    Setting<int> sw2_stick_deadzone{linkage, 5, "sw2_stick_deadzone", Category::Controls};
+    SwitchableSetting<bool> sw2_mouse_enabled{linkage, true, "sw2_mouse_enabled",
+                                              Category::Controls};
+    Setting<int> switch2_mouse_source{linkage, 0, "switch2_mouse_source", Category::Controls};
+    Setting<int> switch2_pc_mouse_cursor_mode{linkage, 0, "switch2_pc_mouse_cursor_mode",
+                                              Category::Controls};
+    Setting<bool> switch2_pc_mouse_click_map{linkage, true, "switch2_pc_mouse_click_map",
+                                             Category::Controls};
+    Setting<bool> switch2_pc_wasd_stick{linkage, false, "switch2_pc_wasd_stick",
+                                        Category::Controls};
+    Setting<int> switch2_pc_wasd_up{linkage, 'W', "switch2_pc_wasd_up", Category::Controls};
+    Setting<int> switch2_pc_wasd_down{linkage, 'S', "switch2_pc_wasd_down", Category::Controls};
+    Setting<int> switch2_pc_wasd_left{linkage, 'A', "switch2_pc_wasd_left", Category::Controls};
+    Setting<int> switch2_pc_wasd_right{linkage, 'D', "switch2_pc_wasd_right", Category::Controls};
+    Setting<int> sw2_mouse_mode{linkage, 1, "sw2_mouse_mode", Category::Controls};
+    SwitchableSetting<int> sw2_mouse_hand_override{linkage, 0, "sw2_mouse_hand_override",
+                                                   Category::Controls};
+    SwitchableSetting<int> sw2_mouse_sensitivity{linkage, 100, "sw2_mouse_sensitivity",
+                                                 Category::Controls};
+    Setting<int> sw2_mouse_stabilizer{linkage, 1, "sw2_mouse_stabilizer", Category::Controls};
+    Setting<bool> sw2_mouse_smoothing_1000hz{linkage, true, "sw2_mouse_smoothing_1000hz",
+                                             Category::Controls};
+    Setting<int> sw2_mouse_liftoff_threshold{linkage, 1000, "sw2_mouse_liftoff_threshold",
+                                             Category::Controls};
+    Setting<int> sw2_gyro_mode{linkage, 1, "sw2_gyro_mode", Category::Controls};
+    Setting<bool> sw2_gyro_horizon_lock{linkage, false, "sw2_gyro_horizon_lock",
+                                        Category::Controls};
+    Setting<int> sw2_gyro_soft_deadzone{linkage, 0, "sw2_gyro_soft_deadzone", Category::Controls};
+    Setting<bool> sw2_djg_enabled{linkage, false, "sw2_djg_enabled", Category::Controls};
+    Setting<int> sw2_djg_dominant_side{linkage, 1, "sw2_djg_dominant_side", Category::Controls};
+    Setting<int> sw2_djg_trigger_action{linkage, 0, "sw2_djg_trigger_action", Category::Controls};
+    Setting<std::string> sw2_gyro_bias_l{linkage, "", "sw2_gyro_bias_l", Category::Controls};
+    Setting<std::string> sw2_gyro_bias_r{linkage, "", "sw2_gyro_bias_r", Category::Controls};
+    Setting<std::string> sw2_gyro_bias_pro{linkage, "", "sw2_gyro_bias_pro", Category::Controls};
+    Setting<std::string> sw2_mag_cal_l{linkage, "", "sw2_mag_cal_l", Category::Controls};
+    Setting<std::string> sw2_mag_cal_r{linkage, "", "sw2_mag_cal_r", Category::Controls};
+    Setting<std::string> sw2_mag_cal_pro{linkage, "", "sw2_mag_cal_pro", Category::Controls};
+    Setting<int> sw2_btn_preset{linkage, 0, "sw2_btn_preset", Category::Controls};
+    SwitchableSetting<int> sw2_btn_gl_action{linkage, 0, "sw2_btn_gl_action", Category::Controls};
+    SwitchableSetting<int> sw2_btn_gr_action{linkage, 0, "sw2_btn_gr_action", Category::Controls};
+    SwitchableSetting<int> sw2_btn_c_action{linkage, 0, "sw2_btn_c_action", Category::Controls};
+    SwitchableSetting<u32> sw2_btn_gl_chord{linkage, 0, "sw2_btn_gl_chord", Category::Controls};
+    SwitchableSetting<u32> sw2_btn_gr_chord{linkage, 0, "sw2_btn_gr_chord", Category::Controls};
+    SwitchableSetting<u32> sw2_btn_c_chord{linkage, 0, "sw2_btn_c_chord", Category::Controls};
     Setting<int> hd_rumble_usb_interval_ms{linkage, 15, "hd_rumble_usb_interval_ms", Category::Controls};
     Setting<bool> hd_rumble_envelope_5ms{linkage, true, "hd_rumble_envelope_5ms",
                                          Category::Controls};
@@ -1064,6 +1124,15 @@ struct Values {
                           false,
                           nullptr,
                           RestartRequirement::None};
+    Setting<std::string> mcp_address{linkage,
+                                     std::string{"127.0.0.1"},
+                                     "mcp_address",
+                                     Category::Debugging,
+                                     Specialization::Default,
+                                     true,
+                                     false,
+                                     nullptr,
+                                     RestartRequirement::None};
     Setting<bool> mcp_allow_writes{linkage,
                                    false,
                                    "mcp_allow_writes",
@@ -1085,6 +1154,8 @@ struct Values {
     Setting<bool> mcp_debug_server{linkage, false, "mcp_debug_server", Category::Debugging};
     Setting<u16> mcp_debug_server_port{linkage, 6545, "mcp_debug_server_port",
                                        Category::Debugging};
+    Setting<std::string> mcp_debug_server_bind_address{
+        linkage, std::string{"127.0.0.1"}, "mcp_debug_server_bind_address", Category::Debugging};
     SwitchableSetting<std::string> program_args{linkage,
                                                 std::string(),
                                                 "program_args",

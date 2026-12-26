@@ -48,7 +48,7 @@ Desktop defaults to GPU accuracy **High** (`src/common/settings.h:585`). So ever
 - [x] **Drop hot-page tracking for emulated GPU buffers.**
   - The earlier 1.2 ms/frame estimate included once-per-frame upload reuse, which can miss CPU writes between draws. Uploading on every use preserves those writes and incurs extra copies.
   - In OoT at High accuracy with the emulated Vulkan GPU and the speed limit disabled, the last 600 gameplay frames averaged 33.54 ms (29.8 FPS) with normal tracking and 55.81 ms (17.9 FPS) with hot pages. Both runs started without compatible disk pipelines. Frame captures confirmed the same Kokiri Forest scene.
-  - A separate emulated GPU test reported a drop from about 52 FPS to 30 FPS or lower with hot pages enabled. Removed the experiment, including the `EDEN_NX2_HOT_PAGES` switch. Uploads restore normal tracking even for repeatedly written pages.
+  - A separate emulated GPU test reported a drop from about 52 FPS to 30 FPS or lower with hot pages enabled. Removed the experiment, including its switch. Uploads restore normal tracking even for repeatedly written pages.
 - [ ] **Keep synchronous readback for GPU-modified textures at High accuracy.**
   - `texture_cache.h` waits when it finds a downloadable GPU-modified image. Compute writes, DMA, and aliases can leave such images dirty without binding them as render targets.
   - `forced_flushed` is a policy flag. It can be set before a download completes and can outlive a later write. `BindRenderTarget` queues preemptive downloads on binding changes, so testing the current bindings cannot establish that guest memory contains the latest contents.

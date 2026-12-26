@@ -16,4 +16,46 @@ SPDX-License-Identifier: GPL-2.0-or-later
     <qresource prefix="/img">
         <file alias="eglantine.ico">../../dist/eden.ico</file>
     </qresource>
+    <qresource prefix="/qml">
+        <file alias="ConfigureApplets.qml">qml/ConfigureApplets.qml</file>
+        <file alias="ConfigureAudio.qml">qml/ConfigureAudio.qml</file>
+        <file alias="ConfigureCpu.qml">qml/ConfigureCpu.qml</file>
+        <file alias="ConfigureDebugTab.qml">qml/ConfigureDebugTab.qml</file>
+        <file alias="ConfigureFilesystem.qml">qml/ConfigureFilesystem.qml</file>
+        <file alias="ConfigureFrameGeneration.qml">qml/ConfigureFrameGeneration.qml</file>
+        <file alias="ConfigureGeneral.qml">qml/ConfigureGeneral.qml</file>
+        <file alias="ConfigureGraphics.qml">qml/ConfigureGraphics.qml</file>
+        <file alias="ConfigureGraphicsAdvanced.qml">qml/ConfigureGraphicsAdvanced.qml</file>
+        <file alias="ConfigureGraphicsExtensions.qml">qml/ConfigureGraphicsExtensions.qml</file>
+        <file alias="ConfigureGpu.qml">qml/ConfigureGpu.qml</file>
+        <file alias="ConfigureHotkeys.qml">qml/ConfigureHotkeys.qml</file>
+        <file alias="ConfigureInputAdvanced.qml">qml/ConfigureInputAdvanced.qml</file>
+        <file alias="ConfigureInputPlayer.qml">qml/ConfigureInputPlayer.qml</file>
+        <file alias="ConfigureNetwork.qml">qml/ConfigureNetwork.qml</file>
+        <file alias="ConfigureProfileManager.qml">qml/ConfigureProfileManager.qml</file>
+        <file alias="ConfigureRam.qml">qml/ConfigureRam.qml</file>
+        <file alias="ConfigureShaders.qml">qml/ConfigureShaders.qml</file>
+        <file alias="ConfigureSystem.qml">qml/ConfigureSystem.qml</file>
+        <file alias="ConfigureUi.qml">qml/ConfigureUi.qml</file>
+        <file alias="ConfigureWeb.qml">qml/ConfigureWeb.qml</file>
+        <file alias="ConsoleInputBar.qml">qml/ConsoleInputBar.qml</file>
+        <file alias="TitleBar.qml">qml/TitleBar.qml</file>
+        <file alias="QuickStart.qml">qml/QuickStart.qml</file>
+        <file alias="PerformanceFeatureRow.qml">qml/PerformanceFeatureRow.qml</file>
+        <file alias="PerformanceVendorPage.qml">qml/PerformanceVendorPage.qml</file>
+        <file alias="InputBindingButton.qml">qml/InputBindingButton.qml</file>
+        <file alias="SettingRow.qml">qml/SettingRow.qml</file>
+        <file alias="SettingsButton.qml">qml/SettingsButton.qml</file>
+        <file alias="SettingsCard.qml">qml/SettingsCard.qml</file>
+        <file alias="SettingsCheckBox.qml">qml/SettingsCheckBox.qml</file>
+        <file alias="SettingsComboBox.qml">qml/SettingsComboBox.qml</file>
+        <file alias="SettingsPage.qml">qml/SettingsPage.qml</file>
+        <file alias="SettingsRadioButton.qml">qml/SettingsRadioButton.qml</file>
+        <file alias="SettingsSearchField.qml">qml/SettingsSearchField.qml</file>
+        <file alias="SettingsSearchResults.qml">qml/SettingsSearchResults.qml</file>
+        <file alias="SettingsSlider.qml">qml/SettingsSlider.qml</file>
+        <file alias="SettingsSpinBox.qml">qml/SettingsSpinBox.qml</file>
+        <file alias="SettingsTextField.qml">qml/SettingsTextField.qml</file>
+        <file alias="SettingsToolTip.qml">qml/SettingsToolTip.qml</file>
+    </qresource>
 </RCC>

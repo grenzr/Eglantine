@@ -36,18 +36,30 @@ exposes it through `NvnSink()`. The core never sees the Vulkan types.
 |---|---|
 | caller (guest) | `Sink` calls only enqueue a command and, for `Submit`/`Present`, an `InFlight` entry (both under one mutex, so global order is preserved). |
 | `NvnReplay` | Owns every host object (pools, textures, queue state, sync table). Processes guest commands in order, builds command buffers and submits to `device.GetGraphicsQueue()` holding `scheduler.submit_mutex` (as `PresentManager` does). |
-| `NvnEncode` | Records batches of Vulkan commands in order on behalf of replay. The replay thread owns the command pool and handles submission. |
+| `NvnEncode` | Records batches of Vulkan commands in order on behalf of replay, ends non-present command buffers and runs deferred queue submissions in the same order. Also releases replayed `Submission` objects. |
 | `NvnComplete` | Takes `InFlight` entries in seq order, waits for the timeline value, writes mirror ranges back, recycles resources, calls the completion callback in seq order and then publishes `completed_seq` for `Wait`. |
 
 `Sink::Wait(seq)` waits for `completed_seq >= seq`, i.e. for the callback of `seq` to have returned.
-The workers take no guest locks.
+The workers take no guest locks. On the guest side, up to three `NvnExpand` helpers assist the submitting
+thread with command list expansion (see Replay recording cost); they never touch host objects.
 
 For non-present work, replay can prepare the next draw while the driver records the previous
 commands. The stream copies temporary arguments into a bounded ring. Each command either joins
 that stream or waits for earlier commands and runs inline. Unknown extension chains and oversized
-payloads use the inline path. Replay joins the worker before ending a command buffer, accessing
-its pool, passing a raw handle to an external recorder or releasing a failed submission. The
+payloads use the inline path. Replay joins the worker before passing a raw handle to an external
+recorder, waiting for a flight, submitting synchronously or releasing a failed submission. The
 worker drains and exits with the replay thread. If the worker cannot start, replay records inline.
+
+`FlushSubmitBatchAsync` puts a prepared batch in the stream after its commands, so
+`vkEndCommandBuffer` and `vkQueueSubmit` run on `NvnEncode` in recording order, under
+`submit_mutex`. Early pieces, event-wait flushes and the Mario Kart World fence flush use it.
+`FlushSubmitBatch` stays synchronous and joins the worker first: presents, immediate submits,
+sparse binds, waits, texture flushes and the idle replay use it. A flight is marked submitted only
+after its `vkQueueSubmit` returned. Each command buffer has its own `VkCommandPool`, so replay can
+begin one while the worker records another. After a failure in the worker, later deferred batches
+are not submitted; replay fails their flights at its next flush, abort or idle point
+(`SettleDeferredSubmits`). `EDEN_NX2_NVN_ASYNC_SUBMIT=0` restores the shared pool and submission on
+replay, and `EDEN_NX2_NVN_ASYNC_RELEASE=0` destroys `Submission` objects on replay.
 
 ### Lifecycle across boots (`core/hle/nvn/hle_runtime.*`, tests `src/tests/nvn/lifecycle.cpp`)
 
@@ -545,9 +557,10 @@ switch2-recomp's "GPU untile"): the emulated path's `block_linear_unswizzle_3d_b
 bytes, as elements of the largest power of two up to 16 bytes that divides a row (what
 `UnswizzleTexture` does), and writes the CPU path's linear rows into a device-local buffer that
 the CPU path's regions copy into the image. The pool's bytes are read in place, at the command's
-execution, where the GPU has them: an imported pool (storage shadows over it are flushed first) or
+execution, where the GPU has them: an imported pool (storage shadows over it are flushed first), an
+imported run of a split mirror with no pending mirror write in the range (`FindImportedRange`), or
 a GPU-only pool's device-local buffer (its initial upload done first; host writes are pushed into
-it, GPU writes land there). Mirrors, virtual pools, and storages whose last GOBs lie past their
+it, GPU writes land there). Other mirrors, virtual pools, and storages whose last GOBs lie past their
 bytes copy the tiled bytes into staging (zero-padded, 1 MiB slices on the decode workers) first.
 Before its pipeline is
 built (`NvnUntileInit`), for decoded formats and for levels beyond the shader's 32-bit addressing
@@ -689,6 +702,18 @@ graphics pipeline restores all dynamic groups, including after masked clears. Id
 descriptor registrations preserve snapshot storage. Retirement compacts survivors in
 place before invoking release callbacks, which may append more retirements. Staging-buffer
 reuse remains deferred pending a separate lifetime and retention design.
+
+**Sparse uploads from imported memory (2026-12-23).** `Recorder::UploadSparseImported` runs before
+the staged tile upload. A dirty color tile whose physical pool is write-tracked and whose 64 KiB lie
+in one imported range is read by the GPU in place: untiled into the scratch buffer and copied, or
+transcoded straight from ASTC. Its snapshot records the tracked generation instead of a hash.
+Batches cover at most 512 tiles of one buffer. Every other tile (untracked, across two imported
+runs, misaligned, pending mirror writes, depth, decoded formats) stays in the list for the staged
+path, which waits for its staging slots only when it still has bulk work. AMD's two-pass ASTC path
+is unchanged. `sparse_imported` in the state line counts the tiles. The regression test uploads and
+remaps tiles from a contiguous and a split pool, and a dense texture from both. Mario Kart World
+does not reach this path: its sparse pools (flags 0x18c) have no imported backing, so its tiles still
+take the staged path.
 
 **Tiny BC copies and coarse initialization (2026-11-14 live investigation).** A game copy
 may end at a tiny ASTC mip edge while its BC stand-in destination does not end at a 4x4
@@ -837,24 +862,36 @@ aspect when the layout is not the frame's) and the rest of the frame is the back
 ways to draw it:
 - **Blit** (Window Adapting Filter Nearest or Bilinear, no anti-aliasing, no post-processing):
   `vkCmdBlitImage` of level 0 / layer 0 (`UNDEFINED -> TRANSFER_DST -> GENERAL`), nearest or linear.
-- **Presentation passes** (every other filter, FXAA / SMAA, the ReShade chain; `PresentNeedsPasses`):
-  the emulated GPU's own passes, not a copy of them. `PresentChain` (`nvn_present_chain.{h,cpp}`) owns a
-  `BlitScreen` built over a `PassRecorder` (`present/pass_recorder.h`) in Replay mode, and
-  `BlitScreen::DrawImageToFrame` runs `Layer` (anti-aliasing, post-processing, FSR / SGSR / FSR3
-  scaling) and `WindowAdaptPass` on a host image instead of a guest framebuffer. The texture is
-  copied raw (UNORM view of sRGB bytes) into the scratch image, which the passes sample in GENERAL.
-  The frames' framebuffers use `CreateWrappedRenderPass(format, UNDEFINED)`, the window adapting
-  pass's render pass, so they are compatible. Host images are not scaled by the resolution setting.
+- **Window filter** (every other filter; `Recorder::RecordWindowFilter`): the emulated GPU's own
+  `WindowAdaptPass`, FSR, FSR3 and SGSR passes, recorded into the replay's command buffer. The texture is
+  sampled in place, through a view of its own format. The frames' framebuffers use
+  `CreateWrappedRenderPass(format, UNDEFINED)`, the window adapting pass's render pass, so they are compatible.
+  A ScaleForce picture that the window shrinks by a fraction uses `MakeBicubicReduction`
+  (`vulkan_present_bicubic_reduce.frag`), chosen by `WindowKernelFor`: a Catmull-Rom kernel widened by the
+  reduction ratio and clamped to the crop. Area averaging at such a ratio, for example 1440p in a window
+  a little smaller than a 1440p display, gives neighbouring pixels uneven weights and blurs the picture.
+- **Anti-aliasing and post-processing** (`Recorder::RecordPresentChain`, `nvn_present_chain.{h,cpp}`,
+  `PresentChain`): FXAA or SMAA, then the ReShade chain, on the picture before the window filter. With all of
+  them off the chain does not exist and the two ways above are unchanged. The chain copies the crop raw
+  (UNORM view of sRGB bytes) into an image of the crop's size, turns a `flip_y` picture upright with a blit
+  (formats that cannot be blitted stay flipped until the window filter), and records the passes'
+  `Record` functions, which take a `vk::CommandBuffer` where the emulated GPU's `Draw` takes the scheduler.
+  An sRGB source shown in an sRGB frame goes back through a UNORM image into an sRGB one, so the window
+  filter decodes it as it decodes the texture itself. The window filter then always draws with a pass:
+  Nearest and Bilinear use the window adapting pass and a ScaleForce of the picture's own size uses
+  Bilinear.
 
-`PassRecorder` is the passes' "where do my commands go": the legacy scheduler (deferred, `Finish()`
-submits and waits) or the replay's open command buffer (`Bind`/`Unbind` around every present; `Record`
-runs at once; `CurrentTick()` is the flight's sequence number; `KeepAlive` puts objects into the
-flight's keepalive). Resource rotation (`Layer`'s per-image resource ticks) waits through
-`Context::Impl::WaitFlight`, which waits for that one flight's timeline value. A present is replayed
-whole (it is a stream item that never suspends), so every present flight a pass recorded into was
-submitted before the next present was recorded and the wait never waits for the replay thread; a
-flight of a submission that is held back or suspended is not submitted and is skipped (logged).
-`Finish()` (pass rebuilds only, never per frame) waits for every submitted flight but the open one.
+The passes own one set of images, because the replay records presents one after another on one queue and
+each pass starts with a barrier. Descriptor sets, uniform and upload buffers are made per present and kept
+by the flight's `keepalive`, as are the passes themselves, so a change of size or setting replaces them
+without a wait. The ReShade chain compiles on a thread (`NvnPostInit`), one build at a time; until the first
+one is ready the picture is presented without it. A new shader list is built at once and the old effects run
+until it is ready. A new picture size is built once it has held for 30 presents; until then the effects run at
+their old size on a resampled picture, so a game that changes its resolution all the time does not compile
+all the time.
+Destroying `PresentChain` waits for a build in progress, which `Context` teardown needs before it destroys
+the allocator; turning the settings off during a build keeps the chain until the build is done.
+`present/pass_recorder.h` is only used by `tests/nvn/vulkan.cpp`.
 
 **Resolution setting** (`nvn_rescale.{h,cpp}`, tests `src/tests/nvn/rescale.cpp`). The render targets the
 game draws into are drawn at the scaled size on the host; nothing the game can observe changes (texture
@@ -954,33 +991,21 @@ is presented stays pending until the next present; a present that fails before r
 gives the claim back. The layer stack of the request is not consulted: the replay only has the
 guest's own picture. Pure parts (`nvn_screenshot.{h,cpp}`) are tested in `tests/nvn/screenshot.cpp`.
 
-**Frame generation** (`nvn_frame_gen.{h,cpp}`, `PresentFrameGen`): created by the renderer's
-`Context` constructor and owned by the replay thread. `RecordPresent` calls `PresentFrameGen::Process`
-after the last stage that writes the frame (blit or passes, DLAA, DLSS 5, final FSR); the screenshot and
-capture read-backs do not read the frame (they read the present's source: the passes sample it in GENERAL,
-the blit reads it in TRANSFER_SRC). It runs the same `FrameGen::Process` DLSS branch as `RendererVulkan::Composite`
-(Streamline constants, tags, options, Reflex, the `[dlss] rendered_fps=` line, pause/resume lines), so
-that logic exists once. Only the motion-vector source differs: `FrameGen`'s `DlssInputProvider` hook
-records `MotionVectorGenerator::Process(cmdbuf, ...)` of the presented frame into the present's own
-command buffer (a barrier first makes the final writer's output visible to the flow pass). A resize
-(`NeedsResize`) does not wait for the GPU as the legacy path does: the old generator is moved into the
-flight's `keepalive` and a new one is created. `frame.dlss_frame_index` is set (UINT32_MAX when the
-frame does not generate) before `PresentFrame` hands the frame over, so the Streamline-hooked
-`vkQueuePresent` of `PresentManager::CopyToSwapchain` generates the extra frames. `ExecutePresent`
-brackets `Recorder::Finish` (the queue submission) with the PCL render-submit markers; the simulation
-markers and `slReflexSleep` are inside `FrameGen::Process`. `async_presentation` keeps DLSS-G off (one
-log line, as in the legacy path); `[dlss] DLSS-G on the HLE present path` is logged when the first
-frame generates. FSR3 and Lossless Scaling run the same `FrameGen` chains as the emulated GPU,
-recording through the shared `PassRecorder`: `Process` records the chain and returns how many frames
-to generate (the pacer plans with `PresentTarget::MaxExtraFrames()`), `GenerateFrames` acquires that
-many more frames, `GenerateInto` writes each, the one submission signals all their `render_ready`
-semaphores, and `ExecutePresent` presents the generated frames before the real one (counted in
-`Core::g_generated_frames`). `Fsr3FrameGen` keeps one descriptor set per image view, because several
-generated frames are recorded before any of them runs. Frame generation is only missing from builds
-without HAS_LSFG (`FrameGenTypeSupported`, one warning per type). Pure parts (`ClassifyPresentFrameGen`,
-`NotAppliedWarning`, `PresentFrameNeedsStorage`) are tested in `tests/video_core/dlss_frame_gen.cpp`;
-`PresentNeedsPasses`, `SettingsNotApplied` and the replay `PassRecorder` in
-`tests/nvn/present_passes.cpp`; `PresentRectOf` in `tests/nvn/screenshot.cpp`.
+**Frame generation** (`nvn_frame_gen.{h,cpp}`, `PresentFrameGen`): owned by the renderer's `Context`.
+Both types interpolate between finished frames and need no motion vectors or depth, so they work from
+the presented picture alone, with the classes of the emulated path: `Fsr3FrameGen` (optical flow) and
+`LsfgChain` (needs the user's `Lossless.dll`). After the last stage that writes the frame, `RecordPresent`
+calls `Process`, which asks `FrameGenPacer` for the number of extra frames and records the per-frame
+work; `GenerateFrames` then takes that many frames with `PresentTarget::TryAcquireFrame` and
+`GenerateInto` writes each one. `TryAcquireFrame` never waits: when the swapchain has no free frame, fewer
+are generated. `ExecutePresent` hands the generated frames to the present manager before the real one.
+A chain is built on its own thread for one type, size, format and flow scale; until it is ready, and after
+a failed build, frames are presented as they are. Each present that uses a chain puts it in
+`flight.keepalive`. Without storage support for the frame format nothing is generated and one warning is
+logged. The optical flow dump (`frame_gen_dump_flow`) waits for the GPU and is not available here. Builds
+without `HAS_LSFG` have no frame generation (`FrameGenTypeSupported`). Tested in
+`tests/nvn/frame_gen.cpp`; `PresentChain` in `tests/nvn/present_chain.cpp`; `PresentRectOf` in
+`tests/nvn/screenshot.cpp`.
 
 **`async_presentation`** already applies: `PresentManager` reads `Settings::async_presentation` when it
 is built and `PresentSubmitted` branches on it (the legacy `Present` path too). On, the replay thread
@@ -999,7 +1024,10 @@ waits, it does not limit the frame rate, so no code change was made and the defa
 - *Frame Rate Cap* (`frame_pacing_mode`) and the speed limit: `PacePresent` (`functions_window.cpp`)
   on the guest's present, the rules in `core/hle/nvn/present_pacing.h` (`PlanPresentPacing`, the
   same as `Nx2Gsv::PaceToVblank`: the swap interval's period at the speed limit, never shorter than
-  the cap's; Auto leaves it to `SpeedLimiter`). Replay frames skip the swapchain's renderer tick
+  the cap's; Auto leaves it to `SpeedLimiter`). A cap above 60 raises the emulated display rate
+  (`EmulatedDisplayHz`), both for that period and for the slot period in `QueuePresentTexture`, when the
+  game presents at interval 1. Mario Kart World stays at 60: its main loop counts 1 or 2 whole steps of
+  1/60 s per frame (`+0x214` of the framework object), so a faster display would only speed it up. Replay frames skip the swapchain's renderer tick
   (`renderer_paced = false`), which is where the emulated GPU applies the cap. *Speed Limit %*
   (also its Turbo and Slow modes, `Settings::SpeedLimit()`): the single-core `SpeedLimiter` as
   before, and in every mode the display's slot period is scaled by 100 / limit
@@ -1158,7 +1186,18 @@ at Normal the difference of two reports is the GPU time between them and a repor
 with the title's own tick counter. For Switch 2, Boost and Overclock divide elapsed time since
 the first report of a frame by 4 and 16 respectively. The completion thread resets that origin
 when it retires a guest present, including headless presents. Splitting a frame across submissions
-or query blocks leaves the origin intact. The clock keeps boosted reports in order across offset
+or query blocks leaves the origin intact. Host GPU idle time between two segments of a frame is not
+counted: a console queues the whole frame before its GPU needs it, whereas here the GPU can drain
+while the replay translates a shader or waits for a pipeline. Counting that gap told Ocarina of Time
+that a 3 ms frame had taken 100 ms, and its dynamic resolution fell to 854x480 for the following
+seconds. Once a title has written a timestamp report, each segment is bracketed by two timestamps
+(`GpuSpanFlight`) and `FrameReportClock` leaves out the gaps between them since the origin. Command
+buffers overlap and complete out of the order they ran in, so `GpuBusyTimeline` keeps the union of
+their busy intervals; a single "busy until" mark lets one long submission hide every gap in another.
+Storage uploads of 256 KiB or more are left out the same way (`Recorder::PauseGpuSpan`): a console
+samples the title's ASTC and block-linear textures as they are, so untiling, decoding and encoding
+them is not work the title's own budget should pay for.
+`EDEN_NX2_NVN_TS_IDLE=count` restores the old behaviour. The clock keeps boosted reports in order across offset
 corrections. `legacy` writes `GPU::GetTicks()` when the flight completes, the GPU
 emulation path's clock: every report of a submission is identical, so two reports of one frame
 differ by 0. The mode affects only TIMESTAMP/TIMESTAMP_TOP, not occlusion counters or render
@@ -1816,7 +1855,11 @@ wrong objects. After MacNativeGames' TotK layer (MIT; `CREDITS.md`):
   because not CPU-written lately or GPU-written, ranges, KiB, ms on the submit threads, GPU-written runs
   known; `[nvn] uniform snapshot replay: ...` drops by GPU writes / CPU-signalled waits / raw stores,
   layers, writes tracked); TSV rows "uniform snapshot: ...". Cost of the CPU-written test: one write
-  fault per bound uniform page per frame the CPU writes it (as a pool mirror's tracked pages). Test:
+  fault per bound uniform page per frame the CPU writes it (as a pool mirror's tracked pages).
+- **Unwatched pages**: a page rewritten within `UNIFORM_SNAPSHOT_QUICK_REWRITE` (4) presents of being
+  armed, four times in a row, stops being write-protected for 48 to 55 presents and counts as CPU-written
+  meanwhile, so it is always copied. When that time is over it is armed again and has to earn it
+  again. GPU write history still excludes its pages. Only trackers with `SupportsDisarmWritten` do this. Test:
   `tests/nvn/uniform_snapshot.cpp` (capture and merge, CPU-written and GPU-history filters).
 
 ## Report output directory and debug switch cost
@@ -2031,7 +2074,7 @@ graphics pipeline create info), `nvn_pipeline_disk.*` (file format), `nvn_pipeli
   <kind> <key hash>` for every run-time compile (a `slow pipeline compile` warning over 50 ms),
   `[nvn] pipeline compile time: ...` totals and `[nvn] pipeline cache async workers: ...` (thread
   count, peak jobs queued or running, first job queued to last done) with the counts. The async
-  worker count is `clamp(hardware threads / 4, 2, 6)`; `EDEN_NX2_NVN_ASYNC_WORKERS=<n>` forces it.
+  worker count is `clamp(hardware threads / 3, 2, 4)`.
 - **Asynchronous compiles** (`PipelineCacheOptions::async_compile`, set from
   `Settings::values.use_asynchronous_shaders` when the cache opens; off = every lookup is
   synchronous exactly as described above). `GetGraphics` / `GetCompute` take an optional
@@ -2041,7 +2084,10 @@ graphics pipeline create info), `nvn_pipeline_disk.*` (file format), `nvn_pipeli
     only when the draw may skip; any other draw looks up synchronously and waits for a compile in
     flight (`WaitPending`). A draw whose programs store to memory (`StoresGlobalMemory`: the SPH
     DoesGlobalStore bit, word 0 bit 16, of any present stage, known before translation) always
-    waits: skipping it loses state, not a frame of geometry. Otherwise a draw with a depth target
+    waits: skipping it loses state, not a frame of geometry. So does an opaque draw that tests depth
+    without writing it (`ShadesEarlierDepth`): it colours a shape an earlier depth pass already laid
+    down, and skipping it shows whatever the target held before (OoT's characters turned solid
+    white at a scene cut). Otherwise a draw with a depth target
     may skip, and a depth-less draw only when it has more than 6 elements; a depth-less draw of
     <= 6 vertices/indices (a fullscreen pass) and a depth-less indirect or mesh draw (counted 0)
     wait, as they often build a texture the game never draws again (OoT's first gameplay frame
@@ -2515,7 +2561,15 @@ each cache exact:
   `[nvn] early submits: N ...` at shutdown. With default coalescing, the third and later
   early submissions wait at least 3,500 microseconds per piece. Open passes and live shadows
   retain their longer threshold. Mario Kart World also waits up to 8 ms per piece while the
-  GPU is still processing an earlier submission.
+  GPU is still processing an earlier submission. When the timeline shows that the GPU finished
+  everything replay handed over, Mario Kart World submits after `EDEN_NX2_NVN_EARLY_IDLE_US`
+  (2,000 µs, 0 turns it off), or 1.5 times that inside a pass or with live shadows, and sends a
+  ready batch after the first-piece delay. In the timeline log, `piece` marks the hand-off and
+  `submit` a finished `vkQueueSubmit`, which can come after `rec_end`.
+- **Core placement.** On Windows hybrid CPUs with at least six performance cores, Mario Kart World
+  reserves the last performance core for the replay thread (`Common::ReserveReplayCore`). Threads
+  that asked for performance cores move to the others, and `NvnEncode` runs on the efficiency
+  cores. `EDEN_NX2_REPLAY_CORE=0` turns it off. Other titles keep the default placement.
 - **Graphics pipelines.** Each draw context keeps 512 sets of four entries. The hash selects
   a set, then replay compares the programs, targets and fixed state and validates the shader
   queries. A shader generation change clears graphics and compute entries together.
@@ -2543,6 +2597,13 @@ each cache exact:
   `BindBuffers` / `BindHandles` / `PushConstantsOp` bump; the arena copy is reused by the draws in
   between (it was a 4 KiB + 2.4 KiB memset and refill per stage and draw). Compute banks are still
   built per dispatch.
+- **Parallel list expansion** (`recorder.cpp`, `Common::HelperTeam`): the submitting thread and the
+  `NvnExpand` helpers expand the command lists of one submission together, and the results are joined
+  in list order, so the replay sees the same stream as with one thread. The caller always takes part
+  and returns only when every helper has finished. `EDEN_NX2_NVN_EXPAND_HELPERS` (0 to 8) sets the
+  helper count; the default is a quarter of the hardware threads, at most three. Test: `[nvn-expand]`.
+- **Recorder locks** are `Common::SlimSharedMutex`: an SRW lock on Windows, `std::shared_mutex`
+  elsewhere.
 - **Guest side** (`recorder.cpp`): `Submission::{texture,sampler}_pool_snapshot` are `IdSnapshot`s
   sharing the recorder's immutable table (it was copied at every submit), deferred bind arrays are
   read through the host pointer, and the expansion vector is reserved. Texture-pool registrations

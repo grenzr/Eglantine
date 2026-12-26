@@ -49,7 +49,7 @@ size_t Index(Consumer consumer) {
 }
 
 const char* ConsumerName(Consumer consumer) {
-    return consumer == Consumer::Nvn ? "VTX-HLE (NVN)" : "emulated GPU";
+    return consumer == Consumer::Nvn ? "NVN (VTX-HLE)" : "emulated GPU";
 }
 
 void UpdatePending() {

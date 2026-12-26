@@ -33,6 +33,7 @@
 #include "hid_core/resources/debug_pad/debug_pad.h"
 #include "hid_core/resources/keyboard/keyboard.h"
 #include "hid_core/resources/mouse/mouse.h"
+#include "hid_core/resources/mouse/nmouse.h"
 #include "hid_core/resources/npad/npad.h"
 #include "hid_core/resources/npad/npad_types.h"
 #include "hid_core/resources/npad/npad_vibration.h"
@@ -260,23 +261,23 @@ IHidServer::IHidServer(Core::System& system_, std::shared_ptr<ResourceManager> r
         {3013, &IHidServer::StubReplyZeroed, "SetDebugPadGenericPadMap"},
         {3014, &IHidServer::StubReplyZeroed, "GetDebugPadKeyboardMap"},
         {3015, &IHidServer::StubReplyZeroed, "SetDebugPadKeyboardMap"},
-        {3110, &IHidServer::StubReplyZeroed, "InitializeJcms"},
-        {3111, &IHidServer::StubReplyZeroed, "FinalizeJcms"},
-        {3112, &IHidServer::StubReplyZeroed, "StartJcms"},
-        {3113, &IHidServer::StubReplyZeroed, "StopJcms"},
+        {3110, C<&IHidServer::InitializeJcms>, "InitializeJcms"},
+        {3111, C<&IHidServer::FinalizeJcms>, "FinalizeJcms"},
+        {3112, C<&IHidServer::StartJcms>, "StartJcms"},
+        {3113, C<&IHidServer::StopJcms>, "StopJcms"},
         {3114, &IHidServer::StubReplyZeroed, "Unknown3114"},
-        {3130, &IHidServer::StubReplyZeroed, "InitializeNmouse"},
-        {3131, &IHidServer::StubReplyZeroed, "FinalizeNmouse"},
+        {3130, C<&IHidServer::InitializeNmouse>, "InitializeNmouse"},
+        {3131, C<&IHidServer::FinalizeNmouse>, "FinalizeNmouse"},
         {3132, C<&IHidServer::SetNmousePointerRanges>, "SetNmousePointerRanges"},
         {3133, C<&IHidServer::GetNmousePointerRanges>, "GetNmousePointerRanges"},
         {3134, &IHidServer::StubReplyZeroed, "Unknown3134"},
-        {3135, &IHidServer::StubReplyZeroed, "EnableShowingCursor"},
+        {3135, C<&IHidServer::EnableShowingCursor>, "EnableShowingCursor"},
         {3136, &IHidServer::StubReplyZeroed, "SetNmouseButtonConfigJoyLeftJcms"},
         {3137, &IHidServer::StubReplyZeroed, "SetNmouseButtonConfigJoyRightJcms"},
         {3138, &IHidServer::StubReplyZeroed, "SetMergedNmouseSourceTypes"},
         {3139, C<&IHidServer::InitializeNmouse2>, "InitializeNmouse2"},
-        {3140, &IHidServer::StubReplyZeroed, "SetNmousePointerPosition"},
-        {3141, &IHidServer::StubReplyZeroed, "EnableNmousePointer"},
+        {3140, C<&IHidServer::SetNmousePointerPosition>, "SetNmousePointerPosition"},
+        {3141, C<&IHidServer::EnableNmousePointer>, "EnableNmousePointer"},
         {3142, &IHidServer::StubReplyZeroed, "RestrictNmousePointer"},
         {3143, &IHidServer::StubReplyZeroed, "Unknown3143"},
         {3144, &IHidServer::StubReplyZeroed, "Unknown3144"},
@@ -1202,14 +1203,77 @@ Result IHidServer::GetSceneIdForPrivateApp(Out<u64> out_scene_id,
     R_SUCCEED();
 }
 
+Result IHidServer::InitializeJcms(ClientAppletResourceUserId aruid, u64 t_mem_size,
+                                  InCopyHandle<Kernel::KTransferMemory> t_mem) {
+    LOG_INFO(Service_HID, "called, t_mem_size={:#x}, applet_resource_user_id={}", t_mem_size,
+             aruid.pid);
+    if (t_mem) {
+        GetResourceManager()->GetNmouse()->InitializeJcms(
+            t_mem->GetSourceAddress(), std::min<u64>(t_mem_size, t_mem->GetSize()),
+            t_mem->GetOwner());
+    }
+    R_SUCCEED();
+}
+
+Result IHidServer::FinalizeJcms(ClientAppletResourceUserId aruid) {
+    LOG_INFO(Service_HID, "called, applet_resource_user_id={}", aruid.pid);
+    GetResourceManager()->GetNmouse()->FinalizeJcms();
+    R_SUCCEED();
+}
+
+Result IHidServer::StartJcms(u32 handle, ClientAppletResourceUserId aruid) {
+    LOG_DEBUG(Service_HID, "called, handle={:#x}, applet_resource_user_id={}", handle, aruid.pid);
+    GetResourceManager()->GetNmouse()->SetJcmsStarted(handle, true);
+    R_SUCCEED();
+}
+
+Result IHidServer::StopJcms(u32 handle, ClientAppletResourceUserId aruid) {
+    LOG_DEBUG(Service_HID, "called, handle={:#x}, applet_resource_user_id={}", handle, aruid.pid);
+    GetResourceManager()->GetNmouse()->SetJcmsStarted(handle, false);
+    R_SUCCEED();
+}
+
+Result IHidServer::InitializeNmouse(u8 pointer_type, s32 width, s32 height,
+                                    ClientAppletResourceUserId aruid, u64 t_mem_size,
+                                    InCopyHandle<Kernel::KTransferMemory> t_mem) {
+    LOG_INFO(Service_HID,
+             "called, pointer_type={}, width={}, height={}, applet_resource_user_id={}, "
+             "t_mem_size={:#x}",
+             pointer_type, width, height, aruid.pid, t_mem_size);
+    nmouse_pointer_ranges[aruid.pid] = {width, height};
+    if (t_mem) {
+        GetResourceManager()->GetNmouse()->Initialize(
+            t_mem->GetSourceAddress(), std::min<u64>(t_mem_size, t_mem->GetSize()),
+            t_mem->GetOwner(), width, height);
+    }
+    R_SUCCEED();
+}
+
+Result IHidServer::FinalizeNmouse(ClientAppletResourceUserId aruid) {
+    LOG_INFO(Service_HID, "called, applet_resource_user_id={}", aruid.pid);
+    GetResourceManager()->GetNmouse()->Finalize();
+    R_SUCCEED();
+}
+
+Result IHidServer::EnableShowingCursor(bool enable, ClientAppletResourceUserId aruid) {
+    LOG_DEBUG(Service_HID, "called, enable={}, applet_resource_user_id={}", enable, aruid.pid);
+    GetResourceManager()->GetNmouse()->EnableShowingCursor(enable);
+    R_SUCCEED();
+}
+
 Result IHidServer::InitializeNmouse2(u32 pointer_type, s32 width, s32 height, u32 unknown,
                                      ClientAppletResourceUserId aruid, u64 t_mem_size,
                                      InCopyHandle<Kernel::KTransferMemory> t_mem) {
-    LOG_WARNING(Service_HID,
-                "(STUBBED) called, pointer_type={}, width={}, height={}, unknown={:#x}, "
-                "applet_resource_user_id={}, t_mem_size={:#x}",
-                pointer_type, width, height, unknown, aruid.pid, t_mem_size);
+    LOG_INFO(Service_HID,
+             "called, pointer_type={}, width={}, height={}, unknown={:#x}, "
+             "applet_resource_user_id={}, t_mem_size={:#x}",
+             pointer_type, width, height, unknown, aruid.pid, t_mem_size);
     nmouse_pointer_ranges[aruid.pid] = {width, height};
+    if (t_mem) {
+        GetResourceManager()->GetNmouse()->Initialize(
+            t_mem->GetSourceAddress(), std::min<u64>(t_mem_size, t_mem->GetSize()),
+            t_mem->GetOwner(), width, height);
+    }
     R_SUCCEED();
 }
 
@@ -1218,6 +1282,7 @@ Result IHidServer::SetNmousePointerRanges(s32 width, s32 height,
     LOG_DEBUG(Service_HID, "called, width={}, height={}, applet_resource_user_id={}", width,
               height, aruid.pid);
     nmouse_pointer_ranges[aruid.pid] = {width, height};
+    GetResourceManager()->GetNmouse()->SetPointerRanges(width, height);
     R_SUCCEED();
 }
 
@@ -1229,6 +1294,21 @@ Result IHidServer::GetNmousePointerRanges(Out<s32> out_width, Out<s32> out_heigh
         it != nmouse_pointer_ranges.end() ? it->second : NmousePointerRanges{};
     *out_width = ranges.width;
     *out_height = ranges.height;
+    R_SUCCEED();
+}
+
+Result IHidServer::SetNmousePointerPosition(s32 x, s32 y, ClientAppletResourceUserId aruid,
+                                            u64 handle) {
+    LOG_DEBUG(Service_HID, "called, handle={:#x}, x={}, y={}, applet_resource_user_id={}", handle,
+              x, y, aruid.pid);
+    GetResourceManager()->GetNmouse()->SetPointerPosition(handle, x, y);
+    R_SUCCEED();
+}
+
+Result IHidServer::EnableNmousePointer(bool enable, ClientAppletResourceUserId aruid, u64 handle) {
+    LOG_DEBUG(Service_HID, "called, handle={:#x}, enable={}, applet_resource_user_id={}", handle,
+              enable, aruid.pid);
+    GetResourceManager()->GetNmouse()->EnablePointer(handle, enable);
     R_SUCCEED();
 }
 

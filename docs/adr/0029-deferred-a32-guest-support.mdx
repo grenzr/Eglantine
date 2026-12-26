@@ -1,0 +1,37 @@
+---
+title: "ADR 0029: A32 guest support decision is deferred"
+sidebar_label: "0029 Deferred A32 support"
+---
+
+# ADR 0029: A32 guest support decision is deferred
+
+- Status: Accepted
+- Date: 2026-12-24
+
+## Context
+
+ScarletNX AOT targets AArch64 guest code. The existing Dynarmic backend also
+handles A32/32-bit guest execution and is still the fallback while ScarletNX
+stabilizes. Removing Dynarmic without a decision on A32 would silently drop
+titles or produce confusing failures.
+
+## Decision
+
+- The product decision on A32/32-bit guest support is deferred until the
+  ScarletNX stability gate is evaluated.
+- Until that decision is recorded, Dynarmic stays in the build, including its
+  A32 paths and tests. Do not delete A32 code, Dynarmic sources or fallback
+  logic on the assumption that A32 is retired.
+- Any future ScarletNX-only build must fail explicitly with a clear
+  user-facing error for an unsupported A32 title. It must not silently fall
+  back to another backend or crash without an explanation.
+- New work does not expand A32 features; only fixes needed by current users are
+  accepted while the decision is pending.
+
+## Consequences
+
+- Dynarmic and its build-time cost remain until a separate ADR resolves A32
+  support and the ScarletNX gate passes.
+- A32 tests remain part of the compatibility evidence for the stability gate.
+- Replacing A32 later needs a recorded support plan rather than an implicit
+  drop during backend removal.

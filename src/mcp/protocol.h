@@ -13,6 +13,7 @@
 #include <optional>
 #include <stop_token>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -63,10 +64,16 @@ struct ProtocolOptions {
     std::vector<Resource> resources;
     std::vector<Prompt> prompts;
     std::string bearer_token;
+    std::string bind_address = "127.0.0.1";
+    bool allow_remote_hosts = false;
     size_t max_body_bytes = 1 << 20;
     size_t max_sessions = 16;
     std::function<void(const std::string& session_id)> on_session_end;
 };
+
+[[nodiscard]] bool IsLoopbackAddress(std::string_view address);
+[[nodiscard]] std::string EndpointUrl(std::string_view bind_address, u16 port,
+                                      std::string_view path);
 
 class Protocol {
 public:
@@ -80,8 +87,10 @@ public:
 
     [[nodiscard]] bool HasSession(const std::string& id) const;
 
-    [[nodiscard]] static bool IsAllowedOrigin(const std::string& origin);
-    [[nodiscard]] static bool IsAllowedHost(const std::string& host);
+    [[nodiscard]] static bool IsAllowedOrigin(const std::string& origin,
+                                              const std::string& bind_address = "127.0.0.1");
+    [[nodiscard]] static bool IsAllowedHost(const std::string& host,
+                                            const std::string& bind_address = "127.0.0.1");
 
 private:
     struct Session {

@@ -1,0 +1,152 @@
+---
+title: Portability checks
+sidebar_label: Portability checks
+---
+
+# Portability checks
+
+`tools/portability-check.py` syntax-checks only the C++ files a change touches,
+using the compile commands already in `build/compile_commands.json`. It is meant
+to run before a push so that errors another platform's build would report show
+up on your machine in a few seconds per file, without a full build.
+
+The tracked `hooks/pre-push` hook runs `--target auto --warnings` before every push once the hooks are
+enabled, which configuring the build does ([setup per system](./local-checks)). `auto` means `host`, plus `windows` when the Windows SDK
+is found. At the end it lists each platform and says which ones were not checked. Errors block the push; warnings are only printed. `git push --no-verify` skips the check.
+The other targets run only when you start them yourself. The [agent guard](./agent-guard) runs the same
+check while an agent is still working, so it can fix what it broke.
+
+```sh
+python3 -I tools/portability-check.py
+python3 -I tools/portability-check.py --base origin/nx2-experimental
+python3 -I tools/portability-check.py --target host,windows
+python3 -I tools/portability-check.py --target host src/common/settings.cpp
+```
+
+Without file arguments it checks the C++ files changed from the merge base of
+`--base` (default: `origin/nx2-experimental`, or the current upstream branch) to
+the working tree, including untracked files. `--all-changed` names that mode
+explicitly. With `FILES`, only those files are checked; a copy of a tracked file
+outside the checkout is matched to the unique `compile_commands.json` entry with
+the same name.
+
+A changed header is checked through up to three `.cpp` files that include it.
+Includers come from `ninja -C build -t deps` when the build directory exists,
+otherwise from a direct `#include` search. The output names headers and files
+that were not covered.
+
+`--warnings` also reports compiler warnings of the `host` target, as `WARN` lines, but only on lines
+that were added or changed since `--base`. Warnings do not change the exit status. `--json` prints the
+result as one JSON object for other tools.
+
+## Targets
+
+`--target` can be repeated or comma-separated; the default is all four targets.
+A target whose toolchain is missing prints one line, `SKIPPED <target>: ...`,
+and is not reported as checked. Exit status is 1 only for a real error or a
+textual finding, and 0 otherwise.
+
+| Target | Command | Needs | Catches |
+| --- | --- | --- | --- |
+| `host` | Rewrites the `compile_commands.json` command to `-fsyntax-only`, drops compiler launchers, output and PCH flags, and appends the strict warning flags read from `src/CMakeLists.txt` and `CMakeModules/ClangCompiler.cmake` | `build/compile_commands.json` and its compiler | Local and parameter shadowing, unused internal functions, ordinary C++ errors |
+| `libcxx` | The host command with `-stdlib=libc++` | libc++ headers for the compiler | Standard library gaps and type differences that appear with libc++ |
+| `windows` | `clang++ --target=x86_64-pc-windows-msvc` with `-isystem` pointing into the SDK, Linux-only defines dropped and the project's Windows defines added | An `xwin splat` directory in `~/.local/share/eglantine-winsdk`, or where `EGLANTINE_WINSDK_DIR` points | Windows SDK macros and declarations such as `INVALID_SOCKET` colliding with source, Windows-only conditionals, MSVC-ABI standard headers |
+| `android` | NDK `clang++ --target=aarch64-none-linux-android33 --sysroot=...`, host x86 defines replaced with arm64/Android defines | Android NDK | NDK libc++ missing facilities, missing includes, NDK standard header errors |
+
+The strict warning flags keep shadow diagnostics as errors even where a build
+command's Boost interface options or a target add `-Wno-shadow`, and force
+`-Werror=unused-function`. The CMake files relax unused warnings with
+`-Wno-error=unused` and `-Wno-error=unused-function`; this check deliberately
+stays stricter so that an unused internal function fails before the Windows and
+Linux CI builds see it.
+
+Errors located in a system or third-party header outside `src/` (for example
+`/usr/include`, `.cache/cpm`, `externals/`, the SDK, or a libc++ header) are
+printed with the label `toolchain` and do not fail the check. If a file has only
+such errors it is listed as `UNVERIFIED`, not as `OK`. An error in the
+checked file, or in a project header under `src/`, fails the check.
+
+Files guarded for another platform are skipped for that target with a note:
+`src/android/`, `src/common/android/`, `src/common/fs/fs_android.*` and the
+Android input driver are Android-only; `src/common/windows/` and `src/updater/`
+are Windows-only; `src/common/signal_chain.*` is not built on Windows. On its
+own target, a platform-only file not present in the host build's
+`compile_commands.json` borrows a template command from another file in the
+same `src/` subdirectory, or is reported as not covered when none exists.
+
+## Textual pass
+
+A cheap pass that needs no toolchain reads only added lines in the diff and
+reports:
+
+- `std::atomic_ref` outside a `#if defined(__cpp_lib_atomic_ref)` guard:
+  reported for Android because NDK 28 libc++ does not provide it. Guard the use
+  and fall back to `__atomic_*`, as `src/video_core/nvn/recorder.cpp` does.
+- `std::jthread` constructed with `std::bind_front`: reported for Linux because
+  libstdc++ 14's `std::jthread` static assertion rejects the bound object. Pass
+  a lambda that takes `std::stop_token`.
+
+Mixing `size_t` and `u64` in `std::min` or `std::max` is not checked by the
+textual pass. The types are not visible in the text with few false positives;
+use an explicit template argument or cast, or check with a libc++/macOS target.
+
+## Setup
+
+The check reads `build/compile_commands.json`, so configure that build directory
+once with `cmake --preset release` (or any configure that sets
+`CMAKE_EXPORT_COMPILE_COMMANDS`). The commands and include paths in that file
+are used as written; configure the build in the same environment where the check
+runs.
+
+- **Linux:** install Clang and configure `build` with the `release` preset.
+- **libc++:** install the libc++ development headers for your distribution (for
+  example `libc++-dev` and `libc++abi-dev` on Debian/Ubuntu). Without them the
+  target prints `SKIPPED libcxx` and says to install them.
+- **Windows target:** install Clang, and use `xwin` to download and splat the
+  Microsoft CRT and Windows SDK headers into a directory:
+
+  ```sh
+  xwin --accept-license --manifest-version 18 --channel stable --arch x86_64 \
+    --http-retry 5 --timeout 600s --cache-dir ~/.cache/xwin \
+    splat --output ~/.local/share/eglantine-winsdk
+  ```
+
+  The check finds that directory by itself. For another location, set `EGLANTINE_WINSDK_DIR`.
+
+  Version 18 is the Visual Studio version CI builds with. On Arch the package is `xwin-bin` (AUR).
+  If the download hangs at `0 B`, the machine probably has an IPv6 address without a working IPv6
+  route, for example behind a VPN with IPv6 turned off. Turn IPv6 on in the VPN, or off on the
+  network card, and run the command again.
+
+  The script never downloads or installs a toolchain, accepts no licence, and
+  never modifies `build/`. You decide whether to install `xwin` and accept its
+  licence. The directory must have the `xwin splat` layout: `crt/include` and
+  `sdk/include/ucrt`, `sdk/include/shared`, `sdk/include/um`.
+- **Android:** install the Android NDK and set `ANDROID_NDK_HOME` to the NDK
+  directory, or `ANDROID_HOME`/`ANDROID_SDK_ROOT` so `ndk/<version>` is found.
+  The tool uses `toolchains/llvm/prebuilt/<host>/bin/clang++` and its `sysroot`.
+- **Windows developers:** native Windows is not supported, so there the check says so and
+  the push goes through unchecked. WSL is optional: check out the tree and generate
+  `build/compile_commands.json` inside WSL, then run the same commands there.
+  `host` and `libcxx` use the Linux toolchain. For the `windows` target, install
+  Clang and `xwin` in WSL and point `EGLANTINE_WINSDK_DIR` at the splat
+  directory; the check cross-compiles with `clang++ --target=x86_64-pc-windows-msvc`
+  rather than invoking Windows `clang-cl`.
+
+## Limits
+
+- The `windows` target uses this machine's `fmt`, Vulkan, FFmpeg, SDL and Qt headers, so their versions
+  can differ from CI. Files that need Qt's Windows-only headers, and files that use Boost.Asio, end as
+  `UNVERIFIED`.
+- Checks are `-fsyntax-only`: nothing is linked, run, or code-generated.
+- The `libcxx`, `windows` and `android` targets approximate other toolchains
+  with headers and predefined macros on the current machine. A difference that
+  comes from another platform's system integer typedefs or a different libc++
+  snapshot can still be missed.
+- Diagnostics in a system or third-party header are labelled `toolchain` and
+  ignored, so a real error whose only diagnostic location is inside a standard
+  or third-party header is not failed; the header's caller is not always named.
+- Only the changed files and up to three including `.cpp` files per changed
+  header are checked. Other translation units that include the header are not.
+- At most four files run at once (`--jobs` is capped at four, default is at most
+  four and never more than half the cores), and a file stops after 60 seconds.

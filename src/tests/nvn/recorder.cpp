@@ -1485,6 +1485,158 @@ TEST_CASE("NVN expanded command storage stays with the submitted work",
     CHECK(late.lists.front().front() == 7);
 }
 
+TEST_CASE("NVN parallel list expansion matches the serial expansion", "[nvn][recorder][nvn-expand]") {
+    constexpr u32 CHILDREN = 48;
+    constexpr u32 VIEWS = 3;
+    constexpr u32 CALLS_PER_VIEW = 700;
+    struct Result {
+        std::vector<std::vector<u64>> words;
+        std::vector<std::vector<u64>> refs;
+        u64 parallel{};
+        u64 unknown{};
+    };
+    const auto run = [](u32 helpers) {
+        Fixture f;
+        auto& r = f.recorder;
+        r.SetCommandListBatching(true);
+        r.SetExpandHelpers(helpers);
+        constexpr u64 TARGET = SCRATCH + 0x1000;
+        constexpr u64 DEFERRED = SCRATCH + 0x2000;
+        u64 offset = 0;
+        const auto record = [&](u64 size, const std::function<void()>& commands) {
+            const u64 handle = f.Record(offset, commands, size);
+            offset += size;
+            REQUIRE(handle != 0);
+            return handle;
+        };
+        std::vector<u64> children;
+        for (u32 i = 0; i < CHILDREN; ++i) {
+            REQUIRE(r.TextureInitialize(Obj(20 + i % 16), MakeTextureDesc(), Fixture::POOL, 0x4000));
+            children.push_back(record(0x1000, [&] {
+                f.memory.Put(TARGET, Obj(20 + i % 16));
+                r.SetRenderTargets(Fixture::CMD, 1, TARGET, 0, 0, 0);
+                if (i % 3 == 0) {
+                    r.BindUniformBuffers(Fixture::CMD, 0, i % 4, 1, DEFERRED, true);
+                }
+                for (u32 draw = 0; draw <= i % 7; ++draw) {
+                    r.DrawArrays(Fixture::CMD, 4, i * 512 + draw, 3, 1, 0);
+                }
+            }));
+        }
+        std::vector<u64> views;
+        for (u32 view = 0; view < VIEWS; ++view) {
+            views.push_back(record(0x10000, [&] {
+                for (u32 call = 0; call < CALLS_PER_VIEW; ++call) {
+                    if (call % 5 == view) {
+                        r.DrawArrays(Fixture::CMD, 4, call, 6, 1, 0);
+                    }
+                    const u64 child = children[(call * 7 + view) % CHILDREN];
+                    r.CallCommands(Fixture::CMD, std::array{child});
+                }
+                r.DrawArrays(Fixture::CMD, 4, view, 9, 1, 0);
+            }));
+        }
+        const u64 root = record(0x1000, [&] {
+            for (const u64 view : views) {
+                r.DrawArrays(Fixture::CMD, 4, 77, 12, 1, 0);
+                r.CallCommands(Fixture::CMD, std::array{children[1]});
+                r.CallCommands(Fixture::CMD, std::array{view});
+            }
+            r.CallCommands(Fixture::CMD, std::array{views[0]});
+            r.DrawArrays(Fixture::CMD, 4, 78, 12, 1, 0);
+        });
+        Result result;
+        for (u32 frame = 0; frame < 50; ++frame) {
+            f.memory.Put(DEFERRED, BufferRange{STORAGE + u64{frame} * 0x100, 0x40});
+            const u64 seq = r.QueueSubmitCommands(
+                Fixture::QUEUE, std::array{root, frame % 2 ? children[0] : views[1]});
+            REQUIRE(seq != 0);
+            const Submission& submission = f.sink.submissions.back();
+            for (const auto& list : submission.lists) {
+                result.words.push_back(list);
+            }
+            result.refs.push_back(submission.retained_serials);
+            f.sink.Complete(seq);
+            f.sink.submissions.clear();
+        }
+        result.parallel = r.ParallelExpansions();
+        result.unknown = r.Stats().unknown_call_handle;
+        return result;
+    };
+    const Result serial = run(0);
+    CHECK(serial.parallel == 0);
+    CHECK(serial.unknown == 0);
+    REQUIRE(serial.words.size() == 100);
+    CHECK(std::ranges::count(Ops(serial.words.front()), Op::Draw) > 4 * CALLS_PER_VIEW);
+    for (const u32 helpers : {1U, 3U}) {
+        CAPTURE(helpers);
+        const Result parallel = run(helpers);
+        CHECK(parallel.parallel >= 50);
+        CHECK(parallel.unknown == 0);
+        CHECK(parallel.words == serial.words);
+        CHECK(parallel.refs == serial.refs);
+    }
+}
+
+TEST_CASE("NVN nested submissions retain each serial once and keep their word storage",
+          "[nvn][recorder][nvn-word-recycle]") {
+    constexpr u32 TEXTURES = 12;
+    constexpr u64 TARGET = SCRATCH + 0x1000;
+    Fixture f;
+    auto& r = f.recorder;
+    r.SetCommandListBatching(true);
+    REQUIRE(r.QueueInitialize(Obj(3)));
+    std::vector<u64> serials;
+    std::vector<u64> children;
+    for (u32 i = 0; i < TEXTURES; ++i) {
+        REQUIRE(r.TextureInitialize(Obj(20 + i), MakeTextureDesc(), Fixture::POOL, 0x4000));
+        serials.push_back(f.sink.textures.back().serial);
+        children.push_back(f.Record(0x10000 + u64{i} * 0x10000, [&] {
+            for (const u32 texture : {i, 0U, TEXTURES - 1 - i}) {
+                f.memory.Put(TARGET, Obj(20 + std::min(texture, i)));
+                r.SetRenderTargets(Fixture::CMD, 1, TARGET, 0, 0, 0);
+            }
+            for (u32 draw = 0; draw < 512; ++draw) {
+                r.DrawArrays(Fixture::CMD, 4, i * 512 + draw, 3, 1, 0);
+            }
+        }, 0x10000));
+    }
+    std::sort(serials.begin(), serials.end());
+    const u64 large = f.Record(0, [&] {
+        r.CallCommands(Fixture::CMD, children);
+        r.CallCommands(Fixture::CMD, children);
+    });
+    const u64 small = f.Record(0x2000, [&] {
+        r.CallCommands(Fixture::CMD, std::array{children.front()});
+    });
+    const auto submit = [&](u64 queue, u64 handle) {
+        const u64 seq = r.QueueSubmitCommands(queue, std::array{handle});
+        REQUIRE(seq != 0);
+        return seq;
+    };
+    submit(Fixture::QUEUE, large);
+    const std::vector<u64> expected = f.sink.submissions.front().lists.front();
+    CHECK(std::ranges::count(Ops(expected), Op::Draw) == 2 * TEXTURES * 512);
+    CHECK(f.sink.submissions.front().retained_serials == serials);
+    f.sink.submissions.clear();
+
+    submit(Fixture::QUEUE, large);
+    const u64* const storage = f.sink.submissions.front().lists.front().data();
+    f.sink.submissions.clear();
+    for (u32 frame = 0; frame < 3; ++frame) {
+        submit(Obj(3), small);
+        const u64 seq = submit(Fixture::QUEUE, large);
+        REQUIRE(f.sink.submissions.size() == 2);
+        CHECK(f.sink.submissions[0].retained_serials.size() == 1);
+        CHECK(f.sink.submissions[0].lists.front().capacity() < expected.size());
+        CHECK(f.sink.submissions[1].lists.front() == expected);
+        CHECK(f.sink.submissions[1].lists.front().data() == storage);
+        CHECK(f.sink.submissions[1].retained_serials == serials);
+        f.sink.Complete(seq);
+        f.sink.submissions.clear();
+    }
+}
+
 TEST_CASE("NVN direct integer bindings match ordinary recording", "[nvn][recorder][nvn-scalar]") {
     constexpr u64 cmd = Fixture::CMD;
     constexpr u64 address = 0x5a'1234'0000;
@@ -1528,6 +1680,8 @@ TEST_CASE("NVN direct integer bindings match ordinary recording", "[nvn][recorde
             CHECK_FALSE(r.TryRecordScalar(ScalarCommand::BindTexture, cmd, {8, 0, handle}));
             CHECK_FALSE(r.TryRecordScalar(ScalarCommand::BindUniformBuffer, cmd, {3, ~u64{0}}));
             CHECK_FALSE(r.TryRecordScalar(ScalarCommand::BindVertexBuffer, cmd, {16, address, size}));
+            CHECK(r.TryRecordScalar(ScalarCommand::BindVertexBuffer, cmd, {16, 0, 0}));
+            CHECK(r.TryRecordScalar(ScalarCommand::BindVertexBuffer, cmd, {31, 0, 0}));
             CHECK_FALSE(r.TryRecordScalar(ScalarCommand::CallCommands, cmd, {1, SCRATCH + 4092}));
             CHECK_FALSE(r.TryRecordScalar(ScalarCommand::CallCommands, cmd, {2, SCRATCH}));
             CHECK_FALSE(r.TryRecordScalar(ScalarCommand::BindState, cmd, {state, 6}));

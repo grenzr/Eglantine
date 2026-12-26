@@ -14,6 +14,13 @@ Result Save(Core::System& system, Common::SaveState::Archive& ar);
 
 u64 FindThreadNotReadyToSave(Core::System& system);
 
+struct PendingIpcRequest {
+    u64 thread_id{};
+    u32 handle{};
+};
+
+PendingIpcRequest FindPendingIpcRequest(Core::System& system);
+
 void LogGuestThreads(Core::System& system);
 
 Result Load(Core::System& system, Common::SaveState::Archive& ar, u32 version,

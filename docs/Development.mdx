@@ -21,19 +21,36 @@ Follow the [AI policy](./policies/AI). You may ask an agent to commit, open a pu
 Configure and build a release configuration with CMake and Ninja:
 
 ```sh
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
 cmake --build build --parallel
 ```
 
-For a change that affects tests, enable test targets when configuring. `YUZU_TESTS` defaults to `BUILD_TESTING`; building production binaries in CI disables both.
+For a change that affects tests, enable test targets when configuring. `YUZU_TESTS` defaults to `OFF`; building production binaries in CI disables both. The `release-tests` preset configures a separate test build.
 
 ```sh
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+  -DBUILD_TESTING=ON -DYUZU_TESTS=ON
 cmake --build build --target tests --parallel
 ctest --test-dir build --output-on-failure
 ```
 
 Configure with `-DDYNARMIC_TESTS=ON` to include the Dynarmic tests and replay tools in the default build.
+
+To run every unit test faster, split them over four processes:
+
+```sh
+python3 -I tools/run-tests.py
+```
+
+Every test still runs once. The script compares the names of the tests that ran with the names
+listed, and fails if a part fails, crashes, times out, repeats a test or leaves one out. If you
+use Catch2's `--shard-count` by hand, also pass `--order decl`: the default order is shuffled
+differently in each process, so the parts overlap and skip tests. For a failed part it
+prints the command that reruns only that part. On Linux with systemd each part has a memory limit
+(`--memory-gib`, 3 GiB by default). `--parts` changes the number of processes, and a tag such as
+`"[nvn]"` limits the run to matching tests.
 
 To run a Catch2 test by tag directly:
 
@@ -49,7 +66,9 @@ leave its private temporary directory behind.
 For Qt Widgets tests, enable the separate target when configuring:
 
 ```sh
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DYUZU_TESTS=ON -DYUZU_QT_UI_TESTS=ON
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+  -DBUILD_TESTING=ON -DYUZU_TESTS=ON -DYUZU_QT_UI_TESTS=ON
 cmake --build build --target qt-ui-tests --parallel
 QT_QPA_PLATFORM=offscreen ./build/bin/qt-ui-tests
 ```
@@ -141,7 +160,7 @@ Dynarmic catches initialization failures while creating its code cache and start
 
 The capture service skips screenshot filenames it cannot parse, and NvMap lookups return their usual missing-handle values directly. Firmware key copy failures return the frontend's copy error and log the filesystem error.
 
-On GCC and Clang, the core target defaults to `-fno-exceptions`. Its CMake source list records the exception-enabled adapters for debugger transport and RPC handlers, archive writing and journaling, release-note dependencies, JSON reports, and launch-cache serialization. The NX loader still compiles with exceptions because the vendored header-only reader catches allocation and worker startup failures internally. The loader maps host path errors to NX I/O results, and a catalog source allocation failure yields no catalog. Save-profile cleanup skips a profile when it cannot verify that the directory is empty.
+On Clang, the core target defaults to `-fno-exceptions`. Its CMake source list records the exception-enabled adapters for debugger transport and RPC handlers, archive writing and journaling, release-note dependencies, JSON reports, and launch-cache serialization. The NX loader still compiles with exceptions because the vendored header-only reader catches allocation and worker startup failures internally. The loader maps host path errors to NX I/O results, and a catalog source allocation failure yields no catalog. Save-profile cleanup skips a profile when it cannot verify that the directory is empty.
 
 Music and NUP extraction use status codes for cancellation and file errors. The progress adapter turns a callback exception into an I/O failure. NUP extraction removes partial output on failure and preserves a pre-existing empty output directory. Failed NUP metadata edits remove their temporary archive and preserve the original.
 
@@ -173,8 +192,9 @@ Use `--update` after deleting comments so the baseline shrinks. New files must
 contain no comments, and a file may not exceed its recorded count. The
 `/delete-comment` skill documents the audit workflow.
 
-The tracked pre-commit hook is not installed automatically by Git. Enable it
-once per clone:
+Configuring the build with CMake turns the tracked hooks on, unless you have your
+own hooks. [Set up the local checks](./developer/local-checks) lists the optional
+tools per system. To turn the hooks on by hand, once per clone:
 
 ```sh
 git config core.hooksPath hooks
@@ -182,6 +202,14 @@ git config core.hooksPath hooks
 
 CI runs the same check on pull requests and pushes using
 `.github/workflows/comment-lint.yml`.
+
+The same setting enables the other hooks: pre-commit also runs the
+[knowledge check](./developer/knowledge-check), and pre-push runs the
+[portability check](./developer/portability-check) on the changed C++ files.
+
+For agents, the [agent guard](./developer/agent-guard) runs these checks before the agent finishes and
+hands it the findings to fix. It needs a Claude Code hook in your own settings; the page has the
+snippet.
 
 ## Extra checkouts
 
@@ -191,7 +219,9 @@ people's agents and their subagents. To compare two builds, copy `build/bin/eden
 `tools/checkout-guard.py` enforces this in two places:
 
 - `hooks/post-checkout` makes `git worktree add` fail and prints the command that removes the new
-  folder. It needs `git config core.hooksPath hooks`.
+  folder. It needs `git config core.hooksPath hooks`, and does nothing when CMake turned the hooks on,
+  because that also sets `eglantine.allowWorktrees`. Undo it with
+  `git config --unset eglantine.allowWorktrees`.
 - A Claude Code hook blocks the call before it runs. `.claude/settings.json` is not tracked, so add
   this to your own copy:
 
@@ -212,6 +242,17 @@ people's agents and their subagents. To compare two builds, copy `build/bin/eden
   }
 }
 ```
+
+Agents other than Claude Code only meet the git hooks, and a new clone has none because
+`core.hooksPath` is a per-clone setting. On a machine, `python3 -I tools/checkout-guard.py install`
+creates a git template directory at `$XDG_DATA_HOME/eglantine-checkout-guard/template` (default
+`~/.local/share/eglantine-checkout-guard/template`), keeps a copy of the guard and the existing
+checkout's path beside it, and sets the global git setting `init.templateDir` to that template. The
+setting applies to every new clone on the machine, but the template hook acts only on clones of
+Eglantine: it fails the clone with the usual message and the paths of the existing checkout and the
+new folder. Cloning any other repository is unaffected and silent. `install` refuses to overwrite a
+different `init.templateDir`. `python3 -I tools/checkout-guard.py uninstall` unsets
+`init.templateDir` if it points to the template and removes the directory.
 
 If you want an extra checkout yourself, set `EGLANTINE_ALLOW_CHECKOUT=1`. Agents must not set it.
 

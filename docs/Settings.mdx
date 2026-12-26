@@ -186,7 +186,7 @@ The bits a build answers today, and the switch each one flips. Bits not listed a
 | 11 | `EDEN_NX2_NAN_SAFE_MIN_MAX` | saturate, clamp and FMNMX ignore a NaN operand as the guest GPU does |
 | 12 | `FreshBuffers` | re-upload every bound range the GPU has not written, past the memo and the host import (slow) |
 | 13 | `EDEN_NX2_TERRAIN_TRACE` | bounded emulated-GPU terrain resource history |
-| 14 | `EDEN_NX2_SKIP_MKW_MOVIE_UPLOAD` | skip publishing 640x360 NV12 movie frames on emulated Vulkan |
+| 14 | `SkipMkwMovieUpload` | skip publishing 640x360 NV12 movie frames on emulated Vulkan |
 
 Bits 0-2, 4, 7 and 8 are free. Bit 5 is the only one that turns on two things at once: the NVN stall
 diagnostics and the 32-draw submission cadence, so a measurement that changes bit 5 changes both.

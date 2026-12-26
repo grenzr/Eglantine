@@ -69,6 +69,13 @@ For Ocarina of Time, `EDEN_NX2_OOT_AA=0` replaces the game's anti-aliasing pass 
 
 VSync controls synchronization with display refresh and can affect tearing and perceived smoothness. Frame pacing also depends on the game, GPU workload, and queues, so a high average FPS does not guarantee even frame times. Change one setting at a time, test the same scene, and compare frame-time consistency as well as FPS.
 
+### Above 60 FPS
+
+There are two ways to go above 60 FPS on NVN (VTX-HLE):
+
+- **Frame Generation** shows generated frames between the game's own. The game keeps its speed and timing, so this works in every game, and it is the only way in Mario Kart World, which advances in whole steps of 1/60 second.
+- **Frame Pacing Mode** at 90 FPS or 120 FPS lets a game that presents on every display refresh run at that rate. A game that measures the time between frames keeps its normal speed. A game that assumes 60 FPS runs too fast; go back to **Auto** for it. The setting does not change games that run at 30 FPS, Mario Kart World, or video playback.
+
 Vulkan releases the free presentation frame queue while waiting for the selected frame's fence so
 the presenter can return other frames. NVN replay uses pending-write masks to skip unchanged
 pool mirrors during pass preparation. `EDEN_NX2_NVN_MIRROR_PREFETCH_COHORTS=0` restores per-owner
@@ -190,11 +197,12 @@ On NVIDIA devices with a main VRAM heap of up to 8 GiB, Mario Kart World skips o
 graphics library warmup during play and caps the default NVN image cache at 3 GiB. It still
 loads saved pipeline recipes and builds pipelines as draws need them.
 
-On AMD's proprietary Vulkan driver, set `EGLANTINE_AMD_NATIVE_MESH=1` to keep supported
-native mesh shaders in Auto mode. For Mario Kart World, `EGLANTINE_AMD_TERRAIN_TILES=1`
-and `EGLANTINE_AMD_ATLAS_TILES=1` enable sparse residency for eligible terrain maps and
-texture arrays respectively. An explicit `EDEN_NX2_SPARSE_UNBACKED` takes precedence over
-both tile switches. Unset the diagnostic switches to disable them. Even `0` enables them.
+On AMD's proprietary Vulkan driver, Mario Kart World on the NVN (VTX-HLE) path keeps native
+mesh shaders in Auto mode and uses sparse residency for eligible terrain maps and texture
+arrays. All three are on by default. If the game crashes or draws wrong, turn them off one at a
+time with `EGLANTINE_AMD_NATIVE_MESH=0`, `EGLANTINE_AMD_TERRAIN_TILES=0` and
+`EGLANTINE_AMD_ATLAS_TILES=0`. An explicit `EDEN_NX2_SPARSE_UNBACKED` takes precedence over
+both tile switches.
 
 On the same driver, Mario Kart World looks ahead up to 96 draws for graphics pipelines
 and submits ready work sooner when only one or two batches are in flight.
@@ -252,9 +260,9 @@ pointer away restores the overlay's normal appearance.
 
 ## Performance tab and NX2 switches
 
-The **Performance** tab in configuration has **Shaders**, **GPU**, and **RAM** pages. The GPU page presents hardware-specific switches, their status, and explanations; use the detected GPU's recommendations rather than selecting another vendor's options. The GPU page saves its switches to `nx2_switches.txt`, and they take effect after restarting the emulator. When a change to this page is applied, Eglantine prompts you to restart now or later. Choosing Later keeps the saved change for the next emulator start. The **Shaders** and **RAM** pages instead save ordinary settings to the configuration file, like the rest of the configuration; the driver shader cache options also prompt for an emulator restart. `nx2_switches.txt` is in the emulator's user configuration directory. An environment variable with the same name overrides the file for that launch.
+The **Performance** tab in configuration has **Shaders**, **GPU**, and **RAM** pages. The GPU page presents hardware-specific switches, their status, and explanations; use the detected GPU's recommendations rather than selecting another vendor's options. It also has **Open nx2_switches.txt**, which creates the file if needed and opens it in the default editor for flags without a control. The GPU page saves its switches to `nx2_switches.txt`, and they take effect after restarting the emulator. When a change to this page is applied, Eglantine prompts you to restart now or later. Choosing Later keeps the saved change for the next emulator start. The **Shaders** and **RAM** pages instead save ordinary settings to the configuration file, like the rest of the configuration; the driver shader cache options also prompt for an emulator restart. `nx2_switches.txt` is in the emulator's user configuration directory. An environment variable with the same name overrides the file for that launch.
 
-The following NX2 switches are verified in the current source:
+The following NX2 switches are verified in the current source. Use **Open nx2_switches.txt** on the **Performance > GPU** page to open the user switches file in the default editor (it is created if missing) and add flags without a control by hand.
 
 | Switch | Meaning and caution |
 | --- | --- |

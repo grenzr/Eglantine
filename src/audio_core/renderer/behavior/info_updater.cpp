@@ -274,13 +274,15 @@ Result InfoUpdater::UpdateEffectsVersion1(EffectContext& effect_context, const b
 
     for (u32 i = 0; i < effect_count; i++) {
         auto effect_info{&effect_context.GetInfo(i)};
-        if (effect_info->GetType() != in_params[i].type) {
+        auto in_param{in_params[i]};
+        in_param.is_new = in_param.is_new || renew_effects;
+        if (effect_info->GetType() != in_param.type) {
             effect_info->ForceUnmapBuffers(pool_mapper);
-            ResetEffect(effect_info, in_params[i].type);
+            ResetEffect(effect_info, in_param.type);
         }
 
         BehaviorInfo::ErrorInfo error_info{};
-        effect_info->Update(error_info, in_params[i], pool_mapper);
+        effect_info->Update(error_info, in_param, pool_mapper);
         if (error_info.error_code.IsError()) {
             behaviour.AppendError(error_info);
         }
@@ -321,13 +323,15 @@ Result InfoUpdater::UpdateEffectsVersion2(EffectContext& effect_context, const b
 
     for (u32 i = 0; i < effect_count; i++) {
         auto effect_info{&effect_context.GetInfo(i)};
-        if (effect_info->GetType() != in_params[i].type) {
+        auto in_param{in_params[i]};
+        in_param.is_new = in_param.is_new || renew_effects;
+        if (effect_info->GetType() != in_param.type) {
             effect_info->ForceUnmapBuffers(pool_mapper);
-            ResetEffect(effect_info, in_params[i].type);
+            ResetEffect(effect_info, in_param.type);
         }
 
         BehaviorInfo::ErrorInfo error_info{};
-        effect_info->Update(error_info, in_params[i], pool_mapper);
+        effect_info->Update(error_info, in_param, pool_mapper);
 
         if (error_info.error_code.IsError()) {
             behaviour.AppendError(error_info);
@@ -335,7 +339,7 @@ Result InfoUpdater::UpdateEffectsVersion2(EffectContext& effect_context, const b
 
         effect_info->StoreStatus(out_params[i], renderer_active);
 
-        if (in_params[i].is_new) {
+        if (in_param.is_new) {
             effect_info->InitializeResultState(effect_context.GetDspSharedResultState(i));
             effect_info->InitializeResultState(effect_context.GetResultState(i));
         }

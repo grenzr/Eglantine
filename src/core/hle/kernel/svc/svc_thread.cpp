@@ -225,19 +225,8 @@ Result GetThreadList(Core::System& system, s32* out_num_threads, u64 out_thread_
         R_THROW(ResultInvalidCurrentMemory);
     }
 
-    auto& memory = GetCurrentMemory(system.Kernel());
-    const auto& thread_list = current_process->GetThreadList();
-    const auto num_threads = thread_list.size();
-    const auto copy_amount = (std::min)(static_cast<std::size_t>(out_thread_ids_size), num_threads);
-
-    auto list_iter = thread_list.cbegin();
-    for (std::size_t i = 0; i < copy_amount; ++i, ++list_iter) {
-        memory.Write64(out_thread_ids, list_iter->GetThreadId());
-        out_thread_ids += sizeof(u64);
-    }
-
-    *out_num_threads = static_cast<u32>(num_threads);
-    R_SUCCEED();
+    R_RETURN(current_process->GetThreadList(system.Kernel(), out_num_threads, out_thread_ids,
+                                            out_thread_ids_size));
 }
 
 Result GetThreadCoreMask(Core::System& system, s32* out_core_id, u64* out_affinity_mask,

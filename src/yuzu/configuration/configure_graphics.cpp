@@ -4,50 +4,49 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: 2016 Citra Emulator Project
+// SPDX-FileCopyrightText: Copyright 2016 Citra Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include <array>
-#include <functional>
-#include <map>
-#include <vector>
-#include <QBoxLayout>
-#include <QCheckBox>
-#include <QColorDialog>
-#include <QComboBox>
-#include <QIcon>
-#include <QLabel>
-#include <QLineEdit>
-#include <QPixmap>
-#include <QPushButton>
-#include <QSlider>
-#include <QStringLiteral>
-#include <QtCore/qobjectdefs.h>
-#include <qabstractbutton.h>
-#include <qboxlayout.h>
-#include <qcombobox.h>
-#include <qcoreevent.h>
-#include <qglobal.h>
-#include <qgridlayout.h>
-#include <vulkan/vulkan_core.h>
+#include "yuzu/configuration/configure_graphics.h"
 
-#include "common/common_types.h"
+#include <algorithm>
+#include <map>
+#include <utility>
+
+#include <QColorDialog>
+#include <QList>
+#include <QQuickWidget>
+#include <QShowEvent>
+#include <QStringList>
+#include <QUrl>
+#include <QVariant>
+#include <QVariantList>
+
 #include "common/settings.h"
-#include "common/settings_enums.h"
 #include "core/core.h"
 #include "qt_common/config/uisettings.h"
-#include "qt_common/util/vk.h"
-#include "ui_configure_graphics.h"
-#include "yuzu/configuration/configuration_shared.h"
 #include "yuzu/configuration/configure_frame_generation.h"
-#include "yuzu/configuration/configure_graphics.h"
 #include "yuzu/configuration/nvidia_dlss_panel.h"
+#include "yuzu/configuration/setting_row.h"
 #include "yuzu/configuration/shared_widget.h"
 #include "yuzu/configuration/vtx_hle_grey.h"
 
 #ifdef HAS_RESHADE
 #include "yuzu/configuration/configure_post_processing.h"
 #endif
+
+namespace {
+
+QVariantList ToVariantList(const std::vector<ConfigurationShared::SettingRow*>& rows) {
+    QVariantList list;
+    list.reserve(static_cast<qsizetype>(rows.size()));
+    for (auto* row : rows) {
+        list.push_back(QVariant::fromValue(static_cast<QObject*>(row)));
+    }
+    return list;
+}
+
+}
 
 ConfigureGraphics::ConfigureGraphics(
     const Core::System& system_, std::vector<VkDeviceInfo::Record>& records_,
@@ -56,199 +55,107 @@ ConfigureGraphics::ConfigureGraphics(
         update_aspect_ratio_,
     std::shared_ptr<std::vector<ConfigurationShared::Tab*>> group_,
     const ConfigurationShared::Builder& builder, QWidget* parent)
-    : ConfigurationShared::Tab(group_, parent), ui{std::make_unique<Ui::ConfigureGraphics>()},
-      records{records_}, expose_compute_option{expose_compute_option_},
-      update_aspect_ratio{update_aspect_ratio_}, system{system_},
-      combobox_translations{builder.ComboboxTranslations()} {
-    vtx_hle = &builder.VtxHle();
-    vulkan_device = Settings::values.vulkan_device.GetValue();
+    : QmlTab(std::move(group_), parent), system{system_}, records{records_},
+      expose_compute_option{expose_compute_option_}, update_aspect_ratio{update_aspect_ratio_} {
+    setAccessibleName(tr("Graphics"));
+
+    vtx_hle_ = &builder.VtxHle();
     RetrieveVulkanDevices();
 
-    ui->setupUi(this);
+#ifdef EGLANTINE_STREAMLINE
+    dlss_panel_ = new NvidiaDlssPanel(this);
+#endif
+
+    bg_color_ = QColor::fromRgb(Settings::values.bg_red.GetValue(),
+                                Settings::values.bg_green.GetValue(),
+                                Settings::values.bg_blue.GetValue());
+    if (!Settings::IsConfiguringGlobal()) {
+        bg_custom_ = !Settings::values.bg_red.UsingGlobal();
+    }
 
     Setup(builder);
 
-    if (nx2_target_combobox && resolution_combobox) {
-        connect(resolution_combobox, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-                [this] {
-                    if (!nx2_target_combobox->property("nx2Legacy").toBool()) {
-                        return;
-                    }
-                    const auto setup = static_cast<Settings::ResolutionSetup>(
-                        resolution_combobox->currentData().toUInt());
-                    const auto match = Settings::MatchingNx2RenderTarget(setup, Settings::IsDockedMode());
-                    nx2_target_combobox->setPlaceholderText(tr("Existing multiplier"));
-                    nx2_target_combobox->setCurrentIndex(
-                        match ? nx2_target_combobox->findData(static_cast<u32>(*match)) : -1);
-                });
+    if (api_row_ != nullptr) {
+        connect(api_row_, &ConfigurationShared::SettingRow::currentIndexChanged, this, [this] {
+            UpdateAPILayout();
+            PopulateVSyncModeSelection(false);
+        });
+        connect(api_row_, &ConfigurationShared::SettingRow::customizedChanged, this, [this] {
+            UpdateAPILayout();
+            PopulateVSyncModeSelection(false);
+        });
+    }
+    if (vulkan_row_ != nullptr) {
+        connect(vulkan_row_, &ConfigurationShared::SettingRow::currentIndexChanged, this, [this] {
+            UpdateDeviceSelection(vulkan_row_->currentIndex());
+            PopulateVSyncModeSelection(false);
+        });
+    }
+    if (aspect_row_ != nullptr) {
+        connect(aspect_row_, &ConfigurationShared::SettingRow::currentIndexChanged, this,
+                &ConfigureGraphics::NotifyAspectRatioChanged);
+    }
+    if (resolution_row_ != nullptr) {
+        connect(resolution_row_, &ConfigurationShared::SettingRow::currentIndexChanged, this,
+                &ConfigureGraphics::NotifyAspectRatioChanged);
+    }
+    if (path_row_ != nullptr) {
+        connect(path_row_, &ConfigurationShared::SettingRow::currentIndexChanged, this, [this] {
+            UpdatePathOptions();
+            UpdateVtxHle();
+        });
+    }
+    if (dlss_row_ != nullptr) {
+        connect(dlss_row_, &ConfigurationShared::SettingRow::checkedChanged, this,
+                &ConfigureGraphics::UpdateDlssLayout);
     }
 
-    for (const auto& device : vulkan_devices) {
-        vulkan_device_combobox->addItem(device);
+    if (api_row_ != nullptr && UISettings::values.has_broken_vulkan) {
+        api_row_->setEnabled(false);
     }
 
-    UpdateBackgroundColorButton(QColor::fromRgb(Settings::values.bg_red.GetValue(),
-                                                Settings::values.bg_green.GetValue(),
-                                                Settings::values.bg_blue.GetValue()));
+    UpdatePathOptions();
     UpdateAPILayout();
     PopulateVSyncModeSelection(false);
+    UpdateDlssLayout();
 
-    const auto vsync_mode_setting = Settings::values.vsync_mode.GetValue();
-    const auto vsync_mode = VSyncSettingToMode(vsync_mode_setting);
-    int index{};
-    for (const auto mode : vsync_mode_combobox_enum_map) {
-        if (mode == vsync_mode) {
-            break;
-        }
-        index++;
-    }
-    if (static_cast<unsigned long>(index) < vsync_mode_combobox_enum_map.size()) {
-        vsync_mode_combobox->setCurrentIndex(index);
-    }
-
-    connect(api_combobox, qOverload<int>(&QComboBox::activated), this, [this] {
-        UpdateAPILayout();
-        PopulateVSyncModeSelection(false);
-    });
-    connect(vulkan_device_combobox, qOverload<int>(&QComboBox::activated), this,
-            [this](int device) {
-                UpdateDeviceSelection(device);
-                PopulateVSyncModeSelection(false);
-            });
-    connect(ui->bg_button, &QPushButton::clicked, this, [this] {
-        const QColor new_bg_color = QColorDialog::getColor(bg_color);
-        if (!new_bg_color.isValid()) {
-            return;
-        }
-        UpdateBackgroundColorButton(new_bg_color);
-    });
-
-    const auto& update_screenshot_info = [this, &builder]() {
-        const auto& combobox_enumerations = builder.ComboboxTranslations().at(
-            Settings::EnumMetadata<Settings::AspectRatio>::Index());
-        const auto ratio_index = aspect_ratio_combobox->currentIndex();
-        const auto ratio =
-            static_cast<Settings::AspectRatio>(combobox_enumerations[ratio_index].first);
-
-        const auto& combobox_enumerations_resolution = builder.ComboboxTranslations().at(
-            Settings::EnumMetadata<Settings::ResolutionSetup>::Index());
-        const auto res_index = resolution_combobox->currentIndex();
-        const auto setup = static_cast<Settings::ResolutionSetup>(
-            combobox_enumerations_resolution[res_index].first);
-
-        update_aspect_ratio(ratio, setup);
-    };
-
-    connect(aspect_ratio_combobox, QOverload<int>::of(&QComboBox::currentIndexChanged),
-            update_screenshot_info);
-    connect(resolution_combobox, QOverload<int>::of(&QComboBox::currentIndexChanged),
-            update_screenshot_info);
-
-    api_combobox->setEnabled(!UISettings::values.has_broken_vulkan && api_combobox->isEnabled());
-    ui->api_widget->setEnabled(
-        (!UISettings::values.has_broken_vulkan || Settings::IsConfiguringGlobal()) &&
-        ui->api_widget->isEnabled());
-
-    if (Settings::IsConfiguringGlobal()) {
-        ui->bg_widget->setEnabled(Settings::values.bg_red.UsingGlobal());
-    }
-}
-
-void ConfigureGraphics::PopulateVSyncModeSelection(bool use_setting) {
-    const Settings::RendererBackend backend{GetCurrentGraphicsBackend()};
-    if (backend == Settings::RendererBackend::Null) {
-        vsync_mode_combobox->setEnabled(false);
-        return;
-    }
-    vsync_mode_combobox->setEnabled(true);
-
-    const int current_index =
-        vsync_mode_combobox->currentIndex();
-    const auto current_mode =
-        current_index == -1 || use_setting
-            ? VSyncSettingToMode(Settings::values.vsync_mode.GetValue())
-            : vsync_mode_combobox_enum_map[current_index];
-    int index{};
-    const int device{vulkan_device_combobox->currentIndex()};
-
-    const auto& present_modes =
-        backend == Settings::RendererBackend::Vulkan && device > -1 ? device_present_modes[device]
-                                                                    : default_present_modes;
-
-    vsync_mode_combobox->clear();
-    vsync_mode_combobox_enum_map.clear();
-    vsync_mode_combobox_enum_map.reserve(present_modes.size());
-    for (const auto present_mode : present_modes) {
-        const auto mode_name = TranslateVSyncMode(present_mode, backend);
-        if (mode_name.isEmpty()) {
-            continue;
-        }
-
-        vsync_mode_combobox->insertItem(index, mode_name);
-        vsync_mode_combobox_enum_map.push_back(present_mode);
-        if (present_mode == current_mode) {
-            vsync_mode_combobox->setCurrentIndex(index);
-        }
-        index++;
-    }
-
-    if (!Settings::IsConfiguringGlobal()) {
-        vsync_restore_global_button->setVisible(!Settings::values.vsync_mode.UsingGlobal());
-
-        const Settings::VSyncMode global_vsync_mode = Settings::values.vsync_mode.GetValue(true);
-        vsync_restore_global_button->setEnabled(
-            ((backend == Settings::RendererBackend::OpenGL_GLSL ||
-              backend == Settings::RendererBackend::OpenGL_GLASM ||
-              backend == Settings::RendererBackend::OpenGL_SPIRV) &&
-             (global_vsync_mode == Settings::VSyncMode::Immediate ||
-              global_vsync_mode == Settings::VSyncMode::Fifo)) ||
-            backend == Settings::RendererBackend::Vulkan);
-    }
-}
-
-void ConfigureGraphics::UpdateVsyncSetting() const {
-    const Settings::RendererBackend backend{GetCurrentGraphicsBackend()};
-    if (backend == Settings::RendererBackend::Null) {
-        return;
-    }
-
-    const auto mode = vsync_mode_combobox_enum_map[vsync_mode_combobox->currentIndex()];
-    const auto vsync_mode = PresentModeToSetting(mode);
-    Settings::values.vsync_mode.SetValue(vsync_mode);
-}
-
-void ConfigureGraphics::UpdateDeviceSelection(int device) {
-    if (device == -1) {
-        return;
-    }
-    if (GetCurrentGraphicsBackend() == Settings::RendererBackend::Vulkan) {
-        vulkan_device = device;
-    }
+    Expose(QStringLiteral("page"), this);
+    LoadQml(QUrl(QStringLiteral("qrc:/qml/ConfigureGraphics.qml")));
 }
 
 ConfigureGraphics::~ConfigureGraphics() = default;
 
-void ConfigureGraphics::showEvent(QShowEvent* event) {
-    vtx_hle->Refresh();
-    QWidget::showEvent(event);
+QVariantList ConfigureGraphics::apiRows() const {
+    return ToVariantList(api_rows_);
+}
+
+QVariantList ConfigureGraphics::pathRows() const {
+    return ToVariantList(path_rows_);
+}
+
+QVariantList ConfigureGraphics::graphicsRows() const {
+    return ToVariantList(graphics_rows_);
+}
+
+QVariantList ConfigureGraphics::displayRows() const {
+    return ToVariantList(display_rows_);
+}
+
+QObject* ConfigureGraphics::dlssRow() const {
+    return static_cast<QObject*>(dlss_row_);
+}
+
+QObject* ConfigureGraphics::postShaderRow() const {
+    return static_cast<QObject*>(post_shader_row_);
 }
 
 void ConfigureGraphics::SetConfiguration() {}
 
 void ConfigureGraphics::Setup(const ConfigurationShared::Builder& builder) {
-    QLayout* api_layout = ui->api_widget->layout();
-    QWidget* api_grid_widget = new QWidget(this);
-    QVBoxLayout* api_grid_layout = new QVBoxLayout(api_grid_widget);
-    api_grid_layout->setContentsMargins(0, 0, 0, 0);
-    api_layout->addWidget(api_grid_widget);
+    std::map<u32, ConfigurationShared::SettingRow*> hold_graphics;
+    std::map<u32, ConfigurationShared::SettingRow*> hold_display;
+    std::map<u32, ConfigurationShared::SettingRow*> hold_path;
 
-    QLayout& graphics_layout = *ui->graphics_widget->layout();
-
-    std::map<u32, QWidget*> hold_graphics;
-    std::map<u32, QWidget*> hold_display;
-    std::vector<QWidget*> hold_api;
-    QCheckBox* frame_gen_checkbox = nullptr;
-    std::map<u32, ConfigurationShared::Widget*> hold_path;
     const auto is_path_setting = [](u32 id) {
         return id == Settings::values.graphics_path.Id() ||
                id == Settings::values.nvn_in_pass_queries.Id() ||
@@ -256,12 +163,8 @@ void ConfigureGraphics::Setup(const ConfigurationShared::Builder& builder) {
                id == Settings::values.nvn_sync_diet.Id() ||
                id == Settings::values.nvn_shader_refresh.Id();
     };
-    QCheckBox* dlss_checkbox = nullptr;
-    ConfigurationShared::Widget* dlss_quality_widget = nullptr;
-    ConfigurationShared::Widget* scaling_filter_widget = nullptr;
-    ConfigurationShared::Widget* anti_aliasing_widget = nullptr;
 
-    for (const auto setting : Settings::values.linkage.by_category[Settings::Category::Renderer]) {
+    for (auto* setting : Settings::values.linkage.by_category[Settings::Category::Renderer]) {
         if (ConfigureFrameGeneration::IsFrameGenerationSetting(setting->Id())) {
             continue;
         }
@@ -282,258 +185,373 @@ void ConfigureGraphics::Setup(const ConfigurationShared::Builder& builder) {
         }
 #endif
 
-        ConfigurationShared::Widget* widget = [&]() {
+        auto* row = [&]() {
             if (setting->Id() == Settings::values.fsr_sharpening_slider.Id()) {
-                return builder.BuildWidget(
-                    setting, apply_funcs, ConfigurationShared::RequestType::ReverseSlider, true,
-                    0.5f, nullptr, tr("%", "FSR/SGSR sharpening percentage (e.g. 50%)"));
-            } else {
-                return builder.BuildWidget(setting, apply_funcs);
+                return builder.BuildRow(
+                    setting, apply_funcs, View(), ConfigurationShared::RequestType::ReverseSlider,
+                    true, 0.5f, nullptr,
+                    tr("%", "FSR/SGSR sharpening percentage (e.g. 50%)"));
             }
+            return builder.BuildRow(setting, apply_funcs, View());
         }();
-
-        if (widget == nullptr) {
+        if (row == nullptr) {
             continue;
         }
-        if (!widget->Valid()) {
-            widget->deleteLater();
+        if (!row->Valid()) {
+            row->deleteLater();
             continue;
         }
 
         if (setting->Id() == Settings::values.renderer_backend.Id()) {
-            api_grid_layout->addWidget(widget);
-            api_combobox = widget->combobox;
-            api_restore_global_button = widget->restore_button;
-            if (!Settings::IsConfiguringGlobal()) {
-                api_restore_global_button->connect(api_restore_global_button,
-                                                   &QAbstractButton::clicked,
-                                                   [this](bool) { UpdateAPILayout(); });
-                widget->layout()->removeWidget(api_restore_global_button);
-                api_layout->addWidget(api_restore_global_button);
-            }
+            api_row_ = row;
+            row->SetSearchGroup(tr("API Settings"));
         } else if (setting->Id() == Settings::values.vulkan_device.Id()) {
-            hold_api.push_back(widget);
-            vulkan_device_combobox = widget->combobox;
-            vulkan_device_widget = widget;
+            vulkan_row_ = row;
+            row->SetSearchGroup(tr("API Settings"));
         } else if (setting->Id() == Settings::values.vsync_mode.Id()) {
-            vsync_mode_combobox = widget->combobox;
-
-            if (!Settings::IsConfiguringGlobal()) {
-                QPushButton* restore_button =
-                    ConfigurationShared::Widget::CreateRestoreGlobalButton(
-                        Settings::values.vsync_mode.UsingGlobal(), widget);
-                restore_button->setEnabled(true);
-                widget->layout()->addWidget(restore_button);
-
-                restore_button->connect(restore_button, &QAbstractButton::clicked,
-                                        [restore_button, this](bool) {
-                                            Settings::values.vsync_mode.SetGlobal(true);
-                                            PopulateVSyncModeSelection(true);
-
-                                            restore_button->setVisible(false);
-                                        });
-
-                std::function<void()> set_non_global = [restore_button, this]() {
-                    Settings::values.vsync_mode.SetGlobal(false);
-                    UpdateVsyncSetting();
-                    restore_button->setVisible(true);
-                };
-                widget->combobox->connect(widget->combobox,
-                                          QOverload<int>::of(&QComboBox::activated),
-                                          [set_non_global]() { set_non_global(); });
-                vsync_restore_global_button = restore_button;
-            }
-            hold_graphics.emplace(setting->Id(), widget);
+            vsync_row_ = row;
+            row->SetSearchGroup(tr("Graphics Settings"));
+            hold_graphics.emplace(setting->Id(), row);
         } else if (setting->Id() == Settings::values.aspect_ratio.Id()) {
-            aspect_ratio_combobox = widget->combobox;
-            hold_graphics.emplace(setting->Id(), widget);
+            aspect_row_ = row;
+            row->SetSearchGroup(tr("Graphics Settings"));
+            hold_graphics.emplace(setting->Id(), row);
         } else if (setting->Id() == Settings::values.resolution_setup.Id()) {
-            resolution_combobox = widget->combobox;
-            hold_graphics.emplace(setting->Id(), widget);
+            resolution_row_ = row;
+            row->SetSearchGroup(tr("Graphics Settings"));
+            hold_graphics.emplace(setting->Id(), row);
         } else if (setting->Id() == Settings::values.nx2_render_target.Id()) {
-            nx2_target_combobox = widget->combobox;
-            hold_graphics.emplace(setting->Id(), widget);
+            row->SetSearchGroup(tr("Graphics Settings"));
+            hold_graphics.emplace(setting->Id(), row);
 #ifdef HAS_RESHADE
         } else if (setting->Id() == Settings::values.post_shader_enabled.Id()) {
-            QPushButton* post_shader_button = new QPushButton(tr("Configure Effects..."), widget);
-            post_shader_button->setVisible(widget->checkbox->isChecked());
-
-            connect(post_shader_button, &QAbstractButton::clicked, this, [this]() {
-                ConfigurePostProcessing dialog(this);
-                dialog.exec();
-            });
-            connect(widget->checkbox, &QCheckBox::toggled, post_shader_button,
-                    &QWidget::setVisible);
-
-            QBoxLayout* row = qobject_cast<QBoxLayout*>(widget->layout());
-            row->insertWidget(1, post_shader_button);
-
-            hold_graphics.emplace(setting->Id(), widget);
+            post_shader_row_ = row;
+            row->SetSearchGroup(tr("Graphics Settings"));
+            hold_graphics.emplace(setting->Id(), row);
 #endif
 #ifdef EGLANTINE_STREAMLINE
         } else if (setting->Id() == Settings::values.nvidia_dlss.Id()) {
-            dlss_checkbox = widget->checkbox;
-            QWidget* group = new QWidget(this);
-            QVBoxLayout* group_layout = new QVBoxLayout(group);
-            group_layout->setContentsMargins(0, 0, 0, 0);
-            group_layout->setSpacing(2);
-            group_layout->addWidget(widget);
-            NvidiaDlssPanel* panel = new NvidiaDlssPanel(group);
-            group_layout->addWidget(panel);
-            panel->setVisible(widget->checkbox->isChecked());
-            connect(widget->checkbox, &QCheckBox::toggled, panel, &QWidget::setVisible);
-            hold_graphics.emplace(setting->Id(), group);
+            dlss_row_ = row;
+            row->SetSearchGroup(tr("Graphics Settings"));
+            hold_graphics.emplace(setting->Id(), row);
         } else if (setting->Id() == Settings::values.nvidia_dlss_quality.Id()) {
-            dlss_quality_widget = widget;
-            hold_graphics.emplace(setting->Id(), widget);
+            dlss_quality_row_ = row;
+            row->SetSearchGroup(tr("Graphics Settings"));
+            hold_graphics.emplace(setting->Id(), row);
 #endif
         } else if (setting->Id() == Settings::values.fullscreen_mode.Id() ||
                    setting->Id() == Settings::values.fullscreen_on_launch.Id()) {
-            hold_display.emplace(setting->Id(), widget);
+            row->SetSearchGroup(tr("Display"));
+            hold_display.emplace(setting->Id(), row);
         } else if (setting->Id() == Settings::values.scaling_filter.Id()) {
-            scaling_filter_widget = widget;
-            hold_graphics.emplace(setting->Id(), widget);
+            scaling_row_ = row;
+            row->SetSearchGroup(tr("Graphics Settings"));
+            hold_graphics.emplace(setting->Id(), row);
         } else if (setting->Id() == Settings::values.anti_aliasing.Id()) {
-            anti_aliasing_widget = widget;
-            hold_graphics.emplace(setting->Id(), widget);
+            anti_aliasing_row_ = row;
+            row->SetSearchGroup(tr("Graphics Settings"));
+            hold_graphics.emplace(setting->Id(), row);
         } else if (is_path_setting(setting->Id())) {
-            hold_path.emplace(setting->Id(), widget);
+            row->SetSearchGroup(tr("Graphics Path"));
+            hold_path.emplace(setting->Id(), row);
+            if (setting->Id() == Settings::values.graphics_path.Id()) {
+                path_row_ = row;
+            } else if (setting->Id() == Settings::values.nvn_in_pass_queries.Id()) {
+                hle_only_rows_[0] = row;
+            } else if (setting->Id() == Settings::values.nvn_pipeline_library.Id()) {
+                hle_only_rows_[1] = row;
+            } else if (setting->Id() == Settings::values.nvn_sync_diet.Id()) {
+                hle_only_rows_[2] = row;
+            } else if (setting->Id() == Settings::values.nvn_shader_refresh.Id()) {
+                hle_only_rows_[3] = row;
+            }
         } else {
-            hold_graphics.emplace(setting->Id(), widget);
+            row->SetSearchGroup(tr("Graphics Settings"));
+            hold_graphics.emplace(setting->Id(), row);
         }
     }
 
-    {
-        QLayout& path_layout = *ui->graphics_path_widget->layout();
-        for (const auto& [id, widget] : hold_path) {
-            path_layout.addWidget(widget);
+    if (vulkan_row_ != nullptr) {
+        QStringList texts;
+        QList<u32> values;
+        for (size_t i = 0; i < vulkan_devices.size(); ++i) {
+            texts.push_back(vulkan_devices[i]);
+            values.push_back(static_cast<u32>(i));
         }
-        const auto path_it = hold_path.find(Settings::values.graphics_path.Id());
-        QComboBox* const path_box = path_it != hold_path.end() ? path_it->second->combobox : nullptr;
-        if (path_box != nullptr) {
-            const auto find_path_widget = [&](const Settings::BasicSetting& setting) -> QWidget* {
-                const auto it = hold_path.find(setting.Id());
-                return it != hold_path.end() ? it->second : nullptr;
-            };
-            const std::array<QWidget*, 4> hle_only{
-                find_path_widget(Settings::values.nvn_in_pass_queries),
-                find_path_widget(Settings::values.nvn_pipeline_library),
-                find_path_widget(Settings::values.nvn_sync_diet),
-                find_path_widget(Settings::values.nvn_shader_refresh)};
-            const auto update_path_options = [path_box, hle_only]() {
-                const bool hle = static_cast<Settings::GraphicsPath>(
-                                     path_box->currentData().toUInt()) ==
-                                 Settings::GraphicsPath::Hle;
-                for (QWidget* const widget : hle_only) {
-                    if (widget != nullptr) {
-                        widget->setVisible(hle);
-                    }
-                }
-            };
-            connect(path_box, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-                    [update_path_options](int) { update_path_options(); });
-            update_path_options();
-            path_combobox = path_box;
-            connect(path_box, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-                    [this](int) { UpdateVtxHle(); });
+        int selected = Settings::values.vulkan_device.GetValue();
+        if (texts.isEmpty()) {
+            selected = -1;
+        } else {
+            selected = std::clamp(selected, 0, static_cast<int>(texts.size()) - 1);
         }
+        vulkan_row_->SetCustomOptions(texts, values, selected);
     }
 
-    for (const auto& [id, widget] : hold_graphics) {
-        graphics_layout.addWidget(widget);
+    if (api_row_ != nullptr) {
+        api_rows_.push_back(api_row_);
     }
-    for (const auto& [id, widget] : hold_display) {
-        ui->display_widget->layout()->addWidget(widget);
+    if (vulkan_row_ != nullptr) {
+        api_rows_.push_back(vulkan_row_);
     }
-
-    if (dlss_checkbox != nullptr) {
-        const auto apply_dlss_lock = [this, scaling_filter_widget, anti_aliasing_widget,
-                                      dlss_quality_widget](bool checked) {
-            if (dlss_quality_widget != nullptr && dlss_quality_widget->combobox != nullptr) {
-                dlss_quality_widget->combobox->setEnabled(checked);
-            }
-            if (scaling_filter_widget != nullptr && scaling_filter_widget->combobox != nullptr) {
-                if (checked) {
-                    const int bilinear_idx =
-                        FindIndex(Settings::EnumMetadata<Settings::ScalingFilter>::Index(),
-                                  static_cast<int>(Settings::ScalingFilter::Bilinear));
-                    if (bilinear_idx >= 0) {
-                        scaling_filter_widget->combobox->setCurrentIndex(bilinear_idx);
-                    }
-                    if (scaling_filter_widget->restore_button != nullptr) {
-                        scaling_filter_widget->restore_button->setEnabled(true);
-                        scaling_filter_widget->restore_button->setVisible(false);
-                    }
-                }
-                scaling_filter_widget->combobox->setEnabled(!checked);
-            }
-            if (anti_aliasing_widget != nullptr && anti_aliasing_widget->combobox != nullptr) {
-                if (checked) {
-                    const int none_idx =
-                        FindIndex(Settings::EnumMetadata<Settings::AntiAliasing>::Index(),
-                                  static_cast<int>(Settings::AntiAliasing::None));
-                    if (none_idx >= 0) {
-                        anti_aliasing_widget->combobox->setCurrentIndex(none_idx);
-                    }
-                    if (anti_aliasing_widget->restore_button != nullptr) {
-                        anti_aliasing_widget->restore_button->setEnabled(true);
-                        anti_aliasing_widget->restore_button->setVisible(false);
-                    }
-                }
-                anti_aliasing_widget->combobox->setEnabled(!checked);
-            }
-        };
-        apply_dlss_lock(dlss_checkbox->isChecked());
-        connect(dlss_checkbox, &QCheckBox::toggled, this, apply_dlss_lock);
+    for (const auto& [id, row] : hold_path) {
+        path_rows_.push_back(row);
     }
-
-    for (auto widget : hold_api) {
-        api_grid_layout->addWidget(widget);
+    for (const auto& [id, row] : hold_graphics) {
+        graphics_rows_.push_back(row);
     }
-
-    if (Settings::IsConfiguringGlobal()) {
-        apply_funcs.push_back([this](bool powered_on) {
-            Settings::values.bg_red.SetValue(static_cast<u8>(bg_color.red()));
-            Settings::values.bg_green.SetValue(static_cast<u8>(bg_color.green()));
-            Settings::values.bg_blue.SetValue(static_cast<u8>(bg_color.blue()));
-        });
-    } else {
-        QPushButton* bg_restore_button = ConfigurationShared::Widget::CreateRestoreGlobalButton(
-            Settings::values.bg_red.UsingGlobal(), ui->bg_widget);
-        ui->bg_widget->layout()->addWidget(bg_restore_button);
-
-        bg_restore_button->connect(bg_restore_button, &QAbstractButton::clicked,
-                                   [bg_restore_button, this](bool) {
-                                       const int r = Settings::values.bg_red.GetValue(true);
-                                       const int g = Settings::values.bg_green.GetValue(true);
-                                       const int b = Settings::values.bg_blue.GetValue(true);
-                                       UpdateBackgroundColorButton(QColor::fromRgb(r, g, b));
-
-                                       bg_restore_button->setVisible(false);
-                                       bg_restore_button->setEnabled(false);
-                                   });
-
-        ui->bg_button->connect(ui->bg_button, &QAbstractButton::clicked, [bg_restore_button](bool) {
-            bg_restore_button->setVisible(true);
-            bg_restore_button->setEnabled(true);
-        });
-
-        apply_funcs.push_back([bg_restore_button, this](bool powered_on) {
-            const bool using_global = !bg_restore_button->isEnabled();
-            Settings::values.bg_red.SetGlobal(using_global);
-            Settings::values.bg_green.SetGlobal(using_global);
-            Settings::values.bg_blue.SetGlobal(using_global);
-            if (!using_global) {
-                Settings::values.bg_red.SetValue(static_cast<u8>(bg_color.red()));
-                Settings::values.bg_green.SetValue(static_cast<u8>(bg_color.green()));
-                Settings::values.bg_blue.SetValue(static_cast<u8>(bg_color.blue()));
-            }
-        });
+    for (const auto& [id, row] : hold_display) {
+        display_rows_.push_back(row);
     }
 }
 
-const QString ConfigureGraphics::TranslateVSyncMode(VkPresentModeKHR mode,
-                                                    Settings::RendererBackend backend) const {
+void ConfigureGraphics::PopulateVSyncModeSelection(bool use_setting) {
+    if (vsync_row_ == nullptr) {
+        return;
+    }
+
+    const Settings::RendererBackend backend = GetCurrentGraphicsBackend();
+    if (backend == Settings::RendererBackend::Null) {
+        vsync_row_->setControlEnabled(false);
+        return;
+    }
+    vsync_row_->setControlEnabled(true);
+
+    const auto current_setting =
+        vsync_populated_ && !use_setting
+            ? static_cast<Settings::VSyncMode>(vsync_row_->currentOptionValue())
+            : Settings::values.vsync_mode.GetValue();
+    const VkPresentModeKHR current_mode = VSyncSettingToMode(current_setting);
+
+    const int device = vulkan_row_ != nullptr ? vulkan_row_->currentIndex() : -1;
+    const std::vector<VkPresentModeKHR>& present_modes =
+        backend == Settings::RendererBackend::Vulkan && device >= 0 &&
+                static_cast<size_t>(device) < device_present_modes.size()
+            ? device_present_modes[static_cast<size_t>(device)]
+            : default_present_modes;
+
+    QStringList texts;
+    QList<u32> values;
+    int selected_index = -1;
+    int index = 0;
+    for (const auto present_mode : present_modes) {
+        const auto mode_name = TranslateVSyncMode(present_mode, backend);
+        if (mode_name.isEmpty()) {
+            continue;
+        }
+        texts.push_back(mode_name);
+        values.push_back(static_cast<u32>(PresentModeToSetting(present_mode)));
+        if (present_mode == current_mode) {
+            selected_index = index;
+        }
+        ++index;
+    }
+    if (selected_index < 0 && !texts.isEmpty()) {
+        selected_index = 0;
+    }
+    vsync_row_->SetCustomOptions(texts, values, selected_index);
+    vsync_populated_ = true;
+
+    if (!Settings::IsConfiguringGlobal()) {
+        const Settings::VSyncMode global_vsync_mode = Settings::values.vsync_mode.GetValue(true);
+        const bool is_gl = backend == Settings::RendererBackend::OpenGL_GLSL ||
+                           backend == Settings::RendererBackend::OpenGL_GLASM ||
+                           backend == Settings::RendererBackend::OpenGL_SPIRV;
+        vsync_row_->SetRestoreEnabled(
+            (is_gl && (global_vsync_mode == Settings::VSyncMode::Immediate ||
+                       global_vsync_mode == Settings::VSyncMode::Fifo)) ||
+            backend == Settings::RendererBackend::Vulkan);
+    }
+}
+
+void ConfigureGraphics::UpdateBackgroundColor(const QColor& color) {
+    if (bg_color_ == color) {
+        return;
+    }
+    bg_color_ = color;
+    emit backgroundColorChanged();
+}
+
+void ConfigureGraphics::SetBackgroundCustom(bool custom) {
+    if (bg_custom_ == custom) {
+        return;
+    }
+    bg_custom_ = custom;
+    emit backgroundColorCustomChanged();
+}
+
+void ConfigureGraphics::chooseBackgroundColor() {
+    const QColor color = QColorDialog::getColor(bg_color_, this);
+    if (!color.isValid()) {
+        return;
+    }
+    UpdateBackgroundColor(color);
+    if (!Settings::IsConfiguringGlobal()) {
+        SetBackgroundCustom(true);
+    }
+}
+
+void ConfigureGraphics::restoreBackgroundColor() {
+    if (Settings::IsConfiguringGlobal()) {
+        return;
+    }
+    const int red = Settings::values.bg_red.GetValue(true);
+    const int green = Settings::values.bg_green.GetValue(true);
+    const int blue = Settings::values.bg_blue.GetValue(true);
+    UpdateBackgroundColor(QColor::fromRgb(red, green, blue));
+    SetBackgroundCustom(false);
+}
+
+void ConfigureGraphics::configurePostProcessing() {
+#ifdef HAS_RESHADE
+    ConfigurePostProcessing dialog(this);
+    dialog.exec();
+#endif
+}
+
+void ConfigureGraphics::UpdateAPILayout() {
+    if (api_row_ == nullptr) {
+        return;
+    }
+
+    const bool runtime_lock = !system.IsPoweredOn();
+    const bool need_global =
+        !Settings::IsConfiguringGlobal() && !api_row_->customized();
+    vulkan_device_ = Settings::values.vulkan_device.GetValue(need_global);
+
+    if (vulkan_row_ != nullptr) {
+        vulkan_row_->setEnabled(!need_global && runtime_lock);
+        const bool is_vulkan = GetCurrentGraphicsBackend() == Settings::RendererBackend::Vulkan;
+        vulkan_row_->setVisible(is_vulkan);
+        if (is_vulkan && static_cast<int>(vulkan_device_) < vulkan_row_->options().size()) {
+            vulkan_row_->SetOptionValueProgrammatic(vulkan_device_);
+        }
+    }
+
+    UpdateVtxHle();
+}
+
+void ConfigureGraphics::UpdatePathOptions() {
+    if (path_row_ == nullptr) {
+        return;
+    }
+    const bool hle =
+        path_row_->currentOptionValue() == static_cast<u32>(Settings::GraphicsPath::Hle);
+    for (auto* row : hle_only_rows_) {
+        if (row != nullptr) {
+            row->setVisible(hle);
+        }
+    }
+}
+
+void ConfigureGraphics::UpdateVtxHle() {
+    if (vtx_hle_ == nullptr || path_row_ == nullptr) {
+        return;
+    }
+    vtx_hle_->SetPathSelection(
+        static_cast<Settings::GraphicsPath>(path_row_->currentOptionValue()),
+        GetCurrentGraphicsBackend() == Settings::RendererBackend::Vulkan);
+}
+
+void ConfigureGraphics::UpdateDlssLayout() {
+    if (dlss_row_ == nullptr) {
+        return;
+    }
+    const bool checked = dlss_row_->checked();
+    if (dlss_quality_row_ != nullptr) {
+        dlss_quality_row_->setControlEnabled(checked);
+    }
+    if (scaling_row_ != nullptr) {
+        scaling_row_->setControlEnabled(!checked);
+        if (checked) {
+            const int index =
+                scaling_row_->OptionIndexForValue(static_cast<u32>(Settings::ScalingFilter::Bilinear));
+            if (index >= 0) {
+                scaling_row_->SetOptionIndexProgrammatic(index);
+            }
+        }
+    }
+    if (anti_aliasing_row_ != nullptr) {
+        anti_aliasing_row_->setControlEnabled(!checked);
+        if (checked) {
+            const int index =
+                anti_aliasing_row_->OptionIndexForValue(static_cast<u32>(Settings::AntiAliasing::None));
+            if (index >= 0) {
+                anti_aliasing_row_->SetOptionIndexProgrammatic(index);
+            }
+        }
+    }
+#ifdef EGLANTINE_STREAMLINE
+    if (dlss_panel_ != nullptr) {
+        static_cast<NvidiaDlssPanel*>(dlss_panel_)->Refresh();
+    }
+#endif
+}
+
+void ConfigureGraphics::UpdateDeviceSelection(int device) {
+    if (device == -1) {
+        return;
+    }
+    if (GetCurrentGraphicsBackend() == Settings::RendererBackend::Vulkan) {
+        vulkan_device_ = static_cast<u32>(device);
+    }
+}
+
+void ConfigureGraphics::NotifyAspectRatioChanged() {
+    if (aspect_row_ == nullptr || resolution_row_ == nullptr) {
+        return;
+    }
+    const auto ratio = static_cast<Settings::AspectRatio>(aspect_row_->currentOptionValue());
+    const auto setup = static_cast<Settings::ResolutionSetup>(resolution_row_->currentOptionValue());
+    update_aspect_ratio(ratio, setup);
+}
+
+void ConfigureGraphics::showEvent(QShowEvent* event) {
+    if (vtx_hle_ != nullptr) {
+        vtx_hle_->Refresh();
+    }
+#ifdef EGLANTINE_STREAMLINE
+    if (dlss_panel_ != nullptr) {
+        static_cast<NvidiaDlssPanel*>(dlss_panel_)->Refresh();
+    }
+#endif
+    QWidget::showEvent(event);
+}
+
+void ConfigureGraphics::ApplyConfiguration() {
+    const bool powered_on = system.IsPoweredOn();
+    for (const auto& func : apply_funcs) {
+        func(powered_on);
+    }
+
+    if (Settings::IsConfiguringGlobal()) {
+        Settings::values.bg_red.SetValue(static_cast<u8>(bg_color_.red()));
+        Settings::values.bg_green.SetValue(static_cast<u8>(bg_color_.green()));
+        Settings::values.bg_blue.SetValue(static_cast<u8>(bg_color_.blue()));
+    } else {
+        const bool using_global = !bg_custom_;
+        Settings::values.bg_red.SetGlobal(using_global);
+        Settings::values.bg_green.SetGlobal(using_global);
+        Settings::values.bg_blue.SetGlobal(using_global);
+        if (!using_global) {
+            Settings::values.bg_red.SetValue(static_cast<u8>(bg_color_.red()));
+            Settings::values.bg_green.SetValue(static_cast<u8>(bg_color_.green()));
+            Settings::values.bg_blue.SetValue(static_cast<u8>(bg_color_.blue()));
+        }
+    }
+
+    Settings::values.vulkan_device.SetGlobal(true);
+    if (Settings::IsConfiguringGlobal() || api_row_->customized()) {
+        const auto backend = static_cast<Settings::RendererBackend>(api_row_->currentOptionValue());
+        if (backend == Settings::RendererBackend::Vulkan) {
+            Settings::values.vulkan_device.SetGlobal(Settings::IsConfiguringGlobal());
+            const int device = vulkan_row_ != nullptr ? vulkan_row_->currentIndex() : 0;
+            Settings::values.vulkan_device.SetValue(static_cast<u32>(std::max(0, device)));
+        }
+    }
+}
+
+QString ConfigureGraphics::TranslateVSyncMode(VkPresentModeKHR mode,
+                                              Settings::RendererBackend backend) const {
     switch (mode) {
     case VK_PRESENT_MODE_IMMEDIATE_KHR:
         return (backend == Settings::RendererBackend::OpenGL_GLSL ||
@@ -556,94 +574,6 @@ const QString ConfigureGraphics::TranslateVSyncMode(VkPresentModeKHR mode,
     }
 }
 
-int ConfigureGraphics::FindIndex(u32 enumeration, int value) const {
-    for (u32 i = 0; enumeration < combobox_translations.size() &&
-                    i < combobox_translations.at(enumeration).size();
-         i++)
-        if (combobox_translations.at(enumeration)[i].first == u32(value))
-            return i;
-    return -1;
-}
-
-void ConfigureGraphics::ApplyConfiguration() {
-    const bool powered_on = system.IsPoweredOn();
-    for (const auto& func : apply_funcs) {
-        func(powered_on);
-    }
-
-    UpdateVsyncSetting();
-
-    Settings::values.vulkan_device.SetGlobal(true);
-    auto const index = Settings::EnumMetadata<Settings::RendererBackend>::Index();
-    if (Settings::IsConfiguringGlobal() ||
-        (!Settings::IsConfiguringGlobal() && api_restore_global_button->isEnabled())) {
-        auto backend =
-            index >= combobox_translations.size() ||
-                    size_t(api_combobox->currentIndex()) >= combobox_translations.at(index).size()
-                ? Settings::values.renderer_backend.GetValue()
-                : Settings::RendererBackend(
-                      combobox_translations.at(index)[api_combobox->currentIndex()].first);
-        switch (backend) {
-        case Settings::RendererBackend::Vulkan:
-            Settings::values.vulkan_device.SetGlobal(Settings::IsConfiguringGlobal());
-            Settings::values.vulkan_device.SetValue(vulkan_device_combobox->currentIndex());
-            break;
-        case Settings::RendererBackend::OpenGL_GLSL:
-        case Settings::RendererBackend::OpenGL_SPIRV:
-        case Settings::RendererBackend::OpenGL_GLASM:
-        case Settings::RendererBackend::Null:
-            break;
-        }
-    }
-}
-
-void ConfigureGraphics::changeEvent(QEvent* event) {
-    if (event->type() == QEvent::LanguageChange) {
-        RetranslateUI();
-    }
-
-    QWidget::changeEvent(event);
-}
-
-void ConfigureGraphics::RetranslateUI() {
-    ui->retranslateUi(this);
-}
-
-void ConfigureGraphics::UpdateBackgroundColorButton(QColor color) {
-    bg_color = color;
-
-    QPixmap pixmap(ui->bg_button->size());
-    pixmap.fill(bg_color);
-
-    const QIcon color_icon(pixmap);
-    ui->bg_button->setIcon(color_icon);
-}
-
-void ConfigureGraphics::UpdateAPILayout() {
-    bool runtime_lock = !system.IsPoweredOn();
-    bool need_global = !(Settings::IsConfiguringGlobal() || api_restore_global_button->isEnabled());
-    vulkan_device = Settings::values.vulkan_device.GetValue(need_global);
-    vulkan_device_widget->setEnabled(!need_global && runtime_lock);
-
-    const auto current_backend = GetCurrentGraphicsBackend();
-    const bool is_vulkan = current_backend == Settings::RendererBackend::Vulkan;
-    vulkan_device_widget->setVisible(is_vulkan);
-    if (is_vulkan && int(vulkan_device) < vulkan_device_combobox->count()) {
-        vulkan_device_combobox->setCurrentIndex(vulkan_device);
-    }
-
-    UpdateVtxHle();
-}
-
-void ConfigureGraphics::UpdateVtxHle() {
-    if (path_combobox == nullptr) {
-        return;
-    }
-    vtx_hle->SetPathSelection(
-        static_cast<Settings::GraphicsPath>(path_combobox->currentData().toUInt()),
-        GetCurrentGraphicsBackend() == Settings::RendererBackend::Vulkan);
-}
-
 void ConfigureGraphics::RetrieveVulkanDevices() {
     vulkan_devices.clear();
     vulkan_devices.reserve(records.size());
@@ -660,19 +590,14 @@ void ConfigureGraphics::RetrieveVulkanDevices() {
 }
 
 Settings::RendererBackend ConfigureGraphics::GetCurrentGraphicsBackend() const {
-    const auto selected_backend = [&]() {
-        auto const index = Settings::EnumMetadata<Settings::RendererBackend>::Index();
-        if (!Settings::IsConfiguringGlobal() && !api_restore_global_button->isEnabled())
-            return Settings::values.renderer_backend.GetValue(true);
-        return index >= combobox_translations.size() || size_t(api_combobox->currentIndex()) >=
-                                                            combobox_translations.at(index).size()
-                   ? Settings::values.renderer_backend.GetValue()
-                   : Settings::RendererBackend(
-                         combobox_translations.at(index).at(api_combobox->currentIndex()).first);
-    }();
+    const auto selected_backend = api_row_ != nullptr
+                                     ? static_cast<Settings::RendererBackend>(
+                                           api_row_->currentOptionValue())
+                                     : Settings::values.renderer_backend.GetValue();
 
     if (selected_backend == Settings::RendererBackend::Vulkan &&
-        UISettings::values.has_broken_vulkan)
+        UISettings::values.has_broken_vulkan) {
         return Settings::RendererBackend::OpenGL_GLSL;
+    }
     return selected_backend;
 }

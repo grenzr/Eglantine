@@ -1,0 +1,11 @@
+--- a/src/driver.cpp
++++ b/src/driver.cpp
+@@ -13,6 +13,8 @@
+ #include <android_linker_ns.h>
+ #include "hook/kgsl.h"
+ #include "hook/hook_impl_params.h"
++#include <cstdlib>
++#include <cerrno>
+ #include <adrenotools/driver.h>
+ #include <unistd.h>
+ #include <cstring>

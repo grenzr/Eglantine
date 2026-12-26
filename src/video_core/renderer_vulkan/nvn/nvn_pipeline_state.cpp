@@ -591,6 +591,15 @@ TranslationState MakeTranslationState(const GraphicsFixedState& key_state,
     return out;
 }
 
+bool ShadesEarlierDepth(const GraphicsFixedState& state) noexcept {
+    const DynamicFixedState fixed = MakeDynamicFixedState(state);
+    return state.channel_mask != 0 && VCN::ColorState::BlendEnableMask(state.color) == 0 &&
+           fixed.depth_test_enable && !fixed.depth_write_enable &&
+           (fixed.depth_compare_op == VK_COMPARE_OP_EQUAL ||
+            fixed.depth_compare_op == VK_COMPARE_OP_LESS_OR_EQUAL ||
+            fixed.depth_compare_op == VK_COMPARE_OP_GREATER_OR_EQUAL);
+}
+
 DynamicFixedState MakeDynamicFixedState(const GraphicsFixedState& state) {
     DynamicFixedState out;
     u32 offset_bit = 4;

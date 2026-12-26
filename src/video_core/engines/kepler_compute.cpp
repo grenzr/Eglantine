@@ -53,41 +53,7 @@
 
 namespace Tegra::Engines {
 
-KeplerCompute::KeplerCompute(MemoryManager& memory_manager_)
-    : memory_manager{memory_manager_}
-    , upload_state{memory_manager, regs.upload}
-{
-    if (std::getenv("EDEN_NX2_QMD_TRACE")) {
-        native_qmd.trace = [this](std::string_view event, u64 address, s32 value) {
-            LOG_INFO(HW_GPU, "QMD trace {} {:#x} {} (engine {} as {})", event, address, value,
-                     fmt::ptr(this), memory_manager.GetID());
-        };
-    }
-    native_qmd.skipped_release = [](u64 address, std::size_t slot, std::span<const u32, 4> words) {
-        static std::unordered_set<u32> logged;
-        if (!logged.insert(words[1]).second) return;
-        LOG_WARNING(HW_GPU, "Native QMD {:#x} skipped release slot {} with unsupported format, words={:08x}",
-                    address, slot, fmt::join(words, ","));
-    };
-    execution_mask.reset();
-    execution_mask[KEPLER_COMPUTE_REG_INDEX(exec_upload)] = true;
-    execution_mask[KEPLER_COMPUTE_REG_INDEX(data_upload)] = true;
-    execution_mask[KEPLER_COMPUTE_REG_INDEX(launch)] = true;
-    native_plain_methods.set();
-    for (const u32 method : {0x45U, 0x46U, 0x47U, 0x48U, 0xaeU, 0xafU, 0xb0U, 0x107U, 0x6c3U,
-                             static_cast<u32>(KEPLER_COMPUTE_REG_INDEX(exec_upload)),
-                             static_cast<u32>(KEPLER_COMPUTE_REG_INDEX(data_upload))}) {
-        native_plain_methods[method] = false;
-    }
-    if (std::getenv("EDEN_NATIVE_DRAW_DIAGNOSTICS") != nullptr) {
-        native_plain_methods[0x5a] = false;
-        for (u32 method = 0xc6; method <= 0x108; ++method) {
-            native_plain_methods[method] = false;
-        }
-    }
-}
 
-KeplerCompute::~KeplerCompute() = default;
 
 void KeplerCompute::BindRasterizer(VideoCore::RasterizerInterface* rasterizer_) {
     rasterizer = rasterizer_;
@@ -2257,6 +2223,42 @@ struct KeplerCompute::FrontState {
     u32 bind_pointer{};
     MacroEngine* macro{};
 };
+
+KeplerCompute::KeplerCompute(MemoryManager& memory_manager_)
+    : memory_manager{memory_manager_}
+    , upload_state{memory_manager, regs.upload}
+{
+    if (std::getenv("EDEN_NX2_QMD_TRACE")) {
+        native_qmd.trace = [this](std::string_view event, u64 address, s32 value) {
+            LOG_INFO(HW_GPU, "QMD trace {} {:#x} {} (engine {} as {})", event, address, value,
+                     fmt::ptr(this), memory_manager.GetID());
+        };
+    }
+    native_qmd.skipped_release = [](u64 address, std::size_t slot, std::span<const u32, 4> words) {
+        static std::unordered_set<u32> logged;
+        if (!logged.insert(words[1]).second) return;
+        LOG_WARNING(HW_GPU, "Native QMD {:#x} skipped release slot {} with unsupported format, words={:08x}",
+                    address, slot, fmt::join(words, ","));
+    };
+    execution_mask.reset();
+    execution_mask[KEPLER_COMPUTE_REG_INDEX(exec_upload)] = true;
+    execution_mask[KEPLER_COMPUTE_REG_INDEX(data_upload)] = true;
+    execution_mask[KEPLER_COMPUTE_REG_INDEX(launch)] = true;
+    native_plain_methods.set();
+    for (const u32 method : {0x45U, 0x46U, 0x47U, 0x48U, 0xaeU, 0xafU, 0xb0U, 0x107U, 0x6c3U,
+                             static_cast<u32>(KEPLER_COMPUTE_REG_INDEX(exec_upload)),
+                             static_cast<u32>(KEPLER_COMPUTE_REG_INDEX(data_upload))}) {
+        native_plain_methods[method] = false;
+    }
+    if (std::getenv("EDEN_NATIVE_DRAW_DIAGNOSTICS") != nullptr) {
+        native_plain_methods[0x5a] = false;
+        for (u32 method = 0xc6; method <= 0x108; ++method) {
+            native_plain_methods[method] = false;
+        }
+    }
+}
+
+KeplerCompute::~KeplerCompute() = default;
 
 KeplerCompute::FrontState& KeplerCompute::Front(VideoCommon::GpuSplit& split) {
     if (!front) [[unlikely]] {

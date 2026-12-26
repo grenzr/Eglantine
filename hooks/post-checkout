@@ -8,4 +8,12 @@ guard="$top/tools/checkout-guard.py"
 if [ ! -f "$guard" ]; then
     exit 0
 fi
-python3 -I "$guard" post-checkout "$@"
+if [ "$(git config --type=bool --get eglantine.allowWorktrees || true)" = true ]; then
+    exit 0
+fi
+
+. "$top/hooks/find-python.sh"
+if [ -z "$PYTHON" ]; then
+    exit 0
+fi
+"$PYTHON" -I "$guard" post-checkout "$@"

@@ -6,6 +6,7 @@
 #include <array>
 #include <chrono>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -20,12 +21,16 @@ class Scheduler;
 
 class PostProcessChain {
 public:
-    explicit PostProcessChain(const Device& device, MemoryAllocator& allocator, Scheduler& scheduler,
-                              size_t image_count, VkExtent2D extent);
+    explicit PostProcessChain(const Device& device, MemoryAllocator& allocator, size_t image_count,
+                              VkExtent2D extent, VkImageUsageFlags extra_usage = 0);
     ~PostProcessChain();
 
     void Draw(const Device& device, Scheduler& scheduler, size_t image_index, VkImage* inout_image,
               VkImageView* inout_image_view);
+
+    void Record(const Device& device, MemoryAllocator& allocator, vk::CommandBuffer cmdbuf,
+                VkImage* inout_image, VkImageView* inout_image_view,
+                std::vector<std::shared_ptr<void>>& keepalive);
 
     bool Empty() const;
 
@@ -83,6 +88,7 @@ private:
         vk::PipelineLayout pipeline_layout{};
         vk::DescriptorSets sampler_sets{};
         std::vector<SamplerBinding> sampler_bindings{};
+        size_t sampler_descriptors{1};
         std::vector<vk::Framebuffer> framebuffers{};
         size_t target_texture{};
         VkExtent2D extent{};
@@ -114,12 +120,38 @@ private:
         std::array<vk::ImageView, 2> views{};
     };
 
-    bool BuildEffects(const Device& device, MemoryAllocator& allocator, Scheduler& scheduler);
-    void CreatePingPongImages(const Device& device, MemoryAllocator& allocator);
+    struct Cursor {
+        VkImage image{};
+        VkImageView view{};
+        u32 slot{};
+    };
+
+    struct PassDraw {
+        VkImage source_image{};
+        VkImage target_image{};
+        VkRenderPass renderpass{};
+        VkFramebuffer framebuffer{};
+        VkPipeline pipeline{};
+        VkPipelineLayout layout{};
+        VkDescriptorSet uniform_set{};
+        VkDescriptorSet sampler_set{};
+        VkExtent2D extent{};
+        u32 vertices{};
+    };
+
+    bool BuildEffects(const Device& device, MemoryAllocator& allocator);
+    void CreatePingPongImages(const Device& device, MemoryAllocator& allocator,
+                              VkImageUsageFlags extra_usage);
     void PrepareImages(const Device& device, Scheduler& scheduler);
-    void UpdateUniforms(Effect& effect, size_t image_index, f32 delta_seconds);
-    void UpdateDescriptors(const Device& device, Effect& effect, Pass& pass, size_t image_index,
-                           VkImageView backbuffer_view);
+    f32 AdvanceFrame();
+    void UpdateUniforms(Effect& effect, vk::Buffer& buffer, f32 delta_seconds);
+    void UpdateDescriptors(const Device& device, const Effect& effect, const Pass& pass,
+                           VkBuffer uniform_buffer, VkDescriptorSet uniform_set,
+                           VkDescriptorSet sampler_set, VkImageView backbuffer_view);
+    PassDraw NextDraw(const Effect& effect, const Pass& pass, size_t image_index,
+                      VkDescriptorSet uniform_set, VkDescriptorSet sampler_set,
+                      Cursor& cursor) const;
+    static void RecordDraw(vk::CommandBuffer& cmdbuf, const PassDraw& draw);
 
     const VkExtent2D m_extent;
     const u32 m_image_count;

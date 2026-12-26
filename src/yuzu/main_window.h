@@ -37,7 +37,6 @@
 #include "qt_common/qt_common.h"
 #include "qt_common/util/game.h"
 #include "yuzu/hotkeys.h"
-#include "yuzu/user_data_migration.h"
 
 #ifdef __unix__
 #include <QDBusObjectPath>
@@ -74,12 +73,14 @@ class QHBoxLayout;
 class WaitTreeWidget;
 class PerformanceOverlay;
 class ShaderStatusOverlay;
+class TitleBar;
 #ifdef HAS_RESHADE
 class ConfigurePostProcessing;
 #endif
 enum class GameListOpenTarget;
 enum class DumpRomFSTarget;
 class GameListPlaceholder;
+struct QuickStartResult;
 
 class QtAmiiboSettingsDialog;
 class QtControllerSelectorDialog;
@@ -282,6 +283,9 @@ private:
     void UpdateMenuState();
 
     void SetupPrepareForSleep();
+    void ShowQuickStart();
+    void ApplyQuickStartResult(const QuickStartResult& result);
+    void ApplyQuickStartController(const QString& device_id);
 
     void PreventOSSleep();
     void AllowOSSleep();
@@ -319,6 +323,8 @@ private:
     void resizeEvent(QResizeEvent* event) override;
     void moveEvent(QMoveEvent* event) override;
 
+    void SetupWindowDecoration();
+
     std::string CreateTASFramesString(
         std::array<size_t, InputCommon::TasInput::PLAYER_NUMBER> frames) const;
 
@@ -355,6 +361,7 @@ private slots:
     void OnMenuReportCompatibility();
     void OnOpenModsPage();
     void OnOpenUserHandbook();
+    void OnQuickStart();
 
     void OnGameListLoadFile(QString game_path, u64 program_id);
     void OnGameListOpenFolder(u64 program_id, GameListOpenTarget target,
@@ -450,9 +457,6 @@ private slots:
     void OnCreateHomeMenuApplicationMenuShortcut();
     void OnCaptureScreenshot();
     void OnCheckFirmwareDecryption(bool prompt = true);
-#ifdef __unix__
-    void OnCheckGraphicsBackend();
-#endif
     void OnLanguageChanged(const QString& locale);
     void OnMouseActivity();
     bool OnShutdownBegin();
@@ -469,6 +473,7 @@ private slots:
 
 private:
     void OpenConfigureDialog(bool select_profiles);
+    void ReloadAfterImport();
     void RestartEmulator();
     bool LaunchRestartedInstance();
     bool PrepareNxWrite();
@@ -587,10 +592,12 @@ private:
     QElapsedTimer session_timer;
     QColor theme_window_color;
     bool updating_theme = false;
+    TitleBar* title_bar = nullptr;
+    QWidget* menu_bar_container = nullptr;
+    bool custom_window_decoration = false;
 
     QString m_fpsSuffix{};
 
-    UserDataMigrator user_data_migrator;
     std::unique_ptr<QtConfig> config;
     QFileSystemWatcher* controls_reload_watcher = nullptr;
     bool controls_reload_queued = false;
@@ -602,12 +609,14 @@ private:
     bool close_confirming = false;
     bool restart_pending = false;
 
-    void MaybeStartMcpServer(bool cli_enable, std::optional<u16> cli_port, bool cli_allow_writes);
+    void MaybeStartMcpServer(bool cli_enable, std::optional<std::string> cli_address,
+                             std::optional<u16> cli_port, bool cli_allow_writes);
 #ifdef YUZU_ENABLE_MCP
     void StartMcpServer();
     void StopMcpServer();
-    void ApplyMcpSettings(bool old_enabled, u16 old_port, const std::string& old_token,
-                          bool old_writes);
+    void ApplyMcpSettings(bool old_enabled, const std::string& old_address, u16 old_port,
+                          const std::string& old_token, bool old_writes);
+    [[nodiscard]] QString McpUrl(const char* path) const;
     void SetupMcpMenu();
     void UpdateMcpMenu();
     void UpdateMcpStatusLabel();
@@ -620,6 +629,7 @@ private:
     std::unique_ptr<QtMcpHost> mcp_host;
     std::unique_ptr<Mcp::Server> mcp_server;
     bool mcp_stopping = false;
+    std::optional<std::string> mcp_cli_address;
     std::optional<u16> mcp_cli_port;
     bool mcp_cli_allow_writes = false;
     std::string mcp_last_error;

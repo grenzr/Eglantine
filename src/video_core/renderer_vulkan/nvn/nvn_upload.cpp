@@ -199,6 +199,25 @@ bool ReadUploadBytes(VC::GuestMemory& memory, u64 address, u8* destination, size
     return complete.load(std::memory_order_relaxed);
 }
 
+u64 HashGuestLevel(const Storage& s, const UploadPlan& plan, u32 level, const u8* data, u64 size) {
+    const u32 block_bytes = FormatBlockInfo(s.desc.format).bytes;
+    u64 hash = 0;
+    for (const UploadPiece& piece : plan.pieces) {
+        if (piece.level != level || piece.guest_offset >= size) {
+            continue;
+        }
+        const u64 available = size - piece.guest_offset;
+        const u64 used = plan.linear
+                             ? available
+                             : Tegra::Texture::CalculateSize(true, block_bytes, piece.cols,
+                                                             piece.rows, piece.slices,
+                                                             piece.tile_h, piece.tile_d);
+        hash = Common::CityHash64WithSeed(reinterpret_cast<const char*>(data + piece.guest_offset),
+                                          static_cast<size_t>((std::min)(used, available)), hash);
+    }
+    return hash;
+}
+
 u64 HashGuestBytes(const u8* data, u64 size) {
     const Common::FrameStats::Scope stall{Common::FrameStats::Cause::CoherencyCheck};
     return Common::CityHash64(reinterpret_cast<const char*>(data), static_cast<size_t>(size));

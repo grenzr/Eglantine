@@ -7,7 +7,9 @@
 #pragma once
 
 #include <array>
+#include <condition_variable>
 #include <memory>
+#include <mutex>
 #include <thread>
 
 #include "audio_core/adsp/apps/audio_renderer/command_buffer.h"
@@ -68,6 +70,9 @@ public:
                           bool reset) noexcept;
     u32 GetRemainCommandCount(s32 session_id) const noexcept;
     void ClearRemainCommandCount(s32 session_id) noexcept;
+    void HoldCommands(s32 session_id, bool hold);
+    void DiscardCommands(s32 session_id);
+    bool IsWaitingForHold(s32 session_id) const;
     u64 GetRenderingStartTick(s32 session_id) const noexcept;
 
 private:
@@ -77,12 +82,18 @@ private:
 
     void PostDSPClearCommandBuffer() noexcept;
 
+    std::unique_lock<std::mutex> LockCommands(u32 index);
+
     Core::System& system;
     Sink::Sink& sink;
     Mailbox mailbox;
     std::jthread main_thread{};
     std::atomic<bool> running{};
     std::array<CommandBuffer, MaxRendererSessions> command_buffers{};
+    std::array<bool, MaxRendererSessions> held_sessions{};
+    std::array<bool, MaxRendererSessions> waiting_sessions{};
+    mutable std::mutex command_mutex{};
+    std::condition_variable command_cv{};
     std::array<CommandListProcessor, MaxRendererSessions> command_list_processors{};
     std::array<Sink::SinkStream*, MaxRendererSessions> streams{};
     u64 signalled_tick{0};

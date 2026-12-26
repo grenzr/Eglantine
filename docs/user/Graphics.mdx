@@ -37,6 +37,10 @@ The scaling filter controls how the rendered image is adapted to the window. Ava
 
 On VTX-HLE, ScaleForce uses area sampling for reductions up to 2× on each axis and for integer ratios of 1:1, 2:1 or 4:1 on both axes. Area sampling averages source pixels inside the visible crop to reduce aliasing on fine details.
 
+Anti-aliasing (FXAA or SMAA) and **Post-Processing Shaders** work on both graphics paths. On NVN (VTX-HLE) they run on the visible part of the game picture, before the window adapting filter. Post-processing shaders compile in the background, so the picture appears without them for a moment when you turn them on, and a new shader list takes effect a moment after you change it. When a game changes the size of its picture, the shaders keep running on a resized copy until the new size has settled.
+
+Frame generation also works on both graphics paths. On NVN (VTX-HLE) it starts a moment after you turn it on, while its shaders compile; LSFG needs your own `Lossless.dll` as on the emulated GPU path. **Dump Optical Flow** only works on the emulated GPU path.
+
 :::note
 NVIDIA DLSS is a separate option that can replace a game's DLSS, anti-aliasing, or upscaling path. It needs NVIDIA's Streamline loader and DLSS files; Eglantine does not ship those files. The current UI describes support for The Legend of Zelda: Ocarina of Time. DLAA is one of its quality choices. Frame generation is separate and offers Lossless Scaling (LSFG) or built-in optical-flow interpolation.
 
@@ -55,11 +59,13 @@ VTX-HLE uses the current storage buffer address and size when a shader looks up 
 
 VTX-HLE can render tessellated effects when the Vulkan device supports tessellation and the game supplies both control and evaluation shaders. This works automatically.
 
-**GPU Clocks** affects how Switch 2 games measure GPU work on VTX-HLE. At **Normal**, the game sees the measured GPU time. **Boost** reports one quarter of the elapsed time between reports in a frame, and **Overclock** reports one sixteenth. This can reduce resolution drops in games that adjust detail based on GPU time. The game still chooses its render size, and keeping more detail can increase GPU load. Programs that are not Switch 2 programs (Switch 2 Editions loaded with their upgrade count as Switch 2) see the raw GPU timer ticks at every setting, so their timestamp reports match GET_GPU_TIME.
+**GPU Clocks** affects how Switch 2 games measure GPU work on VTX-HLE. At **Normal**, the game sees the measured GPU time, without the time the GPU spent waiting for the emulator. **Boost** reports one quarter of the elapsed time between reports in a frame, and **Overclock** reports one sixteenth. This can reduce resolution drops in games that adjust detail based on GPU time. The game still chooses its render size, and keeping more detail can increase GPU load. Programs that are not Switch 2 programs (Switch 2 Editions loaded with their upgrade count as Switch 2) see the raw GPU timer ticks at every setting, so their timestamp reports match GET_GPU_TIME.
 
 **Switch 2 render target** offers 720p, 1080p, 1440p and 4K (2160p) for Vulkan VTX-HLE. Each preset scales eligible raster targets relative to the console's nominal 1440p docked or 1080p handheld image. Games keep the proportions of dynamic-resolution and lower-resolution effects. A target stays at guest size when its original dimensions cannot be recovered exactly from the scaled size. The preset applies at the next game start. Existing multipliers carry over until a preset is selected. The selector displays a matching preset where one exists and shows Existing multiplier otherwise. The emulated GPU path uses the resolution multiplier.
 
 The window's physical pixel dimensions determine the final output size. A Switch 2 game started in a normal window fits the current display's available area, with space for the window decorations and visible bars. Fullscreen and maximized windows keep their window mode. The View menu offers Reset Window Size commands for 720p, 900p, 1080p, 1440p and 4K, fitted to the available display area.
+
+On a display with the same resolution as the game's picture, a normal window is slightly smaller than the picture because of its title, menu and status bars, so the picture is scaled down. With the ScaleForce filter, VTX-HLE uses a sharp bicubic filter for this. Fullscreen shows the picture at its own size without scaling, which is the sharpest result.
 
 On Windows, the desktop app goes fullscreen on the monitor containing the game window and covers that monitor's taskbar while the game window is active. Leaving fullscreen restores the previous window geometry and window state.
 

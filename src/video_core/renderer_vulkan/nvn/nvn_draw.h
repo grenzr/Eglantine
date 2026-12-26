@@ -46,6 +46,9 @@ inline constexpr u32 BIND_STAGES = 8;
 inline constexpr u32 DRIVER_BANK_SIZE = VideoCommon::Nvn::DriverBankBytes;
 inline constexpr u32 MESH_DRAW_MODE = ~0u;
 
+[[nodiscard]] bool CanBindAsTypedPlaceholder(const Storage& storage, Shader::TextureType type,
+                                             bool is_image, bool maintenance5);
+
 struct BufferBinding {
     u64 address{};
     u64 size{};

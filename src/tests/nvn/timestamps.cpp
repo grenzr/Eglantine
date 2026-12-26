@@ -193,6 +193,54 @@ TEST_CASE("NVN timestamps: boosted reports stay ordered across clock corrections
     CHECK(reports.Map(~u64{0}, clock) == ~u64{0} - 30);
 }
 
+TEST_CASE("NVN timestamps: time the host GPU sat idle is not GPU time", "[nvn][timestamps]") {
+    using Settings::GpuClock;
+    for (const auto clock : {GpuClock::Normal, GpuClock::Boost}) {
+        const u64 divisor = clock == GpuClock::Boost ? 4 : 1;
+        FrameReportClock reports;
+        reports.NoteGpuSpan(10'000, 12'000);
+        CHECK(reports.Map(50'000, clock, 10'000) == 50'000);
+        reports.NoteGpuSpan(112'000, 114'000);
+        CHECK(reports.Map(154'000, clock, 114'000) == 50'000 + 4'000 / divisor);
+        reports.NoteGpuSpan(113'000, 118'000);
+        CHECK(reports.Map(158'000, clock, 118'000) == 50'000 + 8'000 / divisor);
+        reports.EndFrame();
+        reports.NoteGpuSpan(200'000, 201'000);
+        CHECK(reports.Map(240'000, clock, 200'000) == 240'000);
+        CHECK(reports.Map(241'000, clock, 201'000) == 240'000 + 1'000 / divisor);
+    }
+}
+
+TEST_CASE("NVN timestamps: a submission that ends later does not hide another one's idle time",
+          "[nvn][timestamps]") {
+    FrameReportClock reports;
+    constexpr auto clock = Settings::GpuClock::Normal;
+    reports.NoteGpuSpan(400'000, 401'000);
+    reports.NoteGpuSpan(900'000, 901'000);
+    reports.NoteGpuSpan(500'000, 505'000);
+    reports.NoteGpuSpan(10'000, 12'000);
+    CHECK(reports.Map(10'000, clock, 10'000) == 10'000);
+    CHECK(reports.Map(505'000, clock, 505'000) == 18'000);
+    CHECK(reports.Map(901'000, clock, 901'000) == 19'000);
+}
+
+TEST_CASE("NVN timestamps: busy intervals merge and only gaps between known ones are idle",
+          "[nvn][timestamps]") {
+    GpuBusyTimeline timeline;
+    CHECK(timeline.IdleBetween(0, 1'000) == 0);
+    timeline.Add(100, 200);
+    CHECK(timeline.IdleBetween(0, 1'000) == 0);
+    timeline.Add(300, 400);
+    timeline.Add(600, 700);
+    CHECK(timeline.IdleBetween(0, 1'000) == 300);
+    CHECK(timeline.IdleBetween(250, 500) == 150);
+    CHECK(timeline.IdleBetween(350, 390) == 0);
+    timeline.Add(150, 350);
+    CHECK(timeline.IdleBetween(0, 1'000) == 200);
+    timeline.Add(50, 800);
+    CHECK(timeline.IdleBetween(0, 1'000) == 0);
+}
+
 TEST_CASE("NVN timestamps: the legacy tick source", "[nvn][timestamps]") {
     ModeGuard guard;
     struct ProgramGuard {

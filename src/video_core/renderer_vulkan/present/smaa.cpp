@@ -26,12 +26,13 @@
 
 namespace Vulkan {
 
-SMAA::SMAA(const Device& device, MemoryAllocator& allocator, size_t image_count, VkExtent2D extent)
+SMAA::SMAA(const Device& device, MemoryAllocator& allocator, size_t image_count, VkExtent2D extent,
+           VkImageUsageFlags extra_usage)
     : m_allocator(allocator)
     , m_extent(extent)
     , m_image_count(u32(image_count))
 {
-    CreateImages(device);
+    CreateImages(device, extra_usage);
     CreateRenderPasses(device);
     CreateSampler(device);
     CreateShaders(device);
@@ -44,7 +45,7 @@ SMAA::SMAA(const Device& device, MemoryAllocator& allocator, size_t image_count,
 
 SMAA::~SMAA() = default;
 
-void SMAA::CreateImages(const Device& device) {
+void SMAA::CreateImages(const Device& device, VkImageUsageFlags extra_usage) {
     static constexpr VkExtent2D area_extent{AREATEX_WIDTH, AREATEX_HEIGHT};
     static constexpr VkExtent2D search_extent{SEARCHTEX_WIDTH, SEARCHTEX_HEIGHT};
 
@@ -62,8 +63,8 @@ void SMAA::CreateImages(const Device& device) {
         images.images[Blend] =
             CreateWrappedImage(m_allocator, m_extent, VK_FORMAT_R16G16B16A16_SFLOAT);
         images.images[Edges] = CreateWrappedImage(m_allocator, m_extent, VK_FORMAT_R16G16_SFLOAT);
-        images.images[Output] =
-            CreateWrappedImage(m_allocator, m_extent, VK_FORMAT_R16G16B16A16_SFLOAT);
+        images.images[Output] = CreateWrappedImage(
+            m_allocator, m_extent, VK_FORMAT_R16G16B16A16_SFLOAT, extra_usage);
 
         images.image_views[Blend] =
             CreateWrappedImageView(device, images.images[Blend], VK_FORMAT_R16G16B16A16_SFLOAT);
@@ -157,29 +158,30 @@ void SMAA::CreatePipelines(const Device& device) {
     }
 }
 
-void SMAA::UpdateDescriptorSets(const Device& device, VkImageView image_view, size_t image_index) {
+void SMAA::UpdateDescriptorSets(const Device& device, VkImageView image_view, size_t image_index,
+                                const vk::DescriptorSets& sets) {
     Images& images = m_dynamic_images[image_index];
     std::vector<VkDescriptorImageInfo> image_infos;
     std::vector<VkWriteDescriptorSet> updates;
     image_infos.reserve(6);
 
     updates.push_back(CreateWriteDescriptorSet(image_infos, *m_sampler, image_view,
-                                               images.descriptor_sets[EdgeDetection], 0));
+                                               sets[EdgeDetection], 0));
 
     updates.push_back(CreateWriteDescriptorSet(image_infos, *m_sampler, *images.image_views[Edges],
-                                               images.descriptor_sets[BlendingWeightCalculation],
+                                               sets[BlendingWeightCalculation],
                                                0));
     updates.push_back(CreateWriteDescriptorSet(image_infos, *m_sampler, *m_static_image_views[Area],
-                                               images.descriptor_sets[BlendingWeightCalculation],
+                                               sets[BlendingWeightCalculation],
                                                1));
     updates.push_back(
         CreateWriteDescriptorSet(image_infos, *m_sampler, *m_static_image_views[Search],
-                                 images.descriptor_sets[BlendingWeightCalculation], 2));
+                                 sets[BlendingWeightCalculation], 2));
 
     updates.push_back(CreateWriteDescriptorSet(image_infos, *m_sampler, image_view,
-                                               images.descriptor_sets[NeighborhoodBlending], 0));
+                                               sets[NeighborhoodBlending], 0));
     updates.push_back(CreateWriteDescriptorSet(image_infos, *m_sampler, *images.image_views[Blend],
-                                               images.descriptor_sets[NeighborhoodBlending], 1));
+                                               sets[NeighborhoodBlending], 1));
 
     device.GetLogical().UpdateDescriptorSets(updates, {});
 }
@@ -209,65 +211,100 @@ void SMAA::UploadImages(const Device& device, Scheduler& scheduler) {
     m_images_ready = true;
 }
 
+void SMAA::RecordDraw(vk::CommandBuffer& cmdbuf, VkImage input_image, size_t image_index,
+                      const std::array<VkDescriptorSet, MaxSMAAStage>& sets) const {
+    const Images& images = m_dynamic_images[image_index];
+    const VkImage output_image = *images.images[Output];
+    const VkImage edges_image = *images.images[Edges];
+    const VkImage blend_image = *images.images[Blend];
+
+    TransitionImageLayout(cmdbuf, input_image, VK_IMAGE_LAYOUT_GENERAL);
+    TransitionImageLayout(cmdbuf, edges_image, VK_IMAGE_LAYOUT_GENERAL);
+    BeginRenderPass(cmdbuf, *m_renderpasses[EdgeDetection], *images.framebuffers[EdgeDetection],
+                    m_extent);
+    cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, *m_pipelines[EdgeDetection]);
+    cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_GRAPHICS,
+                              *m_pipeline_layouts[EdgeDetection], 0,
+                              sets[EdgeDetection], {});
+    cmdbuf.Draw(3, 1, 0, 0);
+    cmdbuf.EndRenderPass();
+
+    TransitionImageLayout(cmdbuf, edges_image, VK_IMAGE_LAYOUT_GENERAL);
+    TransitionImageLayout(cmdbuf, blend_image, VK_IMAGE_LAYOUT_GENERAL);
+    BeginRenderPass(cmdbuf, *m_renderpasses[BlendingWeightCalculation],
+                    *images.framebuffers[BlendingWeightCalculation], m_extent);
+    cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS,
+                        *m_pipelines[BlendingWeightCalculation]);
+    cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_GRAPHICS,
+                              *m_pipeline_layouts[BlendingWeightCalculation], 0,
+                              sets[BlendingWeightCalculation], {});
+    cmdbuf.Draw(3, 1, 0, 0);
+    cmdbuf.EndRenderPass();
+
+    TransitionImageLayout(cmdbuf, blend_image, VK_IMAGE_LAYOUT_GENERAL);
+    TransitionImageLayout(cmdbuf, output_image, VK_IMAGE_LAYOUT_GENERAL);
+    BeginRenderPass(cmdbuf, *m_renderpasses[NeighborhoodBlending],
+                    *images.framebuffers[NeighborhoodBlending], m_extent);
+    cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, *m_pipelines[NeighborhoodBlending]);
+    cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_GRAPHICS,
+                              *m_pipeline_layouts[NeighborhoodBlending], 0,
+                              sets[NeighborhoodBlending], {});
+    cmdbuf.Draw(3, 1, 0, 0);
+    cmdbuf.EndRenderPass();
+    TransitionImageLayout(cmdbuf, output_image, VK_IMAGE_LAYOUT_GENERAL);
+}
+
 void SMAA::Draw(const Device& device, Scheduler& scheduler, size_t image_index, VkImage* inout_image, VkImageView* inout_image_view) {
     Images& images = m_dynamic_images[image_index];
-
-    VkImage input_image = *inout_image;
-    VkImage output_image = *images.images[Output];
-    VkImage edges_image = *images.images[Edges];
-    VkImage blend_image = *images.images[Blend];
-
-    VkDescriptorSet edge_detection_descriptor_set = images.descriptor_sets[EdgeDetection];
-    VkDescriptorSet blending_weight_calculation_descriptor_set =
-        images.descriptor_sets[BlendingWeightCalculation];
-    VkDescriptorSet neighborhood_blending_descriptor_set =
-        images.descriptor_sets[NeighborhoodBlending];
-
-    VkFramebuffer edge_detection_framebuffer = *images.framebuffers[EdgeDetection];
-    VkFramebuffer blending_weight_calculation_framebuffer =
-        *images.framebuffers[BlendingWeightCalculation];
-    VkFramebuffer neighborhood_blending_framebuffer = *images.framebuffers[NeighborhoodBlending];
+    const VkImage input_image = *inout_image;
+    const std::array<VkDescriptorSet, MaxSMAAStage> sets{
+        images.descriptor_sets[EdgeDetection],
+        images.descriptor_sets[BlendingWeightCalculation],
+        images.descriptor_sets[NeighborhoodBlending],
+    };
 
     UploadImages(device, scheduler);
-    UpdateDescriptorSets(device, *inout_image_view, image_index);
+    UpdateDescriptorSets(device, *inout_image_view, image_index, images.descriptor_sets);
 
     scheduler.RequestOutsideRenderPassOperationContext();
-    scheduler.Record([=, this](vk::CommandBuffer cmdbuf) {
-        TransitionImageLayout(cmdbuf, input_image, VK_IMAGE_LAYOUT_GENERAL);
-        TransitionImageLayout(cmdbuf, edges_image, VK_IMAGE_LAYOUT_GENERAL);
-        BeginRenderPass(cmdbuf, *m_renderpasses[EdgeDetection], edge_detection_framebuffer,
-                        m_extent);
-        cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, *m_pipelines[EdgeDetection]);
-        cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                  *m_pipeline_layouts[EdgeDetection], 0,
-                                  edge_detection_descriptor_set, {});
-        cmdbuf.Draw(3, 1, 0, 0);
-        cmdbuf.EndRenderPass();
-
-        TransitionImageLayout(cmdbuf, edges_image, VK_IMAGE_LAYOUT_GENERAL);
-        TransitionImageLayout(cmdbuf, blend_image, VK_IMAGE_LAYOUT_GENERAL);
-        BeginRenderPass(cmdbuf, *m_renderpasses[BlendingWeightCalculation],
-                        blending_weight_calculation_framebuffer, m_extent);
-        cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS,
-                            *m_pipelines[BlendingWeightCalculation]);
-        cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                  *m_pipeline_layouts[BlendingWeightCalculation], 0,
-                                  blending_weight_calculation_descriptor_set, {});
-        cmdbuf.Draw(3, 1, 0, 0);
-        cmdbuf.EndRenderPass();
-
-        TransitionImageLayout(cmdbuf, blend_image, VK_IMAGE_LAYOUT_GENERAL);
-        TransitionImageLayout(cmdbuf, output_image, VK_IMAGE_LAYOUT_GENERAL);
-        BeginRenderPass(cmdbuf, *m_renderpasses[NeighborhoodBlending],
-                        neighborhood_blending_framebuffer, m_extent);
-        cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, *m_pipelines[NeighborhoodBlending]);
-        cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                  *m_pipeline_layouts[NeighborhoodBlending], 0,
-                                  neighborhood_blending_descriptor_set, {});
-        cmdbuf.Draw(3, 1, 0, 0);
-        cmdbuf.EndRenderPass();
-        TransitionImageLayout(cmdbuf, output_image, VK_IMAGE_LAYOUT_GENERAL);
+    scheduler.Record([this, input_image, image_index, sets](vk::CommandBuffer cmdbuf) {
+        RecordDraw(cmdbuf, input_image, image_index, sets);
     });
+
+    *inout_image = *images.images[Output];
+    *inout_image_view = *images.image_views[Output];
+}
+
+void SMAA::Record(const Device& device, vk::CommandBuffer cmdbuf, VkImage* inout_image,
+                  VkImageView* inout_image_view, std::vector<std::shared_ptr<void>>& keepalive) {
+    struct Descriptors {
+        vk::DescriptorPool pool;
+        vk::DescriptorSets sets;
+    };
+    std::array<VkDescriptorSetLayout, MaxSMAAStage> layouts;
+    std::ranges::transform(m_descriptor_set_layouts, layouts.begin(),
+                           [](const auto& layout) { return *layout; });
+    auto descriptors = std::make_shared<Descriptors>();
+    descriptors->pool = CreateWrappedDescriptorPool(device, 6, MaxSMAAStage);
+    descriptors->sets = CreateWrappedDescriptorSets(descriptors->pool, layouts);
+    UpdateDescriptorSets(device, *inout_image_view, 0, descriptors->sets);
+
+    const Images& images = m_dynamic_images[0];
+    if (!m_images_ready) {
+        keepalive.push_back(std::make_shared<vk::Buffer>(
+            RecordUploadImage(cmdbuf, m_allocator, *m_static_images[Area],
+                              {AREATEX_WIDTH, AREATEX_HEIGHT}, ARRAY_TO_SPAN(areaTexBytes))));
+        keepalive.push_back(std::make_shared<vk::Buffer>(
+            RecordUploadImage(cmdbuf, m_allocator, *m_static_images[Search],
+                              {SEARCHTEX_WIDTH, SEARCHTEX_HEIGHT}, ARRAY_TO_SPAN(searchTexBytes))));
+        RecordClearImages(cmdbuf, std::array{*images.images[Blend], *images.images[Output]});
+        m_images_ready = true;
+    }
+    RecordClearImages(cmdbuf, std::array{*images.images[Edges]});
+    RecordDraw(cmdbuf, *inout_image, 0,
+               {descriptors->sets[EdgeDetection], descriptors->sets[BlendingWeightCalculation],
+                descriptors->sets[NeighborhoodBlending]});
+    keepalive.push_back(std::move(descriptors));
 
     *inout_image = *images.images[Output];
     *inout_image_view = *images.image_views[Output];

@@ -491,8 +491,13 @@ bool GameList::IsEmpty() const {
     return item_model->IsEmpty();
 }
 
+bool GameList::IsPopulating() const {
+    return m_populating;
+}
+
 void GameList::OnPopulate() {
     m_populating = true;
+    emit PopulatingStarted();
     emit ShowList(true);
     m_currentView->setEnabled(false);
 

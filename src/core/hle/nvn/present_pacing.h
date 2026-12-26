@@ -19,8 +19,23 @@ namespace Core::NvnHle {
     return mkw_adaptive && !video && requested == 2 ? 1 : requested;
 }
 
+inline constexpr u32 ConsoleDisplayHz = 60;
+
+[[nodiscard]] constexpr u32 EmulatedDisplayHz(u32 frame_rate_cap, s32 present_interval,
+                                              bool fixed_step, bool video) noexcept {
+    if (fixed_step || video || present_interval != 1) {
+        return ConsoleDisplayHz;
+    }
+    return std::max(frame_rate_cap, ConsoleDisplayHz);
+}
+
+[[nodiscard]] constexpr u64 DisplayPeriodNs(u32 display_hz) noexcept {
+    return (1'000'000'000ULL + display_hz / 2) / display_hz;
+}
+
 struct PresentPaceInputs {
     s32 present_interval{1};
+    u32 display_hz{ConsoleDisplayHz};
     u32 frame_rate_cap{};
     bool use_speed_limit{true};
     u32 speed_limit_percent{100};
@@ -50,7 +65,7 @@ struct PacePlan {
     }
     const s64 percent = in.video_framerate ? 100 : in.speed_limit_percent;
     const s64 swap = std::clamp<s64>(in.present_interval, 1, 4);
-    s64 ns = 100'000'000'000LL * swap / 60 / percent;
+    s64 ns = 100'000'000'000LL * swap / in.display_hz / percent;
     if (in.frame_rate_cap != 0) {
         ns = std::max<s64>(ns, 100'000'000'000LL / in.frame_rate_cap / percent);
     }

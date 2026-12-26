@@ -98,6 +98,38 @@ Result IAudioRenderer::RequestUpdateAuto(
     R_RETURN(result);
 }
 
+namespace {
+
+bool ReadSaveState(const SessionRequestHandler::SaveStateBlob& blob,
+                   AudioCore::Renderer::System& renderer,
+                   Core::SaveState::ServiceBlobs::AudioRendererState& state,
+                   AudioCore::Renderer::System::VoiceSaveState& voices, std::string& error) {
+    if (blob.kind != Core::SaveState::ServiceBlobs::KindAudioRenderer) {
+        error = "wrong kind of data";
+        return false;
+    }
+    auto ar = Common::SaveState::Archive::ForRead(blob.data);
+    if (!state.Serialize(ar)) {
+        error = "damaged data";
+        return false;
+    }
+    if (state.version >= 3 && !renderer.ValidateRoutingForSaveState(state.routing, error)) {
+        return false;
+    }
+    if (state.version >= 4 && !renderer.ValidateSinksForSaveState(state.sinks, error)) {
+        return false;
+    }
+    if (state.version >= 2) {
+        voices = {state.pool_base, state.pool_count, state.voice_count, state.info_size,
+                  state.state_size, std::move(state.infos), std::move(state.cpu_states),
+                  std::move(state.dsp_states)};
+        return renderer.ValidateVoicesForSaveState(voices, error);
+    }
+    return true;
+}
+
+}
+
 bool IAudioRenderer::CaptureSaveState(SaveStateBlob& out) {
     Core::SaveState::ServiceBlobs::AudioRendererState state{};
     auto& renderer = impl->GetSystem();
@@ -115,6 +147,7 @@ bool IAudioRenderer::CaptureSaveState(SaveStateBlob& out) {
     state.cpu_states = std::move(voices.cpu_states);
     state.dsp_states = std::move(voices.dsp_states);
     state.routing = renderer.CaptureRoutingForSaveState();
+    state.sinks = renderer.CaptureSinksForSaveState();
     auto ar = Common::SaveState::Archive::ForWrite();
     if (!state.Serialize(ar)) {
         out.refusal = ar.Error();
@@ -126,44 +159,28 @@ bool IAudioRenderer::CaptureSaveState(SaveStateBlob& out) {
 }
 
 bool IAudioRenderer::RestoreSaveState(const SaveStateBlob& blob) {
-    if (blob.kind != Core::SaveState::ServiceBlobs::KindAudioRenderer) {
-        return false;
-    }
-    Core::SaveState::ServiceBlobs::AudioRendererState state{};
-    auto ar = Common::SaveState::Archive::ForRead(blob.data);
-    if (!state.Serialize(ar)) {
-        return false;
-    }
     auto& renderer = impl->GetSystem();
-    if (state.version >= 3) {
-        std::string error;
-        if (!renderer.ValidateRoutingForSaveState(state.routing, error)) {
-            LOG_ERROR(Service_Audio, "Save state: IAudioRenderer routing not restored: {}", error);
-            return false;
-        }
+    Core::SaveState::ServiceBlobs::AudioRendererState state{};
+    AudioCore::Renderer::System::VoiceSaveState voices;
+    std::string error;
+    if (!ReadSaveState(blob, renderer, state, voices, error)) {
+        LOG_ERROR(Service_Audio, "Save state: IAudioRenderer not restored: {}", error);
+        return false;
     }
     if (state.version >= 2) {
-        AudioCore::Renderer::System::VoiceSaveState voices{
-            state.pool_base, state.pool_count, state.voice_count, state.info_size,
-            state.state_size, std::move(state.infos), std::move(state.cpu_states),
-            std::move(state.dsp_states)};
-        std::string error;
-        if (!renderer.ValidateVoicesForSaveState(voices, error)) {
-            LOG_ERROR(Service_Audio, "Save state: IAudioRenderer voices not restored: {}", error);
-            return false;
-        }
         if (!renderer.RestoreVoicesForSaveState(voices, error)) {
             LOG_ERROR(Service_Audio, "Save state: IAudioRenderer voices not restored: {}", error);
             return false;
         }
         LOG_INFO(Service_Audio, "Save state: IAudioRenderer {} voices restored", state.voice_count);
     }
-    if (state.version >= 3) {
-        std::string error;
-        if (!renderer.RestoreRoutingForSaveState(state.routing, error)) {
-            LOG_ERROR(Service_Audio, "Save state: IAudioRenderer routing not restored: {}", error);
-            return false;
-        }
+    if (state.version >= 3 && !renderer.RestoreRoutingForSaveState(state.routing, error)) {
+        LOG_ERROR(Service_Audio, "Save state: IAudioRenderer routing not restored: {}", error);
+        return false;
+    }
+    if (state.version >= 4 && !renderer.RestoreSinksForSaveState(state.sinks, error)) {
+        LOG_ERROR(Service_Audio, "Save state: IAudioRenderer sinks not restored: {}", error);
+        return false;
     }
     renderer.SetRenderingTimeLimit(state.rendering_time_limit);
     renderer.SetVoiceDropParameter(state.voice_drop);
@@ -176,6 +193,34 @@ bool IAudioRenderer::RestoreSaveState(const SaveStateBlob& blob) {
              state.active != 0 ? "running" : "stopped", state.rendering_time_limit,
              state.voice_drop);
     return true;
+}
+
+bool IAudioRenderer::CanRestoreSaveStateSameBoot(const SaveStateBlob& blob, std::string& why) {
+    Core::SaveState::ServiceBlobs::AudioRendererState state{};
+    AudioCore::Renderer::System::VoiceSaveState voices;
+    return ReadSaveState(blob, impl->GetSystem(), state, voices, why);
+}
+
+bool IAudioRenderer::RestoreSaveStateSameBoot(const SaveStateBlob& blob) {
+    std::string error;
+    if (!CanRestoreSaveStateSameBoot(blob, error)) {
+        LOG_ERROR(Service_Audio, "Save state: IAudioRenderer not restored: {}", error);
+        return false;
+    }
+    if (const Result result = impl->GetSystem().ResetForSaveState(); result.IsError()) {
+        LOG_ERROR(Service_Audio, "Save state: IAudioRenderer reset failed: {:#x}", result.raw);
+        return false;
+    }
+    return RestoreSaveState(blob);
+}
+
+bool IAudioRenderer::HoldForSaveState([[maybe_unused]] std::string& why) {
+    impl->GetSystem().HoldForSaveState(true);
+    return true;
+}
+
+void IAudioRenderer::ReleaseSaveStateHold() {
+    impl->GetSystem().HoldForSaveState(false);
 }
 
 Result IAudioRenderer::Start() {

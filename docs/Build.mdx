@@ -18,13 +18,13 @@ This is a guide to building Eglantine on Windows, Linux, and macOS.
 If you already have a development environment set up:
 
 ```sh
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --preset release
 cmake --build build --parallel
 ```
 
-For the optional [ScarletNX CPU backend](./user/Performance#scarletnx-cpu-backend), add `-DENABLE_SCARLETNX=ON` to the configure command for a native build. Windows and Linux daily packages enable it by default. An explicit `-DENABLE_SCARLETNX=OFF` overrides this default.
+The presets use Clang; on Windows use `cmake --preset windows-clang-cl` after loading the Visual C++ environment. Use `cmake --preset release-tests` to configure the test target when needed; tests are off by default so the normal build graph stays smaller. For the optional [ScarletNX CPU backend](./user/Performance#scarletnx-cpu-backend), add `-DENABLE_SCARLETNX=ON` to the configure command for a native build. Windows and Linux daily packages enable it by default. An explicit `-DENABLE_SCARLETNX=OFF` overrides this default.
 
-The experimental targets are Linux and Windows (MinGW UCRT) on x86-64 and ARM64, Windows (MSVC) and FreeBSD on x86-64, and macOS on ARM64. Put Clang, Clang++ and GNU `patch` (or `gpatch`) on PATH. For MSVC builds, use Ninja in a Visual Studio developer shell with LLVM's `clang.exe` and `clang++.exe` available. The Windows release build compiles with clang-cl (Visual Studio's LLVM component) against the MSVC ABI. Clang also builds the pinned C recompiler for the MSVC ABI. Run `build/bin/tests "[scarletnx],[cpu-backend]"` in a test build.
+The supported targets are Linux on x86-64 and ARM64, Android on ARM64, Windows on x86-64 with clang-cl, macOS on Apple Silicon, and FreeBSD on x86-64. Clang is the only supported compiler family: `clang`/`clang++` on Unix, AppleClang on macOS, and clang-cl on Windows against the MSVC ABI. Put Clang, Clang++ and GNU `patch` (or `gpatch`) on PATH. Windows builds use Ninja in a Visual Studio developer shell with the C++ Clang tools component; Visual Studio supplies the MSVC headers, libraries and linker, and Clang builds the pinned recompiler for the same ABI. Run `build/bin/tests "[scarletnx],[cpu-backend]"` in a test build.
 
 Read the [Dependencies](./Deps) guide for platform requirements. Android has a [separate build process](./build/Android).
 
@@ -43,6 +43,8 @@ cd Eglantine
 
 Or use Qt Creator (Create Project -> Import Project -> Git Clone).
 
+Want to contribute? [Set up the local checks](./developer/local-checks) shows what to install to find errors for other platforms before you push.
+
 ## Android
 
 Android has a completely different build process than other platforms. See its [dedicated page](./build/Android).
@@ -57,9 +59,6 @@ This is the recommended GUI method for Linux, macOS, and Windows.
 
 <details>
 <summary>Click to Open</summary>
-
-> [!WARNING]
-> On MSYS2, to use Qt Creator you are recommended to *also* install Qt from the online installer, ensuring to select the "MinGW" version.
 
 Open the CMakeLists.txt file in your cloned directory via File -> Open File or Project (Ctrl+O), if you didn't clone Eglantine via the project import tool.
 
@@ -78,24 +77,24 @@ Run CMake from the cloned repository. CMake and the selected build tool must be 
 <Tabs groupId="os">
 <TabItem value="windows" label="Windows">
 
-Open a Visual C++ development environment first. The repository includes `tools/windows/load-msvc-env.ps1` for PowerShell and `tools/windows/load-msvc-env.sh` for MSYS2 or Git Bash.
+Open a Visual C++ development environment first. The repository includes `tools/windows/load-msvc-env.ps1` for PowerShell and `tools/windows/load-msvc-env.sh` for Git Bash.
 
-Release builds use clang-cl, Visual Studio's Clang (the **C++ Clang tools for Windows** component, see [Dependencies](./Deps)):
+Windows builds use clang-cl, Visual Studio's Clang (the **C++ Clang tools for Windows** component, see [Dependencies](./Deps)):
 
 ```powershell
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl
 cmake --build build --parallel
 ```
 
-`clang-cl --version` should report Clang 22 or newer. If it reports an older standalone LLVM, that install comes first in `PATH`: put Visual Studio's `VC\Tools\Llvm\x64\bin` before it, or pass that folder's `clang-cl.exe` as the full path.
+`clang-cl --version` should report Clang 22 or newer. If it reports an older standalone LLVM, that install comes first in `PATH`: put Visual Studio's `VC\Tools\Llvm\x64\bin` before it, or pass that folder's `clang-cl.exe` as the full path. A build folder keeps the compiler it was first configured with; configure a new folder or use `--fresh` to switch.
 
-To build with cl.exe instead, pass `-DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl` (naming it explicitly keeps CMake from picking another compiler, such as an MSYS2 GCC, that comes first in `PATH`). A build folder keeps the compiler it was first configured with; configure a new folder (or add `--fresh`) to switch.
+CMake rejects `cl.exe`, GCC, MinGW and MSYS2 toolchains with a configuration error. Visual Studio's MSVC libraries and linker stay installed because clang-cl uses them.
 
 </TabItem>
 <TabItem value="linux" label="Linux">
 
 ```sh
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
 cmake --build build --parallel
 ```
 
@@ -103,7 +102,7 @@ cmake --build build --parallel
 <TabItem value="macos" label="macOS">
 
 ```sh
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
 cmake --build build --parallel
 ```
 

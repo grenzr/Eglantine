@@ -11,6 +11,7 @@ import configparser
 import csv
 import difflib
 import fcntl
+import hashlib
 import json
 import math
 import os
@@ -41,11 +42,20 @@ LISTENING = re.compile(rb"Debug server listening on (127\.0\.0\.1:\d+),")
 STICKS = {"left_stick", "right_stick"}
 SAMPLE_METRICS = ("game_fps", "speed_percent", "frametime_ms")
 PROGRESS_PREFIX = "BENCHMARK_PROGRESS "
+STARTUP_PRESENTS = (60, 300, 600, 1200)
+LIMITER_KEYS = {"use_speed_limit", "speed_limit", "current_speed_mode"}
+FRAME_LIMITS = ("unlocked", "capped")
 MANAGED_ENV = {
     "EDEN_NX2_DEBUG_SERVER", "EDEN_NX2_DEBUG_WRITE", "EDEN_NX2_NVN_HLE",
     "EDEN_NX2_HIDE_WINDOW", "EDEN_NX2_KEY_SCRIPT", "EDEN_NX2_KEY_RECORD", "EDEN_NX2_DIAG_DIR",
     "EDEN_NX2_PRIVATE_DRIVER_CACHE",
 }
+
+
+class StageError(RuntimeError):
+    def __init__(self, stage, message):
+        super().__init__(message)
+        self.stage = stage
 
 
 def require(condition, message):
@@ -59,6 +69,19 @@ def number(value, lower, upper):
 
 def seconds(value):
     return type(value) is int and 1 <= value <= 900
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        while block := stream.read(1 << 20):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def frame_limit_of(args):
+    return getattr(args, "frame_limit",
+                   "capped" if getattr(args, "capped", False) else "unlocked")
 
 
 def normalized_label(text):
@@ -130,7 +153,8 @@ def validate_case(case):
                            {"wait_race_timer"}, {"wait_menu"}, {"wait_menu", "steps"},
                            {"wait_menu_optional"}, {"wait_menu_optional", "steps"},
                            {"wait_screen", "crop"}, {"wait_screen", "crop", "match"},
-                           {"menu_select"}, {"select_course"}, {"calibrate"}),
+                           {"wait_select"}, {"menu_select"}, {"select_course"},
+                           {"calibrate"}),
                 f"invalid boot stage: {stage!r}")
         require(seconds(stage.get("timeout_s", 60)), "invalid boot timeout_s")
         if "steps" in stage:
@@ -161,8 +185,9 @@ def validate_case(case):
             if "match" in stage:
                 require(number(stage["match"], 0.01, 1), "wait_screen match must be in 0.01..1")
         elif "menu_select" in stage:
-            require(isinstance(stage["menu_select"], str) and stage["menu_select"].strip(),
-                    "menu_select must be a nonempty entry name")
+            require(isinstance(stage["menu_select"], str)
+                    and mkw.normalize_label(stage["menu_select"]) in mkw.MENU_ROWS,
+                    "menu_select must name a Mario Kart World menu entry")
         elif "select_course" in stage:
             require(isinstance(stage["select_course"], str) and stage["select_course"].strip(),
                     "select_course must be a nonempty course name")
@@ -175,6 +200,9 @@ def validate_case(case):
                     "wait_manual must be a nonempty list of screen labels")
         elif "wait_race_timer" in stage:
             require(stage["wait_race_timer"] is True, "wait_race_timer must be true")
+        elif "wait_select" in stage:
+            require(stage["wait_select"] in ("character", "kart"),
+                    "wait_select must be character or kart")
     if "save" in case:
         save = case["save"]
         require(isinstance(save, dict) and save.keys() == {"source", "target"},
@@ -208,6 +236,9 @@ def validate_variant(variant):
         require(section != "Debugging" or settings == {"debug_knobs": 0},
                 "Debugging accepts only debug_knobs = 0; tests run with the default knobs")
         for key, value in settings.items():
+            require(key not in LIMITER_KEYS,
+                    f"variant cannot set {section}.{key}; the frame limiter is managed "
+                    "by the benchmark (use --capped for a capped run)")
             require(re.fullmatch(r"[A-Za-z0-9_]+", key) and key != "current_user"
                     and type(value) in (str, bool, int, float)
                     and (not isinstance(value, float) or math.isfinite(value))
@@ -285,6 +316,23 @@ def load_suite(manifest, selected_cases, selected_variants, *, include_disabled=
     return suite, cases, variants
 
 
+def course_map_path(manifest, suite, cases):
+    if any(stage.keys() & {"select_course", "calibrate"}
+           for case in cases.values() for stage in case.get("boot", [])):
+        listed = suite.get("course_map")
+        return (source_path(manifest.parent, listed) if listed
+                else manifest.parent / "mkw-course-map.json")
+    return None
+
+
+def validate_hold(cases, variants, repeats, hold, hold_minutes):
+    require(1 <= hold_minutes <= 60, "--hold-minutes must be in 1..60")
+    if hold:
+        require(len(cases) == 1, "--hold requires exactly one case")
+        require(len(variants) == 1, "--hold requires exactly one variant")
+        require(repeats == 1, "--hold requires --repeats 1")
+
+
 def write_json(path, data):
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n")
@@ -305,7 +353,8 @@ def set_ini(config, section, key, value):
     config[section][key + r"\default"] = "false"
 
 
-def isolated_config(source, destination, profile, variant, resolution):
+def isolated_config(source, destination, profile, variant, resolution, frame_limit="unlocked"):
+    require(frame_limit in FRAME_LIMITS, f"invalid frame limit: {frame_limit}")
     config = configparser.ConfigParser(interpolation=None, strict=False, delimiters=("=",))
     config.optionxform = str
     if source:
@@ -324,6 +373,13 @@ def isolated_config(source, destination, profile, variant, resolution):
     for section, settings in variant.get("ini", {}).items():
         for key, value in settings.items():
             set_ini(config, section, key, value)
+    if frame_limit == "unlocked":
+        set_ini(config, "Core", "use_speed_limit", False)
+        set_ini(config, "Renderer", "use_vsync", 0)
+    else:
+        set_ini(config, "Core", "use_speed_limit", True)
+        set_ini(config, "Core", "speed_limit", 100)
+        set_ini(config, "Core", "current_speed_mode", 0)
     if resolution is not None:
         set_ini(config, "Renderer", "resolution_setup", RESOLUTIONS[resolution])
     set_ini(config, "Renderer", "private_driver_shader_cache", True)
@@ -442,7 +498,8 @@ def screenshot(client, height=360, timeout=2):
 def race_timer_running(png):
     crop = subprocess.run(
         ["ffmpeg", "-v", "error", "-f", "image2pipe", "-i", "-", "-vf",
-         "crop=iw*0.19:ih*0.075:iw*0.81:ih*0.011,scale=iw*3:ih*3",
+         "crop=iw*0.17:ih*0.066:iw*0.803:ih*0.042,scale=iw*3:ih*3:flags=lanczos,format=gray,"
+         "lutyuv=y='if(gt(val,200),0,255)',pad=iw+60:ih+60:30:30:white",
          "-frames:v", "1", "-threads", "1", "-c:v", "png", "-f", "image2pipe", "-"],
         input=png, capture_output=True, check=True, timeout=5,
     )
@@ -454,30 +511,102 @@ def race_timer_running(png):
     return bool(re.fullmatch(rb"\d{1,2}:[0-5]\d\.\d{3}", timer) and timer.strip(b"0:."))
 
 
+def read_benchmark_trace(path):
+    rows = []
+    header = None
+    with Path(path).open(encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            line = line.strip()
+            if not line:
+                continue
+            fields = line.split(",")
+            if header is None:
+                if fields[0] == "monotonic_seconds":
+                    require("presents" in fields, f"benchmark trace has no presents column: {path}")
+                    header = fields
+                continue
+            if len(fields) != len(header):
+                continue
+            values = dict(zip(header, fields))
+            try:
+                rows.append((float(values["monotonic_seconds"]), int(values["presents"])))
+            except (KeyError, ValueError):
+                continue
+    require(header is not None, f"benchmark trace has no header: {path}")
+    return rows
+
+
+def startup_times(rows, started_at=None):
+    if not rows:
+        return {}
+    origin = rows[0][0]
+    pending = list(STARTUP_PRESENTS)
+    result = {}
+    for timestamp, presents in rows:
+        if started_at is not None and timestamp > started_at:
+            break
+        while pending and presents >= pending[0]:
+            result[str(pending.pop(0))] = round(timestamp - origin, 3)
+        if not pending:
+            break
+    return result
+
+
+def read_startup(path, started_at=None):
+    try:
+        rows = read_benchmark_trace(path)
+    except FileNotFoundError:
+        return None
+    return startup_times(rows, started_at)
+
+
+def apply_at_cap(result, frame_limit, samples):
+    rates = [sample["game_fps"] for sample in samples if math.isfinite(sample["game_fps"])]
+    shares = {limit: sum(abs(rate - limit) <= limit * 0.03 for rate in rates) / len(rates)
+              for limit in (30, 60)} if rates else {}
+    cap = max(shares, key=shares.get, default=None)
+    result["cap_share"] = round(shares[cap], 3) if shares else None
+    result["at_cap"] = frame_limit == "unlocked" and bool(shares) and shares[cap] >= 0.25
+    return cap if result["at_cap"] else None
+
+
 MENU_CROPS = ((40, 40, 470, 665), (120, 120, 430, 640), (860, 535, 1120, 615),
               (0, 520, 545, 720), (430, 640, 900, 710), (450, 100, 850, 240))
+WHITE_TEXT_CROP = (120, 40, 550, 680)
+
+
+def crop_filter(box):
+    left, top, right, bottom = box
+    return f"crop={right - left}:{bottom - top}:{left}:{top}"
 
 
 def menu_lines(png):
     lines = []
-    for left, top, right, bottom in MENU_CROPS:
-        for psm in ("6", "11"):
-            crop = subprocess.run(
-                ["ffmpeg", "-v", "error", "-f", "image2pipe", "-i", "-", "-vf",
-                 f"crop={right - left}:{bottom - top}:{left}:{top},scale=iw*4:ih*4:flags=lanczos,format=gray",
-                 "-frames:v", "1", "-f", "image2pipe", "-"],
-                input=png, capture_output=True, check=True, timeout=5).stdout
-            result = subprocess.run(["tesseract", "stdin", "stdout", "--psm", psm],
-                                    input=crop, capture_output=True, check=True, timeout=5)
-            lines.extend(result.stdout.decode(errors="replace").splitlines())
+    white = "lutrgb=" + ":".join(f"{channel}='if(gt(val,215),0,255)'" for channel in "rgb")
+    readings = [(f"{crop_filter(box)},scale=iw*4:ih*4:flags=lanczos,format=gray", psm)
+                for box in MENU_CROPS for psm in ("6", "11")]
+    readings += [(f"{crop_filter(WHITE_TEXT_CROP)},scale=iw*3:ih*3:flags=lanczos,"
+                  f"format=rgb24,{white},format=gray", psm) for psm in ("6", "11")]
+    for filters, psm in readings:
+        crop = subprocess.run(
+            ["ffmpeg", "-v", "error", "-f", "image2pipe", "-i", "-", "-vf", filters,
+             "-frames:v", "1", "-c:v", "png", "-f", "image2pipe", "-"],
+            input=png, capture_output=True, check=True, timeout=5).stdout
+        result = subprocess.run(["tesseract", "stdin", "stdout", "--psm", psm],
+                                input=crop, capture_output=True, check=True, timeout=5)
+        lines.extend(result.stdout.decode(errors="replace").splitlines())
     return [mkw.normalize_label(line) for line in lines if mkw.normalize_label(line)]
 
 
+def menu_matches(lines, label):
+    expected = mkw.normalize_label(label)
+    return any(expected in line or difflib.SequenceMatcher(None, expected, line).ratio() >= 0.6
+               for line in lines)
+
+
 def wait_for_menu(client, stage, deadline, out, optional=False, steps_on_match=False):
-    """Wait for a stylized menu entry read from the menu panel (fuzzy match)."""
-    expected = mkw.normalize_label(stage["wait_menu"])
     steps = stage.get("steps")
-    if mkw.wait_for_presents(client) is None:
+    if mkw.wait_for_presents(client, timeout=max(1, min(150, int(deadline - time.monotonic())))) is None:
         (out / "checkpoint-failed.png").write_bytes(b"")
         raise RuntimeError("the game did not start presenting")
     png = None
@@ -485,14 +614,18 @@ def wait_for_menu(client, stage, deadline, out, optional=False, steps_on_match=F
     while time.monotonic() < deadline:
         now = time.monotonic()
         if steps and not steps_on_match and now >= next_press and deadline - now >= 1:
-            replay(client, steps, remaining(deadline, 10))
+            mkw.send(client, steps, remaining(deadline, 10))
             next_press = now + 2.0
-        png = mkw.screenshot(client, 720)
-        for line in menu_lines(png):
-            if expected in line or difflib.SequenceMatcher(None, expected, line).ratio() >= 0.6:
-                if steps and steps_on_match and deadline - now >= 1:
-                    replay(client, steps, remaining(deadline, 10))
-                return True
+        try:
+            png = screenshot(client, 720, timeout=max(1, min(2, int(math.ceil(deadline - now)))))
+        except EmulatorError:
+            time.sleep(0.25)
+            continue
+        if menu_matches(menu_lines(png), stage["wait_menu"]):
+            if steps and steps_on_match and deadline - time.monotonic() >= 1:
+                mkw.send(client, steps, remaining(deadline, 10))
+            mkw.save_screen(out, "menu", stage["wait_menu"], png)
+            return True
         time.sleep(0.5)
     if optional:
         return False
@@ -501,35 +634,36 @@ def wait_for_menu(client, stage, deadline, out, optional=False, steps_on_match=F
     raise RuntimeError(f"menu checkpoint timed out: {stage}")
 
 
+def wait_for_select(client, stage, deadline, out):
+    expected = stage["wait_select"]
+    png = None
+    while time.monotonic() < deadline:
+        try:
+            png = screenshot(client, 720, timeout=2)
+        except EmulatorError:
+            time.sleep(0.25)
+            continue
+        if mkw.selection_screen(png) == expected:
+            mkw.save_screen(out, "select", expected, png)
+            return
+        time.sleep(0.25)
+    if png is not None:
+        (out / "checkpoint-failed.png").write_bytes(png)
+    raise RuntimeError(f"selection screen timed out: {expected}")
+
+
 def select_course(client, args, name, deadline, out):
     """Select one course on the Time Trials world map and verify its card."""
     table = mkw.load_course_map(args.course_map)
     target = table["courses"].get(name)
     if target is None:
         raise RuntimeError(f"{name!r} is not in {args.course_map}")
-    if "grid" in table:
-        if mkw.grid_select(client, table, name):
-            return
-        (out / "checkpoint-failed.png").write_bytes(mkw.screenshot(client))
-        raise RuntimeError(f"course selection timed out: {name!r}")
-    width, height = table.get("screen", [1280, 720])
-    point = (target[0] * width, target[1] * height)
-    png = None
-    while time.monotonic() < deadline:
-        png = mkw.screenshot(client)
-        if mkw.find_ring(png) is not None:
-            break
-        time.sleep(0.25)
-    else:
-        if png is not None:
-            (out / "checkpoint-failed.png").write_bytes(png)
-        raise RuntimeError("the course map did not open")
-    if not mkw.ensure_zoomed_out(client):
-        (out / "checkpoint-failed.png").write_bytes(mkw.screenshot(client))
-        raise RuntimeError("the course map did not zoom out")
-    if not mkw.hover_course(client, point, name, args.course_names):
-        (out / "checkpoint-failed.png").write_bytes(mkw.screenshot(client))
-        raise RuntimeError(f"course selection timed out: {name!r}")
+    names = mkw.course_names()
+    if (mkw.open_map(client, names, max(1, deadline - time.monotonic()))
+            and mkw.go_to(client, tuple(target), names, out=out) == name):
+        return
+    (out / "checkpoint-failed.png").write_bytes(mkw.screenshot(client))
+    raise RuntimeError(f"course selection timed out: {name!r}")
 
 
 def screen_mask(png, crop=None):
@@ -581,6 +715,7 @@ def wait_for_scene(client, stage, deadline, out):
                 return
         elif race_timer:
             if race_timer_running(png):
+                mkw.save_screen(out, "timer", "running", png)
                 return
         elif screen:
             candidate = screen_mask(png, stage["crop"])
@@ -599,29 +734,33 @@ def wait_for_scene(client, stage, deadline, out):
             if stage.get("min_luma", 0) <= luma <= stage.get("max_luma", 1):
                 return
         if "steps" in stage and deadline - time.monotonic() >= 1:
-            replay(client, stage["steps"], remaining(deadline, 10))
+            mkw.send(client, stage["steps"], remaining(deadline, 10))
         time.sleep(0.25 if screen else 0.75)
     if png is not None:
         (out / "checkpoint-failed.png").write_bytes(png)
     raise RuntimeError(f"scene checkpoint timed out: {stage}")
 
 
-def prepare_scene(client, process, case, deadline, out, args):
-    for stage in case.get("boot", []):
-        if process.poll() is not None:
+def process_exited(process):
+    return process is not None and process.poll() is not None
+
+
+def run_stage(client, process, stage, deadline, out, args, index=None):
+    try:
+        if process_exited(process):
             raise RuntimeError(f"emulator exited during boot ({process.returncode})")
         if "wait_s" in stage:
             end = time.monotonic() + stage["wait_s"]
             while time.monotonic() < end:
-                if process.poll() is not None:
+                if process_exited(process):
                     raise RuntimeError(f"emulator exited during boot ({process.returncode})")
                 time.sleep(min(0.25, max(0, end - time.monotonic()), remaining(deadline)))
         elif ("steps" in stage and "wait_text" not in stage and "wait_menu" not in stage
               and "wait_menu_optional" not in stage):
-            replay(client, stage["steps"], remaining(deadline, stage.get("timeout_s", 60)))
+            mkw.send(client, stage["steps"], remaining(deadline, stage.get("timeout_s", 60)))
         elif "menu_select" in stage:
             stage_deadline = min(deadline, time.monotonic() + stage.get("timeout_s", 60))
-            if not mkw.menu_select(client, stage["menu_select"]):
+            if not mkw.menu_select(client, stage["menu_select"], deadline=stage_deadline):
                 (out / "checkpoint-failed.png").write_bytes(mkw.screenshot(client))
                 raise RuntimeError(f"could not highlight menu entry {stage['menu_select']!r}")
         elif "select_course" in stage:
@@ -634,13 +773,28 @@ def prepare_scene(client, process, case, deadline, out, args):
             stage_deadline = min(deadline, time.monotonic() + stage.get("timeout_s", 8))
             wait_for_menu(client, {**stage, "wait_menu": stage["wait_menu_optional"]},
                           stage_deadline, out, optional=True, steps_on_match=True)
+        elif "wait_select" in stage:
+            stage_deadline = min(deadline, time.monotonic() + stage.get("timeout_s", 40))
+            wait_for_select(client, stage, stage_deadline, out)
         elif "calibrate" in stage:
             print("calibrating the MKW course map...", file=sys.stderr, flush=True)
             (out / "map-before.png").write_bytes(mkw.screenshot(client))
-            found = mkw.scan(client, args.course_names, deadline=deadline)
-            if found is None:
+            try:
+                found = mkw.scan(client, mkw.course_names(), deadline=deadline)
+            except RuntimeError:
                 (out / "checkpoint-failed.png").write_bytes(mkw.screenshot(client))
-                raise RuntimeError("the course map did not open (see checkpoint-failed.png)")
+                raise
+            if not found:
+                (out / "checkpoint-failed.png").write_bytes(mkw.screenshot(client))
+                raise RuntimeError("no course was found on the map (see checkpoint-failed.png)")
+            spots = {tuple(spot) for spot in found.values()}
+            missing = [spot for spot in mkw.COURSE_SPOTS if tuple(spot) not in spots]
+            if missing or len(found) != len(mkw.COURSE_SPOTS):
+                (out / "checkpoint-failed.png").write_bytes(mkw.screenshot(client))
+                listed = ", ".join(f"{spot}" for spot in missing)
+                raise RuntimeError(
+                    f"incomplete course map: {len(found)} of {len(mkw.COURSE_SPOTS)} spots; "
+                    f"missing {listed or 'distinct course names'}")
             table = {"screen": [1280, 720], "courses": dict(sorted(found.items()))}
             mkw.save_course_map(args.course_map, table)
             print(f"calibrated {len(found)} courses into {args.course_map}",
@@ -648,6 +802,23 @@ def prepare_scene(client, process, case, deadline, out, args):
         else:
             stage_deadline = min(deadline, time.monotonic() + stage.get("timeout_s", 60))
             wait_for_scene(client, stage, stage_deadline, out)
+    except StageError:
+        raise
+    except (EmulatorError, OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        raise StageError(index, str(error)) from error
+
+
+def prepare_scene(client, process, case, deadline, out, args):
+    for index, stage in enumerate(case.get("boot", [])):
+        try:
+            run_stage(client, process, stage, deadline, out, args)
+        except StageError as error:
+            if error.stage is None:
+                error.stage = index
+            raise
+        except (EmulatorError, OSError, RuntimeError, ValueError,
+                subprocess.SubprocessError) as error:
+            raise StageError(index, str(error)) from error
 
 
 def measure(capture_module, client, pid, out, case, name, variant, args, deadline, metadata):
@@ -658,6 +829,7 @@ def measure(capture_module, client, pid, out, case, name, variant, args, deadlin
     timeout = remaining(deadline, case.get("timeout_s", 120))
     gpu = "VTX-HLE" if variant["gpu"] == "hle" else "Emulated GPU"
     label = f"{status['title']} / {case['id']} / {name} ({gpu})"
+    measurement_started = time.monotonic()
     if args.background:
         capture = capture_module.start_background_capture(out, pid)
     else:
@@ -682,13 +854,27 @@ def measure(capture_module, client, pid, out, case, name, variant, args, deadlin
     route = metadata["input"]
     if route["elapsed_s"] <= 0 or route["frames"] != sum(step["frames"] for step in case["measure"]):
         raise RuntimeError("debug server did not complete the exact route")
+    frame_limit = frame_limit_of(args)
     metadata["result"] = {
         "presents_per_second": route["frames"] / route["elapsed_s"],
         "samples": len(samples),
+        "frame_limit": frame_limit,
     }
+    binary_sha256 = getattr(args, "binary_sha256", None)
+    if binary_sha256:
+        metadata["result"]["binary_sha256"] = binary_sha256
+    startup = (read_startup(out / f"benchmark-perf.{pid}.csv", measurement_started)
+               if frame_limit == "capped" else None)
+    if startup is not None:
+        metadata["result"]["startup"] = startup
     for metric in SAMPLE_METRICS:
         values = [sample[metric] for sample in samples if math.isfinite(sample[metric])]
         metadata["result"][f"median_{metric}"] = statistics.median(values) if values else None
+    cap = apply_at_cap(metadata["result"], frame_limit, samples)
+    if cap is not None:
+        print(f"  warning: {metadata['result']['cap_share']:.0%} of the samples sit at {cap} fps although "
+              "the frame rate is unlocked (movie or game pacing); a cost could be hidden",
+              file=sys.stderr, flush=True)
 
 
 def run_trial(args, capture_module, seed, case, name, variant, out, metadata, shared_cache,
@@ -705,8 +891,12 @@ def run_trial(args, capture_module, seed, case, name, variant, out, metadata, sh
                 shutil.rmtree(target)
             copy_tree(case["save"]["source"], target)
         config = scratch / "sdl.ini"
-        isolated_config(args.config, config, profile, variant, args.resolution)
-        max_seconds = case.get("max_seconds", 360)
+        isolated_config(args.config, config, profile, variant, args.resolution,
+                        frame_limit=frame_limit_of(args))
+        hold = bool(getattr(args, "hold", False))
+        hold_minutes = getattr(args, "hold_minutes", 20)
+        hold_seconds = hold_minutes * 60 if hold else 0
+        max_seconds = case.get("max_seconds", 360) + hold_seconds
         pid_path = scratch / "emulator.pid"
         command = ["timeout", "--kill-after=5s", f"{max_seconds}s", "/bin/sh", "-c",
                    'ulimit -c 0; printf "%s\\n" "$$" > "$1"; shift; exec "$@"',
@@ -728,9 +918,48 @@ def run_trial(args, capture_module, seed, case, name, variant, out, metadata, sh
                 client = wait_for_server(process, log_path, deadline)
                 metadata["emulator"] = client.call("status", {"fps_window_ms": 0}, 3)
                 verify_title(metadata["emulator"], case)
-                prepare_scene(client, process, case, deadline, out, args)
-                measure(capture_module, client, int(pid_path.read_text()),
-                        out, case, name, variant, args, deadline, metadata)
+                if hold:
+                    failed_stage = None
+                    hold_error = None
+                    try:
+                        prepare_scene(client, process, case, deadline, out, args)
+                    except StageError as error:
+                        failed_stage = error.stage
+                        hold_error = str(error)
+                    except (EmulatorError, OSError, RuntimeError, ValueError,
+                            subprocess.SubprocessError) as error:
+                        failed_stage = getattr(error, "stage", None)
+                        hold_error = str(error)
+                    if process.poll() is not None:
+                        raise RuntimeError(hold_error or "emulator exited before the hold")
+                    address = f"{client.host}:{client.port}"
+                    data = {
+                        "address": address, "pid": os.getpid(),
+                        "manifest": str(getattr(args, "manifest", "")),
+                        "case": case["id"], "failed_stage": failed_stage,
+                        "error": hold_error,
+                        "binary_sha256": getattr(args, "binary_sha256", None),
+                    }
+                    write_json(out / "hold.json", data)
+                    held = out / "hold.json"
+                    step = Path(__file__).resolve().with_name("benchmark_step.py")
+                    print(f"holding {case['id']} at {address} "
+                          f"(failed stage: {failed_stage}); hold.json: {held}", flush=True)
+                    print(f"  python3 -I {step} {held} --list", flush=True)
+                    print(f"  python3 -I {step} {held} --stages N:M", flush=True)
+                    print(f"  python3 -I {step} {held} --press A --shot screen.png", flush=True)
+                    print(f"  python3 -I {step} {held} --stop", flush=True)
+                    client.close()
+                    hold_deadline = min(deadline, time.monotonic() + hold_seconds)
+                    try:
+                        while time.monotonic() < hold_deadline and process.poll() is None:
+                            time.sleep(min(0.5, max(0.0, hold_deadline - time.monotonic())))
+                    except KeyboardInterrupt:
+                        pass
+                else:
+                    prepare_scene(client, process, case, deadline, out, args)
+                    measure(capture_module, client, int(pid_path.read_text()),
+                            out, case, name, variant, args, deadline, metadata)
             finally:
                 if client:
                     client.close()
@@ -744,7 +973,8 @@ def summarize(output, trials, baseline):
         groups.setdefault((trial["case"], trial["variant"]), []).append(trial)
     medians = {}
     for key, group in groups.items():
-        results = [trial["result"] for trial in group if trial["status"] == "ok"]
+        results = [trial["result"] for trial in group
+                   if trial["status"] == "ok" and "result" in trial]
         if results:
             medians[key] = {}
             for field in fields:
@@ -756,11 +986,15 @@ def summarize(output, trials, baseline):
         values = medians.get((case, name), {})
         current = values.get("presents_per_second")
         reference = medians.get((case, baseline), {}).get("presents_per_second")
+        startups = [trial["result"].get("startup", {}).get("600") for trial in group
+                    if trial["status"] == "ok" and "result" in trial]
+        startups = [value for value in startups if value is not None]
         rows.append({
             "case": case, "variant": name,
             "passed": sum(trial["status"] == "ok" for trial in group), "trials": len(group),
             "baseline": baseline,
             **{field: values.get(field) for field in fields},
+            "startup_600_s": statistics.median(startups) if startups else None,
             "presents_delta_percent": 100 * (current / reference - 1) if current and reference else None,
         })
     write_csv(output / "comparison.csv", rows)
@@ -769,16 +1003,25 @@ def summarize(output, trials, baseline):
 def run_suite(args, cases, variants, repeats, baseline):
     import benchmark_capture
 
+    hold = bool(getattr(args, "hold", False))
+    validate_hold(cases, variants, repeats, hold, getattr(args, "hold_minutes", 20))
     check_idle(args.binary)
     if not args.background:
         benchmark_capture.preflight()
-    if any({"wait_text", "wait_manual", "wait_race_timer", "wait_menu", "select_course",
-            "calibrate"} & stage.keys() for case in cases.values() for stage in case.get("boot", [])):
+    if any({"wait_text", "wait_manual", "wait_race_timer", "wait_menu", "wait_select",
+            "select_course", "calibrate"} & stage.keys()
+           for case in cases.values() for stage in case.get("boot", [])):
         require(shutil.which("tesseract"), "text checkpoints need Tesseract OCR")
+        if not getattr(args, "skip_screens", False):
+            import benchmark_screens
+            benchmark_screens.require_passing()
+    args.binary_sha256 = sha256_file(args.binary)
+    frame_limit = frame_limit_of(args)
     plan = {
         "cases": list(cases.values()), "variants": variants, "repeats": repeats, "baseline": baseline,
         "video_fps": args.video_fps, "overlay_layout": args.overlay_layout,
         "overlay_corner": args.overlay_corner, "binary": str(args.binary),
+        "binary_sha256": args.binary_sha256, "frame_limit": frame_limit,
         "config": str(args.config) if args.config else None, "data_dir": str(args.data_dir),
         "background": args.background,
         "mods": str(args.load_dir) if args.load_dir else None,
@@ -814,40 +1057,57 @@ def run_suite(args, cases, variants, repeats, baseline):
                 copy_tree(save["source"], snapshot)
                 case["save"] = {**save, "source": str(snapshot)}
         names = list(variants)
-        caches = {}
+        planned = []
         for case in cases.values():
             for repetition in range(repeats):
                 offset = repetition % len(names)
                 for name in names[offset:] + names[:offset]:
-                    cache = None
-                    if not args.clear_shader_cache:
-                        key = (case["program_id"].upper(), case["game"], name)
-                        cache = caches.setdefault(key, suite_dir / "caches" / str(len(caches)))
-                    out = args.output / case["id"] / name / f"{repetition + 1:02d}"
-                    out.mkdir(parents=True)
-                    trial = {"case": case["id"], "variant": name, "repeat": repetition + 1,
-                             "directory": str(out.relative_to(args.output))}
-                    print(f"{trial['directory']} …", flush=True)
+                    planned.append((case, name, repetition + 1))
+        caches = {}
+        for position, (case, name, repetition) in enumerate(planned):
+            cache = None
+            if not args.clear_shader_cache:
+                key = (case["program_id"].upper(), case["game"], name)
+                cache = caches.setdefault(key, suite_dir / "caches" / str(len(caches)))
+            out = args.output / case["id"] / name / f"{repetition:02d}"
+            out.mkdir(parents=True)
+            trial = {"case": case["id"], "variant": name, "repeat": repetition,
+                     "directory": str(out.relative_to(args.output)),
+                     "frame_limit": frame_limit, "binary_sha256": args.binary_sha256}
+            print(f"{trial['directory']} …", flush=True)
+            if args.progress:
+                print(PROGRESS_PREFIX + json.dumps({"running": trial["directory"]}), flush=True)
+            try:
+                if hold:
+                    run_trial(args, benchmark_capture, seed, case, name, variants[name], out, trial, cache)
+                    trial["status"] = "held"
+                else:
+                    run_trial(args, benchmark_capture, seed, case, name, variants[name], out, trial, cache)
+                    trial["status"] = "ok"
+            except (EmulatorError, OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+                trial.update(status="failed", error=str(error))
+                print(f"  failed: {error}", file=sys.stderr, flush=True)
+            except KeyboardInterrupt:
+                trial["status"] = "interrupted"
+                raise
+            finally:
+                if "status" in trial:
+                    trials.append(trial)
+                    write_json(out / "result.json", trial)
+                    write_json(args.output / "trials.json", trials)
+                    summarize(args.output, trials, baseline)
                     if args.progress:
-                        print(PROGRESS_PREFIX + json.dumps({"running": trial["directory"]}), flush=True)
-                    try:
-                        run_trial(args, benchmark_capture, seed, case, name, variants[name], out, trial, cache)
-                        trial["status"] = "ok"
-                    except (EmulatorError, OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
-                        trial.update(status="failed", error=str(error))
-                        print(f"  failed: {error}", file=sys.stderr, flush=True)
-                    except KeyboardInterrupt:
-                        trial["status"] = "interrupted"
-                        raise
-                    finally:
-                        if "status" in trial:
-                            trials.append(trial)
-                            write_json(out / "result.json", trial)
-                            write_json(args.output / "trials.json", trials)
-                            summarize(args.output, trials, baseline)
-                            if args.progress:
-                                print(PROGRESS_PREFIX + json.dumps({"status": trial["status"]}), flush=True)
-    return int(any(trial["status"] != "ok" for trial in trials))
+                        print(PROGRESS_PREFIX + json.dumps({"status": trial["status"]}), flush=True)
+            if trial.get("status") == "failed" and not getattr(args, "keep_going", False):
+                left = planned[position + 1:]
+                if left:
+                    print("not run after failure (use --keep-going to run everything):",
+                          flush=True)
+                    for item_case, item_name, item_repeat in left:
+                        print(f"  {item_case['id']} / {item_name} / repeat {item_repeat}",
+                              flush=True)
+                break
+    return int(any(trial["status"] == "failed" for trial in trials))
 
 
 def main():
@@ -872,28 +1132,34 @@ def main():
     parser.add_argument("--overlay-corner", choices=OVERLAY_CORNERS, default="top-left")
     parser.add_argument("--background", action="store_true",
                         help="run hidden without window recording; metrics only, no video")
+    parser.add_argument("--capped", action="store_true",
+                        help="force the 60 fps speed limiter and Standard speed mode (pacing checks)")
     parser.add_argument("--dry-run", action="store_true", help="validate and show the trial plan")
     parser.add_argument("--progress", action="store_true", help="emit trial progress events for the launcher")
+    parser.add_argument("--keep-going", action="store_true",
+                        help="run every trial even after a trial fails")
+    parser.add_argument("--skip-screens", action="store_true",
+                        help="do not check saved checkpoint screenshots before launching")
+    parser.add_argument("--hold", action="store_true",
+                        help="keep one trial's emulator open for benchmark_step.py")
+    parser.add_argument("--hold-minutes", type=int, default=20,
+                        help="maximum minutes to hold after boot (default: 20)")
     args = parser.parse_args()
+    args.frame_limit = "capped" if args.capped else "unlocked"
     try:
         manifest = args.manifest.resolve()
+        args.manifest = manifest
         suite, cases, variants = load_suite(manifest, args.case, args.variant)
-        args.course_names = sorted({stage["select_course"] for case in cases.values()
-                                    for stage in case.get("boot", []) if "select_course" in stage}
-                                   | {case["expected_scene"] for case in cases.values()
-                                      if case.get("expected_scene")
-                                      and any("calibrate" in stage
-                                              for stage in case.get("boot", []))})
-        if args.course_names:
-            listed = suite.get("course_map")
-            args.course_map = (source_path(manifest.parent, listed) if listed
-                               else manifest.parent / "mkw-course-map.json")
+        course_map = course_map_path(manifest, suite, cases)
+        if course_map is not None:
+            args.course_map = course_map
         if args.background:
             require(not any("wait_manual" in stage
                             for case in cases.values() for stage in case.get("boot", [])),
                     "manual checkpoints need a visible game window; omit --background")
         repeats = args.repeats if args.repeats is not None else suite.get("repeats", 1)
         require(type(repeats) is int and 1 <= repeats <= 100, "repeats must be in 1..100")
+        validate_hold(cases, variants, repeats, args.hold, args.hold_minutes)
         require(1 <= args.video_fps <= 60, "video-fps must be in 1..60")
         layout = args.overlay_layout.split(",")
         keys = [item.removeprefix("-") for item in layout]

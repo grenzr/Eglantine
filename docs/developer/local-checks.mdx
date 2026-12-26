@@ -1,0 +1,119 @@
+---
+title: Set up the local checks
+sidebar_label: Local checks
+---
+
+# Set up the local checks
+
+Eglantine is built for Linux, Windows, macOS and Android, and most compile errors in CI come from code
+that only one of them accepts. The local checks find many of those errors before you push.
+
+Everything on this page is optional except what you already need to build. A missing tool never blocks a
+commit or a push: the check says what it could not cover. Only a real finding blocks.
+
+## What you get
+
+| Check | Runs | Needs | Setup |
+| --- | --- | --- | --- |
+| Whitespace | On commit | Git | Automatic |
+| Comments, languages, formal models, documentation | On commit | Python 3.10 or newer | Automatic |
+| Linux or macOS errors in changed C++ files, on that system | On push | Python and a configured `build` folder | Automatic |
+| Windows errors in changed C++ files, from Linux | On push | Windows SDK headers | [Optional](#windows-errors) |
+| Android errors in changed C++ files | When you start it | Android NDK | [Optional](#android-errors) |
+| Errors and warnings handed back to a coding agent | When the agent finishes | Claude Code | [Optional](./agent-guard) |
+
+Configuring the build with CMake turns on the Git hooks and prints a line that starts with `Git hooks:`.
+If you already have your own hooks or your own `core.hooksPath`, CMake leaves them alone. To turn the
+hooks on by hand:
+
+```sh
+git config core.hooksPath hooks
+```
+
+To turn them off, set another folder, for example `git config core.hooksPath .git/hooks`. CMake keeps
+that choice.
+
+## Read the push result
+
+After a push that changes C++ files, the check lists each platform:
+
+```text
+Platforms:
+  Linux: checked, no errors (3 files)
+  Windows: NOT checked, Windows SDK not found (optional)
+  Android: NOT checked by the push hook
+  Setup: docs/developer/local-checks.mdx
+```
+
+`NOT checked` means that errors for that platform can still appear in CI or after the merge.
+
+## Linux
+
+1. Install the [dependencies](../Deps) and Python 3.10 or newer.
+2. Configure once with `cmake --preset release`. The check reads `build/compile_commands.json`.
+3. Optional: set up the [Windows](#windows-errors) and [Android](#android-errors) checks.
+
+## Windows
+
+1. Install [Python](https://www.python.org/downloads/windows/) 3.10 or newer and add it to `PATH`. The hooks
+   accept `python3`, `python` or `py`.
+2. Configure the build as described in [Building](../Build).
+
+The commit checks run. The compile check does not run on native Windows yet, so a push is not checked.
+Your own build already finds Windows errors; Linux errors can still get through.
+
+You do not need WSL. If you already use it and want to find Linux errors as well, install the Linux
+[dependencies](../Deps) in WSL, configure the build there and run:
+
+```sh
+python3 -I tools/portability-check.py --target host
+```
+
+## macOS
+
+The setup is the same as on Linux. The push check covers macOS itself.
+
+## Windows errors
+
+This lets Linux find errors that only a Windows build reports. It downloads about 1 GB from Microsoft, and
+you have to accept Microsoft's licence yourself. Nothing in this repository downloads it for you.
+
+1. Install Clang and [xwin](https://github.com/Jake-Shadle/xwin). On Arch the package is `xwin-bin` (AUR).
+2. Download the headers:
+
+   ```sh
+   xwin --accept-license --manifest-version 18 --channel stable --arch x86_64 \
+     --http-retry 5 --timeout 600s --cache-dir ~/.cache/xwin \
+     splat --output ~/.local/share/eglantine-winsdk
+   ```
+
+3. Check that it is found:
+
+   ```sh
+   python3 -I tools/portability-check.py --target windows src/common/fs/path_util.cpp
+   ```
+
+   The summary must say `checked: windows (1 files)`. The push hook uses the headers from now on.
+
+You can delete `~/.cache/xwin` afterwards. For another folder, set `EGLANTINE_WINSDK_DIR`. If the download
+hangs at `0 B`, see [Portability checks](./portability-check#setup).
+
+## Android errors
+
+Install the Android NDK, for example with the SDK Manager in Android Studio, and set `ANDROID_NDK_HOME` to
+its folder or `ANDROID_HOME` to the SDK folder. The push hook does not run this check, so start it
+yourself when a change could affect Android:
+
+```sh
+python3 -I tools/portability-check.py --target android
+```
+
+## Extra checkouts
+
+`hooks/post-checkout` can refuse `git worktree add`, see [Extra checkouts](../Development#extra-checkouts).
+When CMake turns the hooks on, it also sets `eglantine.allowWorktrees` to `true`, so worktrees keep working.
+To refuse them:
+
+```sh
+git config --unset eglantine.allowWorktrees
+```

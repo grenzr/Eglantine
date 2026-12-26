@@ -144,8 +144,14 @@ Result System::Initialize(const AudioRendererParameterInternal& params,
     process_handle->GetMemory().ZeroBlock(transfer_memory->GetSourceAddress(),
                                           transfer_memory_size);
 
-    workbuffer = std::make_unique<u8[]>(transfer_memory_size);
+    init_params = params;
     workbuffer_size = transfer_memory_size;
+    return InitializeWorkbuffer();
+}
+
+Result System::InitializeWorkbuffer() {
+    const AudioRendererParameterInternal& params = init_params;
+    workbuffer = std::make_unique<u8[]>(workbuffer_size);
 
     PoolMapper pool_mapper(process_handle, false);
     pool_mapper.InitializeSystemPool(memory_pool_info, workbuffer.get(), workbuffer_size);
@@ -451,6 +457,25 @@ void System::Stop() {
     }
 }
 
+void System::HoldForSaveState(bool hold) {
+    audio_renderer.HoldCommands(session_id, hold);
+}
+
+Result System::ResetForSaveState() {
+    std::scoped_lock l{lock};
+    audio_renderer.DiscardCommands(session_id);
+    PoolMapper pool_mapper(process_handle, false);
+    pool_mapper.Unmap(memory_pool_info);
+    behavior = {};
+    behavior.SetUserLibRevision(init_params.revision);
+    pending_mixes.clear();
+    adsp_behind = false;
+    render_start_tick = 0;
+    state = State::Stopped;
+    active = false;
+    return InitializeWorkbuffer();
+}
+
 std::vector<u8> System::CaptureRoutingForSaveState() {
     std::scoped_lock l{lock};
     std::vector<MixInfo::InParameter> mixes;
@@ -546,6 +571,25 @@ bool System::ProcessRoutingForSaveState(std::span<const u8> data, std::string& e
         pending_mixes = std::move(mixes);
     }
     return true;
+}
+
+std::vector<u8> System::CaptureSinksForSaveState() {
+    std::scoped_lock l{lock};
+    auto ar = Common::SaveState::Archive::ForWrite();
+    sink_context.CaptureForSaveState(ar);
+    return ar.TakeBuffer();
+}
+
+bool System::ValidateSinksForSaveState(std::span<const u8> data, std::string& error) {
+    std::scoped_lock l{lock};
+    auto ar = Common::SaveState::Archive::ForRead(data);
+    return sink_context.RestoreForSaveState(ar, error, false);
+}
+
+bool System::RestoreSinksForSaveState(std::span<const u8> data, std::string& error) {
+    std::scoped_lock l{lock};
+    auto ar = Common::SaveState::Archive::ForRead(data);
+    return sink_context.RestoreForSaveState(ar, error, true);
 }
 
 void System::ReplaySavedMixes() {
@@ -656,6 +700,7 @@ Result System::Update(std::span<const u8> input, std::span<u8> performance, std:
 
     InfoUpdater info_updater(input, output, process_handle, behavior);
     info_updater.adopt_attached_pools = adopt_attached_pools;
+    info_updater.renew_effects = renew_effects;
 
     auto result{info_updater.UpdateBehaviorInfo(behavior)};
     if (result.IsError()) {
@@ -688,6 +733,7 @@ Result System::Update(std::span<const u8> input, std::span<u8> performance, std:
         LOG_ERROR(Service_Audio, "Failed to update Effects!");
         return result;
     }
+    renew_effects = false;
 
     if (behavior.IsSplitterSupported()) {
         result = info_updater.UpdateSplitterInfo(splitter_context);

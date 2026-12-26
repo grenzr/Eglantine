@@ -259,7 +259,7 @@ std::optional<u32> DescriptorStrideShift(const IR::U32& dynamic_offset) {
         if (!stride.IsImmediate() || !std::has_single_bit(stride.U32())) {
             return std::nullopt;
         }
-        shift = std::countr_zero(stride.U32());
+        shift = static_cast<u32>(std::countr_zero(stride.U32()));
     }
     if (shift < DESCRIPTOR_SIZE_SHIFT || shift >= 31) {
         return std::nullopt;
@@ -1233,6 +1233,29 @@ std::optional<u32> TryGetConstant(IR::Value& value, Environment& env) {
     return ReadCbufCached(env, index_number, offset_number);
 }
 
+bool IsStaticWordExpression(const IR::Value& value, int depth = 4) {
+    const IR::Value resolved{value.Resolve()};
+    if (resolved.IsImmediate()) {
+        return true;
+    }
+    if (depth == 0) {
+        return false;
+    }
+    const IR::Inst* const inst{resolved.InstRecursive()};
+    switch (inst->GetOpcode()) {
+    case IR::Opcode::GetCbufU32:
+        return inst->Arg(0).IsImmediate() && inst->Arg(1).IsImmediate();
+    case IR::Opcode::BitwiseAnd32:
+    case IR::Opcode::BitwiseOr32:
+    case IR::Opcode::ShiftLeftLogical32:
+    case IR::Opcode::ShiftRightLogical32:
+        return IsStaticWordExpression(inst->Arg(0), depth - 1) &&
+               IsStaticWordExpression(inst->Arg(1), depth - 1);
+    default:
+        return false;
+    }
+}
+
 std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environment& env, const HostTranslateInfo& host_info, const IR::Block* block) {
     switch (inst->GetOpcode()) {
     default:
@@ -1265,6 +1288,32 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
             .count = lhs->count,
             .has_secondary = true,
         };
+    }
+    case IR::Opcode::SelectU32: {
+        if (!IsStaticWordExpression(inst->Arg(1)) || !IsStaticWordExpression(inst->Arg(2))) {
+            return std::nullopt;
+        }
+        const auto arm = [&](size_t index) -> std::optional<ConstBufferAddr> {
+            const IR::Inst* const source{inst->Arg(index).TryInstRecursive()};
+            return source ? TryGetConstBuffer(source, env, host_info, block) : std::nullopt;
+        };
+        std::optional pair{arm(1)};
+        std::optional word{arm(2)};
+        if (!pair || !word) {
+            return std::nullopt;
+        }
+        if (!pair->has_secondary) {
+            std::swap(pair, word);
+        }
+        if (!pair->has_secondary || pair->count > 1 || word->has_secondary || word->count > 1) {
+            return std::nullopt;
+        }
+        const bool is_primary{word->index == pair->index && word->offset == pair->offset &&
+                              word->shift_left == pair->shift_left};
+        const bool is_secondary{word->index == pair->secondary_index &&
+                                word->offset == pair->secondary_offset &&
+                                word->shift_left == pair->secondary_shift_left};
+        return is_primary || is_secondary ? pair : std::nullopt;
     }
     case IR::Opcode::ShiftLeftLogical32: {
         const IR::Value shift{inst->Arg(1)};

@@ -932,7 +932,11 @@ GraphicsPipeline::GraphicsPipeline(
         shader_notify->MarkShaderBuilding();
     }
     if (worker_thread) {
-        worker_thread->QueueWork([this] { RunBuild(); });
+        build_task_done = false;
+        worker_thread->QueueWork([this] {
+            RunBuild();
+            build_task_done.store(true, std::memory_order::release);
+        });
     } else {
         RunBuild();
     }
@@ -2434,14 +2438,14 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
                       uses_render_area = render_area.uses_render_area,
                       render_area_data = render_area.words](vk::CommandBuffer cmdbuf) {
         const VkPipeline host_pipeline = Handle();
-        if (!host_pipeline) {
-            scheduler.SetGraphicsPipelineMissing(true);
-            return;
-        }
         if (bind_descriptor_buffer) {
             const VkDescriptorBufferBindingInfoEXT binding_info{
                 descriptor_buffer_ring.BindingInfo(descriptor_buffer_chunk)};
             cmdbuf.BindDescriptorBuffersEXT(binding_info);
+        }
+        if (!host_pipeline) {
+            scheduler.SetGraphicsPipelineMissing(true);
+            return;
         }
         if (bind_pipeline) {
             scheduler.SetGraphicsPipelineMissing(false);

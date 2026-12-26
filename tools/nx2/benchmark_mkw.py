@@ -6,27 +6,29 @@
 """Mario Kart World course-map helpers shared by the benchmark runner and the calibrator.
 
 The Time Trials course map is a free world map: the left stick moves a yellow
-ring, and a white card above the ring names the course under it. Course screen
-positions are calibrated once (mkw_courses.py) into
-tools/nx2/benchmarks/mkw-course-map.json; selecting a course servos the ring to
-the recorded position and verifies the card before confirming.
+ring that snaps onto a course, and a white card then names it. Course positions
+are recorded in tools/nx2/benchmarks/mkw-course-map.json; selecting a course
+moves the ring there and checks the card before confirming.
 """
 
 import difflib
 import json
 import re
 import subprocess
+import time
 from pathlib import Path
 
 RING_MIN_RED = 235
 RING_MIN_GREEN = 195
 RING_MAX_BLUE = 70
-CARD_OFFSETS = (
-    (-100, -90, 100, -40),
-    (-100, -150, 100, -95),
-    (-100, -40, 100, 10),
-    (12, -100, 210, -40),
-    (-210, -100, -12, -40),
+CURSOR_SPEED = 1850
+MAX_MISSES = 5
+COURSE_SPOTS = (
+    (640, 63), (431, 123), (536, 120), (759, 117), (645, 193), (849, 167), (949, 249),
+    (325, 223), (543, 251), (751, 263), (640, 309), (849, 313), (427, 309), (309, 371),
+    (531, 383), (755, 384), (960, 397), (851, 451), (400, 443), (643, 424), (304, 520),
+    (535, 529), (640, 525), (749, 512), (952, 517), (407, 600), (544, 629), (636, 605),
+    (773, 653), (877, 605),
 )
 
 
@@ -71,153 +73,202 @@ def find_ring(png, width=640, height=360, scale=2, previous=None):
     return (mx * scale, my * scale, len(near))
 
 
-def card_whiteness(png, ring):
-    """Fraction of near-white pixels in the strip above the ring (card presence)."""
-    x, y, _ = ring
-    left, top, right, bottom = max(0, int(x) - 100), max(0, int(y) - 90), int(x) + 100, int(y) - 40
-    width = max(1, (right - left) // 2)
-    height = max(1, (bottom - top) // 2)
-    result = subprocess.run(
-        ["ffmpeg", "-v", "error", "-f", "image2pipe", "-i", "-", "-vf",
-         f"crop={right - left}:{bottom - top}:{left}:{top},scale={width}:{height}:flags=neighbor",
-         "-pix_fmt", "rgb24", "-f", "rawvideo", "-frames:v", "1", "-"],
-        input=png, capture_output=True, check=True, timeout=5,
-    )
-    data = result.stdout
-    white = sum(1 for index in range(0, len(data), 3)
-                if data[index] > 200 and data[index + 1] > 200 and data[index + 2] > 200)
-    return white / max(1, len(data) // 3)
+BLACK_TEXT = "format=gray,lutyuv=y='if(gt(val,110),255,0)'"
 
 
-def ocr(png, box, scale=6):
+def ocr(png, box, scale=6, psm="7", filters="format=gray"):
     left, top, right, bottom = (int(value) for value in box)
     width, height = right - left, bottom - top
     if width <= 0 or height <= 0:
         return ""
     result = subprocess.run(
-        ["tesseract", "stdin", "stdout", "--psm", "7"], input=subprocess.run(
+        ["tesseract", "stdin", "stdout", "--psm", psm], input=subprocess.run(
             ["ffmpeg", "-v", "error", "-f", "image2pipe", "-i", "-", "-vf",
-             f"crop={width}:{height}:{left}:{top},scale={width * scale}:{height * scale},"
-             "format=gray", "-frames:v", "1", "-f", "image2pipe", "-"],
+             f"crop={width}:{height}:{left}:{top},"
+             f"scale={width * scale}:{height * scale}:flags=lanczos,"
+             + filters, "-frames:v", "1", "-c:v", "png", "-f", "image2pipe", "-"],
             input=png, capture_output=True, check=True, timeout=5).stdout,
         capture_output=True, check=True, timeout=5)
     return " ".join(result.stdout.decode(errors="replace").split())
 
 
-def find_card(png, width=320, height=180):
-    """Bounding box of the course card's white name strip, in full-resolution coordinates."""
+def present_scale(client, window=0.15):
+    """How many presents the game makes in the time one frame takes at 60 fps."""
+    first = int(client.call("status", {"fps_window_ms": 0}, 3).get("presents", 0))
+    begin = time.monotonic()
+    time.sleep(window)
+    last = int(client.call("status", {"fps_window_ms": 0}, 3).get("presents", 0))
+    return max(1.0, (last - first) / (time.monotonic() - begin) / 60)
+
+
+def send(client, steps, timeout=30):
+    """Play steps whose frames are 1/60 s of real time, whatever the present rate is.
+
+    The debug server counts presents. An unlocked menu presents over 300 times per
+    second, so an unscaled press ends before the game polls the controller.
+    """
+    if not any(step.keys() - {"frames"} for step in steps):
+        time.sleep(min(timeout, sum(step["frames"] for step in steps) / 60))
+        return
+    scale = present_scale(client)
+    steps = [{"left_stick": [0, 0], "right_stick": [0, 0], **step,
+              "frames": max(1, round(step["frames"] * scale))} for step in steps]
+    client.call("input_sequence", {"steps": steps, "timeout_s": timeout}, timeout + 1)
+
+
+def press(client, buttons, frames=6):
+    send(client, [{"frames": frames, "buttons": list(buttons)}])
+
+
+def match_course(text, names):
+    wanted = {normalize_label(name): name for name in names}
+    match = difflib.get_close_matches(normalize_label(text), wanted, n=1, cutoff=0.8)
+    return wanted[match[0]] if match else None
+
+
+def snapped_spot(png, width=640, height=360):
+    """The course icon that has a yellow bracket at all four corners, or None."""
     data = raw_rgb(png, width, height, flags="neighbor")
-    mask = bytearray(width * height)
-    for pixel in range(width * height):
-        index = pixel * 3
-        if data[index] > 205 and data[index + 1] > 205 and data[index + 2] > 205:
-            mask[pixel] = 1
-    seen = bytearray(width * height)
-    best = None
-    for start in range(width * height):
-        if not mask[start] or seen[start]:
-            continue
-        stack = [start]
-        seen[start] = 1
-        points = []
-        while stack:
-            pixel = stack.pop()
-            points.append(pixel)
-            x, y = pixel % width, pixel // width
-            for nx, ny in ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)):
-                if 0 <= nx < width and 0 <= ny < height:
-                    neighbour = ny * width + nx
-                    if mask[neighbour] and not seen[neighbour]:
-                        seen[neighbour] = 1
-                        stack.append(neighbour)
-        if len(points) < 60:
-            continue
-        xs = [p % width for p in points]
-        ys = [p // width for p in points]
-        box_w, box_h = max(xs) - min(xs), max(ys) - min(ys)
-        if not (20 <= box_w <= 80 and 4 <= box_h <= 22):
-            continue
-        if box_w / max(1, box_h) < 2.5:
-            continue
-        if len(points) / max(1, box_w * box_h) < 0.35:
-            continue
-        if best is None or len(points) > best[0]:
-            best = (len(points), min(xs), min(ys), box_w, box_h)
-    if best is None:
-        return None
-    _, x, y, box_w, box_h = best
-    scale = 1280 // width
-    return (x * scale, y * scale, (x + box_w) * scale, (y + box_h) * scale)
+    best = (0, None)
+    for spot in COURSE_SPOTS:
+        x, y = spot[0] // 2, spot[1] // 2
+        corners = [0, 0, 0, 0]
+        for dy in range(-32, 33):
+            for dx in range(-32, 33):
+                if (dx * dx + dy * dy < 400 or abs(dx) < 6 or abs(dy) < 6
+                        or not 0 <= y + dy < height):
+                    continue
+                index = ((y + dy) * width + x + dx) * 3
+                corners[(dx > 0) + 2 * (dy > 0)] += (
+                    data[index] > 200 and data[index + 1] > 150 and data[index + 2] < 80
+                    and data[index] - data[index + 2] > 140)
+        best = max(best, (min(corners), spot), key=lambda item: item[0])
+    return best[1] if best[0] >= 10 else None
 
 
-def read_card_name(png, names):
-    """Course name read from the hovered card: yellow/white text on the map's white panel."""
-    vf = ("lutrgb=r='if(gt(val,200),255,0)':g='if(gt(val,200),255,0)':"
-          "b='if(gt(val,200),255,0)',format=gray")
-    try:
-        masked = subprocess.run(
-            ["ffmpeg", "-v", "error", "-f", "image2pipe", "-i", "-", "-vf", vf,
-             "-frames:v", "1", "-f", "image2pipe", "-"],
-            input=png, capture_output=True, check=True, timeout=5).stdout
-        result = subprocess.run(["tesseract", "stdin", "stdout", "--psm", "11"],
-                                input=masked, capture_output=True, timeout=5)
-    except (subprocess.SubprocessError, OSError):
-        return None
-    wanted = [normalize_label(name) for name in names]
-    best = None
-    for line in result.stdout.decode(errors="replace").splitlines():
-        normalized = normalize_label(line)
-        if len(normalized) < 6:
+def card_name(png, spot, names):
+    """Course named on the card of an icon: above it, or below it near the top edge."""
+    x, y = spot
+    for center in (y - 69, y + 174):
+        if not 15 <= center <= 705:
             continue
-        match = difflib.get_close_matches(normalized, wanted, n=1, cutoff=0.55)
-        if not match:
-            continue
-        ratio = difflib.SequenceMatcher(None, normalized, match[0]).ratio()
-        if best is None or ratio > best[0]:
-            best = (ratio, match[0])
-    if best is None:
-        return None
-    for name in names:
-        if normalize_label(name) == best[1]:
+        name = match_course(ocr(png, (x - 85, center - 15, x + 85, center + 15), scale=4,
+                                psm="6", filters=BLACK_TEXT), names)
+        if name is not None:
             return name
     return None
 
 
-def read_course(png, ring, names):
-    """Closest calibrated course name the card under `ring` shows, or None."""
-    if ring is None:
-        return None
-    x, y, _ = ring
-    if card_whiteness(png, ring) < 0.35:
-        return None
-    for dx1, dy1, dx2, dy2 in CARD_OFFSETS:
-        text = ocr(png, (x + dx1, y + dy1, x + dx2, y + dy2))
-        if len(normalize_label(text)) < 3:
+def cursor_position(png):
+    spot = snapped_spot(png)
+    if spot is not None:
+        return spot
+    ring = find_ring(png)
+    return ring[:2] if ring is not None and ring[2] >= 50 else None
+
+
+def move_cursor(client, dx, dy):
+    distance = max(1.0, (dx * dx + dy * dy) ** 0.5)
+    frames = min(30, max(2, distance / CURSOR_SPEED * 60))
+    send(client, [{"frames": frames, "left_stick": [dx / distance, -dy / distance]}])
+    time.sleep(0.3)
+
+
+def save_screen(out, reader, value, png):
+    directory = Path(out) / "screens"
+    directory.mkdir(parents=True, exist_ok=True)
+    numbers = [int(path.name.split("-", 1)[0]) for path in directory.iterdir()
+               if path.name.split("-", 1)[0].isdigit()]
+    number = max(numbers, default=0) + 1
+    slug = re.sub(r"[^a-z0-9]+", "-", value.casefold()).strip("-") or "screen"
+    (directory / f"{number:02d}-{reader}-{slug}.png").write_bytes(png)
+
+
+def go_to(client, spot, names, attempts=25, out=None):
+    """Move the cursor onto a course icon and return the name on its card, or None."""
+    no_cursor = 0
+    last_cursor = None
+    small_moves = 0
+    for _ in range(attempts):
+        png = screenshot(client)
+        cursor = cursor_position(png)
+        if cursor is None:
+            no_cursor += 1
+            if no_cursor >= 8:
+                return None
+            time.sleep(0.2)
             continue
-        match = difflib.get_close_matches(normalize_label(text),
-                                          [normalize_label(name) for name in names],
-                                          n=1, cutoff=0.6)
-        if match:
-            for name in names:
-                if normalize_label(name) == match[0]:
-                    return name
+        no_cursor = 0
+        if cursor != spot:
+            if last_cursor is not None:
+                dx = cursor[0] - last_cursor[0]
+                dy = cursor[1] - last_cursor[1]
+                if dx * dx + dy * dy < 36:
+                    small_moves += 1
+                else:
+                    small_moves = 0
+                if small_moves >= 4:
+                    return None
+            last_cursor = cursor
+            move_cursor(client, spot[0] - cursor[0], spot[1] - cursor[1])
+        else:
+            last_cursor = cursor
+            small_moves = 0
+            name = card_name(png, spot, names)
+            if name is not None:
+                if out is not None:
+                    save_screen(out, "course", name, png)
+                return name
+            time.sleep(0.2)
     return None
 
 
-def stick(client, dx, dy, frames):
-    client.call("input_sequence",
-                {"steps": [{"frames": frames, "left_stick": [dx, dy]}], "timeout_s": 30}, 31)
+def shows_course_card(png, names):
+    enlarged = subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "image2pipe", "-i", "-", "-vf",
+         "scale=iw*2:ih*2,format=gray", "-frames:v", "1", "-c:v", "png", "-f", "image2pipe", "-"],
+        input=png, capture_output=True, check=True, timeout=10).stdout
+    text = subprocess.run(["tesseract", "stdin", "stdout", "--psm", "11"], input=enlarged,
+                          capture_output=True, check=True, timeout=10).stdout
+    return any(match_course(line, names) for line in text.decode(errors="replace").splitlines())
 
 
-def press(client, buttons, frames=6):
-    client.call("input_sequence",
-                {"steps": [{"frames": frames, "buttons": list(buttons)}], "timeout_s": 30}, 31)
+def open_map(client, names, timeout=60):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        png = screenshot(client)
+        if (ocean_margin(png) >= 0.85 or shows_course_card(png, names)) and ensure_zoomed_out(client):
+            return True
+        time.sleep(0.5)
+    return False
+
+
+def scan(client, names, deadline=None):
+    """Visit every course icon on the zoomed-out map and record the name on its card."""
+    if not open_map(client, names):
+        return None
+    found = {}
+    misses = []
+    for x, y in COURSE_SPOTS:
+        if deadline is not None and time.monotonic() >= deadline:
+            break
+        name = go_to(client, (x, y), names)
+        if name is None:
+            misses.append((x, y))
+            print(f"  no course card at {(x, y)}", flush=True)
+            if len(misses) >= MAX_MISSES:
+                listed = ", ".join(f"{(mx, my)}" for mx, my in misses)
+                raise RuntimeError(f"no course card on {MAX_MISSES} consecutive icons: {listed}")
+            continue
+        misses = []
+        found[name] = [x, y]
+        print(f"  {name:32} {(x, y)}", flush=True)
+    return found
 
 
 def screenshot(client, height=720, attempts=160):
     """PNG of the presented frame, retrying while the game loads or presents slowly."""
     import base64
-    import time
     from debug_mcp import EmulatorError
     for attempt in range(attempts):
         try:
@@ -227,25 +278,6 @@ def screenshot(client, height=720, attempts=160):
             if attempt + 1 == attempts:
                 raise
             time.sleep(0.5)
-
-
-def move_until_edge(client, dx, dy, limit=80):
-    """Hold the stick until the ring stops moving: the cursor is at that map edge."""
-    last = None
-    still = 0
-    for _ in range(limit):
-        stick(client, dx, dy, 6)
-        ring = find_ring(screenshot(client))
-        if ring is None:
-            continue
-        if last is not None and abs(ring[0] - last[0]) + abs(ring[1] - last[1]) < 6:
-            still += 1
-            if still >= 2:
-                return ring
-        else:
-            still = 0
-        last = ring
-    return last
 
 
 def ocean_margin(png):
@@ -266,72 +298,24 @@ def ocean_margin(png):
 
 
 def ensure_zoomed_out(client):
-    for _ in range(2):
-        if ocean_margin(screenshot(client)) >= 0.85:
-            return True
-        press(client, ["X"])
-    return ocean_margin(screenshot(client)) >= 0.85
-
-
-def normalize(client):
-    """Zoom out and put the cursor in the map's top-left corner."""
-    ensure_zoomed_out(client)
-    move_until_edge(client, 0, -1)
-    return move_until_edge(client, -1, 0)
-
-
-def servo(client, target, tolerance=16, limit=60):
-    """Drive the ring to target (full-resolution x, y) and return the last position."""
-    ring = None
-    for _ in range(limit):
-        ring = find_ring(screenshot(client))
-        if ring is None:
-            continue
-        dx, dy = target[0] - ring[0], target[1] - ring[1]
-        if abs(dx) <= tolerance and abs(dy) <= tolerance:
-            return ring
-        sx = 0 if abs(dx) <= tolerance else (1 if dx > 0 else -1)
-        sy = 0 if abs(dy) <= tolerance else (1 if dy > 0 else -1)
-        frames = max(2, min(8, int(max(abs(dx), abs(dy)) / 45)))
-        stick(client, sx, sy, frames)
-    return ring
-
-
-def hover_course(client, target, name, names, tolerance=16):
-    """Servo to the target and confirm the card names the course, with a local search."""
-    offsets = ((0, 0), (28, 0), (-28, 0), (0, 28), (0, -28), (44, 0), (-44, 0), (0, 44), (0, -44))
-    for dx, dy in offsets:
-        servo(client, (target[0] + dx, target[1] + dy), tolerance)
-        png = screenshot(client)
-        ring = find_ring(png)
-        if ring is not None and read_course(png, ring, names) == name:
-            return True
+    for attempt in range(2):
+        for _ in range(3 if attempt == 0 else 40):
+            if ocean_margin(screenshot(client)) >= 0.85:
+                return True
+            time.sleep(0.1)
+        if attempt == 0:
+            press(client, ["X"])
     return False
-
-
-def probe(client, names, found, verbose=False):
-    png = screenshot(client)
-    ring = find_ring(png)
-    if ring is None:
-        return None
-    name = read_course(png, ring, names)
-    if name is not None and name not in found:
-        found[name] = [round(ring[0] / 1280, 5), round(ring[1] / 720, 5)]
-        print(f"  {name:32} {found[name]}", flush=True)
-    elif verbose and name is None and card_whiteness(png, ring) > 0.35:
-        print("  card without a matched name near", ring[:2], flush=True)
-    return ring
 
 
 def wait_for_presents(client, timeout=150):
     """Wait until the game is presenting; requesting a screenshot earlier wedges the hook."""
-    import time
     from debug_mcp import EmulatorError
     end = time.monotonic() + timeout
     last = None
     while time.monotonic() < end:
         try:
-            status = client.call("status", {}, 3)
+            status = client.call("status", {"fps_window_ms": 0}, 3)
         except EmulatorError:
             time.sleep(0.5)
             continue
@@ -343,170 +327,70 @@ def wait_for_presents(client, timeout=150):
     return None
 
 
-def wait_for_map(client, timeout=90):
-    """Wait until the course map is up (the selection marker is visible)."""
-    import time
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        if find_ring(screenshot(client)) is not None:
-            return True
-        time.sleep(0.5)
-    return False
+MENU_ROWS = {
+    "singleplayer": 117, "multiplayer": 222, "onlineplay": 327, "wirelessplay": 429,
+    "grandprix": 134, "knockouttour": 262, "timetrials": 383, "vsrace": 487, "battle": 590,
+}
 
 
-def scan(client, names, step_frames=6, deadline=None):
-    """Sweep the zoomed-out map and record every course name and position."""
-    import time
-    if not wait_for_map(client):
-        return None
-    if not ensure_zoomed_out(client):
-        return None
-    normalize(client)
-    found = {}
-    direction = 1
-    rows = 0
-    while deadline is None or time.monotonic() < deadline:
-        rows += 1
-        while deadline is None or time.monotonic() < deadline:
-            ring = probe(client, names, found)
-            stick(client, direction, 0, step_frames)
-            following = find_ring(screenshot(client))
-            if ring and following and abs(following[0] - ring[0]) < 5:
-                break
-        before = find_ring(screenshot(client))
-        stick(client, 0, 1, 12)
-        after = find_ring(screenshot(client))
-        if before and after and abs(after[1] - before[1]) < 5:
-            break
-        direction = -direction
-        print(f"  row {rows}: {len(found)} courses", flush=True)
-    return found
-
-
-def selected_menu_item(png, width=640, height=360):
-    """Name of the highlighted menu entry: its dark banner holds yellow text."""
+def highlighted_row(png, width=640, height=360):
+    """Row of the menu entry with yellow text on a dark banner, in 1280x720, or None."""
     data = raw_rgb(png, width, height, flags="neighbor")
-    means = []
+    yellow, dark = [], []
     for y in range(height):
-        base = y * width * 3
-        total = count = 0
-        for x in range(70, 235, 2):
-            index = base + x * 3
-            total += 0.2126 * data[index] + 0.7152 * data[index + 1] + 0.0722 * data[index + 2]
-            count += 1
-        means.append(total / count)
-    smooth = [sum(means[max(0, y - 4):y + 5]) / len(means[max(0, y - 4):y + 5])
-              for y in range(height)]
-    band = min(range(20, 340), key=lambda y: smooth[y])
-    top, bottom = max(0, band - 45), min(height, band + 45)
-    x0, x1 = 75, 250
-    scale = 5
-    mask_width, mask_height = (x1 - x0) * scale, (bottom - top) * scale
-    pixels = bytearray(mask_width * mask_height)
-    lit = 0
-    for row in range(top, bottom):
-        base = row * width * 3
-        for col in range(x0, x1):
-            index = base + col * 3
-            red, green, blue = data[index], data[index + 1], data[index + 2]
-            if red > 175 and green > 130 and blue < 170 and red - blue > 45:
-                lit += 1
-                for dy in range(scale):
-                    line = ((row - top) * scale + dy) * mask_width + (col - x0) * scale
-                    pixels[line:line + scale] = b"\xff" * scale
-    if lit < 40:
-        return None, band * 2
-    import os
-    import tempfile
-    with tempfile.NamedTemporaryFile(suffix=".pgm", delete=False) as handle:
-        handle.write(b"P5\n%d %d\n255\n" % (mask_width, mask_height))
-        handle.write(bytes(pixels))
-        path = handle.name
-    try:
-        result = subprocess.run(["tesseract", path, "stdout", "--psm", "7"],
-                                capture_output=True, timeout=5)
-        return " ".join(result.stdout.decode(errors="replace").split()), band * 2
-    finally:
-        os.unlink(path)
+        row = [data[(y * width + x) * 3:(y * width + x) * 3 + 3] for x in range(72, 190)]
+        yellow.append(sum(r > 200 and g > 170 and b < 110 for r, g, b in row))
+        dark.append(sum(max(pixel) < 70 for pixel in row))
+    scores = [min(sum(yellow[y - 12:y + 13]), sum(dark[y - 12:y + 13]))
+              for y in range(12, height - 12)]
+    best = max(scores)
+    if best < 60:
+        return None
+    rows = [y + 12 for y, score in enumerate(scores) if score >= best * 0.95]
+    return 2 * sum(rows) / len(rows)
 
 
-def menu_select(client, target, limit=24):
-    """Move the highlight until the entry names target, flipping direction at a clamp."""
-    wanted = normalize_label(target)
-
-    def matches(name):
-        normalized = normalize_label(name or "")
-        return bool(normalized) and (wanted in normalized or
-                                     difflib.SequenceMatcher(None, wanted, normalized).ratio() >= 0.6)
-
-    direction = "Up"
-    last_y = None
-    same = 0
+def menu_select(client, target, limit=24, deadline=None):
+    wanted = MENU_ROWS[normalize_label(target)]
+    confirmed = False
     for _ in range(limit):
-        name, y = selected_menu_item(screenshot(client))
-        if matches(name):
-            return True
-        known = {"singleplayer": 96, "timetrials": 364}
-        if wanted in known and abs(y - known[wanted]) <= 10:
-            return True
-        if last_y is not None and abs(y - last_y) <= 6:
-            same += 1
+        if deadline is not None and time.monotonic() >= deadline:
+            return False
+        row = highlighted_row(screenshot(client))
+        if row is not None and abs(row - wanted) <= 40:
+            if confirmed:
+                return True
+            confirmed = True
+            time.sleep(0.3)
+            if deadline is not None and time.monotonic() >= deadline:
+                return False
+            continue
+        confirmed = False
+        print(f"menu_select {target!r}: highlight at {row}, want {wanted}", flush=True)
+        press(client, ["Down"], 6)
+        if deadline is not None:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return False
+            time.sleep(min(0.5, left))
         else:
-            same = 0
-        last_y = y
-        if same >= 2:
-            direction = "Down" if direction == "Up" else "Up"
-            same = 0
-        print(f"menu_select {target!r}: saw {name!r} at {y}, press {direction}", flush=True)
-        client.call("input_sequence", {"steps": [{"frames": 18, "buttons": [direction]}],
-                                       "timeout_s": 30}, 31)
+            time.sleep(0.5)
     return False
 
 
-def stick_frames(client, dx, dy, frames):
-    client.call("input_sequence", {"steps": [
-        {"frames": frames, "left_stick": [dx, dy]},
-        {"frames": 2, "left_stick": [0, 0]},
-    ], "timeout_s": 30}, 31)
+def selection_screen(png):
+    hint = normalize_label(ocr(png, (800, 620, 1280, 720), scale=3, psm="6"))
+    if "sort" in hint:
+        return "character"
+    if "details" in hint or "settings" in hint or "controller" in hint:
+        return "kart"
+    return None
 
 
-def grid_frames(milliseconds):
-    return max(1, round(milliseconds * 20 / 1000))
-
-
-def grid_select(client, table, name, attempts=14):
-    """Replay the calibrated serpentine route to a course and verify its card."""
-    entry = table["courses"].get(name)
-    if entry is None:
-        return False
-    row, col, direction = entry
-    grid = table.get("grid", {})
-    cols = grid.get("cols", 35)
-    step = grid_frames(grid.get("step_ms", 110))
-    down = grid_frames(grid.get("down_ms", 100))
-    if not ensure_zoomed_out(client):
-        return False
-    for _ in range(30):
-        stick_frames(client, 0, -1, step)
-    for _ in range(30):
-        stick_frames(client, -1, 0, step)
-    for r in range(row):
-        row_direction = 1 if r % 2 == 0 else -1
-        for _ in range(cols - 1):
-            stick_frames(client, row_direction, 0, step)
-        stick_frames(client, 0, 1, down)
-    move = 1 if direction == "right" else -1
-    for _ in range(col):
-        stick_frames(client, move, 0, step)
-    names = list(table["courses"].keys())
-    for attempt in range(attempts):
-        png = screenshot(client)
-        if read_card_name(png, names) == name:
-            return True
-        offsets = ((0, -1), (0, 1), (1, 0), (-1, 0), (1, -1), (-1, 1))
-        dx, dy = offsets[attempt % len(offsets)]
-        stick_frames(client, dx, dy, step)
-    return False
+def course_names(suite_path=Path(__file__).resolve().parent / "benchmarks/mario-kart-world.json"):
+    """Every course the course suite selects."""
+    return sorted({stage["select_course"] for case in json.loads(Path(suite_path).read_text())["cases"]
+                   for stage in case.get("boot", []) if "select_course" in stage})
 
 
 def load_course_map(path):

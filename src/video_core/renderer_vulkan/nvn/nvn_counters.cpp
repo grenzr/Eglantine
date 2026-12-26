@@ -5,7 +5,9 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
+#include <string_view>
 
 #include "common/assert.h"
 #include "common/logging.h"
@@ -31,6 +33,15 @@ void Barrier(vk::CommandBuffer cmd, VkPipelineStageFlags src_stage, VkPipelineSt
         .dstAccessMask = dst_access,
     };
     cmd.PipelineBarrier(src_stage, dst_stage, 0, barrier);
+}
+
+[[nodiscard]] bool ExcludesIdleGpuTime() {
+    static const bool enabled = [] {
+        const char* const value = std::getenv("EDEN_NX2_NVN_TS_IDLE");
+        return value == nullptr || std::string_view{value} != "count";
+    }();
+    return enabled && !Core::Det::ModeActive() &&
+           VideoCommon::Nvn::CurrentTimestampMode() == VideoCommon::Nvn::TimestampMode::Real;
 }
 
 constexpr u32 RING_BASE = CounterEngine::MAX_QUEUES * CounterEngine::ACCUMULATOR_STRIDE;
@@ -559,8 +570,7 @@ void CounterEngine::ResolveBatch(vk::CommandBuffer cmd, CounterFlight& flight, C
     stats.occlusion_folds.fetch_add(1, std::memory_order_relaxed);
 }
 
-void CounterEngine::WriteTimestamp(vk::CommandBuffer cmd, CounterFlight& flight,
-                                   bool top_of_pipe, TimestampReport report) {
+QueryRef CounterEngine::Stamp(vk::CommandBuffer cmd, CounterFlight& flight, bool top_of_pipe) {
     u32 index = 0;
     QueryBlock& block = BlockWithRoom(flight, false, index);
     const u32 slot = block.timestamp_used++;
@@ -572,11 +582,37 @@ void CounterEngine::WriteTimestamp(vk::CommandBuffer cmd, CounterFlight& flight,
                                        : VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
                            *block.timestamp, slot);
     }
-    report.query = {index, slot};
-    flight.timestamps.push_back(std::move(report));
+    return {index, slot};
 }
 
-u64 CounterEngine::TicksToNanoseconds(u64 ticks) {
+void CounterEngine::WriteTimestamp(vk::CommandBuffer cmd, CounterFlight& flight,
+                                   bool top_of_pipe, TimestampReport report) {
+    report.query = Stamp(cmd, flight, top_of_pipe);
+    flight.timestamps.push_back(std::move(report));
+    if (!WantsGpuSpans() && timestamp_mask != 0 && ExcludesIdleGpuTime()) {
+        wants_gpu_spans.store(true, std::memory_order_relaxed);
+    }
+}
+
+void CounterEngine::BeginGpuSpan(vk::CommandBuffer cmd, GpuSpanFlight& flight,
+                                 bool top_of_pipe) {
+    const QueryRef begin = Stamp(cmd, flight.queries, top_of_pipe);
+    flight.spans.push_back({.begin = begin, .end = begin});
+}
+
+void CounterEngine::EndGpuSpan(vk::CommandBuffer cmd, GpuSpanFlight& flight) {
+    flight.spans.back().end = Stamp(cmd, flight.queries, false);
+}
+
+std::optional<u64> CounterEngine::ReadTicks(const CounterFlight& flight, QueryRef query) const {
+    u64 ticks = 0;
+    const VkResult result = device.GetLogical().GetQueryResults(
+        *flight.blocks[query.block].timestamp, query.slot, 1, sizeof(ticks), &ticks, sizeof(ticks),
+        VK_QUERY_RESULT_64_BIT);
+    return result == VK_SUCCESS ? std::optional{ticks} : std::nullopt;
+}
+
+s64 CounterEngine::GpuNanoseconds(u64 ticks) {
     u64 raw = ticks & timestamp_mask;
     if (timestamp_mask != ~u64{0}) {
         if (raw < last_ticks && last_ticks - raw > (timestamp_mask >> 1)) {
@@ -585,13 +621,46 @@ u64 CounterEngine::TicksToNanoseconds(u64 ticks) {
         last_ticks = raw;
         raw += tick_epoch * (timestamp_mask + 1);
     }
-    const s64 gpu_ns = static_cast<s64>(static_cast<double>(raw) * timestamp_period);
-    return static_cast<u64>(
-        clock_map.Map(gpu_ns, static_cast<s64>(VideoCommon::Nvn::GuestClockNanoseconds())));
+    return static_cast<s64>(static_cast<double>(raw) * timestamp_period);
 }
 
-void CounterEngine::Complete(CounterFlight& flight, VideoCommon::Nvn::GuestMemory* memory,
+void CounterEngine::ReleaseBlocks(CounterFlight& flight) {
+    if (!flight.blocks.empty()) {
+        std::scoped_lock lock{block_mutex};
+        for (QueryBlock& block : flight.blocks) {
+            block.occlusion_used = 0;
+            block.timestamp_used = 0;
+            free_blocks.push_back(std::move(block));
+        }
+    }
+    flight.blocks.clear();
+}
+
+void CounterEngine::Complete(CounterFlight* reports, GpuSpanFlight* spans,
+                             VideoCommon::Nvn::GuestMemory* memory,
                              VideoCommon::Nvn::FrameReportClock& report_clock) {
+    if (spans) {
+        std::unique_lock timestamp_lock{timestamp_mutex};
+        for (const GpuSpan& span : spans->spans) {
+            const auto begin_ticks = ReadTicks(spans->queries, span.begin);
+            const auto end_ticks = ReadTicks(spans->queries, span.end);
+            if (begin_ticks && end_ticks) {
+                const s64 begin_ns = GpuNanoseconds(*begin_ticks);
+                report_clock.NoteGpuSpan(static_cast<u64>(begin_ns),
+                                         static_cast<u64>(GpuNanoseconds(*end_ticks)));
+            }
+        }
+        timestamp_lock.unlock();
+        spans->spans.clear();
+        ReleaseBlocks(spans->queries);
+    }
+    if (reports) {
+        CompleteReports(*reports, memory, report_clock);
+    }
+}
+
+void CounterEngine::CompleteReports(CounterFlight& flight, VideoCommon::Nvn::GuestMemory* memory,
+                                    VideoCommon::Nvn::FrameReportClock& report_clock) {
     const bool legacy =
         VideoCommon::Nvn::CurrentTimestampMode() == VideoCommon::Nvn::TimestampMode::Legacy;
     const bool switch2 = Settings::CurrentProgramIsSwitch2();
@@ -616,13 +685,16 @@ void CounterEngine::Complete(CounterFlight& flight, VideoCommon::Nvn::GuestMemor
         } else if (legacy) {
             field = VideoCommon::Nvn::LegacyReportField();
         } else {
-            u64 ticks = 0;
-            const VkResult result = device.GetLogical().GetQueryResults(
-                *flight.blocks[report.query.block].timestamp, report.query.slot, 1, sizeof(ticks),
-                &ticks, sizeof(ticks), VK_QUERY_RESULT_64_BIT);
-            const u64 guest_ns = result == VK_SUCCESS ? TicksToNanoseconds(ticks)
-                                                      : VideoCommon::Nvn::GuestClockNanoseconds();
-            field = switch2 ? report_clock.Map(guest_ns, clock)
+            const auto ticks = ReadTicks(flight, report.query);
+            const u64 now_ns = VideoCommon::Nvn::GuestClockNanoseconds();
+            u64 guest_ns = now_ns;
+            std::optional<u64> gpu_time;
+            if (ticks) {
+                const s64 gpu_ns = GpuNanoseconds(*ticks);
+                gpu_time = static_cast<u64>(gpu_ns);
+                guest_ns = static_cast<u64>(clock_map.Map(gpu_ns, static_cast<s64>(now_ns)));
+            }
+            field = switch2 ? report_clock.Map(guest_ns, clock, gpu_time)
                             : VideoCommon::Nvn::GuestNanosecondsToReportField(guest_ns);
         }
         if (report.host) {
@@ -645,15 +717,7 @@ void CounterEngine::Complete(CounterFlight& flight, VideoCommon::Nvn::GuestMemor
         VideoCommon::Nvn::TraceSamplesReport(report.address, count);
     }
     flight.traced_samples.clear();
-    if (!flight.blocks.empty()) {
-        std::scoped_lock lock{block_mutex};
-        for (QueryBlock& block : flight.blocks) {
-            block.occlusion_used = 0;
-            block.timestamp_used = 0;
-            free_blocks.push_back(std::move(block));
-        }
-    }
-    flight.blocks.clear();
+    ReleaseBlocks(flight);
 }
 
 void CounterEngine::Preview(const CounterFlight& flight, VideoCommon::Nvn::GuestMemory* memory,
@@ -682,7 +746,9 @@ void CounterEngine::Preview(const CounterFlight& flight, VideoCommon::Nvn::Guest
                 VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
             u64 guest_ns = now_ns;
             if (status == VK_SUCCESS && result[1] != 0) {
-                const u64 measured = TicksToNanoseconds(result[0]);
+                const u64 measured = static_cast<u64>(clock_map.Map(
+                    GpuNanoseconds(result[0]),
+                    static_cast<s64>(VideoCommon::Nvn::GuestClockNanoseconds())));
                 if (measured >= floor_ns && measured <= now_ns) {
                     guest_ns = measured;
                 }

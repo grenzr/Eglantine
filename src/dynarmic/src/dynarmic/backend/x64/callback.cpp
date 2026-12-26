@@ -28,7 +28,7 @@ void ArgCallback::EmitCall(BlockOfCode& code, std::function<void(RegList)> l) co
 }
 
 void ArgCallback::EmitCallWithReturnPointer(BlockOfCode& code, std::function<void(Xbyak::Reg64, RegList)> l) const {
-#if defined(WIN32) && !defined(__MINGW64__)
+#if defined(WIN32)
     l(code.ABI_PARAM2, {code.ABI_PARAM3, code.ABI_PARAM4});
     code.mov(code.ABI_PARAM1, arg);
 #else

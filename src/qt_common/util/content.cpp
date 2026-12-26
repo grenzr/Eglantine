@@ -38,9 +38,10 @@ bool CheckGameFirmware(u64 program_id) {
     return true;
 }
 
-void InstallFirmware(const QString& location, bool recursive) {
-    auto progress =
-        QtCommon::Frontend::newProgressDialog(tr("Installing Firmware..."), tr("Cancel"), 0, 100);
+void InstallFirmware(const QString& location, bool recursive, QWidget* parent) {
+    auto progress = QtCommon::Frontend::newProgressDialog(tr("Installing Firmware..."),
+                                                          tr("Cancel"), 0, 100,
+                                                          Qt::WindowFlags(), parent);
     progress->show();
 
     QGuiApplication::processEvents();
@@ -57,7 +58,8 @@ void InstallFirmware(const QString& location, bool recursive) {
     FirmwareInstallResult result;
 
     const auto ShowMessage = [&]() {
-        QtCommon::Frontend::ShowMessage(icon, failedTitle, GetFirmwareInstallResultString(result));
+        QtCommon::Frontend::ShowMessage(icon, failedTitle, GetFirmwareInstallResultString(result),
+                                        QtCommon::Frontend::NoButton, parent);
     };
 
     LOG_INFO(Frontend, "Installing firmware from {}", location.toStdString());
@@ -155,9 +157,10 @@ void InstallFirmware(const QString& location, bool recursive) {
         const auto failed_names =
             QString::fromStdString(fmt::format("{}", fmt::join(results, "\n")));
         progress->close();
-        QtCommon::Frontend::Critical(
-            tr("Firmware integrity verification failed!"),
-            tr("Verification failed for the following files:\n\n%1").arg(failed_names));
+        QtCommon::Frontend::ShowMessage(
+            QtCommon::Frontend::Icon::Critical, tr("Firmware integrity verification failed!"),
+            tr("Verification failed for the following files:\n\n%1").arg(failed_names),
+            QtCommon::Frontend::NoButton, parent);
         return;
     }
 
@@ -169,8 +172,10 @@ void InstallFirmware(const QString& location, bool recursive) {
     const std::string display_version(firmware_data.display_version.data());
 
     result = FirmwareInstallResult::Success;
-    QtCommon::Frontend::Information(successTitle, GetFirmwareInstallResultString(result).arg(
-                                                      QString::fromStdString(display_version)));
+    QtCommon::Frontend::ShowMessage(
+        QtCommon::Frontend::Icon::Information, successTitle,
+        GetFirmwareInstallResultString(result).arg(QString::fromStdString(display_version)),
+        QtCommon::Frontend::NoButton, parent);
 }
 
 QString UnzipFirmwareToTmp(const QString& location) {
@@ -226,9 +231,10 @@ void VerifyGameContents(const std::string& game_path) {
     }
 }
 
-void InstallKeys() {
+void InstallKeys(QWidget* parent) {
     const QString key_source_location = QtCommon::Frontend::GetOpenFileName(
-        tr("Select Dumped Keys Location"), {}, QStringLiteral("Decryption Keys (*.keys)"), {});
+        tr("Select Dumped Keys Location"), {}, QStringLiteral("Decryption Keys (*.keys)"), {},
+        parent);
 
     if (key_source_location.isEmpty())
         return;
@@ -241,10 +247,14 @@ void InstallKeys() {
     const QString resMsg = GetKeyInstallResultString(result);
     switch (result) {
     case FirmwareManager::KeyInstallResult::Success:
-        QtCommon::Frontend::Information(tr("Decryption Keys install succeeded"), resMsg);
+        QtCommon::Frontend::ShowMessage(QtCommon::Frontend::Icon::Information,
+                                        tr("Decryption Keys install succeeded"), resMsg,
+                                        QtCommon::Frontend::NoButton, parent);
         break;
     default:
-        QtCommon::Frontend::Critical(tr("Decryption Keys install failed"), resMsg);
+        QtCommon::Frontend::ShowMessage(QtCommon::Frontend::Icon::Critical,
+                                        tr("Decryption Keys install failed"), resMsg,
+                                        QtCommon::Frontend::NoButton, parent);
         break;
     }
 }
@@ -472,34 +482,35 @@ void ImportDataDir(FrontendCommon::DataManager::DataDir data_dir, const std::str
     });
 }
 
-bool CheckKeys() {
+bool CheckKeys(QWidget* parent) {
     if (!ContentManager::AreKeysPresent()) {
-        QtCommon::Frontend::Information(
-            tr("Keys not installed"),
-            tr("Install decryption keys and restart Eglantine before attempting to install firmware."));
+        QtCommon::Frontend::ShowMessage(
+            QtCommon::Frontend::Icon::Information, tr("Keys not installed"),
+            tr("Install decryption keys and restart Eglantine before attempting to install firmware."),
+            QtCommon::Frontend::NoButton, parent);
         return false;
     }
 
     return true;
 }
 
-void InstallFirmware() {
-    if (!CheckKeys())
+void InstallFirmware(QWidget* parent) {
+    if (!CheckKeys(parent))
         return;
 
-    const QString firmware_source_location =
-        QtCommon::Frontend::GetExistingDirectory(tr("Select Dumped Firmware Source Location"), {});
+    const QString firmware_source_location = QtCommon::Frontend::GetExistingDirectory(
+        tr("Select Dumped Firmware Source Location"), {}, parent);
 
     if (!firmware_source_location.isEmpty())
-        QtCommon::Content::InstallFirmware(firmware_source_location, false);
+        QtCommon::Content::InstallFirmware(firmware_source_location, false, parent);
 }
 
-void InstallFirmwareZip() {
-    if (!CheckKeys())
+void InstallFirmwareZip(QWidget* parent) {
+    if (!CheckKeys(parent))
         return;
 
     const QString firmware_zip_location = QtCommon::Frontend::GetOpenFileName(
-        tr("Select Dumped Firmware ZIP"), {}, tr("Zipped Archives (*.zip)"));
+        tr("Select Dumped Firmware ZIP"), {}, tr("Zipped Archives (*.zip)"), {}, parent);
 
     if (firmware_zip_location.isEmpty())
         return;
@@ -507,18 +518,19 @@ void InstallFirmwareZip() {
     const QString qCacheDir = QtCommon::Content::UnzipFirmwareToTmp(firmware_zip_location);
 
     if (!qCacheDir.isEmpty()) {
-        QtCommon::Content::InstallFirmware(qCacheDir, true);
+        QtCommon::Content::InstallFirmware(qCacheDir, true, parent);
         std::error_code ec;
         std::filesystem::remove_all(std::filesystem::temp_directory_path() / "eden" / "firmware",
                                     ec);
 
         if (ec) {
-            QtCommon::Frontend::Warning(
-                tr("Firmware cleanup failed"),
+            QtCommon::Frontend::ShowMessage(
+                QtCommon::Frontend::Icon::Warning, tr("Firmware cleanup failed"),
                 tr("Failed to clean up extracted firmware cache.\n"
                    "Check write permissions in the system temp directory and try "
                    "again.\nOS reported error: %1")
-                    .arg(QString::fromStdString(ec.message())));
+                    .arg(QString::fromStdString(ec.message())),
+                QtCommon::Frontend::NoButton, parent);
         }
     }
 }

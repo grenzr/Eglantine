@@ -13,9 +13,6 @@ find_package_handle_standard_args(Opus
     VERSION_VAR OPUS_VERSION
 )
 
-if (MSYS2)
-    FixMsysPath(PkgConfig::OPUS)
-endif()
 
 if (Opus_FOUND AND NOT TARGET Opus::opus)
     add_library(Opus::opus ALIAS PkgConfig::OPUS)

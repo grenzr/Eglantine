@@ -247,6 +247,16 @@ private:
         bool build_in_parallel, bool native_turing = false, bool parallel_stages = false,
         bool new_pipeline = false);
 
+    std::unique_ptr<GraphicsPipeline> CreateWorkerGraphicsPipeline(
+        ShaderPools& pools, const GraphicsPipelineCacheKey& key,
+        std::span<Shader::Environment* const> envs, PipelineStatistics* statistics,
+        bool native_turing = false);
+
+    ComputePipelineCacheEntry CreateWorkerComputePipeline(ShaderPools& pools,
+                                                          const ComputePipelineCacheKey& key,
+                                                          Shader::Environment& env,
+                                                          PipelineStatistics* statistics);
+
     void RunInParallel(size_t count, const std::function<void(size_t)>& task);
 
     [[nodiscard]] bool StaleNullPointerSlot(const ComputePipelineCacheEntry& entry) const;

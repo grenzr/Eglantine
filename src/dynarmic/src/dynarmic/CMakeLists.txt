@@ -139,7 +139,7 @@ add_library(dynarmic STATIC
     interface/A64/config.h
 )
 
-if (NOT MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
+if (NOT MSVC)
     get_target_property(dynarmic_portable_sources dynarmic SOURCES)
     list(FILTER dynarmic_portable_sources INCLUDE REGEX "^(common|frontend|ir)/.*\\.cpp$")
     if (DYNARMIC_USE_LLVM)

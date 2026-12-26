@@ -118,6 +118,15 @@ public:
         return false;
     }
 
+    virtual bool IsVibrationStreamed([[maybe_unused]] const PadIdentifier& identifier) {
+        return false;
+    }
+
+    virtual bool HoldsVibration([[maybe_unused]] const PadIdentifier& identifier,
+                                [[maybe_unused]] Common::Input::VibrationSide side) {
+        return true;
+    }
+
     virtual Common::Input::DriverResult SetPollingMode(
         [[maybe_unused]] const PadIdentifier& identifier,
         [[maybe_unused]] const Common::Input::PollingMode polling_mode) {

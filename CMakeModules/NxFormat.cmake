@@ -59,25 +59,13 @@ function(eglantine_find_nxformat)
 
     find_package(nxformat ${version} REQUIRED CONFIG PATHS "${root}/lib/cmake/nxformat" NO_DEFAULT_PATH)
     add_library(eglantine_nxformat INTERFACE)
-    if (MINGW)
-        if (NOT NXFORMAT_RUNTIME)
-            message(FATAL_ERROR "nxformat at ${root} has no nxformat.dll to load at run time")
-        endif()
-        target_include_directories(eglantine_nxformat INTERFACE "${root}/include")
-        target_compile_definitions(eglantine_nxformat INTERFACE
-            NXFORMAT_STATIC
-            EGLANTINE_NXFORMAT_DYNAMIC)
-        set(EGLANTINE_NXFORMAT_DLL "${NXFORMAT_RUNTIME}"
-            CACHE INTERNAL "nxformat.dll loaded by MinGW builds")
-    else()
-        set_target_properties(nxformat::static_nozstd PROPERTIES IMPORTED_GLOBAL TRUE)
-        set_property(TARGET nxformat::static_nozstd APPEND PROPERTY INTERFACE_LINK_LIBRARIES zstd::zstd)
-        if (MSVC)
-            set_property(TARGET nxformat::static_nozstd APPEND PROPERTY INTERFACE_LINK_OPTIONS
-                "$<$<CONFIG:Debug>:/NODEFAULTLIB:msvcrt>")
-        endif()
-        target_link_libraries(eglantine_nxformat INTERFACE nxformat::static_nozstd)
+    set_target_properties(nxformat::static_nozstd PROPERTIES IMPORTED_GLOBAL TRUE)
+    set_property(TARGET nxformat::static_nozstd APPEND PROPERTY INTERFACE_LINK_LIBRARIES zstd::zstd)
+    if (MSVC)
+        set_property(TARGET nxformat::static_nozstd APPEND PROPERTY INTERFACE_LINK_OPTIONS
+            "$<$<CONFIG:Debug>:/NODEFAULTLIB:msvcrt>")
     endif()
+    target_link_libraries(eglantine_nxformat INTERFACE nxformat::static_nozstd)
     message(STATUS "nxformat ${nxformat_VERSION}: ${root}")
 endfunction()
 

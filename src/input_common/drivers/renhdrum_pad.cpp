@@ -144,6 +144,7 @@ const std::vector<RenHDrumDevice>& RenHDrumDeviceList() {
 namespace {
 
 struct RenHDrumApi {
+    decltype(&renhdrum_version) version{};
     decltype(&renhdrum_engine_create) engine_create{};
     decltype(&renhdrum_engine_destroy) engine_destroy{};
     decltype(&renhdrum_engine_apply_settings) engine_apply_settings{};
@@ -214,6 +215,21 @@ const RenHDrumApi& Api() {
             if (!a.library.IsOpen()) {
                 continue;
             }
+            if (!a.library.GetSymbol("renhdrum_version", &a.version) || !a.version) {
+                LOG_WARNING(Input,
+                            "RenHDrum: {} is missing renhdrum_version, trying the next candidate",
+                            candidate);
+                a.library = Common::DynamicLibrary{};
+                continue;
+            }
+            const uint32_t dll_ver = a.version();
+            if (!RENHDRUM_ABI_COMPATIBLE(dll_ver)) {
+                LOG_WARNING(Input,
+                            "RenHDrum: {} ABI version 0x{:06x} is incompatible with header 0x{:06x}",
+                            candidate, dll_ver, static_cast<uint32_t>(RENHDRUM_VERSION));
+                a.library = Common::DynamicLibrary{};
+                continue;
+            }
             a.loaded =
                 a.library.GetSymbol("renhdrum_engine_create", &a.engine_create) &&
                 a.library.GetSymbol("renhdrum_engine_destroy", &a.engine_destroy) &&
@@ -263,7 +279,8 @@ const RenHDrumApi& Api() {
                                       &a.xbox_push_half_sample);
             (void)a.library.GetSymbol("renhdrum_xbox_rumble_tick", &a.xbox_tick);
             (void)a.library.GetSymbol("renhdrum_xbox_rumble_resend", &a.xbox_resend);
-            LOG_INFO(Input, "RenHDrum: loaded {}", opened);
+            LOG_INFO(Input, "RenHDrum: loaded {} (ABI v{}.{}.{})", opened,
+                     (a.version() >> 16) & 0xFFu, (a.version() >> 8) & 0xFFu, a.version() & 0xFFu);
         } else {
             LOG_WARNING(Input, "RenHDrum: {} is missing functions, using the standard rumble",
                         opened);
@@ -273,8 +290,6 @@ const RenHDrumApi& Api() {
     return api;
 }
 
-constexpr Uint16 NintendoVendorId = 0x057E;
-constexpr Uint16 SonyVendorId = 0x054C;
 constexpr Uint16 MicrosoftVendorId = 0x045E;
 constexpr std::array<Uint8, 10> NeutralPacket{0x10, 0, 0x00, 0x01, 0x40, 0x40, 0x00, 0x01, 0x40, 0x40};
 constexpr int DualSenseAudioMaxAttempts = 10;
@@ -1070,13 +1085,20 @@ std::vector<RenHDrumOption> GetRenHDrumOptions() {
         int32_t count = 0;
         int32_t stride = 0;
         const RenHdcOption* table = api.options(&count, &stride);
-        if (table != nullptr && count > 0 && stride >= static_cast<int32_t>(sizeof(RenHdcOption))) {
+        if (table != nullptr && count > 0 &&
+            stride >= static_cast<int32_t>(offsetof(RenHdcOption, flags))) {
+            const bool has_flags =
+                stride >= static_cast<int32_t>(offsetof(RenHdcOption, flags) + sizeof(uint32_t));
             std::vector<RenHDrumOption> out;
             out.reserve(static_cast<std::size_t>(count));
             for (int32_t i = 0; i < count; ++i) {
                 const auto& row = *reinterpret_cast<const RenHdcOption*>(
                     reinterpret_cast<const char*>(table) +
                     static_cast<std::size_t>(i) * static_cast<std::size_t>(stride));
+                if (has_flags && (row.flags & (RENHDRUM_OPT_NEEDS_GAME_LAYER |
+                                               RENHDRUM_OPT_NEEDS_GAME_AUDIO)) != 0u) {
+                    continue;
+                }
                 RenHDrumOption option;
                 option.key = row.key != nullptr ? row.key : "";
                 option.label = row.label != nullptr ? row.label : "";

@@ -91,9 +91,10 @@ std::optional<Endpoint> ParseEndpoint(std::string_view text, std::string& error)
     if (host == "localhost") {
         host = "127.0.0.1";
     }
-    if (host != "127.0.0.1" && host != "::1") {
-        error = fmt::format(
-            "host {} is not loopback; only 127.0.0.1, ::1 and localhost are allowed", host);
+    boost::system::error_code address_error;
+    (void)boost::asio::ip::make_address(std::string{host}, address_error);
+    if (address_error) {
+        error = fmt::format("host {} is not an IP address", host);
         return std::nullopt;
     }
     unsigned port = 0;

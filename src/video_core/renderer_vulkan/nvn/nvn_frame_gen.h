@@ -4,7 +4,7 @@
 #pragma once
 
 #include <cstddef>
-#include <functional>
+#include <future>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -16,10 +16,13 @@
 #include "video_core/renderer_vulkan/nvn/nvn_features.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 
+#ifdef HAS_LSFG
+#include "video_core/renderer_vulkan/present/frame_gen_pacer.h"
+#endif
+
 namespace Vulkan {
 class Device;
 class MemoryAllocator;
-class PassRecorder;
 struct Frame;
 }
 
@@ -69,8 +72,6 @@ private:
 
 struct PresentRecording {
     vk::CommandBuffer cmdbuf;
-    u64 seq{};
-    std::function<bool(u64)> is_complete;
     std::vector<std::shared_ptr<void>>* keepalive{};
 };
 
@@ -79,19 +80,47 @@ public:
     PresentFrameGen();
     ~PresentFrameGen();
 
-    void Attach(MemoryAllocator& replay_allocator, PassRecorder& recorder);
+    PresentFrameGen(const PresentFrameGen&) = delete;
+    PresentFrameGen& operator=(const PresentFrameGen&) = delete;
 
-    size_t Process(const Device& device, Frame& frame, VkFormat swapchain_format,
-                   VkExtent2D guest_extent, bool present_thread, const PresentRecording& recording,
-                   size_t max_extra_frames);
+    [[nodiscard]] size_t Process(const Device& device, MemoryAllocator& allocator,
+                                 const Frame& frame, VkExtent2D guest_extent,
+                                 const PresentRecording& recording, size_t max_extra_frames);
 
-    void GenerateInto(const Device& device, Frame& destination, size_t generation);
+    void GenerateInto(const Device& device, const PresentRecording& recording,
+                      const Frame& destination, size_t generation);
 
-    void RenderSubmitStart() {}
-    void RenderSubmitEnd() {}
+    [[nodiscard]] bool IsBuilding() const;
 
 private:
+    struct Target {
+        Settings::FrameGenType type{};
+        u32 width{};
+        u32 height{};
+        VkFormat format{VK_FORMAT_UNDEFINED};
+        f32 flow_scale{};
+
+        [[nodiscard]] bool operator==(const Target&) const = default;
+    };
+    struct Chain;
+
+    [[nodiscard]] bool SelectChain(const Device& device, MemoryAllocator& allocator,
+                                   const Target& wanted);
+    void Reset();
+
     NotAppliedWarning not_applied_warning;
+#ifdef HAS_LSFG
+    FrameGenPacer pacer;
+#endif
+    std::shared_ptr<Chain> chain;
+    std::future<std::shared_ptr<Chain>> build;
+    std::optional<Target> build_target;
+    std::optional<Target> failed;
+    VkExtent2D peak_guest_extent{};
+    u64 frame_count{};
+    u64 last_count{};
+    size_t last_generations{};
+    u32 warm_streak{};
 };
 
 }

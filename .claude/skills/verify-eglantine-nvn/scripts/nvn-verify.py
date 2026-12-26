@@ -149,7 +149,7 @@ def run_test(run_dir, catch_args, extra_env=None, quiet=False):
     evidence = run_dir / "evidence"
     evidence.mkdir(parents=True, exist_ok=True)
     if not TESTS.exists():
-        print(f"missing {TESTS}; configure with -DBUILD_TESTING=ON and build tests", file=sys.stderr)
+        print(f"missing {TESTS}; configure with -DBUILD_TESTING=ON -DYUZU_TESTS=ON and build tests", file=sys.stderr)
         return 2, evidence
     env = dict(os.environ)
     env.update(extra_env or {})

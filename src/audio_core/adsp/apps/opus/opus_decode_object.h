@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <type_traits>
 #include <opus.h>
 
 #include "common/common_types.h"

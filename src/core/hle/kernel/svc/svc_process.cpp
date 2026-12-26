@@ -6,6 +6,7 @@
 
 #include "core/core.h"
 #include "core/hle/kernel/k_process.h"
+#include "core/hle/kernel/k_thread.h"
 #include "core/hle/kernel/svc.h"
 
 namespace Kernel::Svc {
@@ -18,6 +19,7 @@ void ExitProcess(Core::System& system) {
                "Process has already exited");
 
     system.Exit();
+    GetCurrentThread(system.Kernel()).RequestSuspend(system.Kernel(), SuspendType::Debug);
 }
 
 Result GetProcessId(Core::System& system, u64* out_process_id, Handle handle) {

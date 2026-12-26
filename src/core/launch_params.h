@@ -29,6 +29,7 @@ struct LaunchParams {
     std::optional<std::string> log_filter{};
     bool mcp_enable = false;
     std::optional<u16> mcp_port{};
+    std::optional<std::string> mcp_address{};
     bool mcp_allow_writes = false;
     std::optional<std::string> pack_nup_source{};
     std::optional<std::string> unpack_nup_source{};
@@ -47,6 +48,7 @@ struct LaunchParams {
     bool launch_hlaunch = false;
     bool launch_qlaunch = false;
     bool launch_setup = false;
+    bool quickstart = false;
 };
 
 const char* LaunchShortcutLongOption(const char* arg) noexcept;

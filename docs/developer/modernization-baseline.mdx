@@ -1,0 +1,103 @@
+---
+title: Modernization baseline
+sidebar_label: Modernization baseline
+---
+
+# Modernization baseline
+
+This page records the Wave 0 audit results and measured baseline behind the
+modernization plan in `ROADMAP.md` at the repository root. It is evidence, not
+a second roadmap.
+
+## Measured baseline
+
+The baseline was measured on Linux x86-64 with Clang 23.1.6, CMake 4.3.0,
+Ninja 1.13.2, ccache 4.13.6, 16 CPUs and 14 GiB RAM, before the Phase 1
+toolchain edits:
+
+| Check | Result |
+| --- | --- |
+| CMake configure (Clang 23, `ENABLE_QT=OFF`, tests on) | 26.72 s |
+| Tests build (2662 Ninja steps, C++20, ccache enabled) | 526.25 s |
+| Catch2 suite (`1907` cases) | `1899` passed, `2` failed, `6` skipped, 168.02 s |
+
+The two baseline failures were already present before modernization:
+`src/tests/nvn/vulkan.cpp:1751` (`accepted_submits.load() == 1`, observed 0)
+and `src/tests/mcp/protocol.cpp:203` (`remote_bind` returned 403 instead of
+200). They are environment-GPU/MCP baseline failures, not introduced by this
+work; the same two are the acceptance comparison point.
+
+## Wave 0 audits
+
+| Area | Main findings |
+| --- | --- |
+| Platform and CI | Linux standard builds and sanitizer/Dynarmic tests used GCC; only Linux PGO used Clang 23. Windows standard used clang-cl, Windows PGO used MSYS2/MinGW. macOS used AppleClang and Android the NDK Clang. FreeBSD had no CI job. Root CMake set `gnu++20`, and clang-cl depended on an `llvm-mingw` compiler-rt artifact. |
+| Build-time and CPM | 2386 compile commands and 709 third-party translation units. Largest fan-out: `common/logging.h` (445 direct includes, 1542 TUs), `common/container/unordered_map.h` (1091 TUs), `common/settings.h` (538 TUs), `core/core.h` (544 TUs). `tests` and `frame-check` were in the default build graph. Manifest drift existed between `openssl` 3.6.2/`openssl-ci` 4.0.1, `sdl3` 3.4.8/`sdl3-ci` 3.4.14, `sirit` v1.0.5/`sirit-ci` v1.0.7, `boost` 1.92.0/`boost_headers` 1.91.0 and the four FFmpeg CI entries. |
+| Modern C++ cleanup | 276 function-like macro definitions in `src`; `common_funcs.h` included by 130 files; `DECLARE_ENUM_FLAG_OPERATORS` in 31 files; 569 padding-macro uses in 90 files; `std::bind` in 3 places; 98 C-array member declarations in 45 headers. Comment-lint baseline was empty and the comment/stack lint tooling was already in place. |
+| Rebrand | Outward identity is mostly Eglantine, but `project(yuzu)`, `src/yuzu`, `src/yuzu_cmd`, 22 `YUZU_*` options, 365 `"yuzu/..."` includes, Android `org.yuzu.yuzu_emu`, and `eden-cli`/`eden-room` names remain. Legacy `EDEN_*` environment names and old `src/yuzu` translation locations persist. Compatibility aliases must precede mechanical renames. |
+| Backend gates | OpenGL/GLSL/GLASM/GLAD still compiles 103 files; NVN is opt-in and still calls legacy emulated-GPU lowering, so the legacy GPU path cannot be removed yet. Dynarmic remains required for A32, single-core/debugger/missing-fastmem/reactive-flushing and NCE/JIT paths; ScarletNX uses it as a fallback. ucas is not in the repository and Amberlith is local-only. No machine-readable driver-ban source exists yet. |
+| Data-oriented design | `dynamic_cast`/`typeid` are already absent from audited hot directories. Remaining virtual surfaces: `shader_recompiler/environment.h` (26), `video_core` (301, mostly `nvn_draw.h` `DrawHost`, `rasterizer_interface.h`, NVN `Sink`/`GuestMemory`), `core/hle/kernel` (34). First DoD candidates: page-tracker/guest-memory tracking, shader environment dispatch/IR storage, then NVN `DrawHost`/recorder tables. |
+| Frontend and HLE | 40 QML files (21 settings pages) still run in `QQuickWidget` inside Qt Widgets; 34 `.ui` forms and 73 QtWidgets classes remain. All frontends link directly to core; core also depends back on `frontend_common`. `tools/svc_generator.py` emits Python reprs and is not wired to CMake/CI. HLE dispatch is hand-written across 376 service classes and 393 function tables. Android is a direct-JNI frontend; Pi/xspe have no code. |
+
+## Phase 1 changes and verification
+
+The toolchain phase implements the decisions in
+[ADR 0026](../adr/0026-clang-only-baseline),
+[ADR 0027](../adr/0027-cxx26-module-policy) and
+[ADR 0028](../adr/0028-platform-scope-and-windows-clang-cl):
+
+- CMake requires the Clang family, sets C++26 with extensions off and rejects
+  GCC, MSVC `cl.exe`, MinGW and MSYS2 at configure time.
+- Root CMake is split into `Options`, `ClangCompiler` and `Dependencies`
+  modules; the copied external CMake modules have moved into
+  `CMakeModules` with comments removed.
+- `cpmfile.json` removes the MinGW-only FFmpeg artifact, keeps the remaining
+  prebuilt OpenSSL/SDL3/sirit/FFmpeg CI entries as explicit platform overrides
+  beside their canonical source entries, and pins `boost_headers` to Boost
+  1.92.0. `CPM.cmake` and `CPMUtil.cmake` fixes repair the version cache
+  assignment and module-path propagation.
+- The clang-cl compiler-rt builtins archive is renamed from `llvm-mingw` to
+  `clang_rt_builtins`; it is still downloaded on Windows clang-cl because the
+  Visual Studio LLVM component does not guarantee a builtins archive.
+- Windows configure also rejects GNU-frontend Clang/MinGW/MSYS2 toolchains, not
+  just `cl.exe`; the version-manager updater uses Clang on Linux and refuses a
+  current commit whose clang-cl component is missing while keeping historical
+  `cl.exe` fallback for old commits.
+- CI and presets select Clang explicitly, keep Linux standard/PGO builds and
+  tests on Clang 23 with lld, install the LLVM sanitizer/profile runtime, and
+  remove the MinGW/MSYS2 PGO job while Windows PGO is deferred.
+- `YUZU_TESTS` defaults off so tests are requested explicitly; presets build
+  applications by default and provide a `release-tests` preset.
+- The build compiles with `-std=c++26`; the `Maxwell3D`/`KeplerCompute`
+  `FrontState` and `KernelCore::SlabHeapContainer` destructors/constructors were
+  moved after their complete definitions so `std::unique_ptr` sees complete
+  types under C++26 libstdc++.
+- Nix Linux packages use the LLVM 23 Clang stdenv; documentation under
+  `docs/` and the release scripts reflect Clang-only builds.
+
+### Local verification
+
+On the Linux test host:
+
+- Clang 23.1.6 configure with `ENABLE_QT=OFF` and `YUZU_TESTS=ON` succeeds in
+  3.9 s incremental / 27.8 s fresh; the generated compile commands use
+  `-std=c++26`.
+- `cmake --preset release` and `cmake --preset release-tests` configure
+  successfully with C++26 and Qt 6.12.1.
+- A GCC configure fails immediately with `Eglantine requires the Clang
+  compiler family. ... Use clang/clang++ on Unix, AppleClang on macOS, or
+  clang-cl on Windows.`
+- The C++26 `tests` target builds and links with Clang 23.1.6. The final
+  incremental build after C++26 fixes took 372.24 s; every remaining object was
+  compiled by the C++26 build, and the binary is 61 MiB.
+- The C++26 Catch2 suite runs `1907` cases: `1900` passed, `1` failed and `6`
+  skipped in 156.82 s. The only failure is the same pre-existing
+  `src/tests/mcp/protocol.cpp:203` failure seen in the baseline; the baseline
+  `nvn/vulkan.cpp:1751` failure passed on this run.
+- Comment lint, stack lint, formal coverage and the `tools/` Python test suites
+  pass; `git diff --check` and shell/Python syntax checks pass.
+- The Qt and CLI release targets also link under C++26: `yuzu` and `yuzu-cmd`
+  build with Clang 23.1.6 and Qt 6.12.1, producing `eglantine` and `eden-cli`.
+- Windows, macOS, Android, FreeBSD and Nix builds cannot be executed on this
+  Linux host; their build files and CI workflows were validated structurally
+  (YAML/JSON/shell parsing and CMake logic review) rather than compiled.

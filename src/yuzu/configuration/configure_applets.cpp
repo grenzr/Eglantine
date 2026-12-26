@@ -1,75 +1,57 @@
-// SPDX-FileCopyrightText: 2024 yuzu Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// SPDX-FileCopyrightText: Copyright 2024 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
+
+#include "yuzu/configuration/configure_applets.h"
+
+#include <utility>
+
+#include <QQuickWidget>
+#include <QUrl>
+#include <QVariant>
 
 #include "common/settings.h"
 #include "core/core.h"
-#include "ui_configure_applets.h"
-#include "yuzu/configuration/configuration_shared.h"
-#include "yuzu/configuration/configure_applets.h"
+#include "yuzu/configuration/setting_row.h"
 #include "yuzu/configuration/shared_widget.h"
 
 ConfigureApplets::ConfigureApplets(Core::System& system_,
-                                   std::shared_ptr<std::vector<ConfigurationShared::Tab*>> group_,
+                                   std::shared_ptr<std::vector<ConfigurationShared::Tab*>> group,
                                    const ConfigurationShared::Builder& builder, QWidget* parent)
-    : Tab(group_, parent), ui{std::make_unique<Ui::ConfigureApplets>()}, system{system_} {
-    ui->setupUi(this);
-
+    : QmlTab(std::move(group), parent), system{system_} {
+    setAccessibleName(tr("Applets"));
     Setup(builder);
-
-    SetConfiguration();
+    Expose(QStringLiteral("page"), this);
+    LoadQml(QUrl(QStringLiteral("qrc:/qml/ConfigureApplets.qml")));
 }
 
 ConfigureApplets::~ConfigureApplets() = default;
 
-void ConfigureApplets::changeEvent(QEvent* event) {
-    if (event->type() == QEvent::LanguageChange) {
-        RetranslateUI();
-    }
-
-    QWidget::changeEvent(event);
-}
-
-void ConfigureApplets::RetranslateUI() {
-    ui->retranslateUi(this);
-}
-
 void ConfigureApplets::Setup(const ConfigurationShared::Builder& builder) {
-    auto& library_applets_layout = *ui->group_library_applet_modes->layout();
-    std::map<u32, QWidget*> applets_hold{};
-
-    std::vector<Settings::BasicSetting*> settings;
-    auto push = [&settings](auto& list) {
-        for (auto setting : list) {
-            settings.push_back(setting);
-        }
-    };
-
-    push(Settings::values.linkage.by_category[Settings::Category::LibraryApplet]);
-
-    for (auto setting : settings) {
-        ConfigurationShared::Widget* widget = builder.BuildWidget(setting, apply_funcs);
-
-        if (widget == nullptr) {
+    for (auto setting : Settings::values.linkage.by_category[Settings::Category::LibraryApplet]) {
+        auto* row = builder.BuildRow(setting, apply_funcs, View());
+        if (row == nullptr) {
             continue;
         }
-        if (!widget->Valid()) {
-            widget->deleteLater();
+        if (!row->Valid()) {
+            row->deleteLater();
             continue;
         }
-
+        row->SetSearchGroup(tr("Applet mode preference"));
         if (setting->Id() == Settings::values.data_erase_applet_mode.Id() ||
             setting->Id() == Settings::values.net_connect_applet_mode.Id() ||
             setting->Id() == Settings::values.shop_applet_mode.Id() ||
             setting->Id() == Settings::values.login_share_applet_mode.Id() ||
             setting->Id() == Settings::values.wifi_web_auth_applet_mode.Id() ||
             setting->Id() == Settings::values.my_page_applet_mode.Id()) {
-            widget->setHidden(true);
+            row->setVisible(false);
         }
-
-        applets_hold.emplace(setting->Id(), widget);
-    }
-    for (const auto& [label, widget] : applets_hold) {
-        library_applets_layout.addWidget(widget);
+        row_list.push_back(row);
     }
 }
 
@@ -80,4 +62,13 @@ void ConfigureApplets::ApplyConfiguration() {
     for (const auto& func : apply_funcs) {
         func(powered_on);
     }
+}
+
+QVariantList ConfigureApplets::rows() const {
+    QVariantList list;
+    list.reserve(static_cast<qsizetype>(row_list.size()));
+    for (auto* row : row_list) {
+        list.push_back(QVariant::fromValue(static_cast<QObject*>(row)));
+    }
+    return list;
 }

@@ -96,6 +96,12 @@ public:
         }
     }
 
+    ~StatefulThreadWorker() {
+        for (auto& thread : threads) {
+            thread.request_stop();
+        }
+    }
+
     StatefulThreadWorker& operator=(const StatefulThreadWorker&) = delete;
     StatefulThreadWorker(const StatefulThreadWorker&) = delete;
 

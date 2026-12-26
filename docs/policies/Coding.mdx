@@ -53,8 +53,9 @@ Everyone has their own way of viewing good/bad C++ practices, my general outline
 
 ### Exception handling
 
-The `audio_core`, `hid_core`, `input_common`, and `network` targets compile with
-`-fno-exceptions` on GCC, Clang, and Apple Clang builds outside MSVC mode.
+On Clang and Apple Clang builds outside the MSVC-ABI clang-cl build, the
+`audio_core`, `hid_core`, `input_common`, and `network` targets compile with
+`-fno-exceptions`.
 Handle recoverable failures through return values or error codes. Use
 Boost.Asio error-code overloads for input socket operations. Boost's fatal
 error hooks log the diagnostic and abort if a failure still reaches them.

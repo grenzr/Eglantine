@@ -2950,7 +2950,8 @@ std::shared_ptr<GraphicsPipeline> DrawContext::ResolvePipeline(u32 mode, u32 ele
     }
     const bool may_skip = !impl.mario_kart_world && targets_per_frame &&
                           MaySkipUnbuiltDraw(StoresGlobalMemory(request),
-                                             depth_target.texture != nullptr, element_count);
+                                             depth_target.texture != nullptr, element_count,
+                                             ShadesEarlierDepth(request.state));
     std::shared_ptr<GraphicsPipeline> result =
         resources.Cache().GetGraphics(request, may_skip ? &awaiting_async : nullptr,
                                       [this, mode](u64 key) { PrefetchUpcomingGraphics(mode, key); });

@@ -115,8 +115,10 @@ public:
     }
 
     template <typename Read, typename Emit>
-    Result Execute(Word start, std::vector<Word>& fifo, std::span<const Word> borrowed,
-                   std::span<Word> data_ram, Read read, Emit emit, Options options) {
+    [[clang::no_sanitize("function")]] Result Execute(Word start, std::vector<Word>& fifo,
+                                                      std::span<const Word> borrowed,
+                                                      std::span<Word> data_ram, Read read,
+                                                      Emit emit, Options options) {
         State local;
         const bool keep = options.keep_state && !kept_busy;
         if (keep && !kept) {

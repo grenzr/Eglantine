@@ -15,6 +15,7 @@
 #include <cstring>
 #include <limits>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -463,6 +464,8 @@ namespace {
 struct WindowsCpuSets {
     std::vector<ULONG> performance;
     std::vector<ULONG> efficiency;
+    std::vector<ULONG> replay;
+    std::vector<ULONG> shared;
     bool hybrid = false;
 };
 
@@ -495,6 +498,7 @@ const WindowsCpuSets& CpuSets() {
         struct Entry {
             ULONG id;
             u8 efficiency_class;
+            u32 core;
         };
         std::vector<Entry> entries;
         u8 best = 0;
@@ -505,14 +509,29 @@ const WindowsCpuSets& CpuSets() {
                 break;
             }
             if (info->Type == CpuSetInformation) {
-                entries.push_back({info->CpuSet.Id, info->CpuSet.EfficiencyClass});
+                entries.push_back({info->CpuSet.Id, info->CpuSet.EfficiencyClass,
+                                   (u32{info->CpuSet.Group} << 8) | info->CpuSet.CoreIndex});
                 best = (std::max)(best, static_cast<u8>(info->CpuSet.EfficiencyClass));
             }
             offset += info->Size;
         }
+        std::set<u32> performance_cores;
         for (const Entry& entry : entries) {
-            (entry.efficiency_class == best ? result.performance : result.efficiency)
-                .push_back(entry.id);
+            if (entry.efficiency_class == best) {
+                performance_cores.insert(entry.core);
+            }
+        }
+        const bool reservable = performance_cores.size() >= 6;
+        const u32 last_core = performance_cores.empty() ? 0 : *performance_cores.rbegin();
+        for (const Entry& entry : entries) {
+            if (entry.efficiency_class != best) {
+                result.efficiency.push_back(entry.id);
+                continue;
+            }
+            result.performance.push_back(entry.id);
+            if (reservable) {
+                (entry.core == last_core ? result.replay : result.shared).push_back(entry.id);
+            }
         }
         result.hybrid = !result.efficiency.empty() && result.performance.size() >= 2;
         if (result.hybrid) {
@@ -526,17 +545,65 @@ const WindowsCpuSets& CpuSets() {
     return sets;
 }
 
-void SelectCurrentThreadCpuSets(const std::vector<ULONG>& ids) {
+void SelectThreadCpuSets(HANDLE thread, const std::vector<ULONG>& ids) {
     using PFN_SetThreadSelectedCpuSets = BOOL(WINAPI*)(HANDLE, const ULONG*, ULONG);
     static const auto set = reinterpret_cast<PFN_SetThreadSelectedCpuSets>(reinterpret_cast<void*>(
         GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "SetThreadSelectedCpuSets")));
     if (set == nullptr) {
         return;
     }
-    if (!set(GetCurrentThread(), ids.empty() ? nullptr : ids.data(),
+    if (!set(thread, ids.empty() ? nullptr : ids.data(),
              static_cast<ULONG>(ids.size()))) {
         LOG_WARNING(Common, "SetThreadSelectedCpuSets failed: {}", Common::GetLastErrorMsg());
     }
+}
+
+struct PerformanceThreads {
+    std::mutex mutex;
+    std::vector<std::pair<DWORD, HANDLE>> threads;
+    bool reserved = false;
+
+    void RemoveLocked(DWORD tid) {
+        std::erase_if(threads, [tid](const auto& entry) {
+            if (entry.first != tid) {
+                return false;
+            }
+            CloseHandle(entry.second);
+            return true;
+        });
+    }
+};
+
+PerformanceThreads& GetPerformanceThreads() {
+    static PerformanceThreads* const state = new PerformanceThreads();
+    return *state;
+}
+
+struct PerformanceThreadRegistration {
+    ~PerformanceThreadRegistration() {
+        PerformanceThreads& state = GetPerformanceThreads();
+        std::scoped_lock lock{state.mutex};
+        state.RemoveLocked(GetCurrentThreadId());
+    }
+};
+
+thread_local PerformanceThreadRegistration t_performance_thread;
+
+void SelectCurrentThreadCpuSets(const std::vector<ULONG>& ids, bool performance = false) {
+    PerformanceThreads& state = GetPerformanceThreads();
+    std::scoped_lock lock{state.mutex};
+    state.RemoveLocked(GetCurrentThreadId());
+    if (performance) {
+        (void)&t_performance_thread;
+        HANDLE handle = nullptr;
+        if (DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &handle,
+                            THREAD_SET_LIMITED_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION,
+                            FALSE, 0)) {
+            state.threads.emplace_back(GetCurrentThreadId(), handle);
+        }
+    }
+    SelectThreadCpuSets(GetCurrentThread(),
+                        performance && state.reserved ? CpuSets().shared : ids);
 }
 }
 #endif
@@ -963,10 +1030,38 @@ void SetCurrentThreadToPerformanceCores() {
 #elif defined(_WIN32)
     SetCurrentThreadWin32Group(Win32CoreGroup::Performance);
     if (const WindowsCpuSets& sets = CpuSets(); sets.hybrid) {
-        SelectCurrentThreadCpuSets(sets.performance);
+        SelectCurrentThreadCpuSets(sets.performance, true);
     }
 #elif defined(__linux__)
     SetCurrentThreadLinuxGroup(LinuxCoreGroup::Performance);
+#endif
+}
+
+bool ReserveReplayCore(bool reserve) {
+#ifdef _WIN32
+    const WindowsCpuSets& sets = CpuSets();
+    if (!sets.hybrid || sets.replay.empty()) {
+        return false;
+    }
+    PerformanceThreads& state = GetPerformanceThreads();
+    std::scoped_lock lock{state.mutex};
+    if (state.reserved != reserve) {
+        state.reserved = reserve;
+        for (const auto& [tid, handle] : state.threads) {
+            SelectThreadCpuSets(handle, reserve ? sets.shared : sets.performance);
+        }
+    }
+    return true;
+#else
+    return false;
+#endif
+}
+
+void SetCurrentThreadToReplayCore() {
+#ifdef _WIN32
+    if (const WindowsCpuSets& sets = CpuSets(); sets.hybrid && !sets.replay.empty()) {
+        SelectCurrentThreadCpuSets(sets.replay);
+    }
 #endif
 }
 

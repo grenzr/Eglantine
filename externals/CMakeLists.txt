@@ -197,7 +197,7 @@ if (YUZU_USE_BUNDLED_SIRIT)
     AddJsonPackage(sirit-ci)
 else()
     AddJsonPackage(sirit)
-    if(MSVC AND CXX_CLANG)
+    if(CXX_CLANG_CL)
         target_compile_options(siritobj PRIVATE
             $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error=unused-command-line-argument>
         )
@@ -463,4 +463,8 @@ if (APPLE)
 
         set(MOLTENVK_LIBRARY "${moltenvk_SOURCE_DIR}/MoltenVK/dylib/macOS/libMoltenVK.dylib" CACHE STRING "" FORCE)
     endif()
+endif()
+
+if (ENABLE_SW2_NATIVE_CONTROLLERS)
+    add_subdirectory(sw2_input_bridge)
 endif()

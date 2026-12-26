@@ -75,18 +75,16 @@ EOF2
     printf '\n'
   fi
 
-  w_msvc=$(link 'MSVC zip' windows-x86_64.zip)
-  w_pgo=$(link 'MinGW PGO zip' windows-x86_64-pgo.zip)
-  if [[ -n "$w_msvc$w_pgo" ]]; then
+  w_clang_cl=$(link 'clang-cl zip' windows-x86_64.zip)
+  if [[ -n "$w_clang_cl" ]]; then
     cat <<'EOF2'
 
 Windows packages are in-place zip files: extract and run `eglantine.exe`, or `eden-cli.exe` from a terminal.
 
-| Build Type | Standard | PGO (Recommended) | Notes |
-| --- | --- | --- | --- |
+| Build Type | Standard | Notes |
+| --- | --- | --- |
 EOF2
-    row 'amd64 / x86_64 (MSVC)' "$w_msvc" '' 'Use if you run into graphical issues on other builds'
-    row 'amd64 / x86_64 (MinGW)' '' "$w_pgo" 'Built with MinGW clang; bundles its own DLLs, no Visual C++ redistributable needed'
+    printf '| %s | %s | %s |\n' 'amd64 / x86_64 (clang-cl)' "$w_clang_cl" 'Built with clang-cl'
     printf '\n'
   fi
 
@@ -98,7 +96,7 @@ EOF2
     printf '\n'
   fi
 
-  if [[ -n "$x_pgo$a_pgo$w_pgo" ]]; then
+  if [[ -n "$x_pgo$a_pgo" ]]; then
     echo "The PGO builds are the same programs compiled with profile-guided optimization (clang plus Eglantine's profile); prefer them when your CPU supports it."
     printf '\n'
   fi

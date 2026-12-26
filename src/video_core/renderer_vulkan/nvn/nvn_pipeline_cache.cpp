@@ -49,6 +49,7 @@
 #include "video_core/buffer_cache/raw_global_table.h"
 #include "video_core/renderer_vulkan/nvn/nvn_pipeline_impl.h"
 #include "video_core/renderer_vulkan/legends_za_padding.h"
+#include "video_core/shader_environment.h"
 #include "video_core/shader_notify.h"
 
 namespace Vulkan::Nvn {
@@ -475,6 +476,7 @@ PipelineCache::Impl::Impl(const Device& device_, PipelineCacheOptions options_)
                                 device.IsExtVertexInputDynamicStateSupported()
                             ? VertexInputMode::Dynamic
                             : VertexInputMode::Static;
+    VideoCommon::SetNativeGeometryAllowed(device.SupportsExperimentalGeometry());
     must_emulate_scaled_formats = device.MustEmulateScaledFormats();
     tensor_lowering = VideoCommon::NativeTensorLoweringFor(
         Settings::GetCurrentProgramID(),
@@ -506,7 +508,8 @@ PipelineCache::Impl::Impl(const Device& device_, PipelineCacheOptions options_)
                           (dynamic_caps.provoking_vertex ? (1u << 12) : 0u) |
                           (dynamic_caps.patch_control_points ? (1u << 13) : 0u) |
                           (dynamic_caps.blend ? (1u << 14) : 0u) |
-                          (dynamic_caps.alpha_to_coverage ? (1u << 15) : 0u);
+                          (dynamic_caps.alpha_to_coverage ? (1u << 15) : 0u) |
+                          (VideoCommon::NativeGeometryAllowed() ? 0u : (1u << 16));
     disk_header.profile_hash = Common::CityHash64WithSeed(
         reinterpret_cast<const char*>(&mode_word), sizeof(mode_word),
         HashProfile(profile, host_info));
@@ -982,6 +985,12 @@ bool PipelineCache::Impl::Translate(const TranslateInput& in, TranslateOutput& o
 
     const auto translate_stage = [&](u32 stage) {
         const StageProgram& source = *in.programs[stage];
+        if (stage == STAGE_GEOMETRY && !VideoCommon::NativeGeometryAllowed()) {
+            reject(source.hash, stage, "driver",
+                   "geometry shaders are off on this driver (EDEN_NX2_EXPERIMENTAL_GEOMETRY=1 "
+                   "enables them)");
+            return false;
+        }
         lowered_programs[stage] = GetLowered(source, stage);
         const auto& lowered_program = lowered_programs[stage].program;
         if (!lowered_program || !lowered_program->error.empty()) {

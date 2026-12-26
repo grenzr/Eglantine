@@ -60,6 +60,33 @@ TEST_CASE("NVN present pacing: a fixed cap holds the present at the cap's period
     }
 }
 
+TEST_CASE("NVN present pacing: a cap above 60 raises the emulated display rate", "[nvn][present]") {
+    using Core::NvnHle::DisplayPeriodNs;
+    using Core::NvnHle::EmulatedDisplayHz;
+    SECTION("only for a game that presents every refresh") {
+        REQUIRE(EmulatedDisplayHz(120, 1, false, false) == 120);
+        REQUIRE(EmulatedDisplayHz(90, 1, false, false) == 90);
+        REQUIRE(EmulatedDisplayHz(120, 2, false, false) == 60);
+        REQUIRE(EmulatedDisplayHz(120, 0, false, false) == 60);
+    }
+    SECTION("never for a fixed-step game or a video") {
+        REQUIRE(EmulatedDisplayHz(120, 1, true, false) == 60);
+        REQUIRE(EmulatedDisplayHz(120, 1, false, true) == 60);
+    }
+    SECTION("a cap of 60 or less, and Auto, keep the console's rate") {
+        REQUIRE(EmulatedDisplayHz(0, 1, false, false) == 60);
+        REQUIRE(EmulatedDisplayHz(30, 1, false, false) == 60);
+        REQUIRE(EmulatedDisplayHz(60, 1, false, false) == 60);
+    }
+    SECTION("the slot period and the present interval follow it") {
+        REQUIRE(DisplayPeriodNs(60) == 16'666'667);
+        REQUIRE(DisplayPeriodNs(120) == 8'333'333);
+        const auto plan = PlanPresentPacing({.display_hz = 120, .frame_rate_cap = 120});
+        REQUIRE(plan.mode == PaceMode::Interval);
+        REQUIRE(plan.interval == nanoseconds{8'333'333});
+    }
+}
+
 TEST_CASE("NVN present pacing: video playback runs at its intended rate", "[nvn][present]") {
     SECTION("under a turbo limit the video keeps 100%") {
         const auto video = PlanPresentPacing({.present_interval = 2,
@@ -190,6 +217,17 @@ TEST_CASE("NVN short Mario Kart queues can feed a pending fence earlier", "[nvn]
     CHECK(BusySubmitDelayUs(true, 4) == 8000);
     CHECK(BusySubmitDelayUs(false, 1) == 4000);
     CHECK(BusySubmitDelayUs(false, 4) == 4000);
+}
+
+TEST_CASE("NVN an idle GPU gets the next piece sooner", "[nvn][mkw]") {
+    using Vulkan::Nvn::IdleSubmitDue;
+    CHECK_FALSE(IdleSubmitDue(1999, 2000, false, false));
+    CHECK(IdleSubmitDue(2000, 2000, false, false));
+    CHECK_FALSE(IdleSubmitDue(2999, 2000, true, false));
+    CHECK(IdleSubmitDue(3000, 2000, true, false));
+    CHECK_FALSE(IdleSubmitDue(2999, 2000, false, true));
+    CHECK(IdleSubmitDue(3000, 2000, false, true));
+    CHECK_FALSE(IdleSubmitDue(100000, 0, false, false));
 }
 
 TEST_CASE("NVN early submits maintain overlap without frequent splits of passes and shadows",

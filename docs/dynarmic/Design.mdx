@@ -4,7 +4,7 @@ Dynarmic is a dynamic recompiler with A32 and A64 frontends. The current source 
 multiple host backends, including x64.
 
 Users of this library interact with it primarily through the interface provided in
-[`src/dynarmic/interface`](https://github.com/Eglantine-Community/Eglantine/tree/nx2/src/dynarmic/src/dynarmic/interface). Users specify how Dynarmic's CPU core interacts with
+[`src/dynarmic/src/dynarmic/interface`](https://github.com/Eglantine-Community/Eglantine/tree/nx2/src/dynarmic/src/dynarmic/interface). Users specify how Dynarmic's CPU core interacts with
 the rest of their system providing an implementation of the relevant `UserCallbacks` interface.
 Users setup the CPU state using member functions of `Jit`, then call `Jit::Execute` to start CPU
 execution. The callbacks defined on `UserCallbacks` may be called from dynamically generated code,
@@ -28,12 +28,12 @@ instructions pass through several stages:
 Using the A32 frontend with the x64 backend as an example:
 
 * Decoding uses the decoder tables and visitor dispatch in
-  [`src/dynarmic/frontend/A32/decoder/{arm.h,thumb16.h,thumb32.h}`](https://github.com/Eglantine-Community/Eglantine/tree/nx2/src/dynarmic/src/dynarmic/frontend/A32/decoder).
-* Translation is implemented by the visitors in [`src/dynarmic/frontend/A32/translate/translate_{arm,thumb}.cpp`](https://github.com/Eglantine-Community/Eglantine/tree/nx2/src/dynarmic/src/dynarmic/frontend/A32/translate).
+  [`src/dynarmic/src/dynarmic/frontend/A32/decoder/{arm.h,thumb16.h,thumb32.h}`](https://github.com/Eglantine-Community/Eglantine/tree/nx2/src/dynarmic/src/dynarmic/frontend/A32/decoder).
+* Translation is implemented by the visitors in [`src/dynarmic/src/dynarmic/frontend/A32/translate/translate_{arm,thumb}.cpp`](https://github.com/Eglantine-Community/Eglantine/tree/nx2/src/dynarmic/src/dynarmic/frontend/A32/translate).
   [`A32::Translate`](https://github.com/Eglantine-Community/Eglantine/blob/nx2/src/dynarmic/src/dynarmic/frontend/A32/translate/a32_translate.cpp) builds an IR block from a location descriptor and code reader.
-* The IR is under [`src/dynarmic/ir/`](https://github.com/Eglantine-Community/Eglantine/tree/nx2/src/dynarmic/src/dynarmic/ir).
-* Optimization passes are in [`src/dynarmic/ir/opt_passes.cpp`](https://github.com/Eglantine-Community/Eglantine/blob/nx2/src/dynarmic/src/dynarmic/ir/opt_passes.cpp).
-* The x64 backend's `EmitX64` and architecture-specific emitters are under [`src/dynarmic/backend/x64/`](https://github.com/Eglantine-Community/Eglantine/tree/nx2/src/dynarmic/src/dynarmic/backend/x64).
+* The IR is under [`src/dynarmic/src/dynarmic/ir/`](https://github.com/Eglantine-Community/Eglantine/tree/nx2/src/dynarmic/src/dynarmic/ir).
+* Optimization passes are in [`src/dynarmic/src/dynarmic/ir/opt_passes.cpp`](https://github.com/Eglantine-Community/Eglantine/blob/nx2/src/dynarmic/src/dynarmic/ir/opt_passes.cpp).
+* The x64 backend's `EmitX64` and architecture-specific emitters are under [`src/dynarmic/src/dynarmic/backend/x64/`](https://github.com/Eglantine-Community/Eglantine/tree/nx2/src/dynarmic/src/dynarmic/backend/x64).
 * The x64 backend executes generated code through `BlockOfCode::RunCode`, declared in `block_of_code.h`.
 
 :::note[Backend coverage]
@@ -117,7 +117,7 @@ function analyser in the medium-term future.
 Dynarmic's intermediate representation is typed. Each microinstruction may take zero or more arguments and may
 return zero or more arguments. A subset of the microinstructions available is documented below.
 
-A complete list of microinstructions can be found in [src/dynarmic/ir/opcodes.inc](https://github.com/Eglantine-Community/Eglantine/blob/nx2/src/dynarmic/src/dynarmic/ir/opcodes.inc).
+A complete list of microinstructions can be found in [src/dynarmic/src/dynarmic/ir/opcodes.inc](https://github.com/Eglantine-Community/Eglantine/blob/nx2/src/dynarmic/src/dynarmic/ir/opcodes.inc).
 
 The below lists some commonly used microinstructions.
 

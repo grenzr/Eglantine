@@ -21,6 +21,7 @@
 #include "common/logging.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "video_core/buffer_cache/raw_coverage.h"
+#include "video_core/nvn/nvn_types.h"
 #include "video_core/nvn/shader/nvn_handle_program.h"
 #include "video_core/nvn/uniform_snapshot.h"
 #include "video_core/pathdiff.h"
@@ -31,6 +32,23 @@
 #include "video_core/renderer_vulkan/nvn/nvn_sampler_aniso.h"
 
 namespace Vulkan::Nvn {
+
+bool CanBindAsTypedPlaceholder(const Storage& s, Shader::TextureType type, bool is_image,
+                               bool maintenance5) {
+    if (is_image || s.type != VK_IMAGE_TYPE_2D || s.layers != 1 ||
+        s.samples != VK_SAMPLE_COUNT_1_BIT || s.host.depth || s.host.stencil) {
+        return false;
+    }
+    const bool row = type == Shader::TextureType::Color1D && maintenance5;
+    const bool volume = type == Shader::TextureType::Color3D;
+    const bool cube = type == Shader::TextureType::ColorCube ||
+                      type == Shader::TextureType::ColorArrayCube;
+    if (!row && !volume && !cube) {
+        return false;
+    }
+    return row || volume || s.extent.width == s.extent.height;
+}
+
 namespace {
 
 constexpr u64 MAX_UNIFORM_RANGE = 65536;
@@ -197,12 +215,22 @@ bool IsTextureBuffer(const Texture& texture) {
            texture.host.format != VK_FORMAT_UNDEFINED;
 }
 
+bool SamplesStencil(const Texture& texture) {
+    if (!texture.storage || !texture.storage->host.depth || !texture.storage->host.stencil) {
+        return false;
+    }
+    constexpr u8 STENCIL_MODE = static_cast<u8>(VC::NVNtextureDepthStencilMode::STENCIL);
+    return texture.desc.stencil ||
+           (texture.desc.view.set_dsmode && texture.desc.view.dsmode == STENCIL_MODE);
+}
+
 TextureInfo InfoOfTexture(const Texture& texture) {
     const s32 target = texture.desc.view.set_target ? texture.desc.view.target : texture.desc.target;
     TextureInfo info;
     info.type = TypeOfTarget(target);
     info.format = ShaderFormatOf(texture.host.pixel_format);
-    info.is_integer = VideoCore::Surface::IsPixelFormatInteger(texture.host.pixel_format);
+    info.is_integer = VideoCore::Surface::IsPixelFormatInteger(texture.host.pixel_format) ||
+                      SamplesStencil(texture);
     return info;
 }
 
@@ -876,9 +904,7 @@ const DescriptorView& DrawContext::ViewOf(Texture& texture, const Storage& s,
     key.format = s.host.bc_standin ? StandinViewFormat(texture.host, s.host) : texture.host.format;
     key.aspect = s.aspect;
     if (s.host.depth && s.host.stencil) {
-        const bool want_stencil = texture.desc.stencil ||
-                                  (texture.desc.view.set_dsmode && texture.desc.view.dsmode == 2);
-        key.aspect = want_stencil ? VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT;
+        key.aspect = SamplesStencil(texture) ? VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT;
     }
     key.base_level = (std::min)(level_base, s.levels - 1);
     key.levels = texture.desc.view.set_levels && texture.desc.view.nlevels != 0
@@ -1919,16 +1945,8 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
                         image_cacheable = false;
                         const bool row = binding.type == Shader::TextureType::Color1D &&
                                          impl.device.IsKhrMaintenance5Supported();
-                        const bool typed_target =
-                            row || binding.type == Shader::TextureType::Color3D ||
-                            binding.type == Shader::TextureType::ColorCube ||
-                            binding.type == Shader::TextureType::ColorArrayCube;
-                        if (typed_target && !is_image && s.type == VK_IMAGE_TYPE_2D &&
-                            s.levels == 1 && s.layers == 1 &&
-                            (row || binding.type == Shader::TextureType::Color3D ||
-                             s.extent.width == s.extent.height) &&
-                            s.layers == 1 && s.samples == VK_SAMPLE_COUNT_1_BIT &&
-                            !s.host.depth && !s.host.stencil) {
+                        if (CanBindAsTypedPlaceholder(s, binding.type, is_image,
+                                                      impl.device.IsKhrMaintenance5Supported())) {
                             const bool cube = !row && binding.type != Shader::TextureType::Color3D;
                             const auto target = row    ? DrawResources::RetypeTarget::Row
                                                 : cube ? DrawResources::RetypeTarget::Cube
@@ -2541,6 +2559,15 @@ VkBufferView DrawContext::TexelBufferView(const Texture* texture) {
     u64 size = 256;
     VkFormat format = VK_FORMAT_R32G32B32A32_SFLOAT;
     const u8* source = nullptr;
+    Common::ScratchBuffer<u8> split_bytes;
+    const auto find_view = [&](u64 at, u64 length) -> VkBufferView {
+        for (const TexelView& entry : texel_views) {
+            if (entry.address == at && entry.size == length && entry.format == format) {
+                return entry.view;
+            }
+        }
+        return VK_NULL_HANDLE;
+    };
     if (texture != nullptr) {
         const VC::TextureDesc& desc = texture->desc;
         const u64 bytes =
@@ -2549,6 +2576,12 @@ VkBufferView DrawContext::TexelBufferView(const Texture* texture) {
         if (const auto it = impl.pools.find(desc.pool_serial); it != impl.pools.end() && bytes != 0) {
             const u64 guest = it->second->address + desc.pool_offset;
             source = impl.GuestPointer(guest, bytes);
+            if (source == nullptr) {
+                if (const VkBufferView view = find_view(guest, bytes); view != VK_NULL_HANDLE) {
+                    return view;
+                }
+                source = impl.GuestBytes(*it->second, desc.pool_offset, bytes, split_bytes);
+            }
             if (source != nullptr) {
                 address = guest;
                 size = bytes;
@@ -2558,10 +2591,8 @@ VkBufferView DrawContext::TexelBufferView(const Texture* texture) {
             NoteFallback(true, DescReason::TexelBuffer);
         }
     }
-    for (const TexelView& entry : texel_views) {
-        if (entry.address == address && entry.size == size && entry.format == format) {
-            return entry.view;
-        }
+    if (const VkBufferView view = find_view(address, size); view != VK_NULL_HANDLE) {
+        return view;
     }
     u8* pointer = nullptr;
     const BufferRef copy = AllocArena(size, 256, &pointer);

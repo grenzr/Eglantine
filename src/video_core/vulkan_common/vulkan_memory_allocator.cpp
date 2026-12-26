@@ -30,6 +30,8 @@
 #include "video_core/vulkan_common/vulkan_memory_allocator.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 #include "video_core/gpu_logging/gpu_logging.h"
+#include "common/env_gate.h"
+#include "common/game_ids.h"
 #include "common/settings.h"
 
 namespace Vulkan {
@@ -405,7 +407,9 @@ vk::Image MemoryAllocator::CreateImage(const VkImageCreateInfo &ci, bool dedicat
     const bool limited_amd = !huge && kind == AllocationKind::StorageImage &&
                              device.GetDriverID() == VK_DRIVER_ID_AMD_PROPRIETARY &&
                              !device.IsIntegrated() &&
-                             std::getenv("EGLANTINE_AMD_ATLAS_TILES") != nullptr &&
+                             Settings::GetCurrentProgramID() ==
+                                 Common::GameIds::MarioKartWorldProgramId &&
+                             Common::EnvGate("EGLANTINE_AMD_ATLAS_TILES") &&
                              device.GetMainHeapSize() <= (u64{8} << 30);
     if (limited_amd && !device_strict && ci.mipLevels > 1 &&
         ci.format >= VK_FORMAT_BC1_RGB_UNORM_BLOCK && ci.format <= VK_FORMAT_BC7_SRGB_BLOCK) {

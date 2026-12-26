@@ -44,6 +44,7 @@
 #include "core/hle/service/kernel_helpers.h"
 #include "core/hle/service/service.h"
 #include "core/savestate/enabled.h"
+#include "core/savestate/service_inventory.h"
 #include "core/hle/service/unimplemented_registry.h"
 #include "core/hle/service/nx2_stub_interface.h"
 #include "core/hle/service/sm/sm.h"
@@ -255,6 +256,9 @@ bool IsSetupCommandForTracking(std::string_view service_name, u32 command, bool 
         return command == 100 || command == 101 ||
                command == 140;
     }
+    if (service_name == "IHwacodManager") {
+        return command == 0 || command == 1;
+    }
     if (service_name == "hid") {
         switch (command) {
         case 1:
@@ -277,6 +281,19 @@ bool IsSetupCommandForTracking(std::string_view service_name, u32 command, bool 
         }
     }
     return false;
+}
+
+bool SetupCommandReplaces(std::string_view service_name, const CapturedIpcRequest& newer,
+                          const CapturedIpcRequest& older) {
+    if (service_name != "IHwacodManager" || newer.is_tipc || older.is_tipc) {
+        return false;
+    }
+    const auto instance = [](const CapturedIpcRequest& request) {
+        return Core::SaveState::ServiceInventory::EncodedCmifArgumentBytes(
+            request.cmd_buf, request.is_domain_request, 0, sizeof(u32));
+    };
+    const auto id = instance(newer);
+    return id && id == instance(older);
 }
 
 bool IsReplayableCreationCommand(std::string_view service_name, u32 command, bool is_tipc) {
@@ -326,6 +343,7 @@ CapturedIpcRequest CaptureIncomingRequest(
     req.is_tipc = saved_is_tipc;
     req.is_domain_request = saved_is_domain_req;
     req.command_id = saved_cmd_id;
+    req.call_id = NextIpcCallId();
 
     std::size_t used_words = saved_cmd_buf.size();
     while (used_words > 2 && saved_cmd_buf[used_words - 1] == 0) {
@@ -537,7 +555,7 @@ Result ServiceFrameworkBase::HandleSyncRequest(Kernel::KServerSession& session,
                     ctx, svc_name, saved_cmd_buf, saved_cmd_id, saved_is_tipc,
                     saved_is_domain_req);
                 if (is_setup) {
-                    tracking_mgr->AddSetupCommand(saved_domain_obj_id, req);
+                    tracking_mgr->AddSetupCommand(saved_domain_obj_id, svc_name, req);
                 }
                 if (has_outputs) {
                     auto parent_node = tracking_mgr->CreationNodeForObject(saved_domain_obj_id);

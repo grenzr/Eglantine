@@ -1,12 +1,14 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 
 #include "common/common_funcs.h"
 #include "common/common_types.h"
+#include "core/hle/service/hle_ipc.h"
 #include "core/savestate/service_inventory.h"
 
 using Core::SaveState::ServiceInventory::EncodedCmifArgumentBytes;
@@ -108,4 +110,40 @@ TEST_CASE("SVCI replay reads whole CMIF arguments only inside the command buffer
     REQUIRE_FALSE(EncodedCmifArgumentBytes(plain, false, 224, 1).has_value());
     REQUIRE_FALSE(EncodedCmifArgumentBytes(plain, false, 2, 8).has_value());
     REQUIRE_FALSE(EncodedCmifArgumentBytes(std::vector<u32>{16 + 3, 0}, false, 0, 1).has_value());
+}
+
+TEST_CASE("Audio decoder setup keeps one command per decoder", "[savestate]") {
+    const auto request = [](u32 command, u32 decoder) {
+        auto buffer = CmifRequest(command);
+        buffer[8] = decoder;
+        Service::CapturedIpcRequest out{};
+        out.command_id = command;
+        out.cmd_buf = std::move(buffer);
+        return out;
+    };
+    REQUIRE(Service::IsSetupCommandForTracking("IHwacodManager", 0, false));
+    REQUIRE(Service::IsSetupCommandForTracking("IHwacodManager", 1, false));
+    REQUIRE_FALSE(Service::IsSetupCommandForTracking("IHwacodManager", 10, false));
+    REQUIRE(Service::SetupCommandReplaces("IHwacodManager", request(0, 5), request(0, 5)));
+    REQUIRE(Service::SetupCommandReplaces("IHwacodManager", request(1, 5), request(0, 5)));
+    REQUIRE_FALSE(Service::SetupCommandReplaces("IHwacodManager", request(0, 5), request(0, 6)));
+    REQUIRE_FALSE(Service::SetupCommandReplaces("hid", request(0, 5), request(0, 5)));
+}
+
+TEST_CASE("New IPC call ids stay above the ones a loaded state used", "[savestate]") {
+    const u64 before = Service::NextIpcCallId();
+    REQUIRE(Service::NextIpcCallId() > before);
+    Service::ReserveIpcCallIds(before + 1000);
+    REQUIRE(Service::NextIpcCallId() == before + 1001);
+    Service::ReserveIpcCallIds(before);
+    REQUIRE(Service::NextIpcCallId() == before + 1002);
+}
+
+TEST_CASE("Moved and copied results of one replayed call are told apart", "[savestate]") {
+    using Service::IpcResultKind;
+    using Service::ReplayResultList;
+    using Service::ReplayResultListOf;
+    REQUIRE(ReplayResultListOf(IpcResultKind::MoveSession) == ReplayResultList::Move);
+    REQUIRE(ReplayResultListOf(IpcResultKind::CopyReadableEvent) == ReplayResultList::Copy);
+    REQUIRE(ReplayResultListOf(IpcResultKind::DomainObject) == ReplayResultList::Domain);
 }

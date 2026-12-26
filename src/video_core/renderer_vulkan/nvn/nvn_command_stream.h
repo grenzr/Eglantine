@@ -20,6 +20,9 @@ public:
 
     [[nodiscard]] static const vk::DeviceDispatch& Dispatch(const vk::DeviceDispatch& direct);
     static void Drain();
+    [[nodiscard]] static bool Active();
+    static void Defer(void (*fn)(void*, void*), void* first, void* second);
+    static void Kick();
 
     [[nodiscard]] static bool QueueTemplate(const vk::DeviceDispatch& direct, VkCommandBuffer cmd,
                                             VkDescriptorUpdateTemplate update_template,

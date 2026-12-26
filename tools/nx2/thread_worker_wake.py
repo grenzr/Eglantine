@@ -48,7 +48,7 @@ def run_case(binary, mode):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--rev", help="git revision whose thread_worker.h to test")
-    parser.add_argument("--cxx", default=os.environ.get("CXX") or shutil.which("clang++") or "g++")
+    parser.add_argument("--cxx", default=os.environ.get("CXX") or shutil.which("clang++") or "clang++")
     args = parser.parse_args()
     if not sys.platform.startswith("linux"):
         print("unsupported: Linux only")
@@ -68,7 +68,7 @@ def main():
                 with open(os.path.join(work, "include", "common", "thread_worker.h"), "wb") as file:
                     file.write(show.stdout)
                 includes.append("-I" + os.path.join(work, "include"))
-            build = subprocess.run([args.cxx, "-std=c++20", "-O2", "-pthread", *WARNINGS,
+            build = subprocess.run([args.cxx, "-std=c++26", "-O2", "-pthread", *WARNINGS,
                                     *includes, "-I" + os.path.join(ROOT, "src"), SOURCE, "-ldl",
                                     "-o", binary],
                                    capture_output=True, text=True)

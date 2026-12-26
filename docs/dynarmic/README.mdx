@@ -21,6 +21,12 @@ See [an example usage](https://github.com/Eglantine-Community/Eglantine/blob/nx2
 
 Design documentation can be found at [Design](./Design.mdx).
 
+## Compiling blocks ahead of time in Eglantine
+
+Eglantine records which blocks of a game's main code Dynarmic compiled and compiles them again while a guest core is idle on later launches, so they are ready before the game first needs them. The list is stored as `jit_blocks/<program ID>.<build ID>.bin` in the cache directory. It holds block descriptors and the first instruction word of each block, not compiled code. A block whose first word no longer matches is skipped, and deleting the file is safe. The first launch of a game, and code it reaches for the first time, still compile on demand.
+
+`EDEN_NX2_JIT_AHEAD=0` turns this off. `EDEN_NX2_JIT_JOURNAL_DIR` stores the lists in another directory.
+
 ## Alternatives to Dynarmic
 
 Here are some projects with the same goals as Dynarmic:

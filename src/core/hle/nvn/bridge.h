@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "common/common_types.h"
+#include "common/slim_mutex.h"
 #include "core/hardware_properties.h"
 #include "core/hle/kernel/svc_types.h"
 #include "core/hle/nvn/config.h"
@@ -278,9 +279,10 @@ private:
     std::array<ScalarFn, MaxFunctions> scalar_bodies{};
     std::map<u32, std::span<const u32>> guest_bodies;
     struct alignas(64) ScalarCore {
-        std::shared_mutex mutex;
+        Common::SlimSharedMutex mutex;
     };
-    using ScalarLocks = std::array<std::unique_lock<std::shared_mutex>, Hardware::NUM_CPU_CORES>;
+    using ScalarLocks =
+        std::array<std::unique_lock<Common::SlimSharedMutex>, Hardware::NUM_CPU_CORES>;
     [[nodiscard]] ScalarLocks LockScalarCores();
     std::array<ScalarCore, Hardware::NUM_CPU_CORES> scalar_cores;
     bool scalar_active{};

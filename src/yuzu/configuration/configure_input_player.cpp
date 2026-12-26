@@ -1,17 +1,31 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: 2016 Citra Emulator Project
+// SPDX-FileCopyrightText: Copyright 2016 Citra Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "yuzu/configuration/configure_input_player.h"
+
 #include <algorithm>
+#include <cmath>
 #include <memory>
 #include <utility>
+
+#include <QCoreApplication>
+#include <QDialog>
 #include <QInputDialog>
+#include <QKeyEvent>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMouseEvent>
+#include <QQmlEngine>
+#include <QQuickItem>
+#include <QQuickWidget>
 #include <QTimer>
+#include <QUrl>
+#include <QVariant>
+#include <QWheelEvent>
+
 #include "common/assert.h"
 #include "common/param_package.h"
 #include "hid_core/frontend/emulated_controller.h"
@@ -21,14 +35,11 @@
 #include "input_common/drivers/mouse.h"
 #include "input_common/main.h"
 #include "qt_common/config/qt_config.h"
-#include "ui_configure_input_player.h"
 #include "yuzu/bootmanager.h"
-#include "yuzu/configuration/configure_input_player.h"
 #include "yuzu/configuration/configure_input_player_widget.h"
 #include "yuzu/configuration/configure_mouse_panning.h"
 #include "yuzu/configuration/input_profiles.h"
 #include "yuzu/util/limitable_input_dialog.h"
-
 const std::array<std::string, ConfigureInputPlayer::ANALOG_SUB_BUTTONS_NUM>
     ConfigureInputPlayer::analog_sub_buttons{{
         "up",
@@ -175,7 +186,7 @@ void SetAnalogParam(const Common::ParamPackage& input_param, Common::ParamPackag
 }
 }
 
-QString ConfigureInputPlayer::ButtonToText(const Common::ParamPackage& param) {
+QString ConfigureInputPlayer::ButtonToText(const Common::ParamPackage& param) const {
     if (!param.Has("engine")) {
         return QObject::tr("[not set]");
     }
@@ -242,7 +253,7 @@ QString ConfigureInputPlayer::ButtonToText(const Common::ParamPackage& param) {
 }
 
 QString ConfigureInputPlayer::AnalogToText(const Common::ParamPackage& param,
-                                           const std::string& dir) {
+                                           const std::string& dir) const {
     if (!param.Has("engine")) {
         return QObject::tr("[not set]");
     }
@@ -285,16 +296,59 @@ QString ConfigureInputPlayer::AnalogToText(const Common::ParamPackage& param,
     return QObject::tr("[unknown]");
 }
 
+namespace {
+
+QString ControllerTypeName(Core::HID::NpadStyleIndex type) {
+    switch (type) {
+    case Core::HID::NpadStyleIndex::Fullkey:
+        return ConfigureInputPlayer::tr("Pro Controller");
+    case Core::HID::NpadStyleIndex::JoyconDual:
+        return ConfigureInputPlayer::tr("Dual Joycons");
+    case Core::HID::NpadStyleIndex::JoyconLeft:
+        return ConfigureInputPlayer::tr("Left Joycon");
+    case Core::HID::NpadStyleIndex::JoyconRight:
+        return ConfigureInputPlayer::tr("Right Joycon");
+    case Core::HID::NpadStyleIndex::Handheld:
+        return ConfigureInputPlayer::tr("Handheld");
+    case Core::HID::NpadStyleIndex::GameCube:
+        return ConfigureInputPlayer::tr("GameCube Controller");
+    case Core::HID::NpadStyleIndex::Pokeball:
+        return ConfigureInputPlayer::tr("Poke Ball Plus");
+    case Core::HID::NpadStyleIndex::NES:
+        return ConfigureInputPlayer::tr("NES Controller");
+    case Core::HID::NpadStyleIndex::SNES:
+        return ConfigureInputPlayer::tr("SNES Controller");
+    case Core::HID::NpadStyleIndex::N64:
+        return ConfigureInputPlayer::tr("N64 Controller");
+    case Core::HID::NpadStyleIndex::SegaGenesis:
+        return ConfigureInputPlayer::tr("Sega Genesis");
+    default:
+        return {};
+    }
+}
+
+QVariantList BuildOptionList(const std::vector<QString>& names) {
+    QVariantList list;
+    list.reserve(static_cast<qsizetype>(names.size()));
+    for (const QString& name : names) {
+        QVariantMap item;
+        item.insert(QStringLiteral("text"), name);
+        list.push_back(item);
+    }
+    return list;
+}
+
+}
+
 ConfigureInputPlayer::ConfigureInputPlayer(QWidget* parent, std::size_t player_index_,
                                            QWidget* bottom_row_,
                                            InputCommon::InputSubsystem* input_subsystem_,
                                            InputProfiles* profiles_, Core::HID::HIDCore& hid_core_,
                                            bool is_powered_on_, bool debug_)
-    : QWidget(parent), ui(std::make_unique<Ui::ConfigureInputPlayer>()),
-      player_index{player_index_}, debug{debug_}, is_powered_on{is_powered_on_},
-      input_subsystem{input_subsystem_}, profiles(profiles_),
-      timeout_timer(std::make_unique<QTimer>()), poll_timer(std::make_unique<QTimer>()),
-      bottom_row{bottom_row_}, hid_core{hid_core_} {
+    : QmlTab(nullptr, parent), console_input_{bottom_row_}, player_index{player_index_},
+      debug{debug_}, is_powered_on{is_powered_on_}, input_subsystem{input_subsystem_},
+      profiles{profiles_}, timeout_timer{std::make_unique<QTimer>()},
+      poll_timer{std::make_unique<QTimer>()}, emulated_controller{nullptr}, hid_core{hid_core_} {
     if (player_index == 0) {
         auto* emulated_controller_p1 =
             hid_core.GetEmulatedController(Core::HID::NpadIdType::Player1);
@@ -315,505 +369,47 @@ ConfigureInputPlayer::ConfigureInputPlayer(QWidget* parent, std::size_t player_i
         emulated_controller->SaveCurrentConfig();
         emulated_controller->EnableConfiguration();
     }
-    ui->setupUi(this);
 
+    setAccessibleName(playerName());
     setFocusPolicy(Qt::ClickFocus);
 
-    button_map = {
-        ui->buttonA,        ui->buttonB,       ui->buttonX,         ui->buttonY,
-        ui->buttonLStick,   ui->buttonRStick,  ui->buttonL,         ui->buttonR,
-        ui->buttonZL,       ui->buttonZR,      ui->buttonPlus,      ui->buttonMinus,
-        ui->buttonDpadLeft, ui->buttonDpadUp,  ui->buttonDpadRight, ui->buttonDpadDown,
-        ui->buttonSLLeft,   ui->buttonSRLeft,  ui->buttonHome,      ui->buttonScreenshot,
-        ui->buttonSLRight,  ui->buttonSRRight,
-    };
-
-    analog_map_buttons = {{
-        {
-            ui->buttonLStickUp,
-            ui->buttonLStickDown,
-            ui->buttonLStickLeft,
-            ui->buttonLStickRight,
-        },
-        {
-            ui->buttonRStickUp,
-            ui->buttonRStickDown,
-            ui->buttonRStickLeft,
-            ui->buttonRStickRight,
-        },
-    }};
-
-    motion_map = {
-        ui->buttonMotionLeft,
-        ui->buttonMotionRight,
-    };
-
-    analog_map_deadzone_label = {ui->labelLStickDeadzone, ui->labelRStickDeadzone};
-    analog_map_deadzone_slider = {ui->sliderLStickDeadzone, ui->sliderRStickDeadzone};
-    analog_map_modifier_groupbox = {ui->buttonLStickModGroup, ui->buttonRStickModGroup};
-    analog_map_modifier_button = {ui->buttonLStickMod, ui->buttonRStickMod};
-    analog_map_modifier_label = {ui->labelLStickModifierRange, ui->labelRStickModifierRange};
-    analog_map_modifier_slider = {ui->sliderLStickModifierRange, ui->sliderRStickModifierRange};
-    analog_map_range_groupbox = {ui->buttonLStickRangeGroup, ui->buttonRStickRangeGroup};
-    analog_map_range_spinbox = {ui->spinboxLStickRange, ui->spinboxRStickRange};
-
-    ui->controllerFrame->SetController(emulated_controller);
-
-    for (int button_id = 0; button_id < Settings::NativeButton::NumButtons; ++button_id) {
-        auto* const button = button_map[button_id];
-
-        if (button == nullptr) {
-            continue;
-        }
-
-        connect(button, &QPushButton::clicked, [=, this] {
-            HandleClick(
-                button, button_id,
-                [=, this](const Common::ParamPackage& params) {
-                    emulated_controller->SetButtonParam(button_id, params);
-                },
-                InputCommon::Polling::InputType::Button);
-        });
-
-        button->setContextMenuPolicy(Qt::CustomContextMenu);
-        connect(button, &QPushButton::customContextMenuRequested,
-                [=, this](const QPoint& menu_location) {
-                    QMenu context_menu;
-                    Common::ParamPackage param = emulated_controller->GetButtonParam(button_id);
-                    context_menu.addAction(tr("Clear"), [&] {
-                        emulated_controller->SetButtonParam(button_id, {});
-                        button_map[button_id]->setText(tr("[not set]"));
-                    });
-                    if (param.Has("code") || param.Has("button") || param.Has("hat")) {
-                        context_menu.addAction(tr("Invert button"), [&] {
-                            const bool invert_value = !param.Get("inverted", false);
-                            param.Set("inverted", invert_value);
-                            button_map[button_id]->setText(ButtonToText(param));
-                            emulated_controller->SetButtonParam(button_id, param);
-                        });
-                        context_menu.addAction(tr("Toggle button"), [&] {
-                            const bool toggle_value = !param.Get("toggle", false);
-                            param.Set("toggle", toggle_value);
-                            button_map[button_id]->setText(ButtonToText(param));
-                            emulated_controller->SetButtonParam(button_id, param);
-                        });
-                        context_menu.addAction(tr("Turbo button"), [&] {
-                            const bool turbo_value = !param.Get("turbo", false);
-                            param.Set("turbo", turbo_value);
-                            button_map[button_id]->setText(ButtonToText(param));
-                            emulated_controller->SetButtonParam(button_id, param);
-                        });
-                    }
-                    if (param.Has("axis")) {
-                        context_menu.addAction(tr("Invert axis"), [&] {
-                            const bool toggle_value = !(param.Get("invert", "+") == "-");
-                            param.Set("invert", toggle_value ? "-" : "+");
-                            button_map[button_id]->setText(ButtonToText(param));
-                            emulated_controller->SetButtonParam(button_id, param);
-                        });
-                        context_menu.addAction(tr("Invert button"), [&] {
-                            const bool invert_value = !param.Get("inverted", false);
-                            param.Set("inverted", invert_value);
-                            button_map[button_id]->setText(ButtonToText(param));
-                            emulated_controller->SetButtonParam(button_id, param);
-                        });
-                        context_menu.addAction(tr("Set threshold"), [&] {
-                            const int button_threshold =
-                                static_cast<int>(param.Get("threshold", 0.5f) * 100.0f);
-                            const int new_threshold = QInputDialog::getInt(
-                                this, tr("Set threshold"), tr("Choose a value between 0% and 100%"),
-                                button_threshold, 0, 100);
-                            param.Set("threshold", new_threshold / 100.0f);
-
-                            if (button_id == Settings::NativeButton::ZL) {
-                                ui->sliderZLThreshold->setValue(new_threshold);
-                            }
-                            if (button_id == Settings::NativeButton::ZR) {
-                                ui->sliderZRThreshold->setValue(new_threshold);
-                            }
-                            emulated_controller->SetButtonParam(button_id, param);
-                        });
-                        context_menu.addAction(tr("Toggle axis"), [&] {
-                            const bool toggle_value = !param.Get("toggle", false);
-                            param.Set("toggle", toggle_value);
-                            button_map[button_id]->setText(ButtonToText(param));
-                            emulated_controller->SetButtonParam(button_id, param);
-                        });
-                    }
-                    context_menu.exec(button_map[button_id]->mapToGlobal(menu_location));
-                });
-    }
-
-    for (int motion_id = 0; motion_id < Settings::NativeMotion::NumMotions; ++motion_id) {
-        auto* const button = motion_map[motion_id];
-        if (button == nullptr) {
-            continue;
-        }
-
-        connect(button, &QPushButton::clicked, [=, this] {
-            HandleClick(
-                button, motion_id,
-                [=, this](const Common::ParamPackage& params) {
-                    emulated_controller->SetMotionParam(motion_id, params);
-                },
-                InputCommon::Polling::InputType::Motion);
-        });
-
-        button->setContextMenuPolicy(Qt::CustomContextMenu);
-
-        connect(button, &QPushButton::customContextMenuRequested,
-                [=, this](const QPoint& menu_location) {
-                    QMenu context_menu;
-                    Common::ParamPackage param = emulated_controller->GetMotionParam(motion_id);
-                    context_menu.addAction(tr("Clear"), [&] {
-                        emulated_controller->SetMotionParam(motion_id, {});
-                        motion_map[motion_id]->setText(tr("[not set]"));
-                    });
-                    if (param.Has("motion")) {
-                        context_menu.addAction(tr("Set gyro threshold"), [&] {
-                            const int gyro_threshold =
-                                static_cast<int>(param.Get("threshold", 0.007f) * 1000.0f);
-                            const int new_threshold = QInputDialog::getInt(
-                                this, tr("Set threshold"), tr("Choose a value between 0% and 100%"),
-                                gyro_threshold, 0, 100);
-                            param.Set("threshold", new_threshold / 1000.0f);
-                            emulated_controller->SetMotionParam(motion_id, param);
-                        });
-                        context_menu.addAction(tr("Calibrate sensor"), [&] {
-                            emulated_controller->StartMotionCalibration();
-                        });
-                    }
-                    context_menu.exec(motion_map[motion_id]->mapToGlobal(menu_location));
-                });
-    }
-
-    connect(ui->sliderZLThreshold, &QSlider::valueChanged, [=, this] {
-        Common::ParamPackage param =
-            emulated_controller->GetButtonParam(Settings::NativeButton::ZL);
-        if (param.Has("threshold")) {
-            const auto slider_value = ui->sliderZLThreshold->value();
-            param.Set("threshold", slider_value / 100.0f);
-            emulated_controller->SetButtonParam(Settings::NativeButton::ZL, param);
-        }
-    });
-
-    connect(ui->sliderZRThreshold, &QSlider::valueChanged, [=, this] {
-        Common::ParamPackage param =
-            emulated_controller->GetButtonParam(Settings::NativeButton::ZR);
-        if (param.Has("threshold")) {
-            const auto slider_value = ui->sliderZRThreshold->value();
-            param.Set("threshold", slider_value / 100.0f);
-            emulated_controller->SetButtonParam(Settings::NativeButton::ZR, param);
-        }
-    });
-
-    for (int analog_id = 0; analog_id < Settings::NativeAnalog::NumAnalogs; ++analog_id) {
-        for (int sub_button_id = 0; sub_button_id < ANALOG_SUB_BUTTONS_NUM; ++sub_button_id) {
-            auto* const analog_button = analog_map_buttons[analog_id][sub_button_id];
-
-            if (analog_button == nullptr) {
-                continue;
-            }
-
-            connect(analog_button, &QPushButton::clicked, [=, this] {
-                if (!map_analog_stick_accepted) {
-                    map_analog_stick_accepted =
-                        QMessageBox::information(
-                            this, tr("Map Analog Stick"),
-                            tr("After pressing OK, first move your joystick horizontally, and then "
-                               "vertically.\nTo invert the axes, first move your joystick "
-                               "vertically, and then horizontally."),
-                            QMessageBox::Ok | QMessageBox::Cancel) == QMessageBox::Ok;
-                    if (!map_analog_stick_accepted) {
-                        return;
-                    }
-                }
-                HandleClick(
-                    analog_map_buttons[analog_id][sub_button_id], analog_id,
-                    [=, this](const Common::ParamPackage& params) {
-                        Common::ParamPackage param = emulated_controller->GetStickParam(analog_id);
-                        SetAnalogParam(params, param, analog_sub_buttons[sub_button_id]);
-                        if (input_subsystem->IsStickInverted(param)) {
-                            switch (analog_id) {
-                            case Settings::NativeAnalog::LStick: {
-                                const bool invert_value = param.Get("invert_x", "+") == "-";
-                                const std::string invert_str = invert_value ? "+" : "-";
-                                param.Set("invert_x", invert_str);
-                                break;
-                            }
-                            case Settings::NativeAnalog::RStick: {
-                                const bool invert_value = param.Get("invert_y", "+") == "-";
-                                const std::string invert_str = invert_value ? "+" : "-";
-                                param.Set("invert_y", invert_str);
-                                break;
-                            }
-                            default:
-                                break;
-                            }
-                        }
-                        emulated_controller->SetStickParam(analog_id, param);
-                    },
-                    InputCommon::Polling::InputType::Stick);
-            });
-
-            analog_button->setContextMenuPolicy(Qt::CustomContextMenu);
-
-            connect(analog_button, &QPushButton::customContextMenuRequested,
-                    [=, this](const QPoint& menu_location) {
-                        QMenu context_menu;
-                        Common::ParamPackage param = emulated_controller->GetStickParam(analog_id);
-                        context_menu.addAction(tr("Clear"), [&] {
-                            if (param.Get("engine", "") != "analog_from_button") {
-                                emulated_controller->SetStickParam(analog_id, {});
-                                for (auto button : analog_map_buttons[analog_id]) {
-                                    button->setText(tr("[not set]"));
-                                }
-                                return;
-                            }
-                            switch (sub_button_id) {
-                            case 0:
-                                param.Erase("up");
-                                break;
-                            case 1:
-                                param.Erase("down");
-                                break;
-                            case 2:
-                                param.Erase("left");
-                                break;
-                            case 3:
-                                param.Erase("right");
-                                break;
-                            }
-                            emulated_controller->SetStickParam(analog_id, param);
-                            analog_map_buttons[analog_id][sub_button_id]->setText(tr("[not set]"));
-                        });
-                        context_menu.addAction(tr("Center axis"), [&] {
-                            const auto stick_value =
-                                emulated_controller->GetSticksValues()[analog_id];
-                            const float offset_x = stick_value.x.properties.offset;
-                            const float offset_y = stick_value.y.properties.offset;
-                            float raw_value_x = stick_value.x.raw_value;
-                            float raw_value_y = stick_value.y.raw_value;
-                            if (std::abs(offset_x) < 0.5f) {
-                                if (raw_value_x > 0) {
-                                    raw_value_x *= 1 + offset_x;
-                                } else {
-                                    raw_value_x *= 1 - offset_x;
-                                }
-                            }
-                            if (std::abs(offset_x) < 0.5f) {
-                                if (raw_value_y > 0) {
-                                    raw_value_y *= 1 + offset_y;
-                                } else {
-                                    raw_value_y *= 1 - offset_y;
-                                }
-                            }
-                            param.Set("offset_x", -raw_value_x + offset_x);
-                            param.Set("offset_y", -raw_value_y + offset_y);
-                            emulated_controller->SetStickParam(analog_id, param);
-                        });
-                        context_menu.addAction(tr("Invert axis"), [&] {
-                            if (sub_button_id == 2 || sub_button_id == 3) {
-                                const bool invert_value = param.Get("invert_x", "+") == "-";
-                                const std::string invert_str = invert_value ? "+" : "-";
-                                param.Set("invert_x", invert_str);
-                                emulated_controller->SetStickParam(analog_id, param);
-                            }
-                            if (sub_button_id == 0 || sub_button_id == 1) {
-                                const bool invert_value = param.Get("invert_y", "+") == "-";
-                                const std::string invert_str = invert_value ? "+" : "-";
-                                param.Set("invert_y", invert_str);
-                                emulated_controller->SetStickParam(analog_id, param);
-                            }
-                            for (int analog_sub_button_id = 0;
-                                 analog_sub_button_id < ANALOG_SUB_BUTTONS_NUM;
-                                 ++analog_sub_button_id) {
-                                analog_map_buttons[analog_id][analog_sub_button_id]->setText(
-                                    AnalogToText(param, analog_sub_buttons[analog_sub_button_id]));
-                            }
-                        });
-                        context_menu.exec(analog_map_buttons[analog_id][sub_button_id]->mapToGlobal(
-                            menu_location));
-                    });
-        }
-
-        connect(analog_map_modifier_button[analog_id], &QPushButton::clicked, [=, this] {
-            HandleClick(
-                analog_map_modifier_button[analog_id], analog_id,
-                [=, this](const Common::ParamPackage& params) {
-                    Common::ParamPackage param = emulated_controller->GetStickParam(analog_id);
-                    param.Set("modifier", params.Serialize());
-                    emulated_controller->SetStickParam(analog_id, param);
-                },
-                InputCommon::Polling::InputType::Button);
-        });
-
-        analog_map_modifier_button[analog_id]->setContextMenuPolicy(Qt::CustomContextMenu);
-
-        connect(
-            analog_map_modifier_button[analog_id], &QPushButton::customContextMenuRequested,
-            [=, this](const QPoint& menu_location) {
-                QMenu context_menu;
-                Common::ParamPackage param = emulated_controller->GetStickParam(analog_id);
-                context_menu.addAction(tr("Clear"), [&] {
-                    param.Set("modifier", "");
-                    analog_map_modifier_button[analog_id]->setText(tr("[not set]"));
-                    emulated_controller->SetStickParam(analog_id, param);
-                });
-                context_menu.addAction(tr("Toggle button"), [&] {
-                    Common::ParamPackage modifier_param =
-                        Common::ParamPackage{param.Get("modifier", "")};
-                    const bool toggle_value = !modifier_param.Get("toggle", false);
-                    modifier_param.Set("toggle", toggle_value);
-                    param.Set("modifier", modifier_param.Serialize());
-                    analog_map_modifier_button[analog_id]->setText(ButtonToText(modifier_param));
-                    emulated_controller->SetStickParam(analog_id, param);
-                });
-                context_menu.addAction(tr("Invert button"), [&] {
-                    Common::ParamPackage modifier_param =
-                        Common::ParamPackage{param.Get("modifier", "")};
-                    const bool invert_value = !modifier_param.Get("inverted", false);
-                    modifier_param.Set("inverted", invert_value);
-                    param.Set("modifier", modifier_param.Serialize());
-                    analog_map_modifier_button[analog_id]->setText(ButtonToText(modifier_param));
-                    emulated_controller->SetStickParam(analog_id, param);
-                });
-                context_menu.exec(
-                    analog_map_modifier_button[analog_id]->mapToGlobal(menu_location));
-            });
-
-        connect(analog_map_range_spinbox[analog_id], qOverload<int>(&QSpinBox::valueChanged),
-                [=, this] {
-                    Common::ParamPackage param = emulated_controller->GetStickParam(analog_id);
-                    const auto spinbox_value = analog_map_range_spinbox[analog_id]->value();
-                    param.Set("range", spinbox_value / 100.0f);
-                    emulated_controller->SetStickParam(analog_id, param);
-                });
-
-        connect(analog_map_deadzone_slider[analog_id], &QSlider::valueChanged, [=, this] {
-            Common::ParamPackage param = emulated_controller->GetStickParam(analog_id);
-            const auto slider_value = analog_map_deadzone_slider[analog_id]->value();
-            analog_map_deadzone_label[analog_id]->setText(tr("Deadzone: %1%").arg(slider_value));
-            param.Set("deadzone", slider_value / 100.0f);
-            emulated_controller->SetStickParam(analog_id, param);
-        });
-
-        connect(analog_map_modifier_slider[analog_id], &QSlider::valueChanged, [=, this] {
-            Common::ParamPackage param = emulated_controller->GetStickParam(analog_id);
-            const auto slider_value = analog_map_modifier_slider[analog_id]->value();
-            analog_map_modifier_label[analog_id]->setText(
-                tr("Modifier Range: %1%").arg(slider_value));
-            param.Set("modifier_scale", slider_value / 100.0f);
-            emulated_controller->SetStickParam(analog_id, param);
-        });
-    }
-
-    if (player_index_ == 0) {
-        connect(ui->mousePanningButton, &QPushButton::clicked, [this, input_subsystem_] {
-            const auto right_stick_param =
-                emulated_controller->GetStickParam(Settings::NativeAnalog::RStick);
-            ConfigureMousePanning dialog(this, input_subsystem_,
-                                         right_stick_param.Get("deadzone", 0.0f),
-                                         right_stick_param.Get("range", 1.0f));
-            if (dialog.exec() == QDialog::Accepted) {
-                dialog.ApplyConfiguration();
-            }
-        });
-    } else {
-        ui->mousePanningWidget->hide();
-    }
-
-    connect(ui->groupConnectedController, &QGroupBox::toggled,
-            [this](bool checked) { emit Connected(checked); });
-
-    if (player_index == 0) {
-        connect(ui->comboControllerType, qOverload<int>(&QComboBox::currentIndexChanged),
-                [this](int index) {
-                    emit HandheldStateChanged(GetControllerTypeFromIndex(index) ==
-                                              Core::HID::NpadStyleIndex::Handheld);
-                });
-    }
-
     if (debug || player_index == 9) {
-        ui->groupConnectedController->setCheckable(false);
-    }
-
-    if (debug) {
-        ui->buttonScreenshot->setEnabled(false);
-        ui->buttonHome->setEnabled(false);
-        ui->comboControllerType->addItem(tr("Pro Controller"));
+        index_controller_type_pairs = {{0, Core::HID::NpadStyleIndex::Fullkey}};
     } else {
         SetConnectableControllers();
     }
 
-    UpdateControllerAvailableButtons();
-    UpdateControllerEnabledButtons();
-    UpdateControllerButtonNames();
-    UpdateMotionButtons();
-    connect(ui->comboControllerType, qOverload<int>(&QComboBox::currentIndexChanged), [this](int) {
-        UpdateControllerAvailableButtons();
-        UpdateControllerEnabledButtons();
-        UpdateControllerButtonNames();
-        UpdateMotionButtons();
-        const Core::HID::NpadStyleIndex type =
-            GetControllerTypeFromIndex(ui->comboControllerType->currentIndex());
-
-        if (player_index == 0) {
-            auto* emulated_controller_p1 =
-                hid_core.GetEmulatedController(Core::HID::NpadIdType::Player1);
-            auto* emulated_controller_handheld =
-                hid_core.GetEmulatedController(Core::HID::NpadIdType::Handheld);
-            bool is_connected = emulated_controller->IsConnected(true);
-
-            emulated_controller_p1->SetNpadStyleIndex(type);
-            emulated_controller_handheld->SetNpadStyleIndex(type);
-            if (is_connected) {
-                if (type == Core::HID::NpadStyleIndex::Handheld) {
-                    emulated_controller_p1->Disconnect();
-                    emulated_controller_handheld->Connect(true);
-                    emulated_controller = emulated_controller_handheld;
-                } else {
-                    emulated_controller_handheld->Disconnect();
-                    emulated_controller_p1->Connect(true);
-                    emulated_controller = emulated_controller_p1;
-                }
-            }
-            ui->controllerFrame->SetController(emulated_controller);
-        }
-        emulated_controller->SetNpadStyleIndex(type);
-    });
-
-    connect(ui->comboDevices, qOverload<int>(&QComboBox::activated), this,
-            &ConfigureInputPlayer::UpdateMappingWithDefaults);
-    connect(ui->comboDevices, &QComboBox::currentTextChanged, ui->comboDevices,
-            &QWidget::setToolTip);
-    ui->comboDevices->installEventFilter(this);
-
-    ui->comboDevices->setCurrentIndex(-1);
-
     timeout_timer->setSingleShot(true);
-    connect(timeout_timer.get(), &QTimer::timeout, [this] { SetPollingResult({}, true); });
+    connect(timeout_timer.get(), &QTimer::timeout, this, [this] { SetPollingResult({}, true); });
 
-    connect(poll_timer.get(), &QTimer::timeout, [this] {
+    connect(poll_timer.get(), &QTimer::timeout, this, [this] {
         const auto& params = input_subsystem->GetNextInput();
         if (params.Has("engine") && IsInputAcceptable(params)) {
             SetPollingResult(params, false);
-            return;
         }
     });
 
-    UpdateInputProfiles();
-
-    connect(ui->buttonProfilesNew, &QPushButton::clicked, this,
-            &ConfigureInputPlayer::CreateProfile);
-    connect(ui->buttonProfilesDelete, &QPushButton::clicked, this,
-            &ConfigureInputPlayer::DeleteProfile);
-    connect(ui->comboProfiles, qOverload<int>(&QComboBox::activated), this,
-            &ConfigureInputPlayer::LoadProfile);
-    connect(ui->buttonProfilesSave, &QPushButton::clicked, this,
-            &ConfigureInputPlayer::SaveProfile);
-
     LoadConfiguration();
+
+    preview_ = new PlayerControlPreview(this);
+    preview_->hide();
+    connect(preview_, &PlayerControlPreview::frameUpdated, this, [this] {
+        ++preview_revision_;
+        emit previewChanged();
+    });
+    preview_->SetController(emulated_controller);
+
+    if (View() != nullptr && View()->engine() != nullptr) {
+        View()->engine()->addImageProvider(QStringLiteral("controllerPreview"),
+                                           new PlayerPreviewImageProvider(preview_));
+    }
+
+    Expose(QStringLiteral("page"), this);
+    LoadQml(QUrl(QStringLiteral("qrc:/qml/ConfigureInputPlayer.qml")));
+
+    if (View() != nullptr) {
+        View()->installEventFilter(this);
+    }
 }
 
 ConfigureInputPlayer::~ConfigureInputPlayer() {
@@ -827,6 +423,41 @@ ConfigureInputPlayer::~ConfigureInputPlayer() {
     } else {
         emulated_controller->DisableConfiguration();
     }
+}
+
+QString ConfigureInputPlayer::playerName() const {
+    if (debug || player_index == 9) {
+        return tr("Controller");
+    }
+    return tr("Player %1").arg(player_index + 1);
+}
+
+QVariantList ConfigureInputPlayer::controllerTypes() const {
+    std::vector<QString> names;
+    names.reserve(index_controller_type_pairs.size());
+    for (const auto& [index, type] : index_controller_type_pairs) {
+        names.push_back(ControllerTypeName(type));
+    }
+    return BuildOptionList(names);
+}
+
+QVariantList ConfigureInputPlayer::devices() const {
+    std::vector<QString> names;
+    names.reserve(input_devices.size());
+    for (const auto& device : input_devices) {
+        names.push_back(QString::fromStdString(device.Get("display", "Unknown")));
+    }
+    return BuildOptionList(names);
+}
+
+QVariantList ConfigureInputPlayer::profileOptions() const {
+    std::vector<QString> names;
+    if (profiles != nullptr) {
+        for (const auto& name : profiles->GetInputProfileNames()) {
+            names.push_back(QString::fromStdString(name));
+        }
+    }
+    return BuildOptionList(names);
 }
 
 void ConfigureInputPlayer::ApplyConfiguration() {
@@ -848,25 +479,17 @@ void ConfigureInputPlayer::ApplyConfiguration() {
     emulated_controller->EnableConfiguration();
 }
 
-void ConfigureInputPlayer::showEvent(QShowEvent* event) {
-    if (bottom_row == nullptr) {
-        return;
-    }
-    QWidget::showEvent(event);
-    ui->main->addWidget(bottom_row);
-}
-
 void ConfigureInputPlayer::changeEvent(QEvent* event) {
     if (event->type() == QEvent::LanguageChange) {
         RetranslateUI();
     }
-
-    QWidget::changeEvent(event);
+    QmlTab::changeEvent(event);
 }
 
 void ConfigureInputPlayer::RetranslateUI() {
-    ui->retranslateUi(this);
+    emit playerNameChanged();
     UpdateUI();
+    emit selectionChanged();
 }
 
 void ConfigureInputPlayer::LoadConfiguration() {
@@ -874,50 +497,121 @@ void ConfigureInputPlayer::LoadConfiguration() {
 
     UpdateUI();
     UpdateInputDeviceCombobox();
+    UpdateLayoutFlags();
 
-    if (debug) {
-        return;
+    controller_type_index_ = GetIndexFromControllerType(emulated_controller->GetNpadStyleIndex(true));
+    if (controller_type_index_ < 0) {
+        controller_type_index_ = 0;
     }
+    connected_ = emulated_controller->IsConnected(true);
+    UpdateLayoutFlags();
 
-    const int comboBoxIndex =
-        GetIndexFromControllerType(emulated_controller->GetNpadStyleIndex(true));
-    ui->comboControllerType->setCurrentIndex(comboBoxIndex);
-    ui->groupConnectedController->setChecked(emulated_controller->IsConnected(true));
+    emit selectionChanged();
+    emit connectedChanged();
 }
 
-void ConfigureInputPlayer::ConnectPlayer(bool connected) {
-    ui->groupConnectedController->setChecked(connected);
-    if (connected) {
+void ConfigureInputPlayer::setConnected(bool connected) {
+    if (connected_ == connected) {
+        return;
+    }
+    connected_ = connected;
+    if (connected_) {
         emulated_controller->Connect(true);
     } else {
         emulated_controller->Disconnect();
     }
+    emit connectedChanged();
+    emit Connected(connected_);
+}
+
+void ConfigureInputPlayer::ConnectPlayer(bool connected) {
+    setConnected(connected);
+}
+
+void ConfigureInputPlayer::setControllerType(int index) {
+    if (index == controller_type_index_ || index < 0
+        || static_cast<size_t>(index) >= index_controller_type_pairs.size()) {
+        return;
+    }
+    controller_type_index_ = index;
+    const Core::HID::NpadStyleIndex type = GetControllerTypeFromIndex(index);
+
+    UpdateLayoutFlags();
+
+    if (player_index == 0) {
+        auto* emulated_controller_p1 =
+            hid_core.GetEmulatedController(Core::HID::NpadIdType::Player1);
+        auto* emulated_controller_handheld =
+            hid_core.GetEmulatedController(Core::HID::NpadIdType::Handheld);
+        const bool is_connected = emulated_controller->IsConnected(true);
+
+        emulated_controller_p1->SetNpadStyleIndex(type);
+        emulated_controller_handheld->SetNpadStyleIndex(type);
+        if (is_connected) {
+            if (type == Core::HID::NpadStyleIndex::Handheld) {
+                emulated_controller_p1->Disconnect();
+                emulated_controller_handheld->Connect(true);
+                emulated_controller = emulated_controller_handheld;
+            } else {
+                emulated_controller_handheld->Disconnect();
+                emulated_controller_p1->Connect(true);
+                emulated_controller = emulated_controller_p1;
+            }
+        }
+        if (preview_ != nullptr) {
+            preview_->SetController(emulated_controller);
+        }
+        emit HandheldStateChanged(type == Core::HID::NpadStyleIndex::Handheld);
+    }
+
+    emulated_controller->SetNpadStyleIndex(type);
+    emit selectionChanged();
+    emit bindingsChanged();
+}
+
+void ConfigureInputPlayer::activateDevice(int index) {
+    if (index < 0 || static_cast<size_t>(index) >= input_devices.size()) {
+        return;
+    }
+    device_index_ = index;
+    emit selectionChanged();
+    UpdateMappingWithDefaults();
+}
+
+void ConfigureInputPlayer::refreshDevices() {
+    emit RefreshInputDevices();
+}
+
+void ConfigureInputPlayer::UpdateInputDevices() {
+    input_devices = input_subsystem->GetInputDevices();
+    emit selectionChanged();
 }
 
 void ConfigureInputPlayer::UpdateInputDeviceCombobox() {
-    if (ui->comboDevices->currentIndex() == 0) {
+    if (device_index_ == 0) {
         UpdateInputDevices();
         return;
     }
 
-    const auto devices = emulated_controller->GetMappedDevices();
+    const auto mapped_devices = emulated_controller->GetMappedDevices();
     UpdateInputDevices();
 
-    if (devices.empty()) {
+    if (mapped_devices.empty()) {
         return;
     }
 
-    if (devices.size() > 2) {
-        ui->comboDevices->setCurrentIndex(0);
+    if (mapped_devices.size() > 2) {
+        device_index_ = 0;
+        emit selectionChanged();
         return;
     }
 
-    const auto first_engine = devices[0].Get("engine", "");
-    const auto first_guid = devices[0].Get("guid", "");
-    const auto first_port = devices[0].Get("port", 0);
-    const auto first_pad = devices[0].Get("pad", 0);
+    const auto first_engine = mapped_devices[0].Get("engine", "");
+    const auto first_guid = mapped_devices[0].Get("guid", "");
+    const auto first_port = mapped_devices[0].Get("port", 0);
+    const auto first_pad = mapped_devices[0].Get("pad", 0);
 
-    if (devices.size() == 1) {
+    if (mapped_devices.size() == 1) {
         const auto devices_it = std::find_if(
             input_devices.begin(), input_devices.end(),
             [first_engine, first_guid, first_port, first_pad](const Common::ParamPackage& param) {
@@ -925,23 +619,23 @@ void ConfigureInputPlayer::UpdateInputDeviceCombobox() {
                        param.Get("guid", "") == first_guid && param.Get("port", 0) == first_port &&
                        param.Get("pad", 0) == first_pad;
             });
-        const int device_index =
-            devices_it != input_devices.end()
-                ? static_cast<int>(std::distance(input_devices.begin(), devices_it))
-                : 0;
-        ui->comboDevices->setCurrentIndex(device_index);
+        device_index_ = devices_it != input_devices.end()
+                            ? static_cast<int>(std::distance(input_devices.begin(), devices_it))
+                            : 0;
+        emit selectionChanged();
         return;
     }
 
-    const auto second_engine = devices[1].Get("engine", "");
-    const auto second_guid = devices[1].Get("guid", "");
-    const auto second_port = devices[1].Get("port", 0);
+    const auto second_engine = mapped_devices[1].Get("engine", "");
+    const auto second_guid = mapped_devices[1].Get("guid", "");
+    const auto second_port = mapped_devices[1].Get("port", 0);
 
     const bool is_keyboard_mouse = (first_engine == "keyboard" || first_engine == "mouse") &&
                                    (second_engine == "keyboard" || second_engine == "mouse");
 
     if (is_keyboard_mouse) {
-        ui->comboDevices->setCurrentIndex(2);
+        device_index_ = 2;
+        emit selectionChanged();
         return;
     }
 
@@ -955,18 +649,32 @@ void ConfigureInputPlayer::UpdateInputDeviceCombobox() {
                 const bool is_guid_valid =
                     (param.Get("guid", "") == first_guid &&
                      param.Get("guid2", "") == second_guid) ||
-                    (param.Get("guid", "") == second_guid && param.Get("guid2", "") == first_guid);
+                    (param.Get("guid", "") == second_guid &&
+                     param.Get("guid2", "") == first_guid);
                 return param.Get("engine", "") == first_engine && is_guid_valid &&
                        param.Get("port", 0) == first_port;
             });
-        const int device_index =
-            devices_it != input_devices.end()
-                ? static_cast<int>(std::distance(input_devices.begin(), devices_it))
-                : 0;
-        ui->comboDevices->setCurrentIndex(device_index);
+        device_index_ = devices_it != input_devices.end()
+                            ? static_cast<int>(std::distance(input_devices.begin(), devices_it))
+                            : 0;
     } else {
-        ui->comboDevices->setCurrentIndex(0);
+        device_index_ = 0;
     }
+    emit selectionChanged();
+}
+
+void ConfigureInputPlayer::UpdateInputProfiles() {
+    int profile_index = -1;
+    auto& current_profile = Settings::values.players.GetValue()[player_index].profile_name;
+    const auto profile_names = profiles->GetInputProfileNames();
+    for (size_t i = 0; i < profile_names.size(); ++i) {
+        if (current_profile == profile_names[i]) {
+            profile_index = static_cast<int>(i);
+            break;
+        }
+    }
+    profile_index_ = profile_index;
+    emit selectionChanged();
 }
 
 void ConfigureInputPlayer::RestoreDefaults() {
@@ -975,428 +683,241 @@ void ConfigureInputPlayer::RestoreDefaults() {
 
 void ConfigureInputPlayer::ClearAll() {
     for (int button_id = 0; button_id < Settings::NativeButton::NumButtons; ++button_id) {
-        const auto* const button = button_map[button_id];
-        if (button == nullptr) {
-            continue;
-        }
         emulated_controller->SetButtonParam(button_id, {});
     }
-
     for (int analog_id = 0; analog_id < Settings::NativeAnalog::NumAnalogs; ++analog_id) {
-        for (int sub_button_id = 0; sub_button_id < ANALOG_SUB_BUTTONS_NUM; ++sub_button_id) {
-            const auto* const analog_button = analog_map_buttons[analog_id][sub_button_id];
-            if (analog_button == nullptr) {
-                continue;
-            }
-            emulated_controller->SetStickParam(analog_id, {});
-        }
+        emulated_controller->SetStickParam(analog_id, {});
     }
-
     for (int motion_id = 0; motion_id < Settings::NativeMotion::NumMotions; ++motion_id) {
-        const auto* const motion_button = motion_map[motion_id];
-        if (motion_button == nullptr) {
-            continue;
-        }
         emulated_controller->SetMotionParam(motion_id, {});
     }
-
     UpdateUI();
     UpdateInputDevices();
 }
 
-void ConfigureInputPlayer::UpdateUI() {
+void ConfigureInputPlayer::UpdateBindingTexts() {
+    QVariantList buttons;
+    buttons.reserve(Settings::NativeButton::NumButtons);
     for (int button = 0; button < Settings::NativeButton::NumButtons; ++button) {
-        const Common::ParamPackage param = emulated_controller->GetButtonParam(button);
-        button_map[button]->setText(ButtonToText(param));
+        buttons.push_back(ButtonToText(emulated_controller->GetButtonParam(button)));
     }
+    button_texts_ = buttons;
 
-    const Common::ParamPackage ZL_param =
+    const Common::ParamPackage zl_param =
         emulated_controller->GetButtonParam(Settings::NativeButton::ZL);
-    if (ZL_param.Has("threshold")) {
-        const int button_threshold = static_cast<int>(ZL_param.Get("threshold", 0.5f) * 100.0f);
-        ui->sliderZLThreshold->setValue(button_threshold);
+    if (zl_param.Has("threshold")) {
+        zl_threshold_ = static_cast<int>(zl_param.Get("threshold", 0.5f) * 100.0f);
     }
-
-    const Common::ParamPackage ZR_param =
+    const Common::ParamPackage zr_param =
         emulated_controller->GetButtonParam(Settings::NativeButton::ZR);
-    if (ZR_param.Has("threshold")) {
-        const int button_threshold = static_cast<int>(ZR_param.Get("threshold", 0.5f) * 100.0f);
-        ui->sliderZRThreshold->setValue(button_threshold);
+    if (zr_param.Has("threshold")) {
+        zr_threshold_ = static_cast<int>(zr_param.Get("threshold", 0.5f) * 100.0f);
     }
 
-    for (int motion_id = 0; motion_id < Settings::NativeMotion::NumMotions; ++motion_id) {
-        const Common::ParamPackage param = emulated_controller->GetMotionParam(motion_id);
-        motion_map[motion_id]->setText(ButtonToText(param));
+    QVariantList motions;
+    motions.reserve(Settings::NativeMotion::NumMotions);
+    for (int motion = 0; motion < Settings::NativeMotion::NumMotions; ++motion) {
+        motions.push_back(ButtonToText(emulated_controller->GetMotionParam(motion)));
     }
+    motion_texts_ = motions;
+}
 
+void ConfigureInputPlayer::UpdateAnalogData() {
+    QVariantList analog_list;
     for (int analog_id = 0; analog_id < Settings::NativeAnalog::NumAnalogs; ++analog_id) {
         const Common::ParamPackage param = emulated_controller->GetStickParam(analog_id);
+        QVariantList directions;
         for (int sub_button_id = 0; sub_button_id < ANALOG_SUB_BUTTONS_NUM; ++sub_button_id) {
-            auto* const analog_button = analog_map_buttons[analog_id][sub_button_id];
-
-            if (analog_button == nullptr) {
-                continue;
-            }
-
-            analog_button->setText(AnalogToText(param, analog_sub_buttons[sub_button_id]));
+            directions.push_back(AnalogToText(param, analog_sub_buttons[sub_button_id]));
         }
-
-        analog_map_modifier_button[analog_id]->setText(
-            ButtonToText(Common::ParamPackage{param.Get("modifier", "")}));
-
-        const auto deadzone_label = analog_map_deadzone_label[analog_id];
-        const auto deadzone_slider = analog_map_deadzone_slider[analog_id];
-        const auto modifier_groupbox = analog_map_modifier_groupbox[analog_id];
-        const auto modifier_label = analog_map_modifier_label[analog_id];
-        const auto modifier_slider = analog_map_modifier_slider[analog_id];
-        const auto range_groupbox = analog_map_range_groupbox[analog_id];
-        const auto range_spinbox = analog_map_range_spinbox[analog_id];
-
-        int slider_value;
         const bool is_controller = input_subsystem->IsController(param);
-
+        QVariantMap map;
+        map.insert(QStringLiteral("directionTexts"), directions);
+        map.insert(QStringLiteral("modifierText"),
+                   ButtonToText(Common::ParamPackage{param.Get("modifier", "")}));
+        map.insert(QStringLiteral("controllerMode"), is_controller);
         if (is_controller) {
-            slider_value = static_cast<int>(param.Get("deadzone", 0.15f) * 100);
-            deadzone_label->setText(tr("Deadzone: %1%").arg(slider_value));
-            deadzone_slider->setValue(slider_value);
-            range_spinbox->setValue(static_cast<int>(param.Get("range", 0.95f) * 100));
+            map.insert(QStringLiteral("deadzone"),
+                       static_cast<int>(param.Get("deadzone", 0.15f) * 100));
+            map.insert(QStringLiteral("modifierRange"), 50);
+            map.insert(QStringLiteral("range"), static_cast<int>(param.Get("range", 0.95f) * 100));
         } else {
-            slider_value = static_cast<int>(param.Get("modifier_scale", 0.5f) * 100);
-            modifier_label->setText(tr("Modifier Range: %1%").arg(slider_value));
-            modifier_slider->setValue(slider_value);
+            map.insert(QStringLiteral("deadzone"), 15);
+            map.insert(QStringLiteral("modifierRange"),
+                       static_cast<int>(param.Get("modifier_scale", 0.5f) * 100));
+            map.insert(QStringLiteral("range"), 95);
         }
-
-        deadzone_label->setVisible(is_controller);
-        deadzone_slider->setVisible(is_controller);
-        modifier_groupbox->setVisible(!is_controller);
-        modifier_label->setVisible(!is_controller);
-        modifier_slider->setVisible(!is_controller);
-        range_groupbox->setVisible(is_controller);
+        analog_list.push_back(map);
     }
+    analog_data_ = analog_list;
+}
+
+void ConfigureInputPlayer::UpdateUI() {
+    UpdateBindingTexts();
+    UpdateAnalogData();
+    emit bindingsChanged();
+}
+
+Core::HID::NpadStyleIndex ConfigureInputPlayer::CurrentControllerType() const {
+    if (debug) {
+        return Core::HID::NpadStyleIndex::Fullkey;
+    }
+    return GetControllerTypeFromIndex(controller_type_index_);
+}
+
+void ConfigureInputPlayer::UpdateLayoutFlags() {
+    const Core::HID::NpadStyleIndex layout = CurrentControllerType();
+    game_cube_layout_ = layout == Core::HID::NpadStyleIndex::GameCube;
+
+    show_left_stick_ = layout != Core::HID::NpadStyleIndex::JoyconRight;
+    show_right_stick_ = layout != Core::HID::NpadStyleIndex::JoyconLeft;
+    show_dpad_ = layout != Core::HID::NpadStyleIndex::JoyconRight;
+    show_face_buttons_ = layout != Core::HID::NpadStyleIndex::JoyconLeft;
+    show_left_shoulder_ = layout != Core::HID::NpadStyleIndex::JoyconRight;
+    show_right_shoulder_ = layout != Core::HID::NpadStyleIndex::JoyconLeft;
+    show_mouse_panning_ = player_index == 0;
+
+    if (debug) {
+        show_motion_left_ = false;
+        show_motion_right_ = false;
+    } else {
+        switch (layout) {
+        case Core::HID::NpadStyleIndex::Fullkey:
+        case Core::HID::NpadStyleIndex::JoyconLeft:
+        case Core::HID::NpadStyleIndex::Handheld:
+            show_motion_left_ = true;
+            show_motion_right_ = false;
+            break;
+        case Core::HID::NpadStyleIndex::JoyconRight:
+            show_motion_left_ = false;
+            show_motion_right_ = true;
+            break;
+        case Core::HID::NpadStyleIndex::GameCube:
+            show_motion_left_ = false;
+            show_motion_right_ = false;
+            break;
+        case Core::HID::NpadStyleIndex::JoyconDual:
+        default:
+            show_motion_left_ = true;
+            show_motion_right_ = true;
+            break;
+        }
+    }
+
+    QVariantList visible;
+    visible.fill(true, Settings::NativeButton::NumButtons);
+    using namespace Settings::NativeButton;
+    visible[SLLeft] = layout == Core::HID::NpadStyleIndex::JoyconLeft;
+    visible[SRLeft] = layout == Core::HID::NpadStyleIndex::JoyconLeft;
+    visible[SLRight] = layout == Core::HID::NpadStyleIndex::JoyconRight;
+    visible[SRRight] = layout == Core::HID::NpadStyleIndex::JoyconRight;
+    visible[Plus] = layout != Core::HID::NpadStyleIndex::JoyconLeft;
+    visible[Minus] = layout != Core::HID::NpadStyleIndex::JoyconRight &&
+                     layout != Core::HID::NpadStyleIndex::GameCube;
+    visible[Home] = layout != Core::HID::NpadStyleIndex::JoyconLeft;
+    visible[Screenshot] = false;
+    button_visible_ = visible;
+
+    QVariantList enabled;
+    enabled.fill(true, Settings::NativeButton::NumButtons);
+    if (layout == Core::HID::NpadStyleIndex::GameCube) {
+        enabled[Home] = false;
+        enabled[LStick] = false;
+        enabled[RStick] = false;
+        enabled[L] = false;
+    }
+    if (debug) {
+        enabled[Home] = false;
+        enabled[Screenshot] = false;
+    }
+    button_enabled_ = enabled;
+
+    emit layoutChanged();
 }
 
 void ConfigureInputPlayer::SetConnectableControllers() {
     const auto npad_style_set = hid_core.GetSupportedStyleTag();
     index_controller_type_pairs.clear();
-    ui->comboControllerType->clear();
 
-    const auto add_item = [&](Core::HID::NpadStyleIndex controller_type,
-                              const QString& controller_name) {
-        index_controller_type_pairs.emplace_back(ui->comboControllerType->count(), controller_type);
-        ui->comboControllerType->addItem(controller_name);
+    const auto add_item = [&](Core::HID::NpadStyleIndex controller_type) {
+        index_controller_type_pairs.emplace_back(
+            static_cast<int>(index_controller_type_pairs.size()), controller_type);
     };
 
     if (npad_style_set.fullkey == 1) {
-        add_item(Core::HID::NpadStyleIndex::Fullkey, tr("Pro Controller"));
+        add_item(Core::HID::NpadStyleIndex::Fullkey);
     }
-
     if (npad_style_set.joycon_dual == 1) {
-        add_item(Core::HID::NpadStyleIndex::JoyconDual, tr("Dual Joycons"));
+        add_item(Core::HID::NpadStyleIndex::JoyconDual);
     }
-
     if (npad_style_set.joycon_left == 1) {
-        add_item(Core::HID::NpadStyleIndex::JoyconLeft, tr("Left Joycon"));
+        add_item(Core::HID::NpadStyleIndex::JoyconLeft);
     }
-
     if (npad_style_set.joycon_right == 1) {
-        add_item(Core::HID::NpadStyleIndex::JoyconRight, tr("Right Joycon"));
+        add_item(Core::HID::NpadStyleIndex::JoyconRight);
     }
-
     if (player_index == 0 && npad_style_set.handheld == 1) {
-        add_item(Core::HID::NpadStyleIndex::Handheld, tr("Handheld"));
+        add_item(Core::HID::NpadStyleIndex::Handheld);
     }
-
     if (npad_style_set.gamecube == 1) {
-        add_item(Core::HID::NpadStyleIndex::GameCube, tr("GameCube Controller"));
+        add_item(Core::HID::NpadStyleIndex::GameCube);
     }
-
     if (!Settings::values.enable_all_controllers) {
         return;
     }
-
     if (npad_style_set.palma == 1) {
-        add_item(Core::HID::NpadStyleIndex::Pokeball, tr("Poke Ball Plus"));
+        add_item(Core::HID::NpadStyleIndex::Pokeball);
     }
-
     if (npad_style_set.lark == 1) {
-        add_item(Core::HID::NpadStyleIndex::NES, tr("NES Controller"));
+        add_item(Core::HID::NpadStyleIndex::NES);
     }
-
     if (npad_style_set.lucia == 1) {
-        add_item(Core::HID::NpadStyleIndex::SNES, tr("SNES Controller"));
+        add_item(Core::HID::NpadStyleIndex::SNES);
     }
-
     if (npad_style_set.lagoon == 1) {
-        add_item(Core::HID::NpadStyleIndex::N64, tr("N64 Controller"));
+        add_item(Core::HID::NpadStyleIndex::N64);
     }
-
     if (npad_style_set.lager == 1) {
-        add_item(Core::HID::NpadStyleIndex::SegaGenesis, tr("Sega Genesis"));
+        add_item(Core::HID::NpadStyleIndex::SegaGenesis);
     }
 }
 
 Core::HID::NpadStyleIndex ConfigureInputPlayer::GetControllerTypeFromIndex(int index) const {
-    const auto it =
-        std::find_if(index_controller_type_pairs.begin(), index_controller_type_pairs.end(),
-                     [index](const auto& pair) { return pair.first == index; });
-
+    const auto it = std::find_if(index_controller_type_pairs.begin(),
+                                 index_controller_type_pairs.end(),
+                                 [index](const auto& pair) { return pair.first == index; });
     if (it == index_controller_type_pairs.end()) {
         return Core::HID::NpadStyleIndex::Fullkey;
     }
-
     return it->second;
 }
 
 int ConfigureInputPlayer::GetIndexFromControllerType(Core::HID::NpadStyleIndex type) const {
-    const auto it =
-        std::find_if(index_controller_type_pairs.begin(), index_controller_type_pairs.end(),
-                     [type](const auto& pair) { return pair.second == type; });
-
+    const auto it = std::find_if(index_controller_type_pairs.begin(),
+                                 index_controller_type_pairs.end(),
+                                 [type](const auto& pair) { return pair.second == type; });
     if (it == index_controller_type_pairs.end()) {
         return -1;
     }
-
     return it->first;
 }
 
-void ConfigureInputPlayer::UpdateInputDevices() {
-    input_devices = input_subsystem->GetInputDevices();
-    ui->comboDevices->clear();
-    for (const auto& device : input_devices) {
-        const auto name = QString::fromStdString(device.Get("display", "Unknown"));
-        ui->comboDevices->addItem(name);
-        ui->comboDevices->setItemData(ui->comboDevices->count() - 1, name, Qt::ToolTipRole);
-    }
-}
-
-void ConfigureInputPlayer::UpdateControllerAvailableButtons() {
-    auto layout = GetControllerTypeFromIndex(ui->comboControllerType->currentIndex());
-    if (debug) {
-        layout = Core::HID::NpadStyleIndex::Fullkey;
-    }
-
-    const std::array<QWidget*, 19> layout_show = {
-        ui->buttonShoulderButtonsSLSRLeft,
-        ui->buttonShoulderButtonsSLSRRight,
-        ui->horizontalSpacerShoulderButtonsWidget,
-        ui->horizontalSpacerShoulderButtonsWidget2,
-        ui->horizontalSpacerShoulderButtonsWidget3,
-        ui->horizontalSpacerShoulderButtonsWidget4,
-        ui->buttonShoulderButtonsLeft,
-        ui->buttonMiscButtonsMinusGroup,
-        ui->bottomLeft,
-        ui->LStick,
-        ui->Dpad,
-        ui->buttonShoulderButtonsRight,
-        ui->buttonMiscButtonsPlusGroup,
-        ui->buttonMiscButtonsHomeGroup,
-        ui->bottomRight,
-        ui->faceButtons,
-        ui->RStick,
-        ui->buttonMiscButtonsMinusGroup,
-        ui->buttonMiscButtonsScreenshotGroup,
-    };
-
-    for (auto* widget : layout_show) {
-        widget->show();
-    }
-
-    std::vector<QWidget*> layout_hidden;
-    switch (layout) {
-    case Core::HID::NpadStyleIndex::Fullkey:
-    case Core::HID::NpadStyleIndex::Handheld:
-        layout_hidden = {
-            ui->buttonShoulderButtonsSLSRLeft,          ui->buttonShoulderButtonsSLSRRight,
-            ui->horizontalSpacerShoulderButtonsWidget2, ui->horizontalSpacerShoulderButtonsWidget4,
-            ui->buttonMiscButtonsScreenshotGroup,
-        };
-        break;
-    case Core::HID::NpadStyleIndex::JoyconLeft:
-        layout_hidden = {
-            ui->buttonShoulderButtonsSLSRRight,
-            ui->horizontalSpacerShoulderButtonsWidget2,
-            ui->horizontalSpacerShoulderButtonsWidget3,
-            ui->buttonShoulderButtonsRight,
-            ui->buttonMiscButtonsPlusGroup,
-            ui->buttonMiscButtonsHomeGroup,
-            ui->faceButtons,
-            ui->RStick,
-            ui->buttonMiscButtonsScreenshotGroup,
-        };
-        break;
-    case Core::HID::NpadStyleIndex::JoyconRight:
-        layout_hidden = {
-            ui->buttonShoulderButtonsSLSRLeft,
-            ui->horizontalSpacerShoulderButtonsWidget,
-            ui->horizontalSpacerShoulderButtonsWidget4,
-            ui->buttonShoulderButtonsLeft,
-            ui->buttonMiscButtonsMinusGroup,
-            ui->LStick,
-            ui->Dpad,
-            ui->buttonMiscButtonsScreenshotGroup,
-        };
-        break;
-    case Core::HID::NpadStyleIndex::GameCube:
-        layout_hidden = {
-            ui->buttonShoulderButtonsSLSRLeft,
-            ui->buttonShoulderButtonsSLSRRight,
-            ui->horizontalSpacerShoulderButtonsWidget2,
-            ui->horizontalSpacerShoulderButtonsWidget4,
-            ui->buttonMiscButtonsMinusGroup,
-            ui->buttonMiscButtonsScreenshotGroup,
-        };
-        break;
-    case Core::HID::NpadStyleIndex::JoyconDual:
-        layout_hidden = {
-            ui->buttonShoulderButtonsSLSRLeft,
-            ui->buttonShoulderButtonsSLSRRight,
-            ui->buttonMiscButtonsScreenshotGroup,
-        };
-        break;
-    default:
-        break;
-    }
-
-    for (auto* widget : layout_hidden) {
-        widget->hide();
-    }
-}
-
-void ConfigureInputPlayer::UpdateControllerEnabledButtons() {
-    auto layout = GetControllerTypeFromIndex(ui->comboControllerType->currentIndex());
-    if (debug) {
-        layout = Core::HID::NpadStyleIndex::Fullkey;
-    }
-
-    const std::array<QWidget*, 3> layout_enable = {
-        ui->buttonLStickPressedGroup,
-        ui->groupRStickPressed,
-        ui->buttonShoulderButtonsButtonLGroup,
-    };
-
-    for (auto* widget : layout_enable) {
-        widget->setEnabled(true);
-    }
-
-    std::vector<QWidget*> layout_disable;
-    switch (layout) {
-    case Core::HID::NpadStyleIndex::Fullkey:
-    case Core::HID::NpadStyleIndex::JoyconDual:
-    case Core::HID::NpadStyleIndex::Handheld:
-    case Core::HID::NpadStyleIndex::JoyconLeft:
-    case Core::HID::NpadStyleIndex::JoyconRight:
-        break;
-    case Core::HID::NpadStyleIndex::GameCube:
-        layout_disable = {
-            ui->buttonHome,
-            ui->buttonLStickPressedGroup,
-            ui->groupRStickPressed,
-            ui->buttonShoulderButtonsButtonLGroup,
-        };
-        break;
-    default:
-        break;
-    }
-
-    for (auto* widget : layout_disable) {
-        widget->setEnabled(false);
-    }
-}
-
-void ConfigureInputPlayer::UpdateMotionButtons() {
-    if (debug) {
-        ui->buttonMotionLeftGroup->hide();
-        ui->buttonMotionRightGroup->hide();
-        return;
-    }
-
-    switch (GetControllerTypeFromIndex(ui->comboControllerType->currentIndex())) {
-    case Core::HID::NpadStyleIndex::Fullkey:
-    case Core::HID::NpadStyleIndex::JoyconLeft:
-    case Core::HID::NpadStyleIndex::Handheld:
-        ui->buttonMotionLeftGroup->show();
-        ui->buttonMotionRightGroup->hide();
-        break;
-    case Core::HID::NpadStyleIndex::JoyconRight:
-        ui->buttonMotionLeftGroup->hide();
-        ui->buttonMotionRightGroup->show();
-        break;
-    case Core::HID::NpadStyleIndex::GameCube:
-        ui->buttonMotionLeftGroup->hide();
-        ui->buttonMotionRightGroup->hide();
-        break;
-    case Core::HID::NpadStyleIndex::JoyconDual:
-    default:
-        ui->buttonMotionLeftGroup->show();
-        ui->buttonMotionRightGroup->show();
-        break;
-    }
-}
-
-void ConfigureInputPlayer::UpdateControllerButtonNames() {
-    auto layout = GetControllerTypeFromIndex(ui->comboControllerType->currentIndex());
-    if (debug) {
-        layout = Core::HID::NpadStyleIndex::Fullkey;
-    }
-
-    switch (layout) {
-    case Core::HID::NpadStyleIndex::Fullkey:
-    case Core::HID::NpadStyleIndex::JoyconDual:
-    case Core::HID::NpadStyleIndex::Handheld:
-    case Core::HID::NpadStyleIndex::JoyconLeft:
-    case Core::HID::NpadStyleIndex::JoyconRight:
-        ui->buttonMiscButtonsPlusGroup->setTitle(tr("Plus"));
-        ui->buttonShoulderButtonsButtonZLGroup->setTitle(tr("ZL"));
-        ui->buttonShoulderButtonsZRGroup->setTitle(tr("ZR"));
-        ui->buttonShoulderButtonsRGroup->setTitle(tr("R"));
-        ui->LStick->setTitle(tr("Left Stick"));
-        ui->RStick->setTitle(tr("Right Stick"));
-        break;
-    case Core::HID::NpadStyleIndex::GameCube:
-        ui->buttonMiscButtonsPlusGroup->setTitle(tr("Start / Pause"));
-        ui->buttonShoulderButtonsButtonZLGroup->setTitle(tr("L"));
-        ui->buttonShoulderButtonsZRGroup->setTitle(tr("R"));
-        ui->buttonShoulderButtonsRGroup->setTitle(tr("Z"));
-        ui->LStick->setTitle(tr("Control Stick"));
-        ui->RStick->setTitle(tr("C-Stick"));
-        break;
-    default:
-        break;
-    }
-}
-
 void ConfigureInputPlayer::UpdateMappingWithDefaults() {
-    if (ui->comboDevices->currentIndex() == 0) {
+    if (device_index_ == 0) {
         return;
     }
 
     for (int button_id = 0; button_id < Settings::NativeButton::NumButtons; ++button_id) {
-        const auto* const button = button_map[button_id];
-        if (button == nullptr) {
-            continue;
-        }
         emulated_controller->SetButtonParam(button_id, {});
     }
-
     for (int analog_id = 0; analog_id < Settings::NativeAnalog::NumAnalogs; ++analog_id) {
-        for (int sub_button_id = 0; sub_button_id < ANALOG_SUB_BUTTONS_NUM; ++sub_button_id) {
-            const auto* const analog_button = analog_map_buttons[analog_id][sub_button_id];
-            if (analog_button == nullptr) {
-                continue;
-            }
-            emulated_controller->SetStickParam(analog_id, {});
-        }
+        emulated_controller->SetStickParam(analog_id, {});
     }
-
     for (int motion_id = 0; motion_id < Settings::NativeMotion::NumMotions; ++motion_id) {
-        const auto* const motion_button = motion_map[motion_id];
-        if (motion_button == nullptr) {
-            continue;
-        }
         emulated_controller->SetMotionParam(motion_id, {});
     }
 
-    if (ui->comboDevices->currentIndex() == 1 || ui->comboDevices->currentIndex() == 2) {
+    if (device_index_ == 1 || device_index_ == 2) {
         for (int button_id = 0; button_id < Settings::NativeButton::NumButtons; ++button_id) {
             emulated_controller->SetButtonParam(
                 button_id, Common::ParamPackage{InputCommon::GenerateKeyboardParam(
@@ -1409,70 +930,61 @@ void ConfigureInputPlayer::UpdateMappingWithDefaults() {
                     QtConfig::default_analogs[analog_id][sub_button_id])};
                 SetAnalogParam(params, analog_param, analog_sub_buttons[sub_button_id]);
             }
-
             analog_param.Set("modifier", InputCommon::GenerateKeyboardParam(
                                              QtConfig::default_stick_mod[analog_id]));
             emulated_controller->SetStickParam(analog_id, analog_param);
         }
-
         for (int motion_id = 0; motion_id < Settings::NativeMotion::NumMotions; ++motion_id) {
             emulated_controller->SetMotionParam(
                 motion_id, Common::ParamPackage{InputCommon::GenerateKeyboardParam(
                                QtConfig::default_motions[motion_id])});
         }
-
-        if (ui->comboDevices->currentIndex() == 1) {
+        if (device_index_ == 1) {
             UpdateUI();
             return;
         }
     }
 
-    const auto& device = input_devices[ui->comboDevices->currentIndex()];
-    auto button_mappings = input_subsystem->GetButtonMappingForDevice(device);
-    auto analog_mappings = input_subsystem->GetAnalogMappingForDevice(device);
-    auto motion_mappings = input_subsystem->GetMotionMappingForDevice(device);
-
-    for (const auto& button_mapping : button_mappings) {
-        const std::size_t index = button_mapping.first;
-        emulated_controller->SetButtonParam(index, button_mapping.second);
+    if (device_index_ < 0 || static_cast<size_t>(device_index_) >= input_devices.size()) {
+        return;
     }
-    for (const auto& analog_mapping : analog_mappings) {
-        const std::size_t index = analog_mapping.first;
-        emulated_controller->SetStickParam(index, analog_mapping.second);
+    const auto& device = input_devices[device_index_];
+    const auto button_mappings = input_subsystem->GetButtonMappingForDevice(device);
+    const auto analog_mappings = input_subsystem->GetAnalogMappingForDevice(device);
+    const auto motion_mappings = input_subsystem->GetMotionMappingForDevice(device);
+    for (const auto& [index, param] : button_mappings) {
+        emulated_controller->SetButtonParam(index, param);
     }
-    for (const auto& motion_mapping : motion_mappings) {
-        const std::size_t index = motion_mapping.first;
-        emulated_controller->SetMotionParam(index, motion_mapping.second);
+    for (const auto& [index, param] : analog_mappings) {
+        emulated_controller->SetStickParam(index, param);
     }
-
+    for (const auto& [index, param] : motion_mappings) {
+        emulated_controller->SetMotionParam(index, param);
+    }
     UpdateUI();
 }
 
-void ConfigureInputPlayer::HandleClick(
-    QPushButton* button, std::size_t button_id,
-    std::function<void(const Common::ParamPackage&)> new_input_setter,
+void ConfigureInputPlayer::StartPolling(
+    int button_id, std::function<void(const Common::ParamPackage&)> new_input_setter,
     InputCommon::Polling::InputType type) {
     if (timeout_timer->isActive()) {
         return;
     }
-    if (button == ui->buttonMotionLeft || button == ui->buttonMotionRight) {
-        button->setText(tr("Shake!"));
-    } else {
-        button->setText(tr("[waiting]"));
-    }
-    button->setFocus();
-
     input_setter = std::move(new_input_setter);
-
     input_subsystem->BeginMapping(type);
 
-    QWidget::grabMouse();
-    QWidget::grabKeyboard();
+    if (View() != nullptr) {
+        View()->grabMouse();
+        View()->grabKeyboard();
+        View()->setFocus();
+    }
 
-    if (type == InputCommon::Polling::InputType::Button) {
-        ui->controllerFrame->BeginMappingButton(button_id);
-    } else if (type == InputCommon::Polling::InputType::Stick) {
-        ui->controllerFrame->BeginMappingAnalog(button_id);
+    if (preview_ != nullptr) {
+        if (type == InputCommon::Polling::InputType::Button) {
+            preview_->BeginMappingButton(button_id);
+        } else if (type == InputCommon::Polling::InputType::Stick) {
+            preview_->BeginMappingAnalog(button_id);
+        }
     }
 
     timeout_timer->start(4000);
@@ -1484,51 +996,435 @@ void ConfigureInputPlayer::SetPollingResult(const Common::ParamPackage& params, 
     poll_timer->stop();
     input_subsystem->StopMapping();
 
-    QWidget::releaseMouse();
-    QWidget::releaseKeyboard();
+    if (View() != nullptr) {
+        View()->releaseMouse();
+        View()->releaseKeyboard();
+    }
 
-    if (!abort) {
+    if (!abort && input_setter) {
         (*input_setter)(params);
     }
 
     UpdateUI();
     UpdateInputDeviceCombobox();
-    ui->controllerFrame->EndMapping();
-
+    if (preview_ != nullptr) {
+        preview_->EndMapping();
+    }
     input_setter = std::nullopt;
 }
 
 bool ConfigureInputPlayer::IsInputAcceptable(const Common::ParamPackage& params) const {
-    if (ui->comboDevices->currentIndex() == 0) {
+    if (device_index_ == 0) {
         return true;
     }
-
     if (params.Has("motion")) {
         return true;
     }
-
-    if (ui->comboDevices->currentIndex() == 1 || ui->comboDevices->currentIndex() == 2) {
+    if (device_index_ == 1 || device_index_ == 2) {
         return params.Get("engine", "") == "keyboard" || params.Get("engine", "") == "mouse";
     }
-
-    const auto& current_input_device = input_devices[ui->comboDevices->currentIndex()];
+    if (device_index_ < 0 || static_cast<size_t>(device_index_) >= input_devices.size()) {
+        return false;
+    }
+    const auto& current_input_device = input_devices[device_index_];
     return params.Get("engine", "") == current_input_device.Get("engine", "") &&
            (params.Get("guid", "") == current_input_device.Get("guid", "") ||
             params.Get("guid", "") == current_input_device.Get("guid2", "")) &&
            params.Get("port", 0) == current_input_device.Get("port", 0);
 }
 
+void ConfigureInputPlayer::configureButton(int button_id) {
+    if (button_id < 0 || button_id >= Settings::NativeButton::NumButtons
+        || timeout_timer->isActive()) {
+        return;
+    }
+    if (button_texts_.size() < Settings::NativeButton::NumButtons) {
+        UpdateBindingTexts();
+    }
+    button_texts_[button_id] = tr("[waiting]");
+    emit bindingsChanged();
+
+    StartPolling(
+        button_id,
+        [this, button_id](const Common::ParamPackage& params) {
+            emulated_controller->SetButtonParam(button_id, params);
+        },
+        InputCommon::Polling::InputType::Button);
+}
+
+void ConfigureInputPlayer::configureAnalogButton(int analog_id, int sub_button_id) {
+    if (analog_id < 0 || analog_id >= Settings::NativeAnalog::NumAnalogs || sub_button_id < 0
+        || sub_button_id >= ANALOG_SUB_BUTTONS_NUM || timeout_timer->isActive()) {
+        return;
+    }
+    if (!map_analog_stick_accepted) {
+        map_analog_stick_accepted =
+            QMessageBox::information(
+                this, tr("Map Analog Stick"),
+                tr("After pressing OK, first move your joystick horizontally, and then vertically.\n"
+                   "To invert the axes, first move your joystick vertically, and then horizontally."),
+                QMessageBox::Ok | QMessageBox::Cancel) == QMessageBox::Ok;
+        if (!map_analog_stick_accepted) {
+            return;
+        }
+    }
+
+    if (analog_data_.size() <= analog_id) {
+        UpdateAnalogData();
+    }
+    QVariantList list = analog_data_;
+    QVariantMap map = list[analog_id].toMap();
+    QVariantList directions = map.value(QStringLiteral("directionTexts")).toList();
+    if (directions.size() > sub_button_id) {
+        directions[sub_button_id] = tr("[waiting]");
+    }
+    map.insert(QStringLiteral("directionTexts"), directions);
+    list[analog_id] = map;
+    analog_data_ = list;
+    emit bindingsChanged();
+
+    StartPolling(
+        analog_id,
+        [this, analog_id, sub_button_id](const Common::ParamPackage& params) {
+            Common::ParamPackage param = emulated_controller->GetStickParam(analog_id);
+            SetAnalogParam(params, param, analog_sub_buttons[sub_button_id]);
+            if (input_subsystem->IsStickInverted(param)) {
+                switch (analog_id) {
+                case Settings::NativeAnalog::LStick: {
+                    const bool invert_value = param.Get("invert_x", "+") == "-";
+                    param.Set("invert_x", invert_value ? "+" : "-");
+                    break;
+                }
+                case Settings::NativeAnalog::RStick: {
+                    const bool invert_value = param.Get("invert_y", "+") == "-";
+                    param.Set("invert_y", invert_value ? "+" : "-");
+                    break;
+                }
+                default:
+                    break;
+                }
+            }
+            emulated_controller->SetStickParam(analog_id, param);
+        },
+        InputCommon::Polling::InputType::Stick);
+}
+
+void ConfigureInputPlayer::configureModifier(int analog_id) {
+    if (analog_id < 0 || analog_id >= Settings::NativeAnalog::NumAnalogs
+        || timeout_timer->isActive()) {
+        return;
+    }
+    if (analog_data_.size() <= analog_id) {
+        UpdateAnalogData();
+    }
+    QVariantList list = analog_data_;
+    QVariantMap map = list[analog_id].toMap();
+    map.insert(QStringLiteral("modifierText"), tr("[waiting]"));
+    list[analog_id] = map;
+    analog_data_ = list;
+    emit bindingsChanged();
+
+    StartPolling(
+        analog_id,
+        [this, analog_id](const Common::ParamPackage& params) {
+            Common::ParamPackage param = emulated_controller->GetStickParam(analog_id);
+            param.Set("modifier", params.Serialize());
+            emulated_controller->SetStickParam(analog_id, param);
+        },
+        InputCommon::Polling::InputType::Button);
+}
+
+void ConfigureInputPlayer::configureMotion(int motion_id) {
+    if (motion_id < 0 || motion_id >= Settings::NativeMotion::NumMotions
+        || timeout_timer->isActive()) {
+        return;
+    }
+    if (motion_texts_.size() < Settings::NativeMotion::NumMotions) {
+        UpdateBindingTexts();
+    }
+    motion_texts_[motion_id] = tr("Shake!");
+    emit bindingsChanged();
+
+    StartPolling(
+        motion_id,
+        [this, motion_id](const Common::ParamPackage& params) {
+            emulated_controller->SetMotionParam(motion_id, params);
+        },
+        InputCommon::Polling::InputType::Motion);
+}
+
+void ConfigureInputPlayer::openMousePanningDialog() {
+    if (player_index != 0 || input_subsystem == nullptr) {
+        return;
+    }
+    const auto right_stick_param =
+        emulated_controller->GetStickParam(Settings::NativeAnalog::RStick);
+    ConfigureMousePanning dialog(this, input_subsystem,
+                                 right_stick_param.Get("deadzone", 0.0f),
+                                 right_stick_param.Get("range", 1.0f));
+    if (dialog.exec() == QDialog::Accepted) {
+        dialog.ApplyConfiguration();
+    }
+}
+
+void ConfigureInputPlayer::showButtonMenu(int button_id, int global_x, int global_y) {
+    if (button_id < 0 || button_id >= Settings::NativeButton::NumButtons) {
+        return;
+    }
+    QMenu context_menu(this);
+    Common::ParamPackage param = emulated_controller->GetButtonParam(button_id);
+    context_menu.addAction(tr("Clear"), [&] {
+        emulated_controller->SetButtonParam(button_id, {});
+        UpdateUI();
+    });
+    if (param.Has("code") || param.Has("button") || param.Has("hat")) {
+        context_menu.addAction(tr("Invert button"), [&] {
+            const bool invert_value = !param.Get("inverted", false);
+            param.Set("inverted", invert_value);
+            emulated_controller->SetButtonParam(button_id, param);
+            UpdateUI();
+        });
+        context_menu.addAction(tr("Toggle button"), [&] {
+            const bool toggle_value = !param.Get("toggle", false);
+            param.Set("toggle", toggle_value);
+            emulated_controller->SetButtonParam(button_id, param);
+            UpdateUI();
+        });
+        context_menu.addAction(tr("Turbo button"), [&] {
+            const bool turbo_value = !param.Get("turbo", false);
+            param.Set("turbo", turbo_value);
+            emulated_controller->SetButtonParam(button_id, param);
+            UpdateUI();
+        });
+    }
+    if (param.Has("axis")) {
+        context_menu.addAction(tr("Invert axis"), [&] {
+            const bool toggle_value = !(param.Get("invert", "+") == "-");
+            param.Set("invert", toggle_value ? "-" : "+");
+            emulated_controller->SetButtonParam(button_id, param);
+            UpdateUI();
+        });
+        context_menu.addAction(tr("Invert button"), [&] {
+            const bool invert_value = !param.Get("inverted", false);
+            param.Set("inverted", invert_value);
+            emulated_controller->SetButtonParam(button_id, param);
+            UpdateUI();
+        });
+        context_menu.addAction(tr("Set threshold"), [&] {
+            const int button_threshold =
+                static_cast<int>(param.Get("threshold", 0.5f) * 100.0f);
+            const int new_threshold = QInputDialog::getInt(
+                this, tr("Set threshold"), tr("Choose a value between 0% and 100%"),
+                button_threshold, 0, 100);
+            param.Set("threshold", new_threshold / 100.0f);
+            if (button_id == Settings::NativeButton::ZL) {
+                zl_threshold_ = new_threshold;
+            }
+            if (button_id == Settings::NativeButton::ZR) {
+                zr_threshold_ = new_threshold;
+            }
+            emulated_controller->SetButtonParam(button_id, param);
+            UpdateUI();
+        });
+        context_menu.addAction(tr("Toggle axis"), [&] {
+            const bool toggle_value = !param.Get("toggle", false);
+            param.Set("toggle", toggle_value);
+            emulated_controller->SetButtonParam(button_id, param);
+            UpdateUI();
+        });
+    }
+    context_menu.exec(QPoint(global_x, global_y));
+}
+
+void ConfigureInputPlayer::showAnalogMenu(int analog_id, int sub_button_id, int global_x,
+                                          int global_y) {
+    if (analog_id < 0 || analog_id >= Settings::NativeAnalog::NumAnalogs || sub_button_id < 0
+        || sub_button_id >= ANALOG_SUB_BUTTONS_NUM) {
+        return;
+    }
+    QMenu context_menu(this);
+    Common::ParamPackage param = emulated_controller->GetStickParam(analog_id);
+    context_menu.addAction(tr("Clear"), [&] {
+        if (param.Get("engine", "") != "analog_from_button") {
+            emulated_controller->SetStickParam(analog_id, {});
+            UpdateUI();
+            return;
+        }
+        switch (sub_button_id) {
+        case 0:
+            param.Erase("up");
+            break;
+        case 1:
+            param.Erase("down");
+            break;
+        case 2:
+            param.Erase("left");
+            break;
+        case 3:
+            param.Erase("right");
+            break;
+        }
+        emulated_controller->SetStickParam(analog_id, param);
+        UpdateUI();
+    });
+    context_menu.addAction(tr("Center axis"), [&] {
+        const auto stick_value = emulated_controller->GetSticksValues()[analog_id];
+        const float offset_x = stick_value.x.properties.offset;
+        const float offset_y = stick_value.y.properties.offset;
+        float raw_value_x = stick_value.x.raw_value;
+        float raw_value_y = stick_value.y.raw_value;
+        if (std::abs(offset_x) < 0.5f) {
+            if (raw_value_x > 0) {
+                raw_value_x *= 1 + offset_x;
+            } else {
+                raw_value_x *= 1 - offset_x;
+            }
+        }
+        if (std::abs(offset_x) < 0.5f) {
+            if (raw_value_y > 0) {
+                raw_value_y *= 1 + offset_y;
+            } else {
+                raw_value_y *= 1 - offset_y;
+            }
+        }
+        param.Set("offset_x", -raw_value_x + offset_x);
+        param.Set("offset_y", -raw_value_y + offset_y);
+        emulated_controller->SetStickParam(analog_id, param);
+    });
+    context_menu.addAction(tr("Invert axis"), [&] {
+        if (sub_button_id == 2 || sub_button_id == 3) {
+            const bool invert_value = param.Get("invert_x", "+") == "-";
+            param.Set("invert_x", invert_value ? "+" : "-");
+            emulated_controller->SetStickParam(analog_id, param);
+        }
+        if (sub_button_id == 0 || sub_button_id == 1) {
+            const bool invert_value = param.Get("invert_y", "+") == "-";
+            param.Set("invert_y", invert_value ? "+" : "-");
+            emulated_controller->SetStickParam(analog_id, param);
+        }
+        UpdateUI();
+    });
+    context_menu.exec(QPoint(global_x, global_y));
+}
+
+void ConfigureInputPlayer::showModifierMenu(int analog_id, int global_x, int global_y) {
+    if (analog_id < 0 || analog_id >= Settings::NativeAnalog::NumAnalogs) {
+        return;
+    }
+    QMenu context_menu(this);
+    Common::ParamPackage param = emulated_controller->GetStickParam(analog_id);
+    context_menu.addAction(tr("Clear"), [&] {
+        param.Set("modifier", "");
+        emulated_controller->SetStickParam(analog_id, param);
+        UpdateUI();
+    });
+    context_menu.addAction(tr("Toggle button"), [&] {
+        Common::ParamPackage modifier_param{param.Get("modifier", "")};
+        const bool toggle_value = !modifier_param.Get("toggle", false);
+        modifier_param.Set("toggle", toggle_value);
+        param.Set("modifier", modifier_param.Serialize());
+        emulated_controller->SetStickParam(analog_id, param);
+        UpdateUI();
+    });
+    context_menu.addAction(tr("Invert button"), [&] {
+        Common::ParamPackage modifier_param{param.Get("modifier", "")};
+        const bool invert_value = !modifier_param.Get("inverted", false);
+        modifier_param.Set("inverted", invert_value);
+        param.Set("modifier", modifier_param.Serialize());
+        emulated_controller->SetStickParam(analog_id, param);
+        UpdateUI();
+    });
+    context_menu.exec(QPoint(global_x, global_y));
+}
+
+void ConfigureInputPlayer::showMotionMenu(int motion_id, int global_x, int global_y) {
+    if (motion_id < 0 || motion_id >= Settings::NativeMotion::NumMotions) {
+        return;
+    }
+    QMenu context_menu(this);
+    Common::ParamPackage param = emulated_controller->GetMotionParam(motion_id);
+    context_menu.addAction(tr("Clear"), [&] {
+        emulated_controller->SetMotionParam(motion_id, {});
+        UpdateUI();
+    });
+    if (param.Has("motion")) {
+        context_menu.addAction(tr("Set gyro threshold"), [&] {
+            const int gyro_threshold = static_cast<int>(param.Get("threshold", 0.007f) * 1000.0f);
+            const int new_threshold = QInputDialog::getInt(
+                this, tr("Set threshold"), tr("Choose a value between 0% and 100%"),
+                gyro_threshold, 0, 100);
+            param.Set("threshold", new_threshold / 1000.0f);
+            emulated_controller->SetMotionParam(motion_id, param);
+        });
+        context_menu.addAction(tr("Calibrate sensor"), [&] {
+            emulated_controller->StartMotionCalibration();
+        });
+    }
+    context_menu.exec(QPoint(global_x, global_y));
+}
+
+void ConfigureInputPlayer::setTriggerThreshold(int button_id, int value) {
+    if (button_id == Settings::NativeButton::ZL) {
+        zl_threshold_ = value;
+    } else if (button_id == Settings::NativeButton::ZR) {
+        zr_threshold_ = value;
+    } else {
+        return;
+    }
+    Common::ParamPackage param = emulated_controller->GetButtonParam(button_id);
+    if (param.Has("threshold")) {
+        param.Set("threshold", value / 100.0f);
+        emulated_controller->SetButtonParam(button_id, param);
+    }
+    emit bindingsChanged();
+}
+
+void ConfigureInputPlayer::setAnalogDeadzone(int analog_id, int value) {
+    if (analog_id < 0 || analog_id >= Settings::NativeAnalog::NumAnalogs) {
+        return;
+    }
+    Common::ParamPackage param = emulated_controller->GetStickParam(analog_id);
+    param.Set("deadzone", value / 100.0f);
+    emulated_controller->SetStickParam(analog_id, param);
+    UpdateAnalogData();
+    emit bindingsChanged();
+}
+
+void ConfigureInputPlayer::setAnalogModifierRange(int analog_id, int value) {
+    if (analog_id < 0 || analog_id >= Settings::NativeAnalog::NumAnalogs) {
+        return;
+    }
+    Common::ParamPackage param = emulated_controller->GetStickParam(analog_id);
+    param.Set("modifier_scale", value / 100.0f);
+    emulated_controller->SetStickParam(analog_id, param);
+    UpdateAnalogData();
+    emit bindingsChanged();
+}
+
+void ConfigureInputPlayer::setAnalogRange(int analog_id, int value) {
+    if (analog_id < 0 || analog_id >= Settings::NativeAnalog::NumAnalogs) {
+        return;
+    }
+    Common::ParamPackage param = emulated_controller->GetStickParam(analog_id);
+    param.Set("range", value / 100.0f);
+    emulated_controller->SetStickParam(analog_id, param);
+    UpdateAnalogData();
+    emit bindingsChanged();
+}
+
 void ConfigureInputPlayer::mousePressEvent(QMouseEvent* event) {
     if (!input_setter || !event) {
         return;
     }
-
     const auto button = GRenderWindow::QtButtonToMouseButton(event->button());
     input_subsystem->GetMouse()->PressButton(0, 0, button);
     input_subsystem->GetMouse()->NotifyChanged();
 }
 
 void ConfigureInputPlayer::wheelEvent(QWheelEvent* event) {
+    if (!input_setter || !event) {
+        return;
+    }
     const int x = event->angleDelta().x();
     const int y = event->angleDelta().y();
     input_subsystem->GetMouse()->MouseWheelChange(x, y);
@@ -1546,29 +1442,68 @@ void ConfigureInputPlayer::keyPressEvent(QKeyEvent* event) {
 }
 
 bool ConfigureInputPlayer::eventFilter(QObject* object, QEvent* event) {
-    if (object == ui->comboDevices && event->type() == QEvent::MouseButtonPress) {
-        RefreshInputDevices();
+    if (object == View() && input_setter) {
+        switch (event->type()) {
+        case QEvent::KeyPress:
+            keyPressEvent(static_cast<QKeyEvent*>(event));
+            return true;
+        case QEvent::MouseButtonPress:
+            mousePressEvent(static_cast<QMouseEvent*>(event));
+            return true;
+        case QEvent::MouseButtonRelease:
+            return true;
+        case QEvent::Wheel:
+            wheelEvent(static_cast<QWheelEvent*>(event));
+            return true;
+        default:
+            break;
+        }
     }
-    return object->eventFilter(object, event);
+    return QmlTab::eventFilter(object, event);
+}
+
+void ConfigureInputPlayer::loadProfile(int index) {
+    profile_index_ = index;
+    emit selectionChanged();
+    LoadProfile();
+}
+
+void ConfigureInputPlayer::newProfile() {
+    CreateProfile();
+}
+
+void ConfigureInputPlayer::deleteProfile() {
+    DeleteProfile();
+}
+
+void ConfigureInputPlayer::saveProfile() {
+    SaveProfile();
+}
+
+QString ConfigureInputPlayer::CurrentProfileName() const {
+    if (profiles == nullptr || profile_index_ < 0) {
+        return {};
+    }
+    const auto names = profiles->GetInputProfileNames();
+    if (static_cast<size_t>(profile_index_) >= names.size()) {
+        return {};
+    }
+    return QString::fromStdString(names[static_cast<size_t>(profile_index_)]);
 }
 
 void ConfigureInputPlayer::CreateProfile() {
     const auto profile_name =
         LimitableInputDialog::GetText(this, tr("New Profile"), tr("Enter a profile name:"), 1, 30,
                                       LimitableInputDialog::InputLimiter::Filesystem);
-
     if (profile_name.isEmpty()) {
         return;
     }
-
     if (!InputProfiles::IsProfileNameValid(profile_name.toStdString())) {
         QMessageBox::critical(this, tr("Create Input Profile"),
                               tr("The given profile name is not valid!"));
         return;
     }
-
     ApplyConfiguration();
-
     if (!profiles->CreateProfile(profile_name.toStdString(), player_index)) {
         QMessageBox::critical(this, tr("Create Input Profile"),
                               tr("Failed to create the input profile \"%1\"").arg(profile_name));
@@ -1576,20 +1511,17 @@ void ConfigureInputPlayer::CreateProfile() {
         emit RefreshInputProfiles(player_index);
         return;
     }
-
     emit RefreshInputProfiles(player_index);
-
-    ui->comboProfiles->addItem(profile_name);
-    ui->comboProfiles->setCurrentIndex(ui->comboProfiles->count() - 1);
+    UpdateInputProfiles();
+    profile_index_ = static_cast<int>(profiles->GetInputProfileNames().size()) - 1;
+    emit selectionChanged();
 }
 
 void ConfigureInputPlayer::DeleteProfile() {
-    const QString profile_name = ui->comboProfiles->itemText(ui->comboProfiles->currentIndex());
-
+    const QString profile_name = CurrentProfileName();
     if (profile_name.isEmpty()) {
         return;
     }
-
     if (!profiles->DeleteProfile(profile_name.toStdString())) {
         QMessageBox::critical(this, tr("Delete Input Profile"),
                               tr("Failed to delete the input profile \"%1\"").arg(profile_name));
@@ -1597,22 +1529,18 @@ void ConfigureInputPlayer::DeleteProfile() {
         emit RefreshInputProfiles(player_index);
         return;
     }
-
     emit RefreshInputProfiles(player_index);
-
-    ui->comboProfiles->removeItem(ui->comboProfiles->currentIndex());
-    ui->comboProfiles->setCurrentIndex(-1);
+    UpdateInputProfiles();
+    profile_index_ = -1;
+    emit selectionChanged();
 }
 
 void ConfigureInputPlayer::LoadProfile() {
-    const QString profile_name = ui->comboProfiles->itemText(ui->comboProfiles->currentIndex());
-
+    const QString profile_name = CurrentProfileName();
     if (profile_name.isEmpty()) {
         return;
     }
-
     ApplyConfiguration();
-
     if (!profiles->LoadProfile(profile_name.toStdString(), player_index)) {
         QMessageBox::critical(this, tr("Load Input Profile"),
                               tr("Failed to load the input profile \"%1\"").arg(profile_name));
@@ -1620,24 +1548,19 @@ void ConfigureInputPlayer::LoadProfile() {
         emit RefreshInputProfiles(player_index);
         return;
     }
-
     LoadConfiguration();
 }
 
 void ConfigureInputPlayer::SaveProfile() {
     static constexpr size_t HANDHELD_INDEX = 8;
-    const QString profile_name = ui->comboProfiles->itemText(ui->comboProfiles->currentIndex());
-
+    const QString profile_name = CurrentProfileName();
     if (profile_name.isEmpty()) {
         return;
     }
-
     ApplyConfiguration();
-
     const bool is_handheld = player_index == 0 && emulated_controller->GetNpadIdType() ==
                                                       Core::HID::NpadIdType::Handheld;
     const auto profile_player_index = is_handheld ? HANDHELD_INDEX : player_index;
-
     if (!profiles->SaveProfile(profile_name.toStdString(), profile_player_index)) {
         QMessageBox::critical(this, tr("Save Input Profile"),
                               tr("Failed to save the input profile \"%1\"").arg(profile_name));
@@ -1645,24 +1568,4 @@ void ConfigureInputPlayer::SaveProfile() {
         emit RefreshInputProfiles(player_index);
         return;
     }
-}
-
-void ConfigureInputPlayer::UpdateInputProfiles() {
-    ui->comboProfiles->clear();
-
-    int profile_index = -1;
-
-    auto& current_profile = Settings::values.players.GetValue()[player_index].profile_name;
-    std::vector<std::string> profile_names = profiles->GetInputProfileNames();
-    std::string profile_name;
-    for (size_t i = 0; i < profile_names.size(); i++) {
-        profile_name = profile_names[i];
-        ui->comboProfiles->addItem(QString::fromStdString(profile_name));
-        if (current_profile == profile_name) {
-            profile_index = (int)i;
-        }
-    }
-
-    LOG_DEBUG(Frontend, "Setting the current input profile to index {}", profile_index);
-    ui->comboProfiles->setCurrentIndex(profile_index);
 }

@@ -284,7 +284,7 @@ const char* NvnHleReasonText(NvnHleReason reason) {
     case NvnHleReason::EnvironmentOff:
         return "EDEN_NX2_NVN_HLE=0";
     case NvnHleReason::SettingHle:
-        return "Graphics path setting: VTX-HLE (NVN)";
+        return "Graphics path setting: NVN (VTX-HLE)";
     case NvnHleReason::SettingEmulated:
         return "Graphics path setting: Emulated GPU";
     case NvnHleReason::NotSwitch2:

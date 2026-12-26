@@ -73,6 +73,9 @@ public:
         bool progressed = false;
     };
     virtual Step Advance(bool release) = 0;
+    [[nodiscard]] virtual bool WaitsForEvent() const {
+        return false;
+    }
     [[nodiscard]] virtual u64 Order() const = 0;
 };
 
@@ -92,6 +95,7 @@ public:
     [[nodiscard]] size_t Pending() const noexcept {
         return pending;
     }
+    [[nodiscard]] bool WaitsForEvent() const;
     [[nodiscard]] u64 Released() const noexcept {
         return released;
     }

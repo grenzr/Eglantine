@@ -51,6 +51,7 @@
 #include "common/vtx_hle_settings.h"
 #include "qt_common/config/shared_translation.h"
 #include "qt_common/qt_compat.h"
+#include "yuzu/configuration/setting_row.h"
 #include "yuzu/configuration/vtx_hle_grey.h"
 
 namespace ConfigurationShared {
@@ -908,6 +909,35 @@ Widget* Builder::BuildWidget(Settings::BasicSetting* setting,
                              Settings::BasicSetting* other_setting, RequestType request,
                              const QString& suffix) const {
     return BuildWidget(setting, apply_funcs, request, true, 1.0f, other_setting, suffix);
+}
+
+SettingRow* Builder::BuildRow(Settings::BasicSetting* setting,
+                              std::vector<std::function<void(bool)>>& apply_funcs,
+                              QObject* row_parent, RequestType request, bool managed,
+                              float multiplier, Settings::BasicSetting* other_setting,
+                              const QString& suffix) const {
+    if (IsAndroidOnly(*setting)) {
+        return nullptr;
+    }
+
+    if (!Settings::IsConfiguringGlobal() && !setting->Switchable()) {
+        return nullptr;
+    }
+
+    if (setting->Specialization() == Settings::Specialization::Paired) {
+        LOG_DEBUG(Frontend, "\"{}\" has specialization Paired: ignoring", setting->GetLabel());
+        return nullptr;
+    }
+
+    SettingRow* const row =
+        new SettingRow(setting, *translations, *combobox_translations, row_parent, runtime_lock,
+                       apply_funcs, request, managed, multiplier, other_setting, suffix);
+    if (row->Valid()) {
+        if (const auto* const entry = Settings::VtxHle::Find(setting->GetLabel())) {
+            vtx_hle->Track(row, *entry);
+        }
+    }
+    return row;
 }
 
 const ComboboxTranslationMap& Builder::ComboboxTranslations() const {

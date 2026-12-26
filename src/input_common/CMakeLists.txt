@@ -37,7 +37,7 @@ add_library(input_common STATIC
     main.h
 )
 
-if (NOT MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
+if (NOT MSVC)
     target_compile_options(input_common PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>)
     set_property(SOURCE drivers/udp_client.cpp APPEND PROPERTY COMPILE_DEFINITIONS BOOST_ASIO_VERSION_NAMESPACE=eglantine_input_asio)
 endif()
@@ -97,6 +97,16 @@ if (ENABLE_LIBUSB)
 
     target_link_libraries(input_common PRIVATE libusb::usb)
     target_compile_definitions(input_common PRIVATE ENABLE_LIBUSB)
+endif()
+
+if (ENABLE_SW2_NATIVE_CONTROLLERS)
+    target_sources(input_common PRIVATE
+        drivers/switch2_dsp.cpp
+        drivers/switch2_dsp.h
+        drivers/switch2_native.cpp
+        drivers/switch2_native.h)
+    target_link_libraries(input_common PUBLIC sw2_input_bridge)
+    target_compile_definitions(input_common PUBLIC ENABLE_SW2_NATIVE_CONTROLLERS)
 endif()
 
 create_target_directory_groups(input_common)

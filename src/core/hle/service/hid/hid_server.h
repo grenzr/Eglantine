@@ -204,12 +204,24 @@ private:
                                          ClientAppletResourceUserId aruid);
     Result SetSceneIdForPrivateApp(ClientAppletResourceUserId aruid, u64 scene_id);
     Result GetSceneIdForPrivateApp(Out<u64> out_scene_id, ClientAppletResourceUserId aruid);
+    Result InitializeJcms(ClientAppletResourceUserId aruid, u64 t_mem_size,
+                          InCopyHandle<Kernel::KTransferMemory> t_mem);
+    Result FinalizeJcms(ClientAppletResourceUserId aruid);
+    Result StartJcms(u32 handle, ClientAppletResourceUserId aruid);
+    Result StopJcms(u32 handle, ClientAppletResourceUserId aruid);
+    Result InitializeNmouse(u8 pointer_type, s32 width, s32 height,
+                            ClientAppletResourceUserId aruid, u64 t_mem_size,
+                            InCopyHandle<Kernel::KTransferMemory> t_mem);
+    Result FinalizeNmouse(ClientAppletResourceUserId aruid);
+    Result EnableShowingCursor(bool enable, ClientAppletResourceUserId aruid);
     Result InitializeNmouse2(u32 pointer_type, s32 width, s32 height, u32 unknown,
                              ClientAppletResourceUserId aruid, u64 t_mem_size,
                              InCopyHandle<Kernel::KTransferMemory> t_mem);
     Result SetNmousePointerRanges(s32 width, s32 height, ClientAppletResourceUserId aruid);
     Result GetNmousePointerRanges(Out<s32> out_width, Out<s32> out_height,
                                   ClientAppletResourceUserId aruid);
+    Result SetNmousePointerPosition(s32 x, s32 y, ClientAppletResourceUserId aruid, u64 handle);
+    Result EnableNmousePointer(bool enable, ClientAppletResourceUserId aruid, u64 handle);
     Result ActivateConsoleSixAxisSensor(ClientAppletResourceUserId aruid);
     Result StartConsoleSixAxisSensor(Core::HID::ConsoleSixAxisSensorHandle console_sixaxis_handle,
                                      ClientAppletResourceUserId aruid);

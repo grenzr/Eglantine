@@ -60,7 +60,7 @@ inline const std::map<u64, GamePreset> game_presets{
         {"use_vsync", VSyncMode::Mailbox},
        {"use_docked_mode", ConsoleMode::Docked},
        {"scaling_filter", ScalingFilter::ScaleForce},
-       {"anti_aliasing", AntiAliasing::Fxaa}}}},
+       {"anti_aliasing", AntiAliasing::None}}}},
     {OcarinaOfTimeProgramId,
      {"Ocarina of Time",
       {{"backend", RendererBackend::Vulkan},

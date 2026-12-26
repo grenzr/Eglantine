@@ -7,8 +7,9 @@
 #pragma once
 
 #include <array>
-#include <QFrame>
-#include <QPointer>
+#include <QImage>
+#include <QQuickImageProvider>
+#include <QWidget>
 
 #include "common/input.h"
 #include "common/settings_input.h"
@@ -21,11 +22,11 @@ class QLabel;
 using AnalogParam = std::array<Common::ParamPackage, Settings::NativeAnalog::NumAnalogs>;
 using ButtonParam = std::array<Common::ParamPackage, Settings::NativeButton::NumButtons>;
 
-class PlayerControlPreview : public QFrame {
+class PlayerControlPreview : public QWidget {
     Q_OBJECT
 
 public:
-    explicit PlayerControlPreview(QWidget* parent);
+    explicit PlayerControlPreview(QWidget* parent = nullptr);
     ~PlayerControlPreview() override;
 
     void SetController(Core::HID::EmulatedController* controller);
@@ -41,6 +42,11 @@ public:
     void ControllerUpdate(Core::HID::ControllerTriggerType type);
 
     void UpdateInput();
+
+    [[nodiscard]] QImage RenderImage(const QSize& size);
+
+signals:
+    void frameUpdated();
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -213,4 +219,14 @@ private:
     Core::HID::TriggerValues trigger_values{};
     Core::HID::BatteryValues battery_values{};
     Core::HID::MotionState motion_values{};
+};
+
+class PlayerPreviewImageProvider : public QQuickImageProvider {
+public:
+    explicit PlayerPreviewImageProvider(PlayerControlPreview* preview_) : QQuickImageProvider(QQuickImageProvider::Image), preview(preview_) {}
+
+    QImage requestImage(const QString& id, QSize* size, const QSize& requestedSize) override;
+
+private:
+    PlayerControlPreview* preview;
 };

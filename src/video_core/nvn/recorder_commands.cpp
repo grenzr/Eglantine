@@ -38,7 +38,8 @@ struct RecyclableList final : List {
 
 }
 
-std::vector<u64> RecordedWordPool::TryTake(size_t required, size_t limit) {
+std::vector<u64> RecordedWordPool::TryTake(size_t required, size_t limit,
+                                          bool keep_contents) {
     if (required > MAX_WORDS || limit < MIN_WORDS) {
         return {};
     }
@@ -67,6 +68,9 @@ std::vector<u64> RecordedWordPool::TryTake(size_t required, size_t limit) {
         idle[best].swap(idle[idle_count]);
     }
     idle_words -= words.capacity();
+    if (!keep_contents) {
+        words.clear();
+    }
     return words;
 }
 
@@ -79,7 +83,6 @@ void RecordedWordPool::TryPut(std::vector<u64>& words) noexcept {
     if (!lock.owns_lock() || capacity > MAX_IDLE_WORDS - idle_words) {
         return;
     }
-    words.clear();
     idle[idle_count++].swap(words);
     idle_words += capacity;
 }
@@ -679,7 +682,7 @@ bool Recorder::Impl::DrainBindings(CommandBufferObject& cb, bool fast) {
         case static_cast<u32>(ScalarCommand::BindVertexBuffer):
             if (entry.index < 16) {
                 EmitVertexBuffer(*this, cb, entry.index, entry.value, entry.size);
-            } else {
+            } else if (entry.value != 0 || entry.size != 0) {
                 ++stats.bad_argument;
             }
             break;
@@ -757,7 +760,10 @@ bool Recorder::TryRecordScalar(ScalarCommand command, u64 cmd_va, const std::arr
             return true;
         }
         case ScalarCommand::BindVertexBuffer:
-            if (stage >= 16 || !HasRoom(cb, sizeof(BindVertexBuffersPayload) + sizeof(BufferRange))) {
+            if (stage >= 16) {
+                return args[1] == 0 && args[2] == 0;
+            }
+            if (!HasRoom(cb, sizeof(BindVertexBuffersPayload) + sizeof(BufferRange))) {
                 return false;
             }
             EmitVertexBuffer(*impl, cb, static_cast<s32>(stage), args[1], args[2]);
@@ -1010,6 +1016,7 @@ void Recorder::WaitSync(u64 cmd_va, u64 sync_va) {
     if (sync->fence_seq.load() == SYNC_SIGNALED_WITHOUT_FENCE) {
         return;
     }
+    impl->list_waits_recorded.store(true, std::memory_order_release);
     impl->Emit<WaitSyncPayload>(*cb, Op::WaitSync)->sync_serial = sync->serial;
     impl->AddRef(*cb, sync->serial);
 }
@@ -1298,6 +1305,9 @@ void Recorder::BindVertexBuffers(u64 cmd_va, s32 first, s32 count, u64 ranges_va
 void Recorder::BindVertexBuffer(u64 cmd_va, s32 index, u64 address, u64 size) {
     RECORDING(cb)
     if (index < 0 || index >= 16) {
+        if (index >= 16 && address == 0 && size == 0) {
+            return;
+        }
         BAD_ARGUMENT();
     }
     EmitVertexBuffer(*impl, *cb, index, address, size);

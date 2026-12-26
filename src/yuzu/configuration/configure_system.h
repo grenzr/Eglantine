@@ -1,38 +1,34 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: 2016 Citra Emulator Project
+// SPDX-FileCopyrightText: Copyright 2016 Citra Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
 
 #include <functional>
-#include <memory>
 #include <vector>
 
-#include <QWidget>
-#include "common/common_types.h"
-#include "yuzu/configuration/configuration_shared.h"
+#include <QVariantList>
 
-class QCheckBox;
-class QLineEdit;
-class QComboBox;
-class QDateTimeEdit;
+#include "common/common_types.h"
+#include "yuzu/configuration/qml_tab.h"
+
 namespace Core {
 class System;
 }
 
-namespace Ui {
-class ConfigureSystem;
-}
-
 namespace ConfigurationShared {
 class Builder;
-class Widget;
+class SettingRow;
 }
 
-class ConfigureSystem : public ConfigurationShared::Tab {
+class ConfigureSystem : public ConfigurationShared::QmlTab {
     Q_OBJECT
+
+    Q_PROPERTY(QVariantList systemRows READ systemRows CONSTANT)
+    Q_PROPERTY(QVariantList coreRows READ coreRows CONSTANT)
+    Q_PROPERTY(QString localeWarning READ localeWarning NOTIFY localeWarningChanged)
 
 public:
     explicit ConfigureSystem(Core::System& system_,
@@ -44,27 +40,32 @@ public:
     void ApplyConfiguration() override;
     void SetConfiguration() override;
 
+    [[nodiscard]] QVariantList systemRows() const;
+    [[nodiscard]] QVariantList coreRows() const;
+    [[nodiscard]] QString localeWarning() const {
+        return locale_warning_;
+    }
+
+signals:
+    void localeWarningChanged();
+
 private:
-    void changeEvent(QEvent* event) override;
-    void RetranslateUI();
-
     void Setup(const ConfigurationShared::Builder& builder);
-
+    void UpdateLocaleWarning();
     void UpdateRtcTime();
-
-    std::vector<std::function<void(bool)>> apply_funcs{};
-
-    std::unique_ptr<Ui::ConfigureSystem> ui;
-    bool enabled = false;
+    void OnRtcEnabledChanged();
+    void OnRtcDateChanged();
+    void RestoreRtc();
 
     Core::System& system;
-
-    QComboBox* combo_region;
-    QComboBox* combo_language;
-    ConfigurationShared::Widget* widget_rtc{nullptr};
-    QCheckBox* checkbox_rtc{nullptr};
-    QDateTimeEdit* date_rtc{nullptr};
-    s64 rtc_offset{0};
-    bool rtc_using_global{true};
-    u64 previous_time;
+    std::vector<std::function<void(bool)>> apply_funcs;
+    std::vector<ConfigurationShared::SettingRow*> system_rows_;
+    std::vector<ConfigurationShared::SettingRow*> core_rows_;
+    ConfigurationShared::SettingRow* region_row_{};
+    ConfigurationShared::SettingRow* language_row_{};
+    ConfigurationShared::SettingRow* rtc_row_{};
+    QString locale_warning_;
+    s64 rtc_offset_{};
+    bool rtc_using_global_{true};
+    bool updating_rtc_{};
 };

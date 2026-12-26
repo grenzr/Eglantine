@@ -148,10 +148,14 @@ Server::Summary Server::GetSummary() {
 Server::Server(Core::System& system_, Host& host_, ServerConfig config_)
     : system{system_}, host{host_}, config{std::move(config_)},
       writes_allowed{config.allow_writes}, timeline{ProcessTimeline()} {
+    if (config.bind_address.empty()) {
+        config.bind_address = kDefaultBindAddress;
+    }
     RegisterAllTools(registry);
     ProtocolOptions options;
     options.server_version = Common::g_build_fullname;
     options.instructions = kInstructions;
+    options.bind_address = config.bind_address;
 
     const auto run_tool = [this](const char* name, const nlohmann::json& args, ToolContext& ctx) {
         const Tool* tool = registry.Find(name);
@@ -301,6 +305,7 @@ Server::Server(Core::System& system_, Host& host_, ServerConfig config_)
         },
     });
     options.bearer_token = config.bearer_token;
+    options.allow_remote_hosts = !IsLoopbackAddress(config.bind_address);
     options.on_session_end = [](const std::string& session_id) {
         StopSessionRoutes(session_id);
         StopSessionAbTest(session_id);
@@ -318,12 +323,19 @@ ToolContext Server::MakeContext() {
 }
 
 std::string Server::Url() const {
-    return fmt::format("http://{}:{}/mcp", config.bind_address, config.port);
+    return EndpointUrl(config.bind_address, config.port, "/mcp");
 }
 
 std::string Server::Start() {
     if (running) {
         return {};
+    }
+    const bool loopback = IsLoopbackAddress(config.bind_address);
+    if (!loopback && config.bearer_token.empty()) {
+        const std::string error = fmt::format(
+            "listening on {} lets other computers connect, so it needs a token", config.bind_address);
+        LOG_ERROR(Debug_MCP, "MCP server: {}", error);
+        return error;
     }
     http = std::make_unique<httplib::Server>();
     http->new_task_queue = [] { return new httplib::ThreadPool(8); };
@@ -358,13 +370,14 @@ std::string Server::Start() {
             res.set_content(response.body, response.content_type.c_str());
         }
     };
-    const auto authorized = [this](const httplib::Request& req, httplib::Response& res) {
-        if (!Protocol::IsAllowedHost(req.get_header_value("Host"))) {
+    const auto authorized = [this, loopback](const httplib::Request& req, httplib::Response& res) {
+        if (loopback &&
+            !Protocol::IsAllowedHost(req.get_header_value("Host"), config.bind_address)) {
             res.status = 403;
             return false;
         }
         if (const auto origin = req.get_header_value("Origin");
-            !origin.empty() && !Protocol::IsAllowedOrigin(origin)) {
+            !origin.empty() && !Protocol::IsAllowedOrigin(origin, config.bind_address)) {
             res.status = 403;
             return false;
         }
@@ -612,7 +625,7 @@ std::string Server::Start() {
         }
     }
     timeline.Push(EventKind::State, 0, "mcp", "MCP server listening on " + Url());
-    LOG_INFO(Debug_MCP, "MCP server listening on {}", Url());
+    LOG_INFO(Debug_MCP, "MCP server listening on {} (address {})", Url(), config.bind_address);
     return {};
 }
 

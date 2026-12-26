@@ -89,8 +89,8 @@
      ]
     },
     {
-     "wait_menu": "Mario",
-     "timeout_s": 40
+     "timeout_s": 40,
+     "wait_select": "character"
     },
     {
      "wait_s": 1
@@ -106,8 +106,8 @@
      ]
     },
     {
-     "wait_menu": "Standard Kart",
-     "timeout_s": 40
+     "timeout_s": 40,
+     "wait_select": "kart"
     },
     {
      "wait_s": 1

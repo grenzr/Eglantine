@@ -14,6 +14,8 @@ namespace Dynarmic {
 struct JitStats {
     std::atomic<std::uint64_t> blocks_compiled{};
     std::atomic<std::uint64_t> compile_ns{};
+    std::atomic<std::uint64_t> blocks_compiled_ahead{};
+    std::atomic<std::uint64_t> compile_ahead_ns{};
     std::atomic<std::uint64_t> fastmem_recompiles{};
     std::atomic<std::uint64_t> code_cache_full{};
     std::atomic<std::uint64_t> compiled_on_other_core{};

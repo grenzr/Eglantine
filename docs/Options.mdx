@@ -14,16 +14,16 @@ Defaults shown as “platform-dependent” vary according to the conditions in C
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `YUZU_USE_BUNDLED_FFMPEG` | `ON` on MSVC and Android; otherwise `OFF` | Download the bundled FFmpeg build. |
+| `YUZU_USE_BUNDLED_FFMPEG` | `ON` on Windows and Android; otherwise `OFF` | Download the bundled FFmpeg build. |
 | `YUZU_USE_EXTERNAL_FFMPEG` | `ON` on Solaris; otherwise `OFF` | Build FFmpeg from external source; unavailable on Windows and Android. |
-| `YUZU_USE_BUNDLED_SDL3` | `ON` on MSVC and Android; otherwise `OFF` | Download the bundled SDL3 build. |
-| `YUZU_USE_BUNDLED_SIRIT` | `ON` on Android and MSVC non-Debug builds; otherwise `OFF` | Download bundled sirit. |
-| `YUZU_USE_BUNDLED_OPENSSL` | `ON` on MSVC, Android, Solaris, and OpenBSD; otherwise `OFF` | Download the bundled OpenSSL build. |
+| `YUZU_USE_BUNDLED_SDL3` | `ON` on Windows and Android; otherwise `OFF` | Download the bundled SDL3 build. |
+| `YUZU_USE_BUNDLED_SIRIT` | `ON` on Android and Windows non-Debug builds; otherwise `OFF` | Download bundled sirit. |
+| `YUZU_USE_BUNDLED_OPENSSL` | `ON` on Windows, Android, Solaris, and OpenBSD; otherwise `OFF` | Download the bundled OpenSSL build. |
 | `YUZU_USE_BUNDLED_MOLTENVK` | `ON` on Apple platforms; otherwise `OFF` | Download bundled MoltenVK. |
 | `YUZU_DOWNLOAD_ANDROID_VVL` | `ON` | Download the Vulkan validation layer binary for Android. |
 | `YUZU_DOWNLOAD_TIME_ZONE_DATA` | `ON` | Download time-zone data. |
 | `YUZU_TZDB_PATH` | Empty | Path to a pre-downloaded time-zone database. |
-| `CPMUTIL_FORCE_BUNDLED` | `ON` on MSVC, Android, and iOS; otherwise `OFF` | Prefer bundled packages for all CPMUtil dependencies. |
+| `CPMUTIL_FORCE_BUNDLED` | `ON` on Windows, Android, and iOS; otherwise `OFF` | Prefer bundled packages for all CPMUtil dependencies. |
 | `CPMUTIL_FORCE_SYSTEM` | `OFF` | Prefer system packages for all CPMUtil dependencies. |
 | `CPM_DONT_UPDATE_MODULE_PATH` | `$ENV{CPM_DONT_UPDATE_MODULE_PATH}` | Do not update the CPM module path, allowing `find_package` use. |
 
@@ -39,14 +39,14 @@ Defaults shown as “platform-dependent” vary according to the conditions in C
 | `ENABLE_MCP_SERVER` | `ON` | Build the built-in MCP server for AI agents; it is off at runtime by default. |
 | `ENABLE_WIFI_SCAN` | `OFF` | Enable Wi-Fi scanning. |
 | `ENABLE_CUBEB` | `ON` | Enable the cubeb audio backend. |
-| `YUZU_TESTS` | `${BUILD_TESTING}` | Compile tests. |
+| `YUZU_TESTS` | `OFF` | Compile tests. |
 | `YUZU_QT_UI_TESTS` | `OFF` | Compile the `qt-ui-tests` offscreen Qt Widgets test target; requires `ENABLE_QT` and `YUZU_TESTS`. |
 | `ENABLE_DEBUG_TOOLS` | `OFF` | Build debugging tools such as the Maxwell disassembler and SPIR-V translator. |
 | `ENABLE_WERROR` | `ON` | Treat compiler warnings as errors, with selected warning exceptions. |
 | `ENABLE_LTO` | `OFF` | Enable link-time optimization. |
 | `USE_CCACHE` | `OFF`; `ON` with the presets and `tools/configure.py` | Run the compiler through ccache, with cross-worktree cache sharing. |
 | `CCACHE_PATH` | `ccache` | ccache executable to use when `USE_CCACHE` is on. |
-| `USE_FASTER_LINKER` | `OFF` | Use mold, gold, or lld when one is installed. |
+| `USE_FASTER_LINKER` | `OFF`; `ON` with the release presets | Use lld or mold when one is installed. |
 | `ENABLE_LSFG` | `ON` | Enable LSFG and FSR 3 Fluid Motion frame generation. |
 | `ENABLE_RESHADE` | `ON` | Enable ReShade FX post-processing effects. |
 | `ENABLE_RENHDRUM` | `ON` | Enable RenHDrum controller vibration support when `renhdrum.dll` is present. |
@@ -85,7 +85,7 @@ Defaults shown as “platform-dependent” vary according to the conditions in C
 | Option | Default | Description |
 | --- | --- | --- |
 | `ENABLE_QT_TRANSLATION` | `ON` | Enable translations for the Qt frontend. |
-| `YUZU_USE_BUNDLED_QT` | `ON` on MSVC when Qt is enabled; otherwise `OFF` | Download bundled Qt binaries. |
+| `YUZU_USE_BUNDLED_QT` | `ON` on Windows when Qt is enabled; otherwise `OFF` | Download bundled Qt binaries. |
 | `YUZU_QT_MIRROR` | Empty | Mirror used to download bundled Qt libraries. |
 | `YUZU_USE_QT_MULTIMEDIA` | `OFF` | Use QtMultimedia for camera support; only applies when bundled Qt is not used. |
 | `YUZU_USE_QT_WEB_ENGINE` | `OFF` | Use QtWebEngine for web applets; only applies when bundled Qt is not used. |

@@ -1,0 +1,23 @@
+#!/bin/sh -e
+
+# SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+top="$(git rev-parse --show-toplevel)"
+check="$top/tools/portability-check.py"
+if [ ! -f "$check" ]; then
+    exit 0
+fi
+
+. "$top/hooks/find-python.sh"
+if [ -z "$PYTHON" ]; then
+    exit 0
+fi
+
+if ! "$PYTHON" -I "$check" --target auto --warnings < /dev/null; then
+    cat<<EOF
+Error: a changed file fails the checks other platforms build with (see docs/developer/portability-check.mdx).
+If build/ is out of date, configure and build again. 'git push --no-verify' skips this check.
+EOF
+    exit 1
+fi

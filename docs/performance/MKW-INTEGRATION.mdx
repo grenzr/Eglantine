@@ -30,12 +30,12 @@ Adapted from [Selevet performance build 4](https://github.com/sylvieistaken/sele
 The built-in preset is named **Mario Kart World**. It recommends Vulkan, 1×
 resolution, Low GPU accuracy, asynchronous shaders, BC3 ASTC recompression,
 Conservative VRAM usage, reactive flushing off, FIFO relaxed VSync, docked mode,
-ScaleForce, and FXAA. These are preset recommendations, not universal defaults;
+ScaleForce, and no anti-aliasing (the console's picture has none). These are preset recommendations, not universal defaults;
 the preset is applied to the per-game settings when accepted.
 
 :::
 
-The kernel TLS implementation is compiled without LTO on GCC and Clang LTO builds
+The kernel TLS implementation is compiled without LTO on Clang LTO builds
 so its lookups remain outside callers that can switch between migrating fibers.
 This restores MKW startup in the tested Windows build. Non-LTO builds keep their
 existing flags. The changes use portable timing and synchronization paths.
@@ -60,8 +60,8 @@ Windows and Linux.
 
 The Windows test package uses Clang 23.1.4, the checksum-pinned Eden v020525 PGO
 profile, and ThinLTO with backend optimization disabled (`--lto-O0`), matching the
-working startup test. Selevet's MSVC-ABI profile is not substituted for the MinGW
-build's profile. Link-time optimization is a build option; other platforms can
+working startup test. Profile data from another toolchain is not substituted for
+the Clang build's profile. Link-time optimization is a build option; other platforms can
 continue using their usual build configuration.
 
 Compare the same course and route against the prior build, using a copy of the

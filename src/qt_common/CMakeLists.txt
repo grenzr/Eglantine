@@ -50,7 +50,7 @@ if (UNIX)
     target_sources(qt_common PRIVATE gui_settings.cpp gui_settings.h)
 endif()
 
-if (NOT MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
+if (NOT MSVC)
     set_property(SOURCE util/fs.cpp util/vk.cpp APPEND PROPERTY COMPILE_OPTIONS -fno-exceptions)
 endif()
 

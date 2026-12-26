@@ -21,6 +21,14 @@ class Device;
 class Scheduler;
 struct Frame;
 
+constexpr u64 LSFG_REQUIRED_FRAMES = 2;
+constexpr u32 LSFG_RECURRENCE_FRAMES = 2;
+
+[[nodiscard]] f32 FrameGenFlowScale(VkExtent2D guest_extent, VkExtent2D presented_extent);
+
+void CopyPresentedFrame(vk::CommandBuffer cmdbuf, VkImage source, LsfgImage& destination,
+                        VkExtent2D extent);
+
 class FrameGen {
 public:
     explicit FrameGen(MemoryAllocator& memory_allocator, Scheduler& scheduler);

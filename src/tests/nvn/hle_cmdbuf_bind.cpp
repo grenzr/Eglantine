@@ -873,6 +873,23 @@ TEST_CASE("nvn hle bind: vertex stream strides keep the driver's 12 bits", "[nvn
     CHECK(states[2].stride == 0x4);
 }
 
+TEST_CASE("nvn hle bind: null vertex buffer clears past stream 15 are ignored", "[nvn]") {
+    BindRig f;
+    for (u32 index = 16; index < 32; ++index) {
+        f.rig.Call("nvnCommandBufferBindVertexBuffer", {I(BindRig::CMD), I(index), I(0), I(0)});
+    }
+    const RecorderStats stats = f.rig.recorder.Stats();
+    f.rig.Call("nvnCommandBufferBindVertexBuffer",
+               {I(BindRig::CMD), I(16), I(Rig::STORAGE), I(0x40)});
+    const RecorderStats non_null = f.rig.recorder.Stats();
+
+    const std::vector<u64>& list = f.Submit();
+    CHECK(stats.bad_argument == 0);
+    CHECK(stats.records_dropped == 0);
+    CHECK(non_null.bad_argument == 1);
+    CHECK(Find(list, Op::BindVertexBuffers).empty());
+}
+
 TEST_CASE("nvn hle bind: uniform buffer sizes are the driver's 256-byte units", "[nvn]") {
     BindRig f;
     f.rig.Call("nvnCommandBufferBindUniformBuffer",

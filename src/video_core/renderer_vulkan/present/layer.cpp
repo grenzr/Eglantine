@@ -288,7 +288,7 @@ void Layer::SetPostProcessPass(const Device& device, bool is_applet) {
         return;
     }
 
-    post_process.emplace(device, memory_allocator, scheduler, image_count, render_area);
+    post_process.emplace(device, memory_allocator, image_count, render_area);
 
     if (post_process->Empty()) {
         post_process.reset();

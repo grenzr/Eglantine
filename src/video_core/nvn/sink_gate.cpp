@@ -190,6 +190,11 @@ bool SinkGate::FlushTextureToGuest(u64 texture_serial) {
     return target != nullptr && target->FlushTextureToGuest(texture_serial);
 }
 
+bool SinkGate::WaitsForGuest(std::chrono::nanoseconds timeout) {
+    std::shared_lock lock{mutex};
+    return target != nullptr && target->WaitsForGuest(timeout);
+}
+
 bool SinkGate::WaitIdleForSaveState(std::chrono::nanoseconds timeout, std::string& reason) {
     std::shared_lock lock{mutex};
     if (target == nullptr) {
@@ -197,6 +202,31 @@ bool SinkGate::WaitIdleForSaveState(std::chrono::nanoseconds timeout, std::strin
         return false;
     }
     return target->WaitIdleForSaveState(timeout, reason);
+}
+
+bool SinkGate::CaptureVirtualMappings(std::vector<VirtualPoolMapping>& out) {
+    std::shared_lock lock{mutex};
+    return target != nullptr && target->CaptureVirtualMappings(out);
+}
+
+bool SinkGate::CaptureGpuContents(const GpuContentEmit& emit, GpuContentStats& stats) {
+    std::shared_lock lock{mutex};
+    return target != nullptr && target->CaptureGpuContents(emit, stats);
+}
+
+bool SinkGate::ReloadCpuNoAccessPools() {
+    std::shared_lock lock{mutex};
+    return target != nullptr && target->ReloadCpuNoAccessPools();
+}
+
+GpuContentRestore SinkGate::RestoreGpuContents(const GpuContentHeader& header,
+                                               std::span<const u8> bytes, std::string& reason) {
+    std::shared_lock lock{mutex};
+    if (target == nullptr) {
+        reason = "the replay is detached (the renderer is shutting down)";
+        return GpuContentRestore::Failed;
+    }
+    return target->RestoreGpuContents(header, bytes, reason);
 }
 
 std::string SinkGate::DescribeState() const {

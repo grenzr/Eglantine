@@ -86,6 +86,7 @@ public:
     void UpdateControllerAt(Kernel::KernelCore& kernel, u64 aruid, Core::HID::NpadStyleIndex controller, Core::HID::NpadIdType npad_id, bool connected);
 
     Result DisconnectNpad(Kernel::KernelCore& kernel, u64 aruid, Core::HID::NpadIdType npad_id);
+    bool CompleteJoyDualPairsForTakeover(Kernel::KernelCore& kernel, u64 aruid);
 
     Result IsFirmwareUpdateAvailableForSixAxisSensor(
         u64 aruid, const Core::HID::SixAxisSensorHandle& sixaxis_handle,
@@ -120,6 +121,7 @@ public:
 
     Result RegisterAppletResourceUserId(u64 aruid);
     void UnregisterAppletResourceUserId(u64 aruid);
+    void ReleaseSupportedNpadStyleSet(u64 aruid);
     void SetNpadExternals(std::shared_ptr<AppletResource> resource,
                           std::recursive_mutex* shared_mutex,
                           std::shared_ptr<HandheldConfig> handheld_config,
@@ -162,6 +164,18 @@ private:
         bool is_dual_left_connected{true};
         bool is_dual_right_connected{true};
 
+        bool HasCompleteJoyDualPair() const {
+            return is_dual_left_connected && is_dual_right_connected;
+        }
+
+        Core::HID::NpadStyleSet GetJoyDualStyleSet(Core::HID::NpadStyleSet supported_styles) const {
+            using Core::HID::NpadStyleSet;
+            return HasCompleteJoyDualPair() &&
+                           Core::HID::NpadStyleTag{supported_styles}.RequestsJoyDual2()
+                       ? NpadStyleSet::JoyDual | NpadStyleSet::JoyDual2
+                       : NpadStyleSet::JoyDual;
+        }
+
         NPadGenericState npad_pad_state{};
         NPadGenericState npad_libnx_state{};
         NpadGcTriggerState npad_trigger_state{};
@@ -192,6 +206,7 @@ private:
     s32 ref_counter{};
     mutable std::mutex mutex;
     NPadResource npad_resource;
+    std::vector<u64> style_set_aruids;
     AppletResourceHolder applet_resource_holder{};
     std::array<AbstractPad, MaxSupportedNpadIdTypes> abstracted_pads;
     NpadVibration vibration_handler{};

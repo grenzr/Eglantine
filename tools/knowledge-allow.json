@@ -1,0 +1,13 @@
+{
+  "exceptions": [
+    {"check": "paths", "file": ".claude/skills/nx2-debug-server/SKILL.md", "value": ".claude/settings.json", "reason": "local Claude settings file is deliberately untracked"},
+    {"check": "paths", "file": "docs/Development.mdx", "value": ".claude/settings.json", "reason": "local Claude settings file is deliberately untracked"},
+    {"check": "paths", "file": "docs/developer/agent-guard.mdx", "value": ".claude/settings.json", "reason": "local Claude settings file is deliberately untracked"},
+    {"check": "paths", "file": ".claude/skills/nx2-driver-reference/SKILL.md", "value": "src/intel/vulkan", "reason": "path inside the external Mesa checkout the skill points at, not this repository"},
+    {"check": "paths", "file": ".claude/skills/nx2-driver-reference/SKILL.md", "value": "src/amd/vulkan", "reason": "path inside the external Mesa checkout the skill points at, not this repository"},
+    {"check": "paths", "file": ".claude/skills/nx2-driver-reference/SKILL.md", "value": "src/vulkan/runtime", "reason": "path inside the external Mesa checkout the skill points at, not this repository"},
+    {"check": "paths", "file": "docs/nx2/debug-mcp.mdx", "value": "tools/list", "reason": "MCP JSON-RPC method name, not a repository path"},
+    {"check": "paths", "file": "docs/Caveats.mdx", "value": "externals/ffmpeg/CMakeFiles/ffmpeg-build/build.make", "reason": "generated during FFmpeg configure, not tracked in the repository"},
+    {"check": "links", "file": "docs/Build.mdx", "value": "/img/creator-1.png", "reason": "site static asset supplied by the documentation repository, not tracked in this checkout"}
+  ]
+}

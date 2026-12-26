@@ -27,6 +27,8 @@
 #include "common/assert.h"
 #include "common/fs/fs.h"
 #include "common/fs/path_util.h"
+#include "common/env_gate.h"
+#include "common/game_ids.h"
 #include "common/literals.h"
 #include "common/memory_detect.h"
 #include <ranges>
@@ -1671,8 +1673,10 @@ void Device::RemoveUnsuitableExtensions() {
         extensions.mesh_shader = false;
     } else if (extensions.mesh_shader && mesh_mode == Settings::MeshShaderMode::Auto &&
                mesh_driver == VK_DRIVER_ID_AMD_PROPRIETARY &&
-               std::getenv("EGLANTINE_AMD_NATIVE_MESH") != nullptr) {
-        LOG_INFO(Render_Vulkan, "AMD diagnostic: keeping native task/mesh shaders for NVN");
+               Settings::GetCurrentProgramID() == Common::GameIds::MarioKartWorldProgramId &&
+               Settings::ResolveNvnHle().hle && Common::EnvGate("EGLANTINE_AMD_NATIVE_MESH")) {
+        LOG_INFO(Render_Vulkan, "AMD driver: keeping native task/mesh shaders for Mario Kart "
+                                "World (EGLANTINE_AMD_NATIVE_MESH=0 turns them off)");
     } else if (extensions.mesh_shader && mesh_mode == Settings::MeshShaderMode::Auto &&
                amd_task_on_compute_queue) {
         LOG_INFO(Render_Vulkan, "AMD driver: VK_EXT_mesh_shader disabled, task/mesh draws use the "

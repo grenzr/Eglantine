@@ -24,7 +24,7 @@ prompt appears over the configuration dialog. Press **Restart Now** or
 Build and run the target with an isolated evidence directory:
 
 ```sh
-cmake -S . -B build -DYUZU_QT_UI_TESTS=ON
+cmake -S . -B build -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DYUZU_QT_UI_TESTS=ON
 ninja -C build -j"$(nproc)" qt-ui-tests
 QT_QPA_PLATFORM=offscreen ./build/bin/qt-ui-tests
 ```

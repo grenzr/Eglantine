@@ -143,3 +143,12 @@ TEST_CASE("Launch info leaves other launches to the frontend", "[core][launch]")
     CHECK_FALSE(Information({"eglantine", "-x"}).has_value());
     CHECK(Information({"eglantine", "--help"}).has_value());
 }
+
+TEST_CASE("Launch params: an MCP address starts the server", "[core][launch]") {
+    Core::System system;
+    const auto params = ParseArgs(system, {"eglantine", "--mcp-address", "0.0.0.0"});
+    CHECK(params.mcp_enable);
+    CHECK(params.mcp_address == "0.0.0.0");
+    CHECK_FALSE(params.mcp_port.has_value());
+    CHECK_FALSE(ParseArgs(system, {"eglantine", "--mcp"}).mcp_address.has_value());
+}

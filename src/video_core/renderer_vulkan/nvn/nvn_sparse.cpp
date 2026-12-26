@@ -13,6 +13,7 @@
 #include <utility>
 
 #include "common/cityhash.h"
+#include "common/env_gate.h"
 #include "common/logging.h"
 #include "video_core/nx2.h"
 #include "video_core/renderer_vulkan/nvn/nvn_sparse.h"
@@ -277,7 +278,7 @@ bool SparsePagePool::HasRoom() const {
 bool UseAmdMkwAtlasTiles(const Device& device) {
     return device.GetDriverID() == VK_DRIVER_ID_AMD_PROPRIETARY &&
            std::getenv("EDEN_NX2_SPARSE_UNBACKED") == nullptr &&
-           std::getenv("EGLANTINE_AMD_ATLAS_TILES") != nullptr;
+           Common::EnvGate("EGLANTINE_AMD_ATLAS_TILES");
 }
 
 std::shared_ptr<SparseBacking> SparseBacking::Make(const Storage& s, const Device& device,
@@ -297,7 +298,7 @@ std::shared_ptr<SparseBacking> SparseBacking::Make(const Storage& s, const Devic
     const bool amd_terrain = terrain_windows && (IsMkwTerrainMap(s) || terrain_window) &&
                              device.GetDriverID() == VK_DRIVER_ID_AMD_PROPRIETARY &&
                              std::getenv("EDEN_NX2_SPARSE_UNBACKED") == nullptr &&
-                             std::getenv("EGLANTINE_AMD_TERRAIN_TILES") != nullptr;
+                             Common::EnvGate("EGLANTINE_AMD_TERRAIN_TILES");
     const bool amd_atlas = terrain_windows && s.layers > 1 &&
                            (s.desc.format == 0x26 || s.desc.format == 0x32 ||
                             (s.layers == 68 && s.levels == 12 && s.extent.width == 8192 &&
@@ -574,6 +575,25 @@ void SparseBacking::MarkTileDirty(u32 id) {
     }
 }
 
+void SparseBacking::MarkTailDirty(u32 layer) {
+    if ((tail_flags_[layer] & Mapped) != 0) {
+        tail_flags_[layer] |= Dirty;
+        Queue(tail_flags_[layer], layer, true);
+    }
+}
+
+void SparseBacking::CurrentUnits(std::vector<u32>& tiles, std::vector<u32>& tails) const {
+    const auto collect = [](const std::vector<u8>& flags, u8 needed, std::vector<u32>& out) {
+        for (size_t id = 0; id < flags.size(); ++id) {
+            if ((flags[id] & (needed | Dirty)) == needed) {
+                out.push_back(static_cast<u32>(id));
+            }
+        }
+    };
+    collect(tile_flags_, Mapped | Bound, tiles);
+    collect(tail_flags_, persistent_tails_ ? Bound : Mapped | Bound, tails);
+}
+
 u32 SparseBacking::NextVerifyTile() {
     const u32 count = layout_.TileCount();
     for (u32 scanned = 0; scanned < (std::min)(count, VERIFY_SCAN_LIMIT); ++scanned) {
@@ -685,9 +705,6 @@ bool SparseGuestSnapshot::TrackedWrite(const Pool& pool) const {
 
 void SparseBacking::CaptureOverwrites(Context::Impl& impl, const Storage& s,
                                       std::span<const u32> tiles) {
-    if (!share_ || tiles.empty()) {
-        return;
-    }
     std::array<SparseTileSource, 64> batch;
     while (!tiles.empty()) {
         auto sources = std::span{batch}.first((std::min)(batch.size(), tiles.size()));

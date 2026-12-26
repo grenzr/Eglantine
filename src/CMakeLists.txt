@@ -52,180 +52,91 @@ if(MSVC)
     add_compile_definitions(NOMINMAX)
 endif()
 
-if(MSVC AND NOT CXX_CLANG)
-    set(CMAKE_CONFIGURATION_TYPES Debug Release CACHE STRING "" FORCE)
-
-    add_compile_definitions(_CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_DEPRECATE _SCL_SECURE_NO_WARNINGS)
-
-    add_compile_definitions(WIN32_LEAN_AND_MEAN)
-
-    add_compile_definitions(UNICODE _UNICODE)
-
+if(NOT MSVC)
     add_compile_options(
-        /MP
-        /Zm200
-        /Zo
-        /permissive-
-        /EHsc
-        /std:c++20
-        /utf-8
-        /volatile:iso
-        /Zc:externConstexpr
-        /Zc:inline
-        /Zc:preprocessor
-        /Zc:throwingNew
-        /GT
-
-        /external:anglebrackets
-        /external:W0
-
-        /we4062
-        /we4189
-        /we4265
-        /we4388
-        /we4389
-        /we4456
-        /we4457
-        /we4458
-        /we4459
-        /w45505
-        /we4547
-        /we4549
-        /we4555
-        /we4826
-        /we5038
-        /we5233
-        /we5245
-
-        /wd4100
-        /wd4324
-        /wd4201
-        /wd4702
-
-        $<$<CONFIG:Release>:/GS->
-        /Gy
-        /GR-
-    )
-
-    if(NOT CXX_CLANG)
-        add_compile_options(
-            /W4
-            /WX-
-        )
-    endif()
-
-    if(ARCHITECTURE_x86_64)
-        add_compile_options(/QIntel-jcc-erratum)
-    endif()
-
-    set(CMAKE_EXE_LINKER_FLAGS_DEBUG "/DEBUG /MANIFEST:NO" CACHE STRING "" FORCE)
-    set(CMAKE_EXE_LINKER_FLAGS_RELEASE "/DEBUG /MANIFEST:NO /INCREMENTAL:NO /OPT:REF,ICF" CACHE STRING "" FORCE)
+        $<$<COMPILE_LANGUAGE:C,CXX>:-fwrapv>
+        $<$<COMPILE_LANGUAGE:C,CXX>:-pipe>
+        $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
 else()
+    add_compile_definitions(_CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_DEPRECATE _SCL_SECURE_NO_WARNINGS
+                            WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+    add_compile_options(
+        $<$<COMPILE_LANGUAGE:C,CXX>:/clang:-fwrapv>
+        $<$<COMPILE_LANGUAGE:C,CXX>:/utf-8>
+        $<$<COMPILE_LANGUAGE:C,CXX>:/Gy>
+        $<$<COMPILE_LANGUAGE:CXX>:/GR->
+        $<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:C,CXX>>:/GS->)
+    set(CMAKE_EXE_LINKER_FLAGS_RELEASE "/DEBUG /MANIFEST:NO /INCREMENTAL:NO /OPT:REF,ICF" CACHE STRING "" FORCE)
+endif()
+
+if(ENABLE_WERROR)
+    add_compile_options(
+        $<$<COMPILE_LANGUAGE:C,CXX>:-Werror=all>
+        $<$<COMPILE_LANGUAGE:C,CXX>:-Werror=extra>
+        $<$<COMPILE_LANGUAGE:C,CXX>:-Werror=missing-declarations>
+        $<$<COMPILE_LANGUAGE:C,CXX>:-Werror=shadow>
+        $<$<COMPILE_LANGUAGE:C,CXX>:-Werror=unused>)
+else()
+    add_compile_options(
+        $<$<COMPILE_LANGUAGE:C,CXX>:-Wall>
+        $<$<COMPILE_LANGUAGE:C,CXX>:-Wextra>
+        $<$<COMPILE_LANGUAGE:C,CXX>:-Wmissing-declarations>
+        $<$<COMPILE_LANGUAGE:C,CXX>:-Wshadow>
+        $<$<COMPILE_LANGUAGE:C,CXX>:-Wunused>
+        $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error-all>)
+endif()
+add_compile_options(
+    $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-attributes>
+    $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-invalid-offsetof>
+    $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-unused-parameter>
+    $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-missing-field-initializers>)
+
+if(ENABLE_WERROR)
+    add_compile_options(
+        $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error=unused>
+        $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error=unused-function>
+    )
+endif()
+
+if(CXX_CLANG OR CXX_APPLE)
     if(NOT MSVC)
         add_compile_options(
-            $<$<COMPILE_LANGUAGE:C,CXX>:-fwrapv>
-            $<$<COMPILE_LANGUAGE:C,CXX>:-pipe>
-            $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
-    else()
-        add_compile_definitions(_CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_DEPRECATE _SCL_SECURE_NO_WARNINGS
-                                WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
-        add_compile_options(
-            $<$<COMPILE_LANGUAGE:C,CXX>:/clang:-fwrapv>
-            $<$<COMPILE_LANGUAGE:C,CXX>:/utf-8>
-            $<$<COMPILE_LANGUAGE:C,CXX>:/Gy>
-            $<$<COMPILE_LANGUAGE:CXX>:/GR->
-            $<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:C,CXX>>:/GS->)
-        set(CMAKE_EXE_LINKER_FLAGS_RELEASE "/DEBUG /MANIFEST:NO /INCREMENTAL:NO /OPT:REF,ICF" CACHE STRING "" FORCE)
-    endif()
-
-    if(ENABLE_WERROR)
-        add_compile_options(
-            $<$<COMPILE_LANGUAGE:C,CXX>:-Werror=all>
-            $<$<COMPILE_LANGUAGE:C,CXX>:-Werror=extra>
-            $<$<COMPILE_LANGUAGE:C,CXX>:-Werror=missing-declarations>
-            $<$<COMPILE_LANGUAGE:C,CXX>:-Werror=shadow>
-            $<$<COMPILE_LANGUAGE:C,CXX>:-Werror=unused>)
-    else()
-        add_compile_options(
-            $<$<COMPILE_LANGUAGE:C,CXX>:-Wall>
-            $<$<COMPILE_LANGUAGE:C,CXX>:-Wextra>
-            $<$<COMPILE_LANGUAGE:C,CXX>:-Wmissing-declarations>
-            $<$<COMPILE_LANGUAGE:C,CXX>:-Wshadow>
-            $<$<COMPILE_LANGUAGE:C,CXX>:-Wunused>
-            $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error-all>)
+            $<$<COMPILE_LANGUAGE:C,CXX>:-Wshadow-uncaptured-local>
+            $<$<COMPILE_LANGUAGE:C,CXX>:-Wimplicit-fallthrough>
+            $<$<COMPILE_LANGUAGE:C,CXX>:-Wtype-limits>)
     endif()
     add_compile_options(
-        $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-attributes>
-        $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-invalid-offsetof>
-        $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-unused-parameter>
-        $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-missing-field-initializers>)
+        $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-braced-scalar-init>
+        $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-unused-private-field>
+        $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-nullability-completeness>
+        $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-pass-failed>)
+endif()
 
-    if(ENABLE_WERROR)
-        add_compile_options(
-            $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error=unused>
-            $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error=unused-function>
-        )
+if(ARCHITECTURE_x86_64)
+    add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-mcx16>)
+    if(LINUX OR FREEBSD)
+        add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-mtls-dialect=gnu2>)
     endif()
+endif()
 
-    if(CXX_CLANG OR CXX_ICC OR CXX_APPLE)
-        if(NOT MSVC)
-            add_compile_options(
-                $<$<COMPILE_LANGUAGE:C,CXX>:-Wshadow-uncaptured-local>
-                $<$<COMPILE_LANGUAGE:C,CXX>:-Wimplicit-fallthrough>
-                $<$<COMPILE_LANGUAGE:C,CXX>:-Wtype-limits>)
-        endif()
-        add_compile_options(
-            $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-braced-scalar-init>
-            $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-unused-private-field>
-            $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-nullability-completeness>)
-    endif()
+if(APPLE)
+    add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-stdlib=libc++>)
+endif()
 
-    if(ARCHITECTURE_x86_64)
-        add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-mcx16>)
-        if(LINUX OR FREEBSD)
-            add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-mtls-dialect=gnu2>)
-        endif()
-    endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_compile_definitions(_FILE_OFFSET_BITS=64)
+endif()
 
-    if(APPLE AND CXX_CLANG)
-        add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-stdlib=libc++>)
-    endif()
+if(YUZU_STATIC_BUILD AND NOT APPLE AND NOT MSVC)
+    add_compile_options(-static)
+    add_link_options(-Wl,-Bstatic -static -lpthread)
+endif()
 
-    if(CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL "11" AND CXX_GCC)
-        add_compile_options(
-            $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-array-bounds>
-            $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-stringop-overread>
-            $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-stringop-overflow>)
-    endif()
-    if(CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL "13" AND CXX_GCC)
-        add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-fno-unswitch-loops>)
-    endif()
-
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR MINGW)
-        add_compile_definitions(_FILE_OFFSET_BITS=64)
-    endif()
-
-    if(YUZU_STATIC_BUILD AND NOT APPLE AND NOT MSVC)
-        add_compile_options(-static)
-
-        add_link_options(-Wl,-Bstatic -static -lpthread)
-        add_link_options(-static-libgcc -static-libstdc++)
-    endif()
-
-    if(MINGW)
-        add_compile_definitions(MINGW_HAS_SECURE_API)
-
-        if(WIN32 AND ARCHITECTURE_x86_64)
-            add_compile_options("-msse4.1")
-        endif()
-    endif()
-
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR MINGW)
-        set(CMAKE_C_ARCHIVE_CREATE "<CMAKE_AR> qcTP <TARGET> <LINK_FLAGS> <OBJECTS>")
-        set(CMAKE_C_ARCHIVE_APPEND "<CMAKE_AR> qTP  <TARGET> <LINK_FLAGS> <OBJECTS>")
-        set(CMAKE_CXX_ARCHIVE_CREATE "<CMAKE_AR> qcTP <TARGET> <LINK_FLAGS> <OBJECTS>")
-        set(CMAKE_CXX_ARCHIVE_APPEND "<CMAKE_AR> qTP  <TARGET> <LINK_FLAGS> <OBJECTS>")
-    endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(CMAKE_C_ARCHIVE_CREATE "<CMAKE_AR> qcTP <TARGET> <LINK_FLAGS> <OBJECTS>")
+    set(CMAKE_C_ARCHIVE_APPEND "<CMAKE_AR> qTP  <TARGET> <LINK_FLAGS> <OBJECTS>")
+    set(CMAKE_CXX_ARCHIVE_CREATE "<CMAKE_AR> qcTP <TARGET> <LINK_FLAGS> <OBJECTS>")
+    set(CMAKE_CXX_ARCHIVE_APPEND "<CMAKE_AR> qTP  <TARGET> <LINK_FLAGS> <OBJECTS>")
 endif()
 
 add_subdirectory(common)

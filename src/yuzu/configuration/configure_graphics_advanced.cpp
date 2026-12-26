@@ -7,31 +7,30 @@
 // SPDX-FileCopyrightText: Copyright 2020 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include <vector>
-#include <QLabel>
-#include <qnamespace.h>
+#include "yuzu/configuration/configure_graphics_advanced.h"
+
+#include <algorithm>
+#include <utility>
+
+#include <QQuickWidget>
+#include <QUrl>
+#include <QVariant>
+
 #include "common/game_presets.h"
 #include "common/settings.h"
 #include "core/core.h"
-#include "qt_common/config/shared_translation.h"
-#include "ui_configure_graphics_advanced.h"
-#include "yuzu/configuration/configuration_shared.h"
 #include "yuzu/configuration/configure_performance.h"
-#include "yuzu/configuration/configure_graphics_advanced.h"
+#include "yuzu/configuration/setting_row.h"
 #include "yuzu/configuration/shared_widget.h"
 
 ConfigureGraphicsAdvanced::ConfigureGraphicsAdvanced(
-    const Core::System& system_, std::shared_ptr<std::vector<ConfigurationShared::Tab*>> group_,
+    const Core::System& system_, std::shared_ptr<std::vector<ConfigurationShared::Tab*>> group,
     const ConfigurationShared::Builder& builder, QWidget* parent)
-    : Tab(group_, parent), ui{std::make_unique<Ui::ConfigureGraphicsAdvanced>()}, system{system_} {
-
-    ui->setupUi(this);
-
+    : QmlTab(std::move(group), parent), system{system_} {
+    setAccessibleName(tr("Advanced"));
     Setup(builder);
-
-    SetConfiguration();
-
-    checkbox_enable_compute_pipelines->setVisible(false);
+    Expose(QStringLiteral("page"), this);
+    LoadQml(QUrl(QStringLiteral("qrc:/qml/ConfigureGraphicsAdvanced.qml")));
 }
 
 ConfigureGraphicsAdvanced::~ConfigureGraphicsAdvanced() = default;
@@ -39,11 +38,7 @@ ConfigureGraphicsAdvanced::~ConfigureGraphicsAdvanced() = default;
 void ConfigureGraphicsAdvanced::SetConfiguration() {}
 
 void ConfigureGraphicsAdvanced::Setup(const ConfigurationShared::Builder& builder) {
-    auto& normal_layout = *ui->normal_target->layout();
-
-    std::map<u32, QWidget*> normal_hold{};
-
-    for (auto setting :
+    for (auto* setting :
          Settings::values.linkage.by_category[Settings::Category::RendererAdvanced]) {
         if (Settings::IsConfiguringGlobal() &&
             ConfigureShaders::IsShaderSetting(setting->Id())) {
@@ -52,34 +47,35 @@ void ConfigureGraphicsAdvanced::Setup(const ConfigurationShared::Builder& builde
         if (Settings::IsGameTweak(setting->GetLabel())) {
             continue;
         }
-        ConfigurationShared::Widget* widget =
+        auto* row =
             setting->Id() == Settings::values.driver_shader_cache_size.Id()
-                ? builder.BuildWidget(setting, apply_funcs, nullptr,
-                                      ConfigurationShared::RequestType::SpinBox, tr(" GiB"))
-                : builder.BuildWidget(setting, apply_funcs);
-
-        if (widget == nullptr) {
+                ? builder.BuildRow(setting, apply_funcs, View(),
+                                   ConfigurationShared::RequestType::SpinBox, true, 1.0f, nullptr,
+                                   tr(" GiB"))
+                : builder.BuildRow(setting, apply_funcs, View());
+        if (row == nullptr) {
             continue;
         }
-        if (!widget->Valid()) {
-            widget->deleteLater();
+        if (!row->Valid()) {
+            row->deleteLater();
             continue;
         }
-
-        const auto id = setting->Id();
-
-        normal_hold.emplace(id, widget);
-
+        row->SetSearchGroup(tr("Advanced Graphics Settings"));
+        row_list.push_back(row);
         if (setting->Id() == Settings::values.enable_compute_pipelines.Id()) {
-            checkbox_enable_compute_pipelines = widget;
+            compute_row_ = row;
         }
         if (setting->Id() == Settings::values.mesh_shader_mode.Id()) {
-            mesh_shader_mode = widget;
+            mesh_shader_mode = row;
         }
     }
 
-    for (const auto& [id, widget] : normal_hold) {
-        normal_layout.addWidget(widget);
+    std::sort(row_list.begin(), row_list.end(),
+              [](ConfigurationShared::SettingRow* lhs, ConfigurationShared::SettingRow* rhs) {
+                  return lhs->Setting()->Id() < rhs->Setting()->Id();
+              });
+    if (compute_row_ != nullptr) {
+        compute_row_->setVisible(false);
     }
 }
 
@@ -90,23 +86,22 @@ void ConfigureGraphicsAdvanced::ApplyConfiguration() {
     }
 }
 
-void ConfigureGraphicsAdvanced::changeEvent(QEvent* event) {
-    if (event->type() == QEvent::LanguageChange) {
-        RetranslateUI();
-    }
-
-    QWidget::changeEvent(event);
-}
-
-void ConfigureGraphicsAdvanced::RetranslateUI() {
-    ui->retranslateUi(this);
-}
-
 void ConfigureGraphicsAdvanced::SetUpMeshShaderMode(
     const std::vector<VkDeviceInfo::Record>& records) {
     ConfigureShaders::SetUpMeshShaderMode(mesh_shader_mode, records, apply_funcs);
 }
 
 void ConfigureGraphicsAdvanced::ExposeComputeOption() {
-    checkbox_enable_compute_pipelines->setVisible(true);
+    if (compute_row_ != nullptr) {
+        compute_row_->setVisible(true);
+    }
+}
+
+QVariantList ConfigureGraphicsAdvanced::rows() const {
+    QVariantList list;
+    list.reserve(static_cast<qsizetype>(row_list.size()));
+    for (auto* row : row_list) {
+        list.push_back(QVariant::fromValue(static_cast<QObject*>(row)));
+    }
+    return list;
 }

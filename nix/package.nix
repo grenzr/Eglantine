@@ -255,7 +255,7 @@ buildEdenEmulator (
     nativeBuildInputs = nativeDeps;
     buildInputs = deps;
 
-    stdenv = if pgo then llvmPackages_23.stdenv else pkgs.stdenv;
+    stdenv = if isDarwin && !pgo then pkgs.stdenv else llvmPackages_23.stdenv;
 
     extraNativeBuildInputs = pgoBintools;
 
@@ -311,8 +311,8 @@ buildEdenEmulator (
       #    not a workflow input (checking env vars is impure)
       # 3. SDL3 is built from source for Nix's reproducibility reasons
       #    (not downloaded, but Cachix is integrated in CI)
-      # 4. Nixpkgs currently ships GCC 16, which is stricter than
-      #    Ubuntu's GCC 13, so -Werror is disabled to avoid build failures
+      # 4. Clang diagnostics and third-party warning flags differ from CI, so
+      #    -Werror is disabled for the Nix package
       # 5. FFmpeg is the nixpkgs build, not upstream's bundled static one.
       #    Upstream bundles 9.0.2 because its tar.gz linked Ubuntu's
       #    libavcodec.so.60 (absent on users' machines), needed libva 2.20

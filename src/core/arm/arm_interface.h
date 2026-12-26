@@ -62,6 +62,10 @@ public:
 
     virtual void RequestStallHalt() {}
 
+    virtual bool CompileAhead() {
+        return false;
+    }
+
     virtual HaltReason RunThread(Kernel::KThread* thread) = 0;
 
     virtual HaltReason StepThread(Kernel::KThread* thread) = 0;

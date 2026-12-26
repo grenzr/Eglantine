@@ -415,6 +415,20 @@ Result SerializeSnapshot(Archive& ar, KernelSnapshot& snapshot, u32 version) {
     return ar.Ok() ? Result::Success : Result::Corrupt;
 }
 
+bool IsInIpcRequest(Kernel::KThread& thread) {
+    if (thread.GetState() != Kernel::ThreadState::Waiting) {
+        return false;
+    }
+    const auto& svc = thread.GetSvcEntrySnapshot();
+    if (!svc.valid) {
+        return false;
+    }
+    const auto svc_id = static_cast<Kernel::Svc::SvcId>(svc.svc_number);
+    return svc_id == Kernel::Svc::SvcId::SendSyncRequest ||
+           svc_id == Kernel::Svc::SvcId::SendSyncRequestWithUserBuffer ||
+           svc_id == Kernel::Svc::SvcId::SendSyncRequestLight;
+}
+
 bool IsPendingSvcReturnSupported(u32 svc_number) {
     switch (static_cast<Kernel::Svc::SvcId>(svc_number)) {
     case Kernel::Svc::SvcId::SleepThread:
@@ -694,21 +708,11 @@ bool ValidateReconcile(Kernel::KernelCore& kernel, Kernel::KProcess& process, u3
         if (!ctx.fresh_boot) {
             Kernel::KScopedSchedulerLock sched_lk{kernel};
             for (const auto& [tid, thread] : current_by_id) {
-                if (thread->GetState() != Kernel::ThreadState::Waiting) {
-                    continue;
-                }
-                const auto& svc = thread->GetSvcEntrySnapshot();
-                if (!svc.valid) {
-                    continue;
-                }
-                const auto svc_id = static_cast<Kernel::Svc::SvcId>(svc.svc_number);
-                if (svc_id == Kernel::Svc::SvcId::SendSyncRequest ||
-                    svc_id == Kernel::Svc::SvcId::SendSyncRequestWithUserBuffer ||
-                    svc_id == Kernel::Svc::SvcId::SendSyncRequestLight) {
+                if (IsInIpcRequest(*thread)) {
                     LOG_ERROR(Core,
                               "Save state: same-boot load refused, thread {:#x} has a pending "
                               "IPC request (svc {:#x})",
-                              tid, svc.svc_number);
+                              tid, thread->GetSvcEntrySnapshot().svc_number);
                     return false;
                 }
             }
@@ -1049,6 +1053,25 @@ bool ValidateReconcile(Kernel::KernelCore& kernel, Kernel::KProcess& process, u3
     return true;
 }
 
+}
+
+PendingIpcRequest FindPendingIpcRequest(Core::System& system) {
+    auto* process = system.ApplicationProcess();
+    if (process == nullptr) {
+        return {};
+    }
+    auto& kernel = system.Kernel();
+    Kernel::KScopedLightLock list_lk{process->GetListLock()};
+    Kernel::KScopedSchedulerLock sched_lk{kernel};
+    for (auto& thread : process->GetThreadList()) {
+        if (IsInIpcRequest(thread)) {
+            const auto& svc = thread.GetSvcEntrySnapshot();
+            const bool user_buffer = static_cast<Kernel::Svc::SvcId>(svc.svc_number) ==
+                                     Kernel::Svc::SvcId::SendSyncRequestWithUserBuffer;
+            return {thread.GetThreadId(), static_cast<u32>(svc.args[user_buffer ? 2 : 0])};
+        }
+    }
+    return {};
 }
 
 u64 FindThreadNotReadyToSave(Core::System& system) {

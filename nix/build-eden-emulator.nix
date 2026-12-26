@@ -11,7 +11,7 @@
   # platforms, and those decisions are CMake code rather than manifest data,
   # so a reader has to be told what this platform never downloads:
   #   vulkan-validation-layers  inside `if (ANDROID AND YUZU_DOWNLOAD_ANDROID_VVL)`
-  #   llvm-mingw                the clang-cl (Windows) branch
+  #   clang_rt_builtins         the clang-cl (Windows) runtime builtins
   #   linkernsbypass            never AddJsonPackage'd in CMakeLists.txt
   # (conditions, not line numbers: the numbers drifted twice in four days)
   #
@@ -24,7 +24,7 @@
   # build sandbox has no network.
   skipDeps ? [
     "vulkan-validation-layers"
-    "llvm-mingw"
+    "clang_rt_builtins"
     "linkernsbypass"
   ] ++ lib.optional (!pkgs.stdenv.hostPlatform.isDarwin) "moltenvk"
 ,
@@ -189,9 +189,12 @@ let
     src:
     let
       patchRoot = patchRootOf src;
+      manifest = manifestOf src;
+      localTzdb = "${src}/externals/nx_tzdb/${manifest.tzdb.version}.tar.gz";
+      excluded = skipDeps ++ lib.optional (builtins.pathExists localTzdb) "tzdb";
     in
     lib.mapAttrs (name: entry: mkDep patchRoot name entry) (
-      lib.removeAttrs (fetchable (manifestOf src)) skipDeps
+      lib.removeAttrs (fetchable manifest) excluded
     );
 
   customDirFlags =

@@ -1,8 +1,8 @@
 name: build-linux
 
-# Reusable: builds the Linux binaries (x86_64 and aarch64, or the arch input's subset;
-# with pgo=both also the clang PGO variants) and uploads one artifact per platform
-# holding the tar.gz and the AppImage.
+# Reusable: builds the Linux binaries with clang (x86_64 and aarch64, or the arch input's
+# subset; with pgo=both also the PGO variants) and uploads one artifact per platform holding
+# the tar.gz and the AppImage.
 on:
   workflow_call:
     inputs:
@@ -52,9 +52,9 @@ on:
 permissions:
   contents: read
 
-# Clang major the PGO build uses, from apt.llvm.org. A profile is written by a current clang and an
-# older reader refuses it, so this has to stay at or above whatever produced eglantine.profdata;
-# bump it when a refreshed profile needs a newer LLVM.
+# Clang major every Linux build uses, from apt.llvm.org. A profile is written by a current clang
+# and an older reader refuses it, so this has to stay at or above whatever produced
+# eglantine.profdata; bump it when a refreshed profile needs a newer LLVM.
 env:
   PGO_LLVM_VERSION: "23"
 
@@ -107,12 +107,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            sudo autoconf cmake g++ gcc git glslang-tools libglu1-mesa-dev \
+            sudo autoconf cmake git glslang-tools libglu1-mesa-dev \
             libpulse-dev libtool libudev-dev libxkbcommon-x11-0 \
-            mesa-common-dev nasm ninja-build qt6-base-private-dev \
+            mesa-common-dev nasm ninja-build qt6-base-private-dev qt6-declarative-dev \
             qt6-charts-dev qt6-tools-dev libdrm-dev libx11-dev \
             pkg-config zlib1g-dev libva-dev libvdpau-dev \
-            spirv-tools spirv-headers libusb-1.0-0-dev \
+            spirv-tools spirv-headers libusb-1.0-0-dev libdbus-1-dev \
             libboost-dev libboost-fiber-dev libboost-context-dev \
             libopus-dev libasound2-dev ccache \
             libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
@@ -140,12 +140,12 @@ jobs:
           modules: qtcharts
           cache: true
 
-      # Ubuntu's own clang 18 cannot read a profile from a current LLVM, so take clang from the LLVM
-      # apt repo. The versioned packages are named explicitly: that repo's unversioned clang/lld
-      # metapackages can lag the binaries they depend on and then resolve to nothing. lld-23 only
-      # ships ld.lld under /usr/lib/llvm-23/bin, so -B points the linker search there.
-      - name: Install clang for PGO
-        if: matrix.pgo
+      # Every Linux build uses the pinned Clang from the LLVM apt repo: Ubuntu's own clang 18 cannot
+      # read a profile from a current LLVM, and Clang is the only supported compiler family. The
+      # versioned packages are named explicitly: that repo's unversioned clang/lld metapackages
+      # can lag the binaries they depend on and then resolve to nothing. lld-23 only ships ld.lld
+      # under /usr/lib/llvm-23/bin, so -B points the linker search there.
+      - name: Install clang
         shell: bash
         run: |
           set -euo pipefail
@@ -157,7 +157,7 @@ jobs:
             sudo tee /etc/apt/sources.list.d/llvm.list > /dev/null
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            "clang-$PGO_LLVM_VERSION" "lld-$PGO_LLVM_VERSION"
+            "clang-$PGO_LLVM_VERSION" "lld-$PGO_LLVM_VERSION" "libclang-rt-$PGO_LLVM_VERSION-dev"
           "clang-$PGO_LLVM_VERSION" --version
 
       # The profile is in the source tree, where the configure step reads it.
@@ -177,6 +177,9 @@ jobs:
           set -euo pipefail
           flags=(
             -DCMAKE_BUILD_TYPE=Release
+            "-DCMAKE_C_COMPILER=clang-$PGO_LLVM_VERSION"
+            "-DCMAKE_CXX_COMPILER=clang++-$PGO_LLVM_VERSION"
+            "-DCMAKE_EXE_LINKER_FLAGS=-B/usr/lib/llvm-$PGO_LLVM_VERSION/bin -fuse-ld=lld"
             -DBUILD_TESTING=OFF
             -DYUZU_TESTS=OFF
             -DYUZU_CMD=ON
@@ -203,9 +206,6 @@ jobs:
             profile="-fprofile-use=$PWD/eglantine.profdata -Wno-backend-plugin \
               -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date"
             flags+=(
-              "-DCMAKE_C_COMPILER=clang-$PGO_LLVM_VERSION"
-              "-DCMAKE_CXX_COMPILER=clang++-$PGO_LLVM_VERSION"
-              "-DCMAKE_EXE_LINKER_FLAGS=-B/usr/lib/llvm-$PGO_LLVM_VERSION/bin -fuse-ld=lld"
               "-DCMAKE_C_FLAGS=$profile"
               "-DCMAKE_CXX_FLAGS=$profile"
             )
@@ -217,7 +217,7 @@ jobs:
         run: |
           ccache --version | head -1
           ccache -p | grep -vE '^#' | grep -E '(cache_dir|compiler_check|base_dir|hash_dir|sloppiness|max_size|umask)' || true
-          if [ '${{ matrix.pgo }}' = 'true' ]; then clang-$PGO_LLVM_VERSION --version | head -1; fi
+          clang-$PGO_LLVM_VERSION --version | head -1
 
       - name: Build
         shell: bash
@@ -242,11 +242,12 @@ jobs:
       # looks for it (SDL_GetBasePath). Upstream publishes no Linux library of its own.
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
+
       - name: Build RenHDrum
         shell: bash
         run: |
           set -euo pipefail
-          git clone --depth 1 --branch v0.5.0 \
+          git clone --depth 1 --branch v0.8.0 \
             https://github.com/trzz1214/RenHDrum "$RUNNER_TEMP/renhdrum"
           cd "$RUNNER_TEMP/renhdrum"
           cargo build --release --locked
@@ -266,8 +267,9 @@ jobs:
           test -x build/release/bin/eden-cli
           strip build/release/bin/eglantine build/release/bin/eden-cli
           test -f build/release/bin/librenhdrum.so
+          cp dist/72-eglantine-input.rules build/release/bin/72-eglantine-input.rules
           tar -czf "eglantine-${SHA}-${PLATFORM}.tar.gz" \
-            -C build/release/bin eglantine eden-cli librenhdrum.so
+            -C build/release/bin eglantine eden-cli librenhdrum.so 72-eglantine-input.rules
           ls -la "eglantine-${SHA}-${PLATFORM}.tar.gz"
 
       # A self-contained AppImage: linuxdeploy bundles every library the two programs need except
@@ -314,8 +316,9 @@ jobs:
           export ARCH="$arch"
           # RenHDrum is dlopen'd, so linuxdeploy cannot discover it as a dependency: staged
           # beside the executables, where the loader's base-path search finds it
-          mkdir -p AppDir/usr/bin
+          mkdir -p AppDir/usr/bin AppDir/usr/share/eglantine
           cp build/release/bin/librenhdrum.so AppDir/usr/bin/
+          cp dist/72-eglantine-input.rules AppDir/usr/share/eglantine/
           "$tools/linuxdeploy-$arch.AppImage" --appdir AppDir \
             --executable build/release/bin/eglantine \
             --executable build/release/bin/eden-cli \

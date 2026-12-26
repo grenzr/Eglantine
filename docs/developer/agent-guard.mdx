@@ -1,0 +1,61 @@
+---
+title: Agent guard
+sidebar_label: Agent guard
+---
+
+# Agent guard
+
+`tools/agent-guard.py` makes a coding agent repair what it broke before it finishes. When the agent
+wants to end its turn, the guard checks the files changed since the session began. If it finds
+something, the agent does not get to stop: it receives the findings and fixes them.
+
+| Changed | Check |
+| --- | --- |
+| C and C++ files under `src/` | [Portability check](./portability-check): errors on Linux, and on Windows when the SDK is installed, plus Linux warnings on added or changed lines |
+| Any file | [Knowledge check](./knowledge-check), comment lint and stack lint |
+
+The guard does not edit files itself. Shadowed names or a clash with a Windows macro need a decision
+about the code, so the agent makes the change and the guard checks the result again.
+
+## Set it up
+
+`.claude/settings.json` is not tracked. Add these entries to the `hooks` object in your own copy and
+keep the entries that are already there:
+
+```json
+{
+  "hooks": {
+    "SessionStart": [{ "hooks": [{ "type": "command", "command": "COMMAND" }] }],
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "COMMAND" }] }],
+    "Stop": [{ "hooks": [{ "type": "command", "timeout": 300, "command": "COMMAND" }] }]
+  }
+}
+```
+
+Replace each `COMMAND` with:
+
+```text
+guard=\"$CLAUDE_PROJECT_DIR/tools/agent-guard.py\"; [ ! -f \"$guard\" ] || python3 -I \"$guard\" hook
+```
+
+Agents without Claude Code hooks, and people, run the same checks by hand. This compares with the
+merge base of `origin/nx2-experimental` and exits with 1 when there is something to fix:
+
+```sh
+python3 -I tools/agent-guard.py check
+```
+
+## What it leaves alone
+
+- Changes that were in the checkout before the session began. Later edits count even if somebody else
+  made them, because the guard cannot tell who wrote a file. The agent is told to leave those alone and
+  mention them.
+- Anything it could not check, such as a timeout or a missing `build/compile_commands.json`. This never
+  stops the agent.
+- More than 24 changed C++ files at once. The rest is left to the pre-push hook.
+
+After three rounds without success, or when the same findings return with nothing changed, the guard
+lets the agent stop and shows you what is still broken. The pre-push hook still blocks errors then.
+
+The guard keeps one small state file per session in `.git/eglantine-agent-guard/` and removes files
+older than 14 days.

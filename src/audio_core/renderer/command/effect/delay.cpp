@@ -186,10 +186,11 @@ void DelayCommand::Process(const AudioRenderer::CommandListProcessor& processor)
     auto state_{reinterpret_cast<DelayInfo::State*>(state)};
 
     if (effect_enabled) {
-        if (parameter.state == DelayInfo::ParameterState::Updating) {
-            SetDelayEffectParameter(parameter, *state_);
-        } else if (parameter.state == DelayInfo::ParameterState::Initialized) {
+        if (parameter.state == DelayInfo::ParameterState::Initialized ||
+            state_->delay_lines[0].buffer.empty()) {
             InitializeDelayEffect(parameter, *state_, workbuffer);
+        } else if (parameter.state == DelayInfo::ParameterState::Updating) {
+            SetDelayEffectParameter(parameter, *state_);
         }
     }
     ApplyDelayEffect(parameter, *state_, effect_enabled, input_buffers, output_buffers,

@@ -119,6 +119,20 @@ the source; line numbers are left out because they move.
   `VibrationValue` (16) and ARUID (8). No retail title has been seen sending
   it, so the parse is range-checked and a request that does not look like a
   vibration is dropped instead of played.
+- `IHidServer::IsOunceVibrationDeviceMounted` is command 220 (Switch 2 / 20.0.0+)
+  and queries whether an Ounce (Switch 2) HD Rumble 2 actuator is mounted for
+  the given `VibrationDeviceHandle`.
+- `IHidServer` commands 3110-3113 (`InitializeJcms`, `FinalizeJcms`,
+  `StartJcms`, `StopJcms`, implemented in `src/hid_core/resources/mouse/nmouse.cpp`)
+  manage Joy-Con 2 optical mouse sensor (`Jcms`) transfer memory: 16 device
+  rings (8 players x left/right, `Lifo<JcmsState, 17>`, stride `0x2c8`,
+  entry size `0x20`).
+- `IHidServer` commands 3130-3141 (`InitializeNmouse`, `FinalizeNmouse`,
+  `SetNmousePointerRanges`, `GetNmousePointerRanges`, `EnableShowingCursor`,
+  `InitializeNmouse2`, `SetNmousePointerPosition`, `EnableNmousePointer`)
+  manage Switch 2 `Nmouse` pointer transfer memory (`NmouseInfo` `0x1c` at
+  `0x8c40`, `Lifo<NmouseDevState, 17>` `0x70` stride `0x818` at `0x220`,
+  `ShowCursorOffset` `0x8e68`). [HID_services](https://switchbrew.org/wiki/HID_services)
 
 ### NS, NVDRV, GSV, SM, SSL and VI
 

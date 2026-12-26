@@ -92,6 +92,8 @@ LaunchParams Parse(Core::System* system, int argc, char *argv[], wchar_t *argv_w
         {"hlaunch", no_argument, 0, 0x108},
         {"qlaunch", no_argument, 0, 0x109},
         {"setup", no_argument, 0, 0x10a},
+        {"mcp-address", required_argument, 0, 0x10b},
+        {"quickstart", no_argument, 0, 0x10c},
         {0, 0, 0, 0},
         // clang-format on
     };
@@ -143,6 +145,13 @@ LaunchParams Parse(Core::System* system, int argc, char *argv[], wchar_t *argv_w
                     LOG_ERROR(Frontend, "Invalid --mcp-port '{}', using the configured port",
                               optarg);
                 }
+                break;
+            case 0x10b:
+                p.mcp_enable = true;
+                p.mcp_address = std::string(optarg);
+                break;
+            case 0x10c:
+                p.quickstart = true;
                 break;
             case 'R':
                 break;
@@ -315,8 +324,11 @@ std::string HelpText(std::string_view argv0) {
         "--qlaunch             Qt frontend: open the Home Menu (QLaunch)\n"
         "--hlaunch             Qt frontend: open the homebrew menu (hbl.nsp)\n"
         "--setup               Qt frontend: open the initial setup applet\n"
-        "--mcp                 Start the built-in MCP server (loopback only)\n"
+        "--quickstart          Qt frontend: open the Quick Start guide\n"
+        "--mcp                 Start the built-in MCP server\n"
         "--mcp-port <port>     MCP server port (default 6544), implies --mcp\n"
+        "--mcp-address <addr>  MCP listening address (default 127.0.0.1), implies --mcp;\n"
+        "                      0.0.0.0 accepts other computers and needs a saved token\n"
         "--mcp-allow-writes    Let MCP clients send input and write memory\n"
         "--pack-nup <dump> [<out.nup>]"
         " Pack a loose dump with all its updates and DLC into a NUP file and exit\n"

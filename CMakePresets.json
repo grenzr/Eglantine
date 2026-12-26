@@ -19,16 +19,40 @@
     },
     {
       "name": "release",
-      "displayName": "Release (generic x86-64)",
-      "inherits": "base"
+      "displayName": "Release (Clang, generic x86-64)",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "USE_FASTER_LINKER": true
+      }
     },
     {
       "name": "release-native",
       "displayName": "Release, -march=native (local only)",
-      "inherits": "base",
+      "inherits": "release",
       "cacheVariables": {
         "YUZU_BUILD_PRESET": "native"
       }
+    },
+    {
+      "name": "windows-clang-cl",
+      "displayName": "Release (clang-cl)",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "clang-cl",
+        "CMAKE_CXX_COMPILER": "clang-cl"
+      }
+    },
+    {
+      "name": "release-tests",
+      "displayName": "Release with tests (Clang)",
+      "inherits": "release",
+      "cacheVariables": {
+        "YUZU_TESTS": true,
+        "BUILD_TESTING": true
+      },
+      "binaryDir": "${sourceDir}/build-tests"
     }
   ],
   "buildPresets": [
@@ -37,8 +61,7 @@
       "configurePreset": "release",
       "targets": [
         "yuzu",
-        "eden-cli",
-        "tests"
+        "yuzu-cmd"
       ]
     },
     {
@@ -46,7 +69,21 @@
       "configurePreset": "release-native",
       "targets": [
         "yuzu",
-        "eden-cli",
+        "yuzu-cmd"
+      ]
+    },
+    {
+      "name": "windows-clang-cl",
+      "configurePreset": "windows-clang-cl",
+      "targets": [
+        "yuzu",
+        "yuzu-cmd"
+      ]
+    },
+    {
+      "name": "release-tests",
+      "configurePreset": "release-tests",
+      "targets": [
         "tests"
       ]
     }

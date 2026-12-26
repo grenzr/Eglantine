@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <limits>
+#include <utility>
 
 #include <fmt/format.h>
 
@@ -290,7 +291,7 @@ FileCheck UnpackFileView(std::span<const u8> file, std::string_view required_rev
         return FileCheck::Ok;
     }
     if (out_header.body_size > MaxBodySize ||
-        out_header.body_size > std::numeric_limits<size_t>::max()) {
+        std::cmp_greater(out_header.body_size, std::numeric_limits<size_t>::max())) {
         return FileCheck::Corrupt;
     }
     auto decompressed =

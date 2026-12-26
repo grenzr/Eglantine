@@ -1,0 +1,29 @@
+---
+title: Knowledge check
+sidebar_label: Knowledge check
+---
+
+# Knowledge check
+
+People and agents follow the paths, links and test tags written in the documentation. When code moves,
+those go stale without anyone noticing. `tools/knowledge.py` finds them:
+
+```sh
+python3 -I tools/knowledge.py check
+```
+
+It runs in the pre-commit hook and in `.github/workflows/verification-lint.yml`.
+
+| Check | What must be true |
+| --- | --- |
+| `paths` | A repository path in backticks is a tracked file or directory |
+| `links` | A relative link resolves. External links are not checked |
+| `tags` | A Catch2 tag quoted in the NVN feature map is used by a test |
+| `nvn-map` | Every NVN source and test file is named in the NVN feature map |
+| `env` | Every switch in [Launch Arguments and Flags](../EnvFlags) is used, and every switch read in `src/` is listed there |
+
+Fix the document when it reports a problem. If the text is right, for example a path inside another
+project, add an entry with a reason to `tools/knowledge-allow.json`. An entry that no longer matches
+anything is an error too, so remove it when the text goes away.
+
+The check cannot tell whether a sentence is still true, only whether the things it names exist.

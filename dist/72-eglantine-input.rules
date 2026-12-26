@@ -20,3 +20,9 @@ KERNEL=="hidraw*", SUBSYSTEM=="hidraw", KERNELS=="????:057E:*", MODE="0660", TAG
 # second raw handle for output report 0x32, which needs the same access.
 KERNEL=="hidraw*", SUBSYSTEM=="hidraw", KERNELS=="????:054C:0CE6.*", MODE="0660", TAG+="uaccess"
 KERNEL=="hidraw*", SUBSYSTEM=="hidraw", KERNELS=="????:054C:0DF2.*", MODE="0660", TAG+="uaccess"
+
+# Nintendo Switch 2 controllers over wired USB-C (Joy-Con 2 R/L, Pro Controller 2, NSO GameCube)
+SUBSYSTEM=="usb", ATTR{idVendor}=="057e", ATTR{idProduct}=="2066", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="057e", ATTR{idProduct}=="2067", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="057e", ATTR{idProduct}=="2069", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="057e", ATTR{idProduct}=="2073", MODE="0660", TAG+="uaccess"

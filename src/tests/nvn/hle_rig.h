@@ -132,6 +132,10 @@ public:
                     std::vector<VideoCommon::Nvn::VirtualMapping>&& mappings) override {
         virtual_maps.emplace_back(pool_serial, std::move(mappings));
     }
+    bool CaptureVirtualMappings(std::vector<VideoCommon::Nvn::VirtualPoolMapping>& out) override {
+        out = live_mappings;
+        return true;
+    }
     void NotifyCpuWrite(u64 address, u64 size) override {
         cpu_writes.emplace_back(address, size);
     }
@@ -177,6 +181,7 @@ public:
     std::vector<VideoCommon::Nvn::Submission> submissions;
     std::vector<VideoCommon::Nvn::PresentRequest> presents;
     std::vector<std::pair<u64, std::vector<VideoCommon::Nvn::VirtualMapping>>> virtual_maps;
+    std::vector<VideoCommon::Nvn::VirtualPoolMapping> live_mappings;
     std::vector<std::pair<u64, u64>> cpu_writes;
     std::vector<std::pair<u64, u64>> host_writes;
     std::vector<u64> texture_writes;

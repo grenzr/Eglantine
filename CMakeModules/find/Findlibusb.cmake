@@ -13,9 +13,6 @@ find_package_handle_standard_args(libusb
     VERSION_VAR LIBUSB_VERSION
 )
 
-if (MSYS2)
-    FixMsysPath(PkgConfig::LIBUSB)
-endif()
 
 if (libusb_FOUND AND NOT TARGET libusb::usb)
     add_library(libusb::usb ALIAS PkgConfig::LIBUSB)

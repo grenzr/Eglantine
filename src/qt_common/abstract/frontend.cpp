@@ -6,22 +6,25 @@
 namespace QtCommon::Frontend {
 
 const QString GetOpenFileName(const QString& title, const QString& dir, const QString& filter,
-                              QString* selectedFilter) {
-    return QFileDialog::getOpenFileName(rootObject, title, dir, filter, selectedFilter);
+                              QString* selectedFilter, QWidget* parent) {
+    return QFileDialog::getOpenFileName(parent ? parent : rootObject, title, dir, filter,
+                                        selectedFilter);
 }
 
 const QStringList GetOpenFileNames(const QString& title, const QString& dir, const QString& filter,
-                                   QString* selectedFilter) {
-    return QFileDialog::getOpenFileNames(rootObject, title, dir, filter, selectedFilter);
+                                   QString* selectedFilter, QWidget* parent) {
+    return QFileDialog::getOpenFileNames(parent ? parent : rootObject, title, dir, filter,
+                                         selectedFilter);
 }
 
 const QString GetSaveFileName(const QString& title, const QString& dir, const QString& filter,
-                              QString* selectedFilter) {
-    return QFileDialog::getSaveFileName(rootObject, title, dir, filter, selectedFilter);
+                              QString* selectedFilter, QWidget* parent) {
+    return QFileDialog::getSaveFileName(parent ? parent : rootObject, title, dir, filter,
+                                        selectedFilter);
 }
 
-const QString GetExistingDirectory(const QString& caption, const QString& dir) {
-    return QFileDialog::getExistingDirectory(rootObject, caption, dir);
+const QString GetExistingDirectory(const QString& caption, const QString& dir, QWidget* parent) {
+    return QFileDialog::getExistingDirectory(parent ? parent : rootObject, caption, dir);
 }
 
 }

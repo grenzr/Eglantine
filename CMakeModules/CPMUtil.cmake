@@ -3,7 +3,7 @@
 
 cmake_minimum_required(VERSION 3.31)
 
-if(MSVC OR ANDROID OR IOS)
+if(WIN32 OR ANDROID OR IOS)
     set(BUNDLED_DEFAULT ON)
 else()
     set(BUNDLED_DEFAULT OFF)
@@ -157,30 +157,37 @@ endfunction()
 function(cpm_download url file)
     echo("Downloading ${url} to ${file}")
     list(LENGTH ARGN argn_len)
-    if(argn_len GREATER 0)
+    if (argn_len GREATER 0)
         list(GET ARGN 0 hash)
-        set(args EXPECTED_HASH SHA512=${hash})
-    else()
-        unset(args)
+        string(TOLOWER "${hash}" hash)
     endif()
 
-    foreach(i RANGE 5)
-        file(DOWNLOAD ${url} ${file}
-            ${args}
-            STATUS ret)
-
+    foreach(delay IN ITEMS 5 15 30 60 120 0)
+        file(DOWNLOAD "${url}" "${file}" STATUS ret)
         list(GET ret 0 code)
+        list(GET ret 1 reason)
+
         if (code EQUAL 0)
-            break()
+            if (argn_len EQUAL 0)
+                return()
+            endif()
+
+            file(SHA512 "${file}" actual_hash)
+            if (actual_hash STREQUAL hash)
+                return()
+            endif()
+
+            set(reason "SHA512 mismatch")
         endif()
 
-        echo_error("Download failed. Trying again in 5 seconds")
-        sleep(5)
+        file(REMOVE "${file}")
+        if (delay GREATER 0)
+            echo_error("Download failed (${reason}). Trying again in ${delay} seconds")
+            sleep(${delay})
+        endif()
     endforeach()
 
-    if (NOT code EQUAL 0)
-        fatal("Download for ${pkg_url} failed after 5 tries")
-    endif()
+    fatal("Download for ${url} failed after 6 tries: ${reason}")
 endfunction()
 
 macro(cpm_find_program)
@@ -662,6 +669,7 @@ function(AddPackage)
 
         REPO
         VERSION
+        TAG
         ARTIFACT
 
         HASH
@@ -700,11 +708,16 @@ function(AddPackage)
         "Force the bundled package for ${PKG_ARGS_NAME}")
 
     if (NOT DEFINED PKG_ARGS_URL)
+        if (DEFINED PKG_ARGS_TAG)
+            set(pkg_tag ${PKG_ARGS_TAG})
+        else()
+            set(pkg_tag ${PKG_ARGS_VERSION})
+        endif()
         get_package_url(URL_OUT "PKG_ARGS_URL"
             GIT_URL_OUT "pkg_git_url"
             GIT_HOST "${PKG_ARGS_GIT_HOST}"
             REPO "${PKG_ARGS_REPO}"
-            VERSION "${PKG_ARGS_VERSION}"
+            VERSION "${pkg_tag}"
             ARTIFACT "${PKG_ARGS_ARTIFACT}"
             PACKAGE "${PKG_ARGS_NAME}")
     else()
@@ -846,7 +859,7 @@ function(AddPackage)
     Propagate(${PKG_ARGS_NAME}_BINARY_DIR)
 
     if (PKG_ARGS_MODULE_PATH)
-        list(PREPEND CMAKE_PREFIX_PATH "${${ARTIFACT_PACKAGE}_SOURCE_DIR}")
+        list(PREPEND CMAKE_PREFIX_PATH "${${PKG_ARGS_NAME}_SOURCE_DIR}")
         Propagate(CMAKE_PREFIX_PATH)
     endif()
 endfunction()
@@ -854,6 +867,7 @@ endfunction()
 function(AddCIPackage)
     set(oneValueArgs
         VERSION
+        ARTIFACT_VERSION
         NAME
         REPO
         PACKAGE
@@ -903,7 +917,11 @@ function(AddCIPackage)
         set(DISABLED_PLATFORMS ${PKG_ARGS_DISABLED_PLATFORMS})
     endif()
 
-    set(ARTIFACT_VERSION ${PKG_ARGS_VERSION})
+    if (DEFINED PKG_ARGS_ARTIFACT_VERSION)
+        set(ARTIFACT_VERSION ${PKG_ARGS_ARTIFACT_VERSION})
+    else()
+        set(ARTIFACT_VERSION ${PKG_ARGS_VERSION})
+    endif()
     set(ARTIFACT_NAME ${PKG_ARGS_NAME})
     set(ARTIFACT_REPO ${PKG_ARGS_REPO})
     set(ARTIFACT_PACKAGE ${PKG_ARGS_PACKAGE})
@@ -911,10 +929,8 @@ function(AddCIPackage)
     if (DEFINED PKG_ARGS_PKGNAME)
         set(pkgname ${PKG_ARGS_PKGNAME})
     else()
-        if (MSVC)
+        if (WIN32)
             set(platname windows)
-        elseif(MINGW)
-            set(platname mingw)
         elseif(ANDROID)
             set(platname android)
         elseif(LINUX)
@@ -955,7 +971,7 @@ function(AddCIPackage)
             set(EXTRA_ARGS MODULE_PATH)
         endif()
 
-        set(ARTIFACT_KEY "${ARTIFACT_VERSION}-${pkgname}")
+        set(ARTIFACT_KEY "${PKG_ARGS_VERSION}-${pkgname}")
         get_cache_path(${ARTIFACT_PACKAGE} ${ARTIFACT_KEY} artifact_cache_path)
         set(cached_sha512_file "${artifact_cache_path}/.cpm_archive_sha512")
 
@@ -965,7 +981,7 @@ function(AddCIPackage)
         else()
             file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/cpmutil-checksums")
             set(sha512sum_url
-                "https://${ARTIFACT_GIT_HOST}/${ARTIFACT_REPO}/releases/download/${ARTIFACT_VERSION}/${ARTIFACT}.sha512sum")
+                "https://${ARTIFACT_GIT_HOST}/${ARTIFACT_REPO}/releases/download/${PKG_ARGS_VERSION}/${ARTIFACT}.sha512sum")
             set(sha512sum_file
                 "${CMAKE_CURRENT_BINARY_DIR}/.cpmutil_${ARTIFACT}_sha512sum")
             set(cached_sha512sum
@@ -1017,6 +1033,7 @@ function(AddCIPackage)
             NAME ${ARTIFACT_PACKAGE}
             REPO ${ARTIFACT_REPO}
             VERSION ${ARTIFACT_VERSION}
+            TAG ${PKG_ARGS_VERSION}
             ARTIFACT ${ARTIFACT}
             CUSTOM_KEY "${ARTIFACT_KEY}"
             HASH ${sha512sum_hash}
@@ -1041,10 +1058,14 @@ function(AddQt repo version)
         message(FATAL_ERROR "[CPMUtil] AddQt: version is required")
     endif()
 
-    if (MSVC)
+    if (ARGC GREATER 2)
+        set(artifact_version ${ARGV2})
+    else()
+        set(artifact_version ${version})
+    endif()
+
+    if (WIN32)
         set(platname windows)
-    elseif(MINGW)
-        set(platname mingw)
     elseif(ANDROID)
         set(platname android)
     elseif(LINUX)
@@ -1081,11 +1102,21 @@ function(AddQt repo version)
         NAME qt
         PACKAGE Qt6
         VERSION ${version}
+        ARTIFACT_VERSION ${artifact_version}
         REPO ${repo}
         DISABLED_PLATFORMS
             android-x86_64 android-aarch64
         MODULE_PATH
         PKGNAME ${pkgname})
+
+    get_cmake_property(_qt_cache_vars CACHE_VARIABLES)
+    foreach(_qt_var IN LISTS _qt_cache_vars)
+        if(_qt_var MATCHES "^Qt6.*_DIR$" OR _qt_var MATCHES "^QT_.*_DIR$" OR
+           _qt_var STREQUAL "QT_TARGET_PATH" OR _qt_var STREQUAL "QT_HOST_PATH")
+            unset(${_qt_var} CACHE)
+            unset(${_qt_var})
+        endif()
+    endforeach()
 
     find_package(Qt6 REQUIRED PATHS ${Qt6_SOURCE_DIR} NO_DEFAULT_PATH)
 

@@ -7,11 +7,11 @@
 #pragma once
 
 #include <functional>
-#include <memory>
 #include <vector>
-#include <QWidget>
-#include "common/common_types.h"
-#include "yuzu/configuration/configuration_shared.h"
+
+#include <QVariantList>
+
+#include "yuzu/configuration/qml_tab.h"
 
 namespace Core {
 class System;
@@ -19,10 +19,13 @@ class System;
 
 namespace ConfigurationShared {
 class Builder;
+class SettingRow;
 }
 
-class ConfigureFrameGeneration : public ConfigurationShared::Tab {
+class ConfigureFrameGeneration : public ConfigurationShared::QmlTab {
     Q_OBJECT
+
+    Q_PROPERTY(QVariantList rows READ rows CONSTANT)
 
 public:
     explicit ConfigureFrameGeneration(
@@ -35,7 +38,10 @@ public:
 
     static bool IsFrameGenerationSetting(u32 id);
 
+    [[nodiscard]] QVariantList rows() const;
+
 private:
     const Core::System& system;
     std::vector<std::function<void(bool)>> apply_funcs;
+    std::vector<ConfigurationShared::SettingRow*> row_list;
 };

@@ -21,6 +21,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
     <file>circle-fading-arrow-up.png</file>
     <file>circle-plus.png</file>
     <file>close.png</file>
+    <file>copy.png</file>
     <file>connected.png</file>
     <file>connected_notification.png</file>
     <file>customize.png</file>
@@ -57,6 +58,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
     <file>lock.png</file>
     <file>log-out.png</file>
     <file>microchip.png</file>
+    <file>minus.png</file>
     <file>monitor.png</file>
     <file>nfc.png</file>
     <file>no_avatar.png</file>

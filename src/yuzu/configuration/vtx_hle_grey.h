@@ -13,6 +13,7 @@
 namespace ConfigurationShared {
 
 class Widget;
+class SettingRow;
 
 class VtxHleGrey final : public QObject {
     Q_OBJECT
@@ -22,6 +23,7 @@ public:
     ~VtxHleGrey() override;
 
     void Track(Widget* widget, const Settings::VtxHle::Entry& entry);
+    void Track(SettingRow* row, const Settings::VtxHle::Entry& entry);
 
     void SetPathSelection(Settings::GraphicsPath path, bool vulkan);
     void SetSwitch2Program(bool switch2_program);

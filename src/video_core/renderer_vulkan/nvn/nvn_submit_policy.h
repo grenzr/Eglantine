@@ -38,4 +38,12 @@ namespace Vulkan::Nvn {
     return elapsed_us >= normal_us;
 }
 
+[[nodiscard]] constexpr bool IdleSubmitDue(u64 elapsed_us, u64 idle_us, bool pass_open,
+                                           bool shadows) {
+    if (idle_us == 0) {
+        return false;
+    }
+    return elapsed_us >= (pass_open || shadows ? idle_us + idle_us / 2 : idle_us);
+}
+
 }

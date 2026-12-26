@@ -12,8 +12,8 @@ destroys it. Nothing is dispatched, no game runs, and a measurement takes about
 a second instead of a boot.
 
 ```
-nix shell nixpkgs#gcc nixpkgs#vulkan-headers nixpkgs#vulkan-loader -c \
-  gcc -I$VULKAN_HEADERS/include -L$VULKAN_LOADER/lib -o vkcompile vkcompile.c -lvulkan
+nix shell nixpkgs#clang nixpkgs#vulkan-headers nixpkgs#vulkan-loader -c \
+  clang -I$VULKAN_HEADERS/include -L$VULKAN_LOADER/lib -o vkcompile vkcompile.c -lvulkan
 
 glslangValidator -V --target-env vulkan1.2 -o astc_bc.spv astc_bc.comp
 RADV_DEBUG=shaderstats ./vkcompile astc_bc.spv

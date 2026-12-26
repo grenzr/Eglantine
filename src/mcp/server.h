@@ -30,8 +30,10 @@ namespace Mcp {
 
 class Host;
 
+inline constexpr const char* kDefaultBindAddress = "127.0.0.1";
+
 struct ServerConfig {
-    std::string bind_address = "127.0.0.1";
+    std::string bind_address = kDefaultBindAddress;
     u16 port = 6544;
     bool allow_writes = false;
     std::string bearer_token;

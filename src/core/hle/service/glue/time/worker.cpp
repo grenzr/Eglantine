@@ -128,7 +128,7 @@ void TimeWorker::Initialize(std::shared_ptr<Service::PSC::Time::StaticService> t
 }
 
 void TimeWorker::StartThread() {
-    m_thread = std::jthread(std::bind_front(&TimeWorker::ThreadFunc, this));
+    m_thread = std::jthread([this](std::stop_token stop_token) { ThreadFunc(stop_token); });
 }
 
 void TimeWorker::ThreadFunc(std::stop_token stop_token) {

@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <array>
 #include <QObject>
 #include "common/fs/path_util.h"
 
@@ -43,13 +44,16 @@ typedef struct Emulator {
             Common::FS::enumName##CacheDir                                                         \
     }
 
-static constexpr std::array<Emulator, 5> legacy_emus = {
-    STRUCT_EMU(QT_TR_NOOP("Citron"), Citron),
+static constexpr std::array<Emulator, 6> legacy_emus = {
+    STRUCT_EMU(QT_TR_NOOP("Eden"), LegacyEden),
+    STRUCT_EMU(QT_TR_NOOP("Lichii"), Lichii),
+    STRUCT_EMU(QT_TR_NOOP("Yuzu"), Yuzu),
     STRUCT_EMU(QT_TR_NOOP("Sudachi"), Sudachi),
     STRUCT_EMU(QT_TR_NOOP("Suyu"), Suyu),
-    STRUCT_EMU(QT_TR_NOOP("Yuzu"), Yuzu),
-    STRUCT_EMU(QT_TR_NOOP("LegacyEden"), LegacyEden),
+    STRUCT_EMU(QT_TR_NOOP("Citron"), Citron),
 };
+
+#undef STRUCT_EMU
 
 class MigrationWorker : public QObject {
     Q_OBJECT
@@ -74,5 +78,4 @@ private:
     Emulator selected_emu;
     bool clear_shader_cache;
     MigrationStrategy strategy;
-    QString success_text = tr("Data was migrated successfully.");
 };

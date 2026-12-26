@@ -14,6 +14,7 @@
 #include <string>
 #include <system_error>
 #include <thread>
+#include <utility>
 
 #ifdef _WIN32
 #include <fcntl.h>
@@ -34,6 +35,7 @@
 #include "core/core.h"
 #include "core/core_timing.h"
 #include "core/hle/kernel/k_process.h"
+#include "core/hle/service/sockets/bsd.h"
 #include "core/savestate/core_timing_state.h"
 #include "core/savestate/cpu_state.h"
 #include "core/savestate/driver_globals.h"
@@ -208,30 +210,51 @@ bool RunPreApply(std::string& error, Fn&& fn) {
     return RunCatchingExceptions([&fn] { fn(); }, error);
 }
 
-Result WaitForNvnCallsToReturn(Core::System& system) {
+Result WaitForCallsToReturn(Core::System& system) {
     constexpr int MaxTries = 600;
-    std::string busy;
-    for (int attempt = 0; attempt < MaxTries; ++attempt) {
-        busy = NvnState::BusyReason();
-        if (busy.empty()) {
+    const bool nvn = NvnState::HleRunning();
+    std::string nvn_busy;
+    KernelState::PendingIpcRequest ipc{};
+    SCOPE_EXIT {
+        Service::Sockets::EndSocketWaits(false);
+    };
+    for (int attempt = 0; attempt <= MaxTries; ++attempt) {
+        nvn_busy = nvn ? NvnState::BusyReason() : std::string{};
+        ipc = KernelState::FindPendingIpcRequest(system);
+        if (nvn_busy.empty() && ipc.thread_id == 0) {
             if (attempt > 0) {
-                LOG_INFO(Core, "Save state: no NVN call in progress after {} short runs", attempt);
+                LOG_INFO(Core, "Save state: no call in progress after {} short runs", attempt);
             }
             return Result::Success;
         }
+        if (attempt == MaxTries) {
+            break;
+        }
         if (attempt == 0) {
-            LOG_INFO(Core, "Save state: {}; letting the game run briefly before loading", busy);
+            if (!nvn_busy.empty()) {
+                LOG_INFO(Core, "Save state: {}; letting the game run briefly before loading",
+                         nvn_busy);
+            } else {
+                LOG_INFO(Core,
+                         "Save state: thread {:#x} waits for the service {}; letting the game run "
+                         "briefly before loading",
+                         ipc.thread_id, ServiceInventory::ServiceNameOfHandle(system, ipc.handle));
+            }
+        }
+        if (ipc.thread_id != 0) {
+            Service::Sockets::EndSocketWaits(true);
         }
         void(system.Run());
         std::this_thread::sleep_for(std::chrono::milliseconds(1 + attempt % 4));
         void(system.Pause());
     }
-    busy = NvnState::BusyReason();
-    if (busy.empty()) {
-        LOG_INFO(Core, "Save state: no NVN call in progress after {} short runs", MaxTries);
-        return Result::Success;
+    if (nvn_busy.empty()) {
+        LOG_ERROR(Core, "Save state: after {} tries thread {:#x} still waits for the service {}",
+                  MaxTries, ipc.thread_id,
+                  ServiceInventory::ServiceNameOfHandle(system, ipc.handle));
+    } else {
+        LOG_ERROR(Core, "Save state: still after {} tries: {}", MaxTries, nvn_busy);
     }
-    LOG_ERROR(Core, "Save state: still after {} tries: {}", MaxTries, busy);
     return Result::Unsupported;
 }
 
@@ -282,8 +305,8 @@ Result LoadFromBufferImpl(Core::System& system, std::span<const u8> file, bool f
     if (framed != Result::Success) {
         return ExplainOtherBuildRefusal(header, framed);
     }
-    if (!fresh_boot && NvnState::HleRunning()) {
-        if (const Result quiet = WaitForNvnCallsToReturn(system); quiet != Result::Success) {
+    if (!fresh_boot) {
+        if (const Result quiet = WaitForCallsToReturn(system); quiet != Result::Success) {
             return quiet;
         }
     }
@@ -397,9 +420,11 @@ Result ReadFileBytes(Core::System& system, const std::filesystem::path& path, bo
     const bool compressed =
         (header.flags & Common::SaveState::FileHeader::FlagBodyCompressed) != 0;
     if (payload_size > Common::SaveState::MaxBodySize ||
-        file_size > std::numeric_limits<size_t>::max() ||
         (!compressed && payload_size != header.body_size) ||
         (compressed && header.body_size > Common::SaveState::MaxBodySize)) {
+        return Result::BadFile;
+    }
+    if (std::cmp_greater(file_size, std::numeric_limits<size_t>::max())) {
         return Result::BadFile;
     }
     out_file.resize(static_cast<size_t>(file_size));

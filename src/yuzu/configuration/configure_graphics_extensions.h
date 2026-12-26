@@ -1,27 +1,35 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2020 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
 
-#include <memory>
+#include <functional>
 #include <vector>
-#include <QWidget>
-#include "yuzu/configuration/configuration_shared.h"
+
+#include <QVariantList>
+
+#include "yuzu/configuration/qml_tab.h"
 
 namespace Core {
 class System;
 }
 
-namespace Ui {
-class ConfigureGraphicsExtensions;
-}
-
 namespace ConfigurationShared {
 class Builder;
+class SettingRow;
 }
 
-class ConfigureGraphicsExtensions : public ConfigurationShared::Tab {
+class ConfigureGraphicsExtensions : public ConfigurationShared::QmlTab {
     Q_OBJECT
+
+    Q_PROPERTY(QVariantList extensionRows READ extensionRows CONSTANT)
+    Q_PROPERTY(QVariantList hackRows READ hackRows CONSTANT)
 
 public:
     explicit ConfigureGraphicsExtensions(
@@ -32,14 +40,14 @@ public:
     void ApplyConfiguration() override;
     void SetConfiguration() override;
 
+    [[nodiscard]] QVariantList extensionRows() const;
+    [[nodiscard]] QVariantList hackRows() const;
+
 private:
     void Setup(const ConfigurationShared::Builder& builder);
-    void changeEvent(QEvent* event) override;
-    void RetranslateUI();
-
-    std::unique_ptr<Ui::ConfigureGraphicsExtensions> ui;
 
     const Core::System& system;
-
     std::vector<std::function<void(bool)>> apply_funcs;
+    std::vector<ConfigurationShared::SettingRow*> extension_rows;
+    std::vector<ConfigurationShared::SettingRow*> hack_rows;
 };

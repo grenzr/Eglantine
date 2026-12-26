@@ -37,11 +37,11 @@ The `ci` manual dispatch offers these options:
 | `build_linux`, `build_windows`, `build_macos`, `build_android` | Boolean | All `true`; selects platform builds |
 | `linux_arch` | `both`, `x86_64`, `aarch64` | `both`; also selects Linux systems for the Nix job |
 | `build_nix` | `yes`, `no`, `only` | `yes`; `only` skips the regular platform builds |
-| `pgo` | `none`, `both`, `only` | `none`; controls PGO variants on Linux and Windows |
+| `pgo` | `none`, `both`, `only` | `none`; controls PGO variants on Linux. Windows PGO is deferred, so `only` skips the Windows job and `both` still builds only the standard Windows binary |
 | `save_cache` | Boolean | `false`; caches are restored regardless |
 | `publish` | Boolean | `true`; when false, only workflow artifacts are produced |
 
-Version pushes and scheduled builds request both PGO variants. Branch builds default to no PGO variants. macOS does not have a PGO build.
+Version pushes and scheduled builds request both PGO variants. Branch builds default to no PGO variants. Linux standard and PGO builds, the sanitizer workflow, and the Dynarmic test workflow all compile with pinned Clang 23 from apt.llvm.org and link with lld. macOS does not have a PGO build, and Windows PGO is deferred.
 
 ## Platform jobs and artifacts
 
@@ -49,15 +49,17 @@ The reusable workflows upload artifacts named with the build commit SHA. The rel
 
 | Platform | Jobs and outputs | Artifact name |
 | --- | --- | --- |
-| Linux x86_64 and aarch64 | Standard builds produce AppImage and `.tar.gz`; optional PGO builds produce the same formats | `eglantine-linux-x86_64-<sha>`, `eglantine-linux-aarch64-<sha>`; PGO names append `-pgo` before the SHA |
-| Windows x86_64 | Standard MSVC `.zip`; optional MinGW/clang PGO `.zip` | `eglantine-windows-x86_64-<sha>`; PGO appends `-pgo` before the SHA |
+| Linux x86_64 and aarch64 | Standard builds compile with pinned Clang 23 and produce AppImage and `.tar.gz`; optional PGO builds produce the same formats | `eglantine-linux-x86_64-<sha>`, `eglantine-linux-aarch64-<sha>`; PGO names append `-pgo` before the SHA |
+| Windows x86_64 | Standard clang-cl `.zip`; Windows PGO is deferred | `eglantine-windows-x86_64-<sha>` |
 | macOS Apple Silicon | App bundle `.zip` and `.dmg`; runner defaults to `macos-26` and can be overridden with `MACOS_RUNNER` | `eglantine-macos-arm64-<sha>` |
 | Android arm64 | Release APK from the `mainline` flavor, built and signed the same way a local `assembleMainlineRelease` build is | `eglantine-android-arm64-<sha>` |
 | Nix | Optional Nix packages; this job does not gate release publication | No platform release artifact is uploaded by this job |
 
-The Windows and Linux daily packages include the experimental [ScarletNX CPU backend](./user/Performance#scarletnx-cpu-backend) in both standard and PGO builds. The checked-out source uses the daily tag written by `setup-build` and the release platform to select the CMake default. Check for `ScarletNX CPU backend: ON` in the configure log. The default CPU selection stays the same.
+The Windows and Linux daily packages include the experimental [ScarletNX CPU backend](./user/Performance#scarletnx-cpu-backend) in the standard builds, and in the Linux PGO builds. The checked-out source uses the daily tag written by `setup-build` and the release platform to select the CMake default. Check for `ScarletNX CPU backend: ON` in the configure log. The default CPU selection stays the same.
 
-In standard Linux dailies, `setup-build` installs the same Clang major version used by the PGO job for the ScarletNX archive. The main emulator keeps its usual compiler. macOS CI builds with ScarletNX disabled and uses the headers from the same OpenSSL installation as the linked libraries.
+In Linux dailies, `setup-build` installs the same pinned Clang major version used by the main build for the ScarletNX archive; both standard and PGO Linux builds compile with that Clang and link with lld. macOS CI builds with ScarletNX disabled and uses the headers from the same OpenSSL installation as the linked libraries.
+
+The `sanitizers` workflow runs ASan + UBSan on pull requests and on pushes to `nx2-experimental`, and adds TSan on pushes to `nx2`, the weekly schedule, and manual dispatch, compiling the tests and the sanitizer positive controls with pinned Clang 23. A sanitizer error ends the test process, so after a failure the job runs every test in its own process and lists all that fail in the job summary. Each push to `nx2` and `nx2-experimental` whose test build succeeds stores its compiler cache under the commit; pull requests only read the newest one. `Sanitizers passed` reports on every pull request, also when only documentation or other files the tests cannot depend on changed and the builds are skipped, so it is the check to require for merging. The `dynarmic-tests` workflow also compiles Dynarmic's own test suite with pinned Clang 23.
 
 :::note[Package requirements]
 

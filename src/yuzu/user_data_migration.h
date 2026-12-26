@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -7,22 +10,11 @@
 #pragma once
 
 #include <QMainWindow>
-#include "yuzu/migration_worker.h"
 
 class QtConfig;
 
 class UserDataMigrator {
 public:
-    UserDataMigrator(QMainWindow* main_window);
-
-    bool migrated{false};
-
+    static void RecoverPendingImport();
     static void ReconcileLegacyPaths(QMainWindow* main_window, QtConfig& config);
-    Emulator selected_emu;
-
-private:
-    void ShowMigrationPrompt(QMainWindow* main_window);
-    void ShowMigrationCancelledMessage(QMainWindow* main_window);
-    void MigrateUserData(QMainWindow* main_window, const bool clear_shader_cache,
-                         const MigrationWorker::MigrationStrategy strategy);
 };

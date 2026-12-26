@@ -53,7 +53,7 @@ struct AudioDeviceState {
 };
 
 struct AudioRendererState {
-    static constexpr u32 Version = 3;
+    static constexpr u32 Version = 4;
 
     u32 version = Version;
     u8 active = 0;
@@ -69,6 +69,7 @@ struct AudioRendererState {
     std::vector<u8> cpu_states;
     std::vector<u8> dsp_states;
     std::vector<u8> routing;
+    std::vector<u8> sinks;
 
     bool Serialize(Common::SaveState::Archive& ar) {
         ar.Do(version);
@@ -91,6 +92,9 @@ struct AudioRendererState {
         }
         if (version >= 3) {
             ar.Do(routing);
+        }
+        if (version >= 4) {
+            ar.Do(sinks);
         }
         return ar.Ok();
     }

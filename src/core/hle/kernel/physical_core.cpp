@@ -272,6 +272,11 @@ void PhysicalCore::Idle(KernelCore& kernel) {
         }
 #endif
     }
+    if (KProcess* const process = kernel.ApplicationProcess()) {
+        while (!m_is_interrupted.load(std::memory_order_acquire) &&
+               process->CompileAhead(m_core_index)) {
+        }
+    }
     const auto spin = std::chrono::microseconds{spin_us};
     if (spin.count() > 0) {
         static constexpr bool idle_pause = true;

@@ -27,7 +27,7 @@ echo "watcher  tail -f $session/watch.log"
 ulimit -c 0
 preload=$root/crashtrace.so
 if [ ! -f "$preload" ] || [ "$repo/tools/nx2/crashtrace.c" -nt "$preload" ]; then
-    gcc -shared -fPIC -O1 -o "$preload" "$repo/tools/nx2/crashtrace.c" || preload=
+    clang --shared -fPIC -O1 -o "$preload" "$repo/tools/nx2/crashtrace.c" || preload=
 fi
 LD_PRELOAD=${preload:+$preload${LD_PRELOAD:+:$LD_PRELOAD}} CRASHTRACE_FILE=$session/crashtrace.txt \
     EDEN_NX2_DEBUG_SERVER=${EDEN_NX2_DEBUG_SERVER:-127.0.0.1:6545} \

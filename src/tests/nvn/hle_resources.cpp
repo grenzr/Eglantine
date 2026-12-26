@@ -1027,3 +1027,67 @@ TEST_CASE("nvn hle sync: nvnSyncInitializeFromFencedGLSync reports interop unava
     CHECK(rig.memory.Get<s32>(out) == 0x55AA'55AA);
     CHECK(rig.sink.submissions.empty());
 }
+
+TEST_CASE("nvn save state: virtual pool mappings and GPU-only pools survive a load", "[nvn]") {
+    Rig rig;
+    REQUIRE(InitPool(rig, POOL, STORAGE, STORAGE_SIZE, 0));
+    REQUIRE(InitPool(rig, POOL_2, 0, 0x200000, 0x200));
+    const u64 physical = rig.sink.pools[0].serial;
+    const u64 virtual_pool = rig.sink.pools[1].serial;
+    rig.sink.live_mappings = {{virtual_pool, {0x10000, physical, 0x20000, 0x10000}},
+                              {virtual_pool, {0x40000, physical, 0, 0x20000}}};
+    VideoCommon::Nvn::RecorderSaveState saved = rig.recorder.CaptureSaveState();
+    REQUIRE_FALSE(saved.capture_failed);
+    REQUIRE(saved.virtual_mappings.size() == 2);
+    CHECK(VideoCommon::Nvn::CheckVirtualMappings(saved).empty());
+    CHECK_FALSE(VideoCommon::Nvn::CheckFreshRecorderSaveState(saved).empty());
+    saved.gpu_contents = true;
+    CHECK(VideoCommon::Nvn::CheckFreshRecorderSaveState(saved).empty());
+
+    std::string error;
+    rig.recorder.ApplySaveState(saved, error);
+    CHECK(error.empty());
+    REQUIRE(rig.sink.virtual_maps.size() == 1);
+    const auto& whole = rig.sink.virtual_maps[0].second;
+    REQUIRE(whole.size() == 5);
+    CHECK((whole[0].virtual_offset == 0 && whole[0].physical_pool_serial == 0 &&
+           whole[0].size == 0x10000));
+    CHECK((whole[1].physical_pool_serial == physical && whole[1].physical_offset == 0x20000));
+    CHECK((whole[2].virtual_offset == 0x20000 && whole[2].physical_pool_serial == 0 &&
+           whole[2].size == 0x20000));
+    CHECK((whole[4].virtual_offset == 0x60000 && whole[4].size == 0x1A0000));
+
+    Rig fresh;
+    fresh.recorder.ApplyFreshSaveState(
+        saved, 0, [](size_t, std::vector<u8>&) { return true; }, error);
+    CHECK(error.empty());
+    REQUIRE(fresh.sink.pools.size() == 2);
+    REQUIRE(fresh.sink.virtual_maps.size() == 1);
+    CHECK(fresh.sink.virtual_maps[0].first == virtual_pool);
+    REQUIRE(fresh.sink.virtual_maps[0].second.size() == 2);
+    CHECK(fresh.sink.virtual_maps[0].second[1].size == 0x20000);
+
+    auto broken = saved;
+    broken.virtual_mappings[1].mapping.virtual_offset = 0x18000;
+    CHECK_FALSE(VideoCommon::Nvn::CheckVirtualMappings(broken).empty());
+    broken = saved;
+    broken.virtual_mappings[0].mapping.physical_offset = STORAGE_SIZE;
+    CHECK_FALSE(VideoCommon::Nvn::CheckVirtualMappings(broken).empty());
+    broken = saved;
+    broken.virtual_mappings[0].mapping.physical_pool_serial = virtual_pool;
+    CHECK_FALSE(VideoCommon::Nvn::CheckVirtualMappings(broken).empty());
+}
+
+TEST_CASE("nvn save state: a buffer that outlives its pool does not block a fresh load", "[nvn]") {
+    Rig rig;
+    REQUIRE(InitPool(rig, POOL, STORAGE, STORAGE_SIZE, 0));
+    REQUIRE(InitBuffer(rig, BUFFER, POOL, 0x1000, 0x200));
+    rig.Call("nvnMemoryPoolFinalize", {Rig::I(POOL)});
+    rig.recorder.FlushDestroys();
+    VideoCommon::Nvn::RecorderSaveState saved = rig.recorder.CaptureSaveState();
+    REQUIRE(saved.memory_pools.empty());
+    REQUIRE(saved.buffers.size() == 1);
+    CHECK(VideoCommon::Nvn::CheckFreshRecorderSaveState(saved).empty());
+    saved.buffers[0].pool_serial = saved.buffers[0].serial;
+    CHECK_FALSE(VideoCommon::Nvn::CheckFreshRecorderSaveState(saved).empty());
+}

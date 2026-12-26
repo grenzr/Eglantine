@@ -242,7 +242,7 @@ TEST_CASE("NVN game DLSS: Streamline reports unavailable without a runtime", "[n
 #else
 TEST_CASE("NVN game DLSS: Streamline Evaluate and FreeViewport need EGLANTINE_STREAMLINE",
           "[nvn][game-dlss]") {
-    SKIP("nvn_game_dlss.cpp is built only with ENABLE_NVIDIA_DLSS (Windows x86_64 with clang-cl or MSVC, "
+    SKIP("nvn_game_dlss.cpp is built only with ENABLE_NVIDIA_DLSS (Windows x86_64 with clang-cl, "
          "EGLANTINE_STREAMLINE); the Linux test target links no Streamline symbols");
 }
 #endif

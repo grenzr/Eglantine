@@ -8,6 +8,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdlib>
 #include <span>
 #include <tuple>
@@ -657,8 +658,9 @@ bool PatchMeshInstructions(std::vector<u32>& code, const EmitContext& ctx) {
             const std::array<u32, 5> emit{(5U << 16) | static_cast<u32>(spv::Op::OpEmitMeshTasksEXT),
                                           tasks[0].value, tasks[1].value, tasks[2].value,
                                           tasks[3].value};
-            code.erase(code.begin() + offset, code.begin() + offset + 7);
-            code.insert(code.begin() + offset, emit.begin(), emit.end());
+            const auto at = code.begin() + static_cast<std::ptrdiff_t>(offset);
+            code.erase(at, at + 7);
+            code.insert(at, emit.begin(), emit.end());
             patched = true;
             offset += emit.size();
             continue;

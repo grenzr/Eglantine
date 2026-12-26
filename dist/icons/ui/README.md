@@ -39,7 +39,9 @@ passed to `QtCommon::Icons::Get()`.
 | `languages` | `languages` | per-language title metadata |
 | `customize` | `sliders-horizontal` | home screen customisation |
 | `paintbrush` | `paintbrush` | edit artwork |
-| `close` | `x` | panel and filter close buttons |
+| `close` | `x` | panel and filter close buttons, title bar close |
+| `copy` | `copy` | title bar restore |
+| `minus` | `minus` | title bar minimize |
 | `chevron-right` | `chevron-right` | game list headers (collapsed) |
 | `chevron-down` | `chevron-down` | game list headers (expanded) |
 | `hard-drive-download` | `hard-drive-download` | File > Install Files to NAND |
@@ -54,7 +56,7 @@ passed to `QtCommon::Icons::Get()`.
 | `log-out` | `log-out` | File > Exit |
 | `pause` | `pause` | Emulation > Pause |
 | `play` | `play` | Emulation > Continue, TAS > Start |
-| `square` | `square` | Emulation > Stop |
+| `square` | `square` | Emulation > Stop, title bar maximize |
 | `rotate-ccw` | `rotate-ccw` | restart and TAS reset |
 | `settings` | `settings` | Configure, Configure TAS |
 | `sliders-vertical` | `sliders-vertical` | Configure Current Game |

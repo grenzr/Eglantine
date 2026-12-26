@@ -33,6 +33,10 @@ This documentation includes user guides, build instructions, development guideli
 | [Qt UI Verification](./developer/qt-ui-verification) | Isolated Qt Widgets tests, evidence, and the verification skill |
 | [NVN verification](./developer/nvn-verification) | NVN HLE, recorder, and Vulkan replay tests, feature map, and platform matrix |
 | [Formal verification](./developer/formal-verification) | Models that try every order of events, and how they stay in step with the code |
+| [Set up the local checks](./developer/local-checks) | What to install so errors for other platforms show up before you push |
+| [Portability check](./developer/portability-check) | Find compile errors for other platforms before a push |
+| [Agent guard](./developer/agent-guard) | Make agents fix the errors and warnings in their own changes before they finish |
+| [Knowledge check](./developer/knowledge-check) | Find paths, links, tags and switches in the documentation that no longer exist |
 | [Dependencies](./Deps) | Project dependencies |
 | [Debug Guidelines](./Debug) | Includes [RenderDoc guidance](./Debug#renderdoc) |
 | [CPM - CMake Package Manager](./CPMUtil) | CPM instructions |
@@ -41,6 +45,7 @@ This documentation includes user guides, build instructions, development guideli
 | [Driver Bugs](./DriverBugs) | Known driver issues |
 | [Building Older Commits](./build/OlderCommits) | Older revision builds |
 | [Design Overview](./DesignOverview) | System architecture |
+| [Modernization baseline](./developer/modernization-baseline) | Modernization audits, gates and build baseline |
 | [Icons](./developer/icons) | UI glyph set and theme tinting |
 | [Dynarmic](./dynarmic/README.mdx) | ARM dynamic recompiler |
 | [HOS Kernel](./HosKernel) | Operating system kernel |
@@ -58,11 +63,15 @@ This documentation includes user guides, build instructions, development guideli
 
 | Resource | Description |
 | --- | --- |
+| [Launch Arguments and Flags](./EnvFlags) | Every launch argument and environment variable |
 | [Quick Start](./user/QuickStart) | Get started with Eglantine |
+| [First Launch](./user/FirstRun) | Visual guide to the desktop Quick Start window and data import |
 | [Basics](./user/Basics) | Basic concepts |
 | [Save States](./user/SaveStates) | Saving, loading, slots, and hotkeys |
 | [Architecture](./user/Architectures) | CPU/GPU architectures |
 | [Controllers](./user/Controllers) | Input configuration |
+| [Switch 2 Controllers](./user/Switch2Controllers) | Native Switch 2 BLE/USB, optical mouse, 9-axis gyro, and HD Rumble 2 |
+| [Testing Switch 2 on macOS & Linux](./user/TESTING_MACOS_LINUX) | 5-minute cross-platform tester checklist, udev rules, and macOS/Linux setup |
 | [Graphics](./user/Graphics) | Graphics settings and features |
 | [Performance](./user/Performance) | Shader caches, pacing, and frame rate |
 | [GPU Troubleshooting](./user/GpuTroubleshooting) | Driver and rendering problems |

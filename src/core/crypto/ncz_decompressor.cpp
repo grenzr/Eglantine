@@ -11,6 +11,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <zstd.h>
@@ -89,7 +90,7 @@ std::optional<std::pair<std::vector<Section>, std::optional<BlockHeader>>> Parse
         s.size = static_cast<s64>(Le(e + 8, 8));
         if (s.offset < 0 || s.size < 0 ||
             s.size > (std::numeric_limits<s64>::max)() - s.offset ||
-            static_cast<u64>(s.offset + s.size) > (std::numeric_limits<std::size_t>::max)()) {
+            std::cmp_greater(s.offset + s.size, (std::numeric_limits<std::size_t>::max)())) {
             LOG_ERROR(Crypto, "Invalid NCZ extent in section {}", i);
             return std::nullopt;
         }

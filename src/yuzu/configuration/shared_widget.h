@@ -36,6 +36,7 @@ class BasicSetting;
 namespace ConfigurationShared {
 
 class VtxHleGrey;
+class SettingRow;
 
 enum class RequestType {
     Default,
@@ -150,6 +151,13 @@ public:
                         Settings::BasicSetting* other_setting,
                         RequestType request = RequestType::Default,
                         const QString& suffix = default_suffix) const;
+
+    SettingRow* BuildRow(Settings::BasicSetting* setting,
+                         std::vector<std::function<void(bool)>>& apply_funcs, QObject* row_parent,
+                         RequestType request = RequestType::Default, bool managed = true,
+                         float multiplier = default_multiplier,
+                         Settings::BasicSetting* other_setting = nullptr,
+                         const QString& suffix = default_suffix) const;
 
     const ComboboxTranslationMap& ComboboxTranslations() const;
 

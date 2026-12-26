@@ -12,7 +12,7 @@
 #include "hid_core/frontend/emulated_controller.h"
 #include "yuzu/configuration/configure_input_player_widget.h"
 
-PlayerControlPreview::PlayerControlPreview(QWidget* parent) : QFrame(parent) {
+PlayerControlPreview::PlayerControlPreview(QWidget* parent) : QWidget(parent) {
     is_controller_set = false;
     QTimer* timer = new QTimer(this);
     connect(timer, &QTimer::timeout, this, QOverload<>::of(&PlayerControlPreview::UpdateInput));
@@ -125,7 +125,7 @@ void PlayerControlPreview::ResetInputs() {
         .analog = {.value = 0, .properties = {0, 1, 0}},
         .pressed = {.value = false},
     });
-    update();
+    emit frameUpdated();
 }
 
 void PlayerControlPreview::ControllerUpdate(Core::HID::ControllerTriggerType type) {
@@ -214,7 +214,8 @@ void PlayerControlPreview::UpdateInput() {
         }
     }
     if (needs_redraw) {
-        update();
+        needs_redraw = false;
+        emit frameUpdated();
     }
 
     if (mapping_active) {
@@ -222,14 +223,15 @@ void PlayerControlPreview::UpdateInput() {
     }
 }
 
-void PlayerControlPreview::paintEvent(QPaintEvent* event) {
-    QFrame::paintEvent(event);
-    QPainter p(this);
+QImage PlayerControlPreview::RenderImage(const QSize& size) {
+    QImage image(size.expandedTo(QSize(1, 1)), QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::transparent);
+    QPainter p(&image);
     p.setRenderHint(QPainter::Antialiasing);
     constexpr qreal preview_width = 500.0;
     constexpr qreal preview_height = 330.0;
-    const qreal scale = std::min({1.0, width() / preview_width, height() / preview_height});
-    p.translate(QRectF(rect()).center());
+    const qreal scale = std::min({1.0, size.width() / preview_width, size.height() / preview_height});
+    p.translate(QRectF(0, 0, size.width(), size.height()).center());
     p.scale(scale, scale);
     const QPointF center{};
 
@@ -254,6 +256,31 @@ void PlayerControlPreview::paintEvent(QPaintEvent* event) {
         DrawProController(p, center);
         break;
     }
+    return image;
+}
+
+void PlayerControlPreview::paintEvent(QPaintEvent* event) {
+    QWidget::paintEvent(event);
+    QPainter painter(this);
+    painter.drawImage(0, 0, RenderImage(size()));
+}
+
+QImage PlayerPreviewImageProvider::requestImage(const QString& id, QSize* size,
+                                                const QSize& requestedSize) {
+    QSize render_size = requestedSize;
+    if (render_size.width() <= 0 || render_size.height() <= 0) {
+        render_size = QSize(500, 330);
+    }
+    if (size != nullptr) {
+        *size = render_size;
+    }
+    Q_UNUSED(id);
+    if (preview == nullptr) {
+        QImage image(render_size, QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::transparent);
+        return image;
+    }
+    return preview->RenderImage(render_size);
 }
 
 void PlayerControlPreview::DrawLeftController(QPainter& p, const QPointF center) {

@@ -94,6 +94,12 @@ enum class VibrationAmplificationType {
     Exponential,
 };
 
+enum class VibrationSide {
+    Left,
+    Right,
+    Both,
+};
+
 struct AnalogProperties {
     float deadzone{};
     float range{1.0f};
@@ -170,6 +176,7 @@ struct VibrationStatus {
     f32 high_amplitude{};
     f32 high_frequency{};
     VibrationAmplificationType type;
+    VibrationSide side{VibrationSide::Both};
 };
 
 struct LedStatus {
@@ -221,6 +228,9 @@ enum class ButtonNames {
     ButtonMinus,
     ButtonHome,
     ButtonCapture,
+    ButtonC,
+    ButtonGL,
+    ButtonGR,
     ButtonStickL,
     ButtonStickR,
     TriggerL,
@@ -309,6 +319,14 @@ public:
 
     virtual bool IsVibrationEnabled() {
         return false;
+    }
+
+    virtual bool IsVibrationStreamed() {
+        return false;
+    }
+
+    virtual bool HoldsVibration([[maybe_unused]] VibrationSide side) {
+        return true;
     }
 
     virtual DriverResult SetPollingMode([[maybe_unused]] PollingMode polling_mode) {

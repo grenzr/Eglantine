@@ -13,6 +13,7 @@
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "tests/nvn/hle_rig.h"
 #include "video_core/nvn/record.h"
@@ -227,6 +228,18 @@ public:
             }
         }
     }
+    bool SupportsDisarmWritten() const override {
+        return can_disarm;
+    }
+    void DisarmWritten(u64 id, u64 va, u64 size, std::vector<std::pair<u64, u64>>& runs) override {
+        const size_t first = runs.size();
+        TakeWritten(id, va, size, runs);
+        for (size_t i = first; i < runs.size(); ++i) {
+            for (u64 page = runs[i].first >> 12; page < runs[i].second >> 12; ++page) {
+                armed.erase(page);
+            }
+        }
+    }
     std::shared_ptr<const std::atomic<u64>> WriteEpoch(u64) override {
         return use_peek_and_epoch ? write_epoch : nullptr;
     }
@@ -237,6 +250,7 @@ public:
     }
 
     bool use_peek_and_epoch{};
+    bool can_disarm{};
     size_t arm_calls{};
     size_t take_calls{};
     size_t peek_calls{};
@@ -473,4 +487,51 @@ TEST_CASE("nvn uniform snapshot: PeekWritten avoids intra-frame re-arm and rearm
     ++cpu.presents;
     cpu.last_rearm_presents = cpu.presents;
     CHECK(capture() == nullptr);
+}
+
+TEST_CASE("nvn uniform snapshot: pages rewritten every few frames stay writable between probes",
+          "[nvn]") {
+    constexpr u64 B = TrackingMemory::BASE;
+    const u64 interval = GENERATE(u64{1}, u64{2}, u64{3});
+    CAPTURE(interval);
+    TrackingMemory memory;
+    memory.use_peek_and_epoch = true;
+    memory.can_disarm = true;
+    UniformSnapshotPools pools{{B, UniformSnapshotPool{B + 0x100000}}};
+    UniformSnapshotCpuPages cpu;
+    UniformSnapshotShared shared;
+    shared.Reset(UniformSnapshotMode::Strict);
+    UniformSnapshotScratch scratch;
+    UniformSnapshotTotals totals;
+    const auto lists = BindList({{B + 0x1000, 0x100}});
+    const auto capture = [&] {
+        return CaptureUniformSnapshot(lists, pools, cpu, shared, memory, 0, scratch, totals);
+    };
+    const auto present = [&] {
+        RearmUniformSnapshotPools(pools, cpu, memory, scratch.runs, cpu.presents + 1);
+        ++cpu.presents;
+        cpu.last_rearm_presents = cpu.presents;
+    };
+
+    CHECK(capture() == nullptr);
+    for (u64 frame = 0; frame < 300; ++frame) {
+        if (frame % interval == 0) {
+            const u8 value = static_cast<u8>(frame / interval + 1);
+            memory.Fill(B + 0x1000, 0x100, value);
+            const auto snapshot = capture();
+            REQUIRE(snapshot != nullptr);
+            REQUIRE(snapshot->bytes[0] == value);
+        }
+        present();
+    }
+    CHECK(memory.write_epoch->load() < 16);
+
+    for (u64 frame = 0; frame < UNIFORM_SNAPSHOT_PROBE_SLOTS + 2; ++frame) {
+        present();
+    }
+    CHECK(capture() == nullptr);
+    memory.Fill(B + 0x1000, 0x100, 0xee);
+    const auto again = capture();
+    REQUIRE(again != nullptr);
+    CHECK(again->bytes[0] == 0xee);
 }

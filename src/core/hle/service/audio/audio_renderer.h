@@ -31,6 +31,13 @@ public:
 
     bool CaptureSaveState(SaveStateBlob& out) override;
     bool RestoreSaveState(const SaveStateBlob& blob) override;
+    SameBootPolicy SaveStateSameBootPolicy() const override {
+        return SameBootPolicy::Restore;
+    }
+    bool CanRestoreSaveStateSameBoot(const SaveStateBlob& blob, std::string& why) override;
+    bool RestoreSaveStateSameBoot(const SaveStateBlob& blob) override;
+    bool HoldForSaveState(std::string& why) override;
+    void ReleaseSaveStateHold() override;
 
 private:
     Result GetSampleRate(Out<u32> out_sample_rate);

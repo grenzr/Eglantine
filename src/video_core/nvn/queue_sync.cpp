@@ -85,6 +85,13 @@ void StreamScheduler::Push(u32 queue, std::unique_ptr<StreamItem> item, Clock::t
     ++pending;
 }
 
+bool StreamScheduler::WaitsForEvent() const {
+    return std::ranges::any_of(streams, [](const auto& stream) {
+        const std::deque<Entry>& entries = stream.second;
+        return !entries.empty() && entries.front().item->WaitsForEvent();
+    });
+}
+
 void StreamScheduler::Pump(bool release_old, Clock::time_point now) {
     struct Front {
         u64 order;

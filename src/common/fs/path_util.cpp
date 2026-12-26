@@ -94,12 +94,18 @@ public:
         legacy_paths.insert_or_assign(legacy_path, new_path);
     }
 
+    bool IsPortableMode() const {
+        return portable;
+    }
+
     void Reinitialize(fs::path eden_path = {}) {
         fs::path eden_path_cache;
         fs::path eden_path_config;
+        portable = false;
 #ifdef _WIN32
         eden_path = GetExeDirectory() / PORTABLE_DIR;
-        if (!Exists(eden_path) || !IsDir(eden_path)) {
+        portable = IsDir(eden_path);
+        if (!portable) {
             eden_path = GetAppDataRoamingDirectory() / EDEN_DIR;
         }
         eden_path_cache = eden_path / CACHE_DIR;
@@ -115,14 +121,17 @@ public:
         LEGACY_PATH(Yuzu, YUZU)
         LEGACY_PATH(Suyu, SUYU)
         LEGACY_PATH(LegacyEden, EDEN_LEGACY)
+        LEGACY_PATH(Lichii, LICHII)
 #undef LEGACY_PATH
 #elif __ANDROID__
+        portable = true;
         ASSERT(!eden_path.empty());
         eden_path_cache = eden_path / CACHE_DIR;
         eden_path_config = eden_path / CONFIG_DIR;
 #else
         eden_path = GetCurrentDir() / PORTABLE_DIR;
-        if (!Exists(eden_path) || !IsDir(eden_path)) {
+        portable = IsDir(eden_path);
+        if (!portable) {
             eden_path = GetDataDirectory("XDG_DATA_HOME") / EDEN_DIR;
             eden_path_cache = GetDataDirectory("XDG_CACHE_HOME") / EDEN_DIR;
             eden_path_config = GetDataDirectory("XDG_CONFIG_HOME") / EDEN_DIR;
@@ -142,6 +151,7 @@ public:
         LEGACY_PATH(Yuzu, YUZU)
         LEGACY_PATH(Suyu, SUYU)
         LEGACY_PATH(LegacyEden, EDEN_LEGACY)
+        LEGACY_PATH(Lichii, LICHII)
 #undef LEGACY_PATH
 #endif
         GenerateEdenPath(EdenPath::EdenDir, eden_path);
@@ -189,6 +199,7 @@ private:
 
     ::Common::unordered_map<EdenPath, fs::path> eden_paths;
     ::Common::unordered_map<EmuPath, fs::path> legacy_paths;
+    bool portable{};
 };
 
 bool ValidatePath(const fs::path& path) {
@@ -270,6 +281,10 @@ fs::path RemoveTrailingSeparators(const fs::path& path) {
 
 void SetAppDirectory(const std::string& app_directory) {
     PathManagerImpl::GetInstance().Reinitialize(app_directory);
+}
+
+bool IsPortableMode() {
+    return PathManagerImpl::GetInstance().IsPortableMode();
 }
 
 const fs::path& GetEdenPath(EdenPath eden_path) {

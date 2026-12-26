@@ -93,6 +93,7 @@ struct SavedIpcRequest {
     u8 is_domain_request = 0;
     u8 has_unsupported_input = 0;
     u32 command_id = 0;
+    u64 call_id = 0;
     std::vector<u32> cmd_buf;
     std::vector<std::vector<u8>> buffer_x;
     std::vector<std::vector<u8>> buffer_a;
@@ -309,7 +310,7 @@ Result SerializeSnapshot(Archive& ar, ServiceInventorySnapshot& snapshot, u32 ve
         SerializeV1Snapshot(ar, snapshot);
         return ar.Ok() ? Result::Success : Result::Corrupt;
     }
-    if (version != Version) {
+    if (version != 3 && version != Version) {
         return Result::Unsupported;
     }
 
@@ -329,6 +330,9 @@ Result SerializeSnapshot(Archive& ar, ServiceInventorySnapshot& snapshot, u32 ve
         ar.Do(n.name);
         if (n.kind == static_cast<u8>(Service::CreationKind::IpcCommand)) {
             SerializeIpcRequest(ar, n.request);
+            if (version >= 4) {
+                ar.Do(n.request.call_id);
+            }
         }
         SerializeVector(ar, n.setup_commands, sizeof(u32) * 3,
                         [&](SavedIpcRequest& req) { SerializeIpcRequest(ar, req); });
@@ -410,6 +414,7 @@ SavedIpcRequest ConvertCapturedRequest(const Service::CapturedIpcRequest& src) {
     dst.is_domain_request = src.is_domain_request ? 1 : 0;
     dst.has_unsupported_input = src.has_unsupported_input ? 1 : 0;
     dst.command_id = src.command_id;
+    dst.call_id = src.call_id;
     dst.cmd_buf = src.cmd_buf;
     dst.buffer_x = src.buffer_x;
     dst.buffer_a = src.buffer_a;
@@ -423,6 +428,7 @@ Service::CapturedIpcRequest ToRuntimeRequest(const SavedIpcRequest& src) {
     dst.is_domain_request = src.is_domain_request != 0;
     dst.has_unsupported_input = src.has_unsupported_input != 0;
     dst.command_id = src.command_id;
+    dst.call_id = src.call_id;
     dst.cmd_buf = src.cmd_buf;
     dst.buffer_x = src.buffer_x;
     dst.buffer_a = src.buffer_a;
@@ -692,34 +698,35 @@ bool TryFindNamedPortOrService(Core::System& system, Kernel::KernelCore& kernel,
     }
 }
 
-bool SaveOpenIsInScope(Core::System& system, Kernel::KProcess& process,
-                       const SavedIpcRequest& request) {
+std::string SaveOpenOutOfScope(Core::System& system, Kernel::KProcess& process,
+                               const SavedIpcRequest& request) {
     constexpr std::size_t AttributeOffset = 8;
     const auto bytes =
         EncodedCmifArgumentBytes(request.cmd_buf, request.is_domain_request != 0, 0,
                                  AttributeOffset + sizeof(FileSys::SaveDataAttribute));
     if (!bytes) {
-        return false;
+        return "its request has no save data attribute";
     }
     const auto space = static_cast<FileSys::SaveDataSpaceId>((*bytes)[0]);
     FileSys::SaveDataAttribute attribute{};
     std::memcpy(&attribute, bytes->data() + AttributeOffset, sizeof(attribute));
     if (space != FileSys::SaveDataSpaceId::User && space != FileSys::SaveDataSpaceId::SdUser &&
         space != FileSys::SaveDataSpaceId::Temporary) {
-        return false;
+        return fmt::format("save data space {} is not user space", static_cast<u32>(space));
     }
     if (attribute.program_id != 0 && attribute.program_id != process.GetProgramId()) {
-        return false;
+        return fmt::format("it belongs to program {:016X}", attribute.program_id);
     }
     if (attribute.system_save_data_id != 0) {
-        return false;
+        return fmt::format("it is system save data {:016X}", attribute.system_save_data_id);
     }
     switch (attribute.type) {
     case FileSys::SaveDataType::Account: {
         Common::UUID user{};
         std::memcpy(user.uuid.data(), &attribute.user_id, sizeof(attribute.user_id));
-        if (!system.GetProfileManager().UserExists(user)) {
-            return false;
+        if (!system.GetProfileManager().UserExists(user) &&
+            !Service::Account::ProfileManager::SavedUserExists(user)) {
+            return "its user profile does not exist";
         }
         break;
     }
@@ -727,14 +734,21 @@ bool SaveOpenIsInScope(Core::System& system, Kernel::KProcess& process,
     case FileSys::SaveDataType::Temporary:
     case FileSys::SaveDataType::Cache:
         if (attribute.user_id != FileSys::InvalidUserId) {
-            return false;
+            return "it names a user, but its type has none";
         }
         break;
     default:
-        return false;
+        return fmt::format("save data type {} is not supported", static_cast<u32>(attribute.type));
     }
-    return system.GetFileSystemController().SaveDataExists(process.GetProcessId(), space,
-                                                           attribute);
+    const bool created_on_open = attribute.type == FileSys::SaveDataType::Temporary &&
+                                 space == FileSys::SaveDataSpaceId::Temporary;
+    if (!created_on_open &&
+        !system.GetFileSystemController().SaveDataExists(process.GetProcessId(), space,
+                                                         attribute)) {
+        return fmt::format("the save data (type {}, index {}) does not exist",
+                           static_cast<u32>(attribute.type), static_cast<u32>(attribute.index));
+    }
+    return {};
 }
 
 bool RequestEncodesCommand(const SavedIpcRequest& req) {
@@ -866,11 +880,12 @@ Result ValidateSnapshot(Core::System& system, const ServiceInventorySnapshot& sn
             }
             if (parent_it->second->name == "fsp-srv" &&
                 (n.request.command_id == 51 || n.request.command_id == 53)) {
-                if (!SaveOpenIsInScope(system, *process, n.request)) {
+                if (const std::string reason = SaveOpenOutOfScope(system, *process, n.request);
+                    !reason.empty()) {
                     LOG_ERROR(Core,
                               "Save state: SVCI creation node {} opens save data that isn't this "
-                              "program's existing user save",
-                              n.node_id);
+                              "program's existing user save: {}",
+                              n.node_id, reason);
                     return Result::Unsupported;
                 }
             }
@@ -1235,10 +1250,36 @@ struct RebuiltNodeState {
     bool owns_move_ref = false;
 };
 
+using TransferRanges = std::vector<std::pair<u64, u64>>;
+
+::Result ReleaseRestoredTransferLock(Kernel::KernelCore& kernel, Kernel::KProcess* process,
+                                     u64 address, u64 size) {
+    auto& page_table = process->GetPageTable();
+    Kernel::KMemoryInfo info{};
+    Kernel::Svc::PageInfo page{};
+    if (const ::Result query =
+            page_table.QueryInfo(std::addressof(info), std::addressof(page), address);
+        query.IsError() || False(info.GetAttribute() & Kernel::KMemoryAttribute::Locked)) {
+        return query;
+    }
+    Kernel::KPageGroup pages{kernel, page_table.GetBlockInfoManager()};
+    if (const ::Result open = page_table.MakeAndOpenPageGroup(
+            std::addressof(pages), address, size / Kernel::PageSize,
+            Kernel::KMemoryState::FlagCanTransfer, Kernel::KMemoryState::FlagCanTransfer,
+            Kernel::KMemoryPermission::None, Kernel::KMemoryPermission::None,
+            Kernel::KMemoryAttribute::All, Kernel::KMemoryAttribute::Locked);
+        open.IsError()) {
+        return open;
+    }
+    const ::Result unlock = page_table.UnlockForTransferMemory(address, size, pages);
+    pages.CloseAndReset(kernel);
+    return unlock;
+}
+
 Result ReplayOneCommand(Core::System& system, Kernel::KProcess* process,
                         Kernel::KThread* cur_thread, RebuiltNodeState& target_state,
-                        const SavedIpcRequest& sreq, Service::HLERequestContext& ctx,
-                        bool is_setup) {
+                        const SavedIpcRequest& sreq, Service::HLERequestContext& ctx, bool is_setup,
+                        TransferRanges& transfers) {
     if (!target_state.handler || !target_state.session_mgr) {
         LOG_ERROR(Core, "Save state: SVCI replay target missing handler or manager");
         return Result::LayoutMismatch;
@@ -1302,6 +1343,20 @@ Result ReplayOneCommand(Core::System& system, Kernel::KProcess* process,
             SCOPE_EXIT {
                 tm->Close(kernel);
             };
+            const bool claimed = std::ranges::any_of(transfers, [&](const auto& range) {
+                return t.address < range.second && range.first < t.address + t.size;
+            });
+            if (!claimed) {
+                if (const ::Result r =
+                        ReleaseRestoredTransferLock(kernel, process, t.address, t.size);
+                    r.IsError()) {
+                    LOG_ERROR(Core,
+                              "Save state: SVCI cannot release the restored lock of transfer "
+                              "memory [{:#x}, +{:#x}): {:#x}",
+                              t.address, t.size, r.raw);
+                    return Result::LayoutMismatch;
+                }
+            }
             if (const ::Result r = tm->Initialize(kernel, t.address, t.size,
                                                   static_cast<Kernel::Svc::MemoryPermission>(
                                                       t.permission));
@@ -1312,6 +1367,7 @@ Result ReplayOneCommand(Core::System& system, Kernel::KProcess* process,
                           t.address, t.size, req.command_id, r.raw);
                 return Result::LayoutMismatch;
             }
+            transfers.emplace_back(t.address, t.address + t.size);
             reservation.Commit();
             Kernel::KTransferMemory::Register(kernel, tm);
             Kernel::Handle h{};
@@ -1388,6 +1444,7 @@ Result ApplySnapshot(Core::System& system, const ServiceInventorySnapshot& snaps
     std::unordered_map<u32, std::shared_ptr<const Service::CreationNode>> runtime_nodes;
     std::unordered_map<u32, RebuiltNodeState> states;
     std::vector<Kernel::KAutoObject*> unconsumed_move_objects;
+    TransferRanges transfers;
     SCOPE_EXIT {
         for (auto& [id, st] : states) {
             if (st.owns_move_ref && st.object != nullptr) {
@@ -1402,6 +1459,7 @@ Result ApplySnapshot(Core::System& system, const ServiceInventorySnapshot& snaps
     };
 
     for (const auto& n : snapshot.creation_nodes) {
+        Service::ReserveIpcCallIds(n.request.call_id);
         node_by_id.emplace(n.node_id, &n);
         std::shared_ptr<const Service::CreationNode> parent;
         if (n.parent_node_id != 0) {
@@ -1436,7 +1494,7 @@ Result ApplySnapshot(Core::System& system, const ServiceInventorySnapshot& snaps
             Service::HLERequestContext ctx{kernel, process->GetMemory(), st.server_session,
                                           app_thread};
             if (const Result r = ReplayOneCommand(system, process, app_thread, st,
-                                                  setups[st.setup_applied], ctx, true);
+                                                  setups[st.setup_applied], ctx, true, transfers);
                 r != Result::Success) {
                 return r;
             }
@@ -1472,15 +1530,16 @@ Result ApplySnapshot(Core::System& system, const ServiceInventorySnapshot& snaps
     };
 
     struct CachedReplay {
-        u32 node_id;
         u32 parent_node_id;
         u32 setup_count;
+        u64 call_id;
         std::vector<u32> cmd_buf;
+        std::vector<Kernel::KAutoObject*> move_objs;
         std::vector<Kernel::KAutoObject*> copy_objs;
         std::vector<std::shared_ptr<Service::SessionRequestHandler>> dom_objs;
-        std::set<u16> taken;
+        std::set<std::pair<Service::ReplayResultList, u16>> taken;
     };
-    std::optional<CachedReplay> last_replay;
+    std::vector<CachedReplay> replays;
     std::vector<const SavedCreationNode*> order;
     {
         std::unordered_map<u32, std::vector<const SavedCreationNode*>> children;
@@ -1589,97 +1648,73 @@ Result ApplySnapshot(Core::System& system, const ServiceInventorySnapshot& snaps
                 return sr;
             }
             auto& parent_st = states[n.parent_node_id];
-            const bool reuse = last_replay && last_replay->node_id + 1 == n.node_id &&
-                               last_replay->parent_node_id == n.parent_node_id &&
-                               last_replay->setup_count == n.parent_setup_count &&
-                               last_replay->cmd_buf == n.request.cmd_buf &&
-                               !last_replay->taken.contains(n.result_index);
+            const auto rk = static_cast<Service::IpcResultKind>(n.result_kind);
+            const std::pair result_slot{Service::ReplayResultListOf(rk), n.result_index};
+            const auto cached =
+                std::find_if(replays.rbegin(), replays.rend(), [&](const CachedReplay& replay) {
+                    return replay.parent_node_id == n.parent_node_id &&
+                           replay.setup_count == n.parent_setup_count &&
+                           replay.call_id == n.request.call_id &&
+                           replay.cmd_buf == n.request.cmd_buf &&
+                           !replay.taken.contains(result_slot);
+                });
+            const bool reuse = cached != replays.rend();
             Service::HLERequestContext ctx{kernel, process->GetMemory(), parent_st.server_session,
                                           app_thread};
             if (!reuse) {
-                last_replay.reset();
                 if (const Result rr = ReplayOneCommand(system, process, app_thread, parent_st,
-                                                       n.request, ctx, false);
+                                                       n.request, ctx, false, transfers);
                     rr != Result::Success) {
                     return rr;
                 }
-                const bool moved = std::ranges::any_of(
-                    ctx.OutgoingMoveObjects(), [](const auto* object) { return object != nullptr; });
-                if (!moved) {
-                    last_replay.emplace(CachedReplay{
-                        .node_id = n.node_id,
-                        .parent_node_id = n.parent_node_id,
-                        .setup_count = n.parent_setup_count,
-                        .cmd_buf = n.request.cmd_buf,
-                        .copy_objs = {ctx.OutgoingCopyObjects().begin(),
-                                      ctx.OutgoingCopyObjects().end()},
-                        .dom_objs = {ctx.OutgoingDomainObjects().begin(),
-                                     ctx.OutgoingDomainObjects().end()},
-                        .taken = {},
-                    });
-                }
+                replays.push_back(CachedReplay{
+                    .parent_node_id = n.parent_node_id,
+                    .setup_count = n.parent_setup_count,
+                    .call_id = n.request.call_id,
+                    .cmd_buf = n.request.cmd_buf,
+                    .move_objs = {ctx.OutgoingMoveObjects().begin(),
+                                  ctx.OutgoingMoveObjects().end()},
+                    .copy_objs = {ctx.OutgoingCopyObjects().begin(),
+                                  ctx.OutgoingCopyObjects().end()},
+                    .dom_objs = {ctx.OutgoingDomainObjects().begin(),
+                                 ctx.OutgoingDomainObjects().end()},
+                    .taken = {},
+                });
+                std::ranges::copy_if(replays.back().move_objs,
+                                     std::back_inserter(unconsumed_move_objects),
+                                     [](const auto* object) { return object != nullptr; });
             } else {
-                last_replay->node_id = n.node_id;
                 LOG_INFO(Core,
-                         "Save state: SVCI node {} ({} cmd {}) takes result {} from the replay of "
-                         "the node before it",
+                         "Save state: SVCI node {} ({} cmd {}) takes result {} from an earlier "
+                         "replay of the same call",
                          n.node_id, n.name, n.request.command_id, n.result_index);
             }
-            if (last_replay) {
-                last_replay->taken.insert(n.result_index);
-            }
+            CachedReplay& replay = reuse ? *cached : replays.back();
+            replay.taken.insert(result_slot);
+            const auto& move_objs = replay.move_objs;
+            const auto& copy_objs = replay.copy_objs;
+            const auto& dom_objs = replay.dom_objs;
 
-            std::vector<Kernel::KAutoObject*> move_objs;
-            std::vector<Kernel::KAutoObject*> copy_objs;
-            std::vector<std::shared_ptr<Service::SessionRequestHandler>> dom_objs;
-            if (reuse) {
-                copy_objs = last_replay->copy_objs;
-                dom_objs = last_replay->dom_objs;
-            } else {
-                move_objs.assign(ctx.OutgoingMoveObjects().begin(), ctx.OutgoingMoveObjects().end());
-                copy_objs.assign(ctx.OutgoingCopyObjects().begin(), ctx.OutgoingCopyObjects().end());
-                dom_objs.assign(ctx.OutgoingDomainObjects().begin(),
-                                ctx.OutgoingDomainObjects().end());
-            }
-
-            const auto rk = static_cast<Service::IpcResultKind>(n.result_kind);
             if (rk == Service::IpcResultKind::DomainObject) {
                 if (n.result_index >= dom_objs.size() || !dom_objs[n.result_index]) {
                     LOG_ERROR(Core, "Save state: SVCI replay node {} missing domain object {}",
                               n.node_id, n.result_index);
-                    for (auto* mv : move_objs) {
-                        if (mv)
-                            unconsumed_move_objects.push_back(mv);
-                    }
                     return Result::LayoutMismatch;
                 }
-                out_state.handler = std::move(dom_objs[n.result_index]);
+                out_state.handler = dom_objs[n.result_index];
                 out_state.session_mgr = parent_st.session_mgr;
                 out_state.server_session = parent_st.server_session;
-                for (auto* mv : move_objs) {
-                    if (mv)
-                        unconsumed_move_objects.push_back(mv);
-                }
             } else {
-                const bool is_move = (rk == Service::IpcResultKind::MoveSession ||
-                                      rk == Service::IpcResultKind::MoveReadableEvent ||
-                                      rk == Service::IpcResultKind::MoveSharedMemory ||
-                                      rk == Service::IpcResultKind::MoveEvent);
+                const bool is_move = result_slot.first == Service::ReplayResultList::Move;
                 const auto& vec = is_move ? move_objs : copy_objs;
                 if (n.result_index >= vec.size() || vec[n.result_index] == nullptr) {
                     LOG_ERROR(Core, "Save state: SVCI replay node {} missing {} object {}",
                               n.node_id, is_move ? "move" : "copy", n.result_index);
-                    for (auto* mv : move_objs) {
-                        if (mv)
-                            unconsumed_move_objects.push_back(mv);
-                    }
                     return Result::LayoutMismatch;
                 }
                 Kernel::KAutoObject* picked = vec[n.result_index];
-                for (std::size_t i = 0; i < move_objs.size(); ++i) {
-                    if (move_objs[i] != nullptr && !(is_move && i == n.result_index)) {
-                        unconsumed_move_objects.push_back(move_objs[i]);
-                    }
+                if (is_move) {
+                    std::erase(unconsumed_move_objects, picked);
                 }
                 out_state.object = picked;
                 out_state.owns_move_ref = is_move;
@@ -1956,6 +1991,32 @@ Result ApplySnapshot(Core::System& system, const ServiceInventorySnapshot& snaps
     return Result::Success;
 }
 
+}
+
+std::string ServiceNameOfHandle(Core::System& system, u32 handle) {
+    auto* process = system.ApplicationProcess();
+    if (process == nullptr) {
+        return "unknown";
+    }
+    Kernel::KScopedAutoObject object =
+        process->GetHandleTable().GetObjectWithoutPseudoHandle(system.Kernel(), handle);
+    if (object.IsNull()) {
+        return "unknown";
+    }
+    const auto* client = object->DynamicCast<Kernel::KClientSession*>();
+    const auto* session = client != nullptr ? client->GetParent() : nullptr;
+    if (session == nullptr) {
+        return "unknown";
+    }
+    if (const auto manager =
+            system.Kernel().FindSessionRequestManager(&session->GetServerSession());
+        manager && manager->HasSessionHandler()) {
+        if (const char* name = manager->SessionHandler().HandlerName(); name != nullptr) {
+            return name;
+        }
+    }
+    const std::string port = ResolvePortName(system, session->GetParent());
+    return port.empty() ? "unknown" : port;
 }
 
 Result Save(Core::System& system, Archive& ar) {

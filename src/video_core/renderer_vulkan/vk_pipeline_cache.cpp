@@ -944,6 +944,8 @@ bool PreloadAllPipelines() {
 }
 
 PipelineCache::~PipelineCache() {
+    workers.ClearRequests();
+    disk_replay_workers.ClearRequests();
     StopShaderPrecache();
     if (const auto [created, shared] = layout_cache.Counts(); created != 0) {
         LOG_INFO(Render_Vulkan, "Pipeline layouts: {} created, {} pipelines shared one", created,
@@ -969,13 +971,12 @@ PipelineCache::~PipelineCache() {
     serialization_thread.WaitForRequests();
     SaveUsedPipelines();
     SavePipelineLayouts();
+    disk_replay_workers.ClearRequests();
+    disk_replay_workers.WaitForRequests();
+    workers.ClearRequests();
+    workers.WaitForRequests();
+    library_part_workers.reset();
     if (use_vulkan_pipeline_cache && !vulkan_pipeline_cache_filename.empty()) {
-        if (!device.CanReadPipelineCacheDuringBuilds()) {
-            disk_replay_workers.ClearRequests();
-            disk_replay_workers.WaitForRequests();
-            workers.ClearRequests();
-            workers.WaitForRequests();
-        }
         SerializeVulkanPipelineCache(vulkan_pipeline_cache_filename, vulkan_pipeline_cache,
                                      DRIVER_CACHE_VERSION);
     }
@@ -1481,7 +1482,7 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
                     }
                     pools.ReleaseContents();
                     auto candidate =
-                        CreateComputePipeline(pools, key, env, state.statistics.get(), false);
+                        CreateWorkerComputePipeline(pools, key, env, state.statistics.get());
                     if (!candidate.pipeline) {
                         continue;
                     }
@@ -1614,8 +1615,8 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
             for (auto& env : envs_) {
                 env_ptrs.push_back(&env);
             }
-            auto pipeline{CreateGraphicsPipeline(pools, key, MakeSpan(env_ptrs),
-                                                 state.statistics.get(), false)};
+            auto pipeline{CreateWorkerGraphicsPipeline(pools, key, MakeSpan(env_ptrs),
+                                                       state.statistics.get())};
 
             std::scoped_lock lock{state.mutex};
             if (pipeline) {
@@ -2236,8 +2237,8 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineSlowPath(bool is_indexed
                         for (auto& env : envs_) {
                             env_ptrs.push_back(&env);
                         }
-                        auto built = CreateGraphicsPipeline(pools, key, MakeSpan(env_ptrs), nullptr,
-                                                            false, native_turing);
+                        auto built = CreateWorkerGraphicsPipeline(pools, key, MakeSpan(env_ptrs),
+                                                                  nullptr, native_turing);
                         std::scoped_lock lock{ready_disk_pipelines_mutex};
                         ready_disk_pipelines.emplace_back(key, std::move(built));
                         ready_disk_pipelines_pending.store(true, std::memory_order_release);
@@ -2301,7 +2302,9 @@ void PipelineCache::TickFrame() {
         priority_build_key_count = 0;
     }
     ++frame_count;
-    while (!evicted_pipelines.empty() && scheduler.IsFree(evicted_pipelines.front().first)) {
+    while (!evicted_pipelines.empty() && scheduler.IsFree(evicted_pipelines.front().first) &&
+           (!evicted_pipelines.front().second ||
+            evicted_pipelines.front().second->IsBuildTaskDone())) {
         evicted_pipelines.pop_front();
     }
     while (!retired_compute_pipelines.empty() &&
@@ -2505,7 +2508,7 @@ void PipelineCache::BuildBackgroundPipeline(
         for (auto& env : *envs) {
             env_ptrs.push_back(&env);
         }
-        pipeline = CreateGraphicsPipeline(pools, key, MakeSpan(env_ptrs), nullptr, false);
+        pipeline = CreateWorkerGraphicsPipeline(pools, key, MakeSpan(env_ptrs), nullptr);
     }
     std::unique_lock lock{background_mutex};
     background_building.erase(key);
@@ -3762,6 +3765,27 @@ void ReportRuntimePipeline(const char* kind, std::chrono::steady_clock::time_poi
         window = now;
     }
 }
+}
+
+std::unique_ptr<GraphicsPipeline> PipelineCache::CreateWorkerGraphicsPipeline(
+    ShaderPools& pools, const GraphicsPipelineCacheKey& key,
+    std::span<Shader::Environment* const> envs, PipelineStatistics* statistics,
+    bool native_turing) try {
+    return CreateGraphicsPipeline(pools, key, envs, statistics, false, native_turing);
+} catch (const vk::Exception& exception) {
+    LOG_ERROR(Render_Vulkan, "Worker build of graphics pipeline {:016x} failed: {}", key.Hash(),
+              exception.what());
+    return nullptr;
+}
+
+ComputePipelineCacheEntry PipelineCache::CreateWorkerComputePipeline(
+    ShaderPools& pools, const ComputePipelineCacheKey& key, Shader::Environment& env,
+    PipelineStatistics* statistics) try {
+    return CreateComputePipeline(pools, key, env, statistics, false);
+} catch (const vk::Exception& exception) {
+    LOG_ERROR(Render_Vulkan, "Worker build of compute pipeline {:016x} failed: {}", key.Hash(),
+              exception.what());
+    return {.failure = exception.what()};
 }
 
 std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline() {

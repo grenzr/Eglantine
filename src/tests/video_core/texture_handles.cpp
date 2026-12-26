@@ -275,6 +275,59 @@ TEST_CASE("Combining static cbuf handles keeps the static descriptor path",
     CHECK(shader.program.info.handle_programs.empty());
 }
 
+TEST_CASE("A handle that drops one word on a run-time condition keeps both words",
+          "[video_core][texture_handles]") {
+    for (const bool sampler_kept : {false, true}) {
+        for (const bool pair_first : {false, true}) {
+            CAPTURE(sampler_kept, pair_first);
+            HandleProgram shader;
+            shader.env.cbuf_values = {{{2, 0x248}, 0x123}, {{2, 0x5c0}, 0x24000000}};
+            shader.env.expected_handle = 0x24000123;
+            const auto word = [&](u32 offset) {
+                return shader.Emit(Opcode::GetCbufU32, {Value{2U}, Value{offset}});
+            };
+            const Value condition{
+                shader.Emit(Opcode::IEqual, {shader.Emit(Opcode::LaneId), Value{0U}})};
+            const Value pair{shader.Emit(Opcode::BitwiseOr32, {word(0x5c0), word(0x248)})};
+            const Value single{word(sampler_kept ? 0x5c0 : 0x248)};
+            auto& sample{shader.Sample(
+                shader.Emit(Opcode::SelectU32, {condition, pair_first ? pair : single,
+                                                pair_first ? single : pair}))};
+            shader.Run();
+            const auto& descriptor = shader.Descriptor(sample);
+            CHECK(descriptor.count == 1);
+            CHECK(descriptor.cbuf_index == 2);
+            CHECK(descriptor.cbuf_offset == 0x248);
+            REQUIRE(descriptor.has_secondary);
+            CHECK(descriptor.secondary_cbuf_index == 2);
+            CHECK(descriptor.secondary_cbuf_offset == 0x5c0);
+        }
+    }
+}
+
+TEST_CASE("A handle selected again on every loop iteration keeps the word the loop starts from",
+          "[video_core][texture_handles]") {
+    HandleProgram shader;
+    shader.env.cbuf_values = {{{2, 0x248}, 0x123}, {{2, 0x5c0}, 0x24000000}};
+    shader.env.expected_handle = 0x123;
+    const auto word = [&](u32 offset) {
+        return shader.Emit(Opcode::GetCbufU32, {Value{2U}, Value{offset}});
+    };
+    const Value initial{word(0x248)};
+    const Value other{word(0x5c0)};
+    const Value condition{shader.Emit(Opcode::IEqual, {shader.Emit(Opcode::LaneId), Value{0U}})};
+    const Value handle{shader.Phi(initial, other)};
+    const Value shifted{shader.Emit(Opcode::ShiftLeftLogical32, {handle, Value{1U}})};
+    const Value selected{shader.Emit(Opcode::SelectU32, {condition, shifted, other})};
+    handle.Inst()->SetArg(1, selected);
+    auto& sample{shader.Sample(handle)};
+    shader.Run();
+    const auto& descriptor = shader.Descriptor(sample);
+    CHECK(descriptor.cbuf_index == 2);
+    CHECK(descriptor.cbuf_offset == 0x248);
+    CHECK_FALSE(descriptor.has_secondary);
+}
+
 TEST_CASE("Failed Phi handle subtrees discard their cached values",
           "[video_core][texture_handles]") {
     for (const bool nested : {false, true}) {

@@ -38,6 +38,18 @@ namespace Service {
 
 namespace {
 std::atomic<u64> g_next_creation_node_id{1};
+std::atomic<u64> g_last_ipc_call_id{0};
+}
+
+u64 NextIpcCallId() {
+    return g_last_ipc_call_id.fetch_add(1, std::memory_order_relaxed) + 1;
+}
+
+void ReserveIpcCallIds(u64 last_used) {
+    u64 current = g_last_ipc_call_id.load(std::memory_order_relaxed);
+    while (current < last_used && !g_last_ipc_call_id.compare_exchange_weak(
+                                      current, last_used, std::memory_order_relaxed)) {
+    }
 }
 
 std::shared_ptr<const CreationNode> MakeCreationNode(

@@ -3,7 +3,10 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <cstdint>
 #include <cstring>
+#include <thread>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -153,6 +156,67 @@ TEST_CASE("NVN command stream owns payloads and drains before direct calls", "[n
     CHECK(order.seen.load() == next);
     CHECK_FALSE(order.mismatch.load());
     CHECK(&CommandStream::Dispatch(direct) == &direct);
+}
+
+TEST_CASE("NVN command stream runs deferred calls in recording order", "[nvn][nvn-encode]") {
+    Order order;
+    const auto raw = reinterpret_cast<VkCommandBuffer>(&order);
+    const auto step = [](void* target, void* value) {
+        Order::Check(static_cast<VkCommandBuffer>(target),
+                     static_cast<u32>(reinterpret_cast<uintptr_t>(value)));
+    };
+    const auto defer = [&](u32 value) {
+        CommandStream::Defer(step, raw, reinterpret_cast<void*>(static_cast<uintptr_t>(value)));
+    };
+    vk::DeviceDispatch direct{};
+    direct.vkCmdDraw = Order::Draw;
+    u32 next = 0;
+    CHECK_FALSE(CommandStream::Active());
+    defer(next++);
+    CHECK(order.seen.load() == next);
+    CommandStream::Kick();
+    {
+        CommandStream stream{direct};
+        REQUIRE(CommandStream::Active());
+        const vk::CommandBuffer cmd{raw, CommandStream::Dispatch(direct)};
+        for (u32 i = 0; i < 4096; ++i) {
+            cmd.Draw(next++, 1, 0, 0);
+            defer(next++);
+            if (i % 7 == 0) {
+                CommandStream::Kick();
+                CommandStream::Kick();
+            }
+        }
+        CommandStream::Kick();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{20};
+        while (order.seen.load() != next && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::yield();
+        }
+        CHECK(order.seen.load() == next);
+        defer(next++);
+    }
+    CHECK(order.seen.load() == next);
+    CHECK_FALSE(order.mismatch.load());
+}
+
+TEST_CASE("NVN command stream runs a kicked call on the encoder thread", "[nvn][nvn-encode]") {
+    struct Ran {
+        std::atomic<bool> done{};
+        std::thread::id thread;
+    } ran;
+    const vk::DeviceDispatch direct{};
+    CommandStream stream{direct};
+    CommandStream::Defer(
+        [](void* target, void*) {
+            auto& out = *static_cast<Ran*>(target);
+            out.thread = std::this_thread::get_id();
+            out.done = true;
+        },
+        &ran, nullptr);
+    CommandStream::Kick();
+    CommandStream::Drain();
+    REQUIRE(ran.done.load());
+    CHECK(ran.thread != std::this_thread::get_id());
 }
 
 }

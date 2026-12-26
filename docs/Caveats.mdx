@@ -46,8 +46,7 @@ Always consult [the OpenIndiana package list](https://pkg.openindiana.org/hipste
 
 Run the usual update + install of essential toolings: `sudo pkg update && sudo pkg install git cmake`.
 
-- **gcc**: Install either `developer/gcc-14`.
-- **clang**: Version 20 is broken, install `developer/clang-19`.
+- **clang**: Install a current Clang package; version 20 is reported broken, use `developer/clang-19` or newer.
 
 Qt Widgets appears to be broken. For now, add `-DENABLE_QT=OFF` to your configure command. In the meantime, a Qt Quick frontend is in the works--check back later!
 
@@ -55,7 +54,7 @@ This is needed for some dependencies that call cc directly (tz):
 
 ```sh
 #!/bin/sh -e
-gcc $@
+clang $@
 chmod +x cc
 export PATH="$PATH:$PWD"
 ```
@@ -80,7 +79,7 @@ System OpenSSL generally does not work. Instead, use `-DYUZU_USE_BUNDLED_OPENSSL
 
 ## OmniOS
 
-Install `developer/gcc14` on OmniOS using pkgsrc.
+Install Clang on OmniOS using pkgsrc.
 
 Since so many dependencies are missing on `OmniOS`, you may wish to use `-DCPMUTIL_FORCE_BUNDLED=ON` and `-DYUZU_USE_BUNDLED_OPENSSL=OFF`.
 
@@ -111,7 +110,7 @@ For Solaris based OSes, `${CMAKE_SYSTEM_NAME}` isn't properly set on CMake (it's
 
 ## HaikuOS
 
-It's recommended to do a `pkgman full-sync` before installing. See [HaikuOS: Installing applications](https://www.haiku-os.org/guides/daily-tasks/install-applications/). Sometimes the process may be interrupted by an error like "Interrupted syscall". Simply firing the command again fixes the issue. By default `g++` is included on the default installation.
+It's recommended to do a `pkgman full-sync` before installing. See [HaikuOS: Installing applications](https://www.haiku-os.org/guides/daily-tasks/install-applications/). Sometimes the process may be interrupted by an error like "Interrupted syscall". Simply firing the command again fixes the issue. Install Clang if the base installation does not provide it.
 
 GPU support is generally lacking/buggy, hence it's recommended to only install `pkgman install mesa_lavapipe`. Performance is acceptable for most homebrew applications and even some retail games.
 
@@ -136,7 +135,6 @@ After configuration, you may need to modify `externals/ffmpeg/CMakeFiles/ffmpeg-
 
 `-lc++-experimental` doesn't exist in OpenBSD but the LLVM driver still tries to link against it, to solve just symlink `ln -s /usr/lib/libc++.a /usr/lib/libc++experimental.a`. Builds are currently not working due to lack of `std::jthread` and such, either compile libc++ manually or wait for ports to catch up.
 
-If clang has errors, try using `g++11`.
 
 </TabItem>
 <TabItem value="freebsd" label="FreeBSD">
@@ -167,11 +165,9 @@ ip6addrctl=YES
 ip6addrctl_policy=ipv4_prefer
 ```
 
-System provides a default `g++-10` which doesn't support the current C++ codebase; install `clang-19` with `pkgin install clang-19`. Or install `gcc14` (or `gcc15` with current pkgsrc). Provided that, the following CMake commands may work:
+System provides an outdated compiler. Install a current Clang with `pkgin install clang` (or the versioned `clang-19` package). Provided that, the following CMake command may work:
 
-- `cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -Bbuild` (Recommended)
-- `cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=/usr/pkg/gcc14/bin/gcc -DCMAKE_CXX_COMPILER=/usr/pkg/gcc14/bin/g++ -Bbuild`
-- `cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=/usr/pkg/gcc15/bin/gcc -DCMAKE_CXX_COMPILER=/usr/pkg/gcc15/bin/g++ -Bbuild`
+- `cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -Bbuild`
 
 Make may error out when generating C++ headers of SPIRV shaders, hence it's recommended to use `gmake` over the default system one.
 
@@ -209,67 +205,9 @@ ln -s /usr/local/lib/gcc14/libstdc++.so /usr/local/lib/gcc11/libstdc++.so.6
 
 This may have unforeseen consequences of which we don't need to worry about for now.
 
-Default `g++` (and the libstdc++) is too outdated - so install `gcc14` and redirect CMake to the new compiler toolchain  `-DCMAKE_CXX_COMPILER=gcc14 -DCMAKE_C_COMPILER=g++14`.
-
-There is also `llvm18` and use `-DCMAKE_CXX_COMPILER=clang++18 -DCMAKE_C_COMPILER=clang18` (note the `18` suffix at the end). NOTE: It doesn't have an updated libcxx so `<span>` will be missing, either build it manually or use gcc.
+The default compiler is too outdated. Install current Clang and select it with `-DCMAKE_CXX_COMPILER=clang++ -DCMAKE_C_COMPILER=clang`.
 
 If build hangs, use `hammer2 bulkfree`.
-
-</TabItem>
-<TabItem value="msys2" label="MSYS2">
-
-## MSYS2
-
-Only the `MINGW64` environment is tested (or `CLANGARM64` on ARM); however, all of the others should work (in theory) sans `MINGW32`.
-
-When packaging an MSYS2 build that is NOT fully static, you will need to copy all dependent DLLs recursively alongside the `windeployqt6`; for example:
-
-```sh
-# MSYS_TOOLCHAIN is typically just mingw64
-# since Windows is case-insensitive, you can set this to $MSYSTEM
-# or, if cross-compiling from Linux, set it to usr/x86_64-w64-mingw32
-export PATH="/${MSYS_TOOLCHAIN}/bin:$PATH"
-
-# grab deps of a dll or exe and place them in the current dir
-deps() {
-    # string parsing is fun
-    objdump -p "$1" | awk '/DLL Name:/ {print $3}' | while read -r dll; do
-        [ -z "$dll" ] && continue
-
-        # bin directory is used for DLLs, so we can do a quick "hack"
-        # and use command to find the path of the DLL
-        dllpath=$(command -v "$dll" 2>/dev/null || true)
-
-        [ -z "$dllpath" ] && continue
-
-        # explicitly exclude system32/syswow64 deps
-        # these aren't needed to be bundled, as all systems already have them
-        case "$dllpath" in
-            *System32* | *SysWOW64*) continue ;;
-        esac
-
-        # avoid copying deps multiple times
-        if [ ! -f "$dll" ]; then
-            echo "$dllpath"
-            cp "$dllpath" "$dll"
-
-            # also grab the dependencies of the dependent DLL; e.g.
-            # double-conversion is a dep of Qt6Core.dll but NOT eden.exe
-            deps "$dllpath"
-        fi
-    done
-}
-
-# NB: must be done in a directory containing eden.exe
-deps eden.exe
-
-# deploy Qt plugins and such
-windeployqt6 --no-compiler-runtime --no-opengl-sw --no-system-dxc-compiler \
-    --no-system-d3d-compiler eden.exe
-
-# grab deps for Qt plugins
-find ./*/ -name "*.dll" | while read -r dll; do deps "$dll"; done
-```
 
 </TabItem>
 <TabItem value="redox" label="RedoxOS">
@@ -290,7 +228,6 @@ The macOS OpenGL build limitation above is confirmed by the `ENABLE_OPENGL` opti
 ### Unverified
 
 - All distribution/package-manager instructions and version-specific package claims.
-- OpenIndiana, OmniOS, HaikuOS, OpenBSD, FreeBSD, NetBSD, DragonFlyBSD, MSYS2, and RedoxOS build failures, workarounds, and performance/stability claims.
+- OpenIndiana, OmniOS, HaikuOS, OpenBSD, FreeBSD, NetBSD, DragonFlyBSD, and RedoxOS build failures, workarounds, and performance/stability claims.
 - The report that macOS Vulkan has significant issues and is largely untested.
-- The MSYS2 DLL deployment procedure and referenced binary names.
 - The HaikuOS-specific `cubeb_devel` incompatibility; only the `ENABLE_CUBEB` build option and its conditional audio-core inclusion are confirmed in CMake.

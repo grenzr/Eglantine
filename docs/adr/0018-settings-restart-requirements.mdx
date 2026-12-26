@@ -20,7 +20,7 @@ Eglantine settings take effect at different times. Some apply to the running emu
 - `gui_force_x11`, which selects the Qt platform before the window opens.
 - `perform_vulkan_check`, which runs only during startup checks.
 
-Settings that remain editable while a game runs but are read only when a game starts or process is created are marked `Game`: `nx2_render_target`, `rng_seed_enabled` and `rng_seed`. Settings that are applied live from custom pages are marked `None`: `log_filter`, `censor_username`, `enable_mcp_server`, `mcp_port`, `mcp_allow_writes` and `mcp_token`.
+Settings that remain editable while a game runs but are read only when a game starts or process is created are marked `Game`: `nx2_render_target`, `rng_seed_enabled`, `rng_seed` and `mcp_debug_server_bind_address`. Settings that are applied live from custom pages are marked `None`: `log_filter`, `censor_username`, `enable_mcp_server`, `mcp_address`, `mcp_port`, `mcp_allow_writes` and `mcp_token`.
 
 On Apply, the configuration dialogs capture a snapshot of every setting's effective value and compare it with the snapshot from the previous apply. The Performance GPU switch state contributes an additional `nx2_switches` entry with the `Emulator` requirement. Only changed values with a non-`None` requirement trigger a prompt. Toggling a value and returning it to its previous value therefore produces no prompt. Per-game configuration uses the same snapshot comparison.
 

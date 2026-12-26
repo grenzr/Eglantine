@@ -20,7 +20,7 @@
 namespace Common {
 
 template <typename T, std::size_t capacity>
-    requires std::is_trivial_v<T>
+    requires (std::is_trivially_default_constructible_v<T> && std::is_trivially_copyable_v<T>)
 class RingBuffer {
     static constexpr std::size_t slot_size = sizeof(T);
     static_assert(capacity < (std::numeric_limits<std::size_t>::max)() / 2);

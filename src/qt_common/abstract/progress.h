@@ -6,6 +6,8 @@
 #include <memory>
 #include <QObject>
 
+class QWidget;
+
 namespace QtCommon::Frontend {
 
 class QtProgressDialog : public QObject {
@@ -36,10 +38,12 @@ public slots:
 std::unique_ptr<QtProgressDialog> newProgressDialog(const QString& labelText,
                                                     const QString& cancelButtonText, int minimum,
                                                     int maximum,
-                                                    Qt::WindowFlags f = Qt::WindowFlags());
+                                                    Qt::WindowFlags f = Qt::WindowFlags(),
+                                                    QWidget* parent = nullptr);
 
 QtProgressDialog* newProgressDialogPtr(const QString& labelText, const QString& cancelButtonText,
                                        int minimum, int maximum,
-                                       Qt::WindowFlags f = Qt::WindowFlags());
+                                       Qt::WindowFlags f = Qt::WindowFlags(),
+                                       QWidget* parent = nullptr);
 
 }

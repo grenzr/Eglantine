@@ -18,6 +18,7 @@
 #include "audio_core/sink/sink_stream.h"
 #include "common/logging.h"
 #include "common/scope_exit.h"
+#include "common/settings.h"
 #include "core/core.h"
 
 namespace AudioCore::Sink {
@@ -41,6 +42,14 @@ namespace {
         LOG_INFO(Audio_Sink, "SDL audio driver: {}", SDL_GetCurrentAudioDriver());
     }
     return true;
+}
+
+void ApplyLatencyHint() {
+    if (Settings::values.low_audio_latency.GetValue()) {
+        SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "256");
+    } else {
+        SDL_ResetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES);
+    }
 }
 
 SDL_AudioDeviceID FindAudioDeviceByName(const std::string& device_name, bool capture) {
@@ -192,6 +201,7 @@ private:
 
     void OpenBackend(SDL_AudioDeviceID requested) {
         CloseBackend();
+        ApplyLatencyHint();
         const SDL_AudioSpec spec{SDL_AUDIO_S16, static_cast<int>(device_channels),
                                  TargetSampleRate};
         for (const auto candidate : {requested, default_device}) {
@@ -204,11 +214,16 @@ private:
             if (stream && (paused || SDL_ResumeAudioStreamDevice(stream))) {
                 SDL_AudioSpec stream_out{};
                 static_cast<void>(SDL_GetAudioStreamFormat(stream, nullptr, &stream_out));
+                SDL_AudioSpec device_spec{};
+                int device_frames{};
+                static_cast<void>(SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(stream),
+                                                           &device_spec, &device_frames));
                 LOG_INFO(Service_Audio,
                          "Opening SDL stream {} with: rate {} channels {} (system channels {}) "
-                         "format {}",
+                         "format {}, device buffer {} frames at {} Hz",
                          static_cast<const void*>(stream), stream_out.freq, stream_out.channels,
-                         system_channels, static_cast<int>(stream_out.format));
+                         system_channels, static_cast<int>(stream_out.format), device_frames,
+                         device_spec.freq);
                 return;
             }
             CloseBackend();

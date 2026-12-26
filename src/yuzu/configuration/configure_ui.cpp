@@ -4,55 +4,35 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+// SPDX-FileCopyrightText: Copyright 2016 Citra Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 #include "yuzu/configuration/configure_ui.h"
 
 #include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <set>
-#include <string>
 #include <utility>
 #include <vector>
 
-#include <QCheckBox>
-#include <QComboBox>
 #include <QCoreApplication>
 #include <QDir>
-#include <QApplication>
 #include <QDirIterator>
-#include <QDrag>
-#include <QDragEnterEvent>
-#include <QDragLeaveEvent>
-#include <QDragMoveEvent>
-#include <QDropEvent>
 #include <QFileDialog>
-#include <QFileInfo>
-#include <QListWidget>
-#include <QListWidgetItem>
-#include <QMouseEvent>
-#include <QStyledItemDelegate>
-#include <QPaintEvent>
-#include <QPainter>
-#include <QPixmap>
+#include <QLocale>
 #include <QSet>
-#include <QString>
-#include <QStyle>
-#include <QStyleOptionViewItem>
-#include <QToolButton>
-#include <QVariant>
+#include <QUrl>
+#include <QVariantMap>
 
-#include "common/common_types.h"
 #include "common/fs/path_util.h"
 #include "common/settings.h"
 #include "common/settings_enums.h"
 #include "core/core.h"
 #include "core/frontend/framebuffer_layout.h"
-#include "ui_configure_ui.h"
+#include "qt_common/config/uisettings.h"
 #include "yuzu/render/perf_overlay_layout.h"
 #include "yuzu/util/util.h"
-
-#include "qt_common/config/uisettings.h"
-#include "qt_common/qt_compat.h"
 
 namespace {
 
@@ -83,7 +63,6 @@ constexpr std::array perf_overlay_item_names{
     std::make_pair(PerfOverlayItem::Limiter, QT_TRANSLATE_NOOP("ConfigureUI", "Limiter verdict")),
 };
 
-// clang-format off
 constexpr std::array row_text_names{
     QT_TRANSLATE_NOOP("ConfigureUI", "Filename"),
     QT_TRANSLATE_NOOP("ConfigureUI", "Filetype"),
@@ -91,15 +70,6 @@ constexpr std::array row_text_names{
     QT_TRANSLATE_NOOP("ConfigureUI", "Title Name"),
     QT_TRANSLATE_NOOP("ConfigureUI", "None"),
 };
-// clang-format on
-
-QString GetTranslatedFolderIconSize(size_t index) {
-    return QCoreApplication::translate("ConfigureUI", default_folder_icon_sizes[index].second);
-}
-
-QString GetTranslatedRowTextName(size_t index) {
-    return QCoreApplication::translate("ConfigureUI", row_text_names[index]);
-}
 
 QString GetTranslatedPerfOverlayPosition(size_t index) {
     return QCoreApplication::translate("ConfigureUI", perf_overlay_positions[index]);
@@ -113,412 +83,53 @@ QString GetTranslatedPerfOverlayItemName(PerfOverlayItem item) {
     }
     return {};
 }
-}
 
-namespace {
-constexpr int PerfOverlayGripWidth = 18;
-
-class PerfOverlayItemDelegate final : public QStyledItemDelegate {
-public:
-    using QStyledItemDelegate::QStyledItemDelegate;
-
-    void paint(QPainter* painter, const QStyleOptionViewItem& option,
-               const QModelIndex& index) const override {
-        constexpr int Gap = 6;
-
-        QStyleOptionViewItem opt = option;
-        initStyleOption(&opt, index);
-
-        QStyle* const style = opt.widget ? opt.widget->style() : QApplication::style();
-        style->drawPrimitive(QStyle::PE_PanelItemViewItem, &opt, painter, opt.widget);
-
-        const QRect grip_rect(opt.rect.left(), opt.rect.top(), PerfOverlayGripWidth,
-                              opt.rect.height());
-        opt.rect.adjust(PerfOverlayGripWidth, 0, 0, 0);
-        QStyledItemDelegate::paint(painter, opt, index);
-
-        QColor colour = option.palette.color(option.state & QStyle::State_Selected
-                                                 ? QPalette::HighlightedText
-                                                 : QPalette::Text);
-        colour.setAlpha(180);
-        const int cx = grip_rect.center().x() - Gap / 2;
-        const int cy = grip_rect.center().y() - Gap;
-
-        painter->save();
-        painter->setRenderHint(QPainter::Antialiasing, true);
-        painter->setPen(Qt::NoPen);
-        painter->setBrush(colour);
-        for (int row = 0; row < 3; ++row) {
-            for (int column = 0; column < 2; ++column) {
-                painter->drawEllipse(QPointF(cx + column * Gap, cy + row * Gap), 2.0, 2.0);
-            }
-        }
-        painter->restore();
-    }
-};
-}
-
-int PerfOverlayItemList::DropRow(const QPoint& pos) const {
-    for (int row = 0; row < count(); ++row) {
-        if (pos.y() < visualItemRect(item(row)).center().y()) {
-            return row;
-        }
-    }
-    return count();
-}
-
-QRect PerfOverlayItemList::CheckboxRect(const QModelIndex& index) const {
-    QStyleOptionViewItem option;
-    initViewItemOption(&option);
-    option.rect = visualRect(index);
-    option.rect.adjust(PerfOverlayGripWidth, 0, 0, 0);
-    if (index.data(Qt::CheckStateRole).isValid()) {
-        option.features |= QStyleOptionViewItem::HasCheckIndicator;
-    }
-    return style()->subElementRect(QStyle::SE_ItemViewItemCheckIndicator, &option, this);
-}
-
-void PerfOverlayItemList::mousePressEvent(QMouseEvent* event) {
-    press_was_drag = false;
-    QListWidget::mousePressEvent(event);
-}
-
-void PerfOverlayItemList::mouseReleaseEvent(QMouseEvent* event) {
-    if (event->button() == Qt::LeftButton) {
-        const QPoint pos = event->position().toPoint();
-        const QModelIndex index = indexAt(pos);
-        if (index.isValid()) {
-            const QRect row = visualRect(index);
-            if (pos.x() >= row.left() && pos.x() < row.left() + PerfOverlayGripWidth) {
-                event->accept();
-                return;
-            }
-            if (!press_was_drag && CheckboxRect(index).contains(pos)) {
-                QListWidgetItem* const entry = itemFromIndex(index);
-                entry->setCheckState(entry->checkState() == Qt::Checked ? Qt::Unchecked
-                                                                       : Qt::Checked);
-                event->accept();
-                return;
-            }
-        }
-    }
-    QListWidget::mouseReleaseEvent(event);
-}
-
-void PerfOverlayItemList::paintEvent(QPaintEvent* event) {
-    QListWidget::paintEvent(event);
-    if (drop_row < 0) {
-        return;
-    }
-    int y = 0;
-    if (drop_row < count()) {
-        y = visualItemRect(item(drop_row)).top();
-    } else if (count() > 0) {
-        y = visualItemRect(item(count() - 1)).bottom() + 1;
-    }
-    y = std::clamp(y, 0, viewport()->height() - 1);
-
-    QPainter painter(viewport());
-    painter.setPen(QPen(palette().color(QPalette::Highlight), 3));
-    painter.drawLine(4, y, viewport()->width() - 4, y);
-}
-
-void PerfOverlayItemList::startDrag(Qt::DropActions supported_actions) {
-    press_was_drag = true;
-    drag_source_row = currentRow();
-    if (drag_source_row < 0 || drag_source_row >= count()) {
-        drag_source_row = -1;
-        return;
-    }
-
-    QMimeData* const mime_data = model()->mimeData({model()->index(drag_source_row, 0)});
-    if (mime_data == nullptr) {
-        drag_source_row = -1;
-        return;
-    }
-    QDrag drag(this);
-    drag.setMimeData(mime_data);
-    const QRect rect = visualItemRect(item(drag_source_row));
-    if (rect.isValid()) {
-        const QPixmap pixmap = viewport()->grab(rect);
-        drag.setPixmap(pixmap);
-        drag.setHotSpot(QPoint(pixmap.width() / 2, pixmap.height() / 2));
-    }
-    drag.exec(supported_actions, Qt::MoveAction);
-    drag_source_row = -1;
-}
-
-void PerfOverlayItemList::dragEnterEvent(QDragEnterEvent* event) {
-    if (event->source() == this) {
-        event->setDropAction(Qt::MoveAction);
-        event->accept();
-        drop_row = DropRow(event->position().toPoint());
-        viewport()->update();
-        return;
-    }
-    QListWidget::dragEnterEvent(event);
-}
-
-void PerfOverlayItemList::dragMoveEvent(QDragMoveEvent* event) {
-    if (event->source() == this) {
-        event->setDropAction(Qt::MoveAction);
-        event->accept();
-        drop_row = DropRow(event->position().toPoint());
-        viewport()->update();
-        return;
-    }
-    QListWidget::dragMoveEvent(event);
-    if (!event->isAccepted()) {
-        drop_row = -1;
-        viewport()->update();
-        return;
-    }
-    drop_row = DropRow(event->position().toPoint());
-    viewport()->update();
-}
-
-void PerfOverlayItemList::dragLeaveEvent(QDragLeaveEvent* event) {
-    QListWidget::dragLeaveEvent(event);
-    drop_row = -1;
-    viewport()->update();
-}
-
-void PerfOverlayItemList::dropEvent(QDropEvent* event) {
-    drop_row = -1;
-    viewport()->update();
-
-    if (event->source() == this && drag_source_row >= 0) {
-        int target = DropRow(event->position().toPoint());
-        const int source = drag_source_row;
-        if (target > source) {
-            --target;
-        }
-        target = std::clamp(target, 0, std::max(0, count() - 1));
-        if (target != source) {
-            QListWidgetItem* const item = takeItem(source);
-            insertItem(target, item);
-            setCurrentItem(item);
-        }
-        event->setDropAction(Qt::MoveAction);
-        event->accept();
-        return;
-    }
-    QListWidget::dropEvent(event);
-}
-
-
-static float GetUpFactor(Settings::ResolutionSetup res_setup) {
+float GetUpFactor(Settings::ResolutionSetup res_setup) {
     Settings::ResolutionScalingInfo info{};
     Settings::TranslateResolutionInfo(res_setup, info);
     return info.up_factor;
 }
 
-static void PopulateResolutionComboBox(QComboBox* screenshot_height, QWidget* parent) {
-    screenshot_height->clear();
-
-    const auto& enumeration =
-        Settings::EnumMetadata<Settings::ResolutionSetup>::Canonicalizations();
-    std::set<u32> resolutions{};
-    for (const auto& [name, value] : enumeration) {
-        const float up_factor = GetUpFactor(value);
-        u32 height_undocked = Layout::ScreenUndocked::Height * up_factor;
-        u32 height_docked = Layout::ScreenDocked::Height * up_factor;
-        resolutions.emplace(height_undocked);
-        resolutions.emplace(height_docked);
-    }
-
-    screenshot_height->addItem(parent->tr("Auto", "Screenshot height option"));
-    for (const auto res : resolutions) {
-        screenshot_height->addItem(QString::fromStdString(std::to_string(res)));
-    }
-}
-
-static u32 ScreenshotDimensionToInt(const QString& height) {
+u32 ScreenshotDimensionToInt(const QString& height) {
     return std::strtoul(height.toUtf8(), nullptr, 0);
 }
 
+QVariantList ToOptionList(const QStringList& texts) {
+    QVariantList list;
+    list.reserve(static_cast<qsizetype>(texts.size()));
+    for (const QString& text : texts) {
+        QVariantMap map;
+        map.insert(QStringLiteral("text"), text);
+        list.push_back(std::move(map));
+    }
+    return list;
+}
+
+}
+
 ConfigureUi::ConfigureUi(Core::System& system_, QWidget* parent)
-    : QWidget(parent), ui{std::make_unique<Ui::ConfigureUi>()},
-      ratio{Settings::values.aspect_ratio.GetValue()},
-      resolution_setting{Settings::values.resolution_setup.GetValue()}, system{system_} {
-    ui->setupUi(this);
+    : QmlTab(nullptr, parent), system{system_} {
+    setAccessibleName(tr("UI"));
 
     InitializeLanguageComboBox();
-
-    for (const auto& theme : UISettings::themes) {
-        ui->theme_combobox->addItem(tr(theme.name), QString::fromUtf8(theme.id));
-    }
-
-    InitializeIconSizeComboBox();
-    InitializeRowComboBoxes();
-
-    for (size_t i = 0; i < perf_overlay_positions.size(); ++i) {
-        ui->perf_overlay_position_combobox->addItem(GetTranslatedPerfOverlayPosition(i),
-                                                    static_cast<int>(i));
-    }
-
-    ui->perf_overlay_items_list->setDragEnabled(true);
-    ui->perf_overlay_items_list->setAcceptDrops(true);
-    ui->perf_overlay_items_list->setDropIndicatorShown(false);
-    ui->perf_overlay_items_list->setDragDropMode(QAbstractItemView::InternalMove);
-    ui->perf_overlay_items_list->setDefaultDropAction(Qt::MoveAction);
-    ui->perf_overlay_items_list->setDragDropOverwriteMode(false);
-    ui->perf_overlay_items_list->setItemDelegate(
-        new PerfOverlayItemDelegate(ui->perf_overlay_items_list));
-    ui->perf_overlay_items_list->setToolTip(
-        tr("Drag rows to reorder. Checked rows are drawn."));
-
-    PopulateResolutionComboBox(ui->screenshot_height, this);
-
+    InitializeOptions();
+    ratio_ = Settings::values.aspect_ratio.GetValue();
+    resolution_setting_ = Settings::values.resolution_setup.GetValue();
     SetConfiguration();
 
-    connect(ui->show_add_ons, &QCheckBox::STATE_CHANGED, this, &ConfigureUi::RequestGameListUpdate);
-    connect(ui->show_size, &QCheckBox::STATE_CHANGED, this, &ConfigureUi::RequestGameListUpdate);
-    connect(ui->show_types, &QCheckBox::STATE_CHANGED, this, &ConfigureUi::RequestGameListUpdate);
-    connect(ui->show_play_time, &QCheckBox::STATE_CHANGED, this,
-            &ConfigureUi::RequestGameListUpdate);
-    connect(ui->show_path, &QCheckBox::STATE_CHANGED, this, &ConfigureUi::RequestGameListUpdate);
-    connect(ui->folder_icon_size_combobox, QOverload<int>::of(&QComboBox::currentIndexChanged),
-            this, &ConfigureUi::RequestGameListUpdate);
-    connect(ui->row_1_text_combobox, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-            &ConfigureUi::RequestGameListUpdate);
-    connect(ui->row_2_text_combobox, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-            &ConfigureUi::RequestGameListUpdate);
-
-    connect(ui->row_1_text_combobox, QOverload<int>::of(&QComboBox::activated),
-            [this] { ConfigureUi::UpdateSecondRowComboBox(); });
-    connect(ui->row_2_text_combobox, QOverload<int>::of(&QComboBox::activated),
-            [this] { ConfigureUi::UpdateFirstRowComboBox(); });
-
-    connect(ui->screenshot_path_button, &QToolButton::pressed, this, [this] {
-        auto dir =
-            QFileDialog::getExistingDirectory(this, tr("Select Screenshots Path..."),
-                                              QString::fromStdString(Common::FS::GetEdenPathString(
-                                                  Common::FS::EdenPath::ScreenshotsDir)));
-        if (!dir.isEmpty()) {
-            if (dir.back() != QChar::fromLatin1('/')) {
-                dir.append(QChar::fromLatin1('/'));
-            }
-
-            ui->screenshot_path_edit->setText(dir);
-        }
-    });
-
-    connect(ui->screenshot_height, &QComboBox::currentTextChanged, [this]() { UpdateWidthText(); });
-
-    UpdateWidthText();
+    Expose(QStringLiteral("page"), this);
+    LoadQml(QUrl(QStringLiteral("qrc:/qml/ConfigureUi.qml")));
 }
 
 ConfigureUi::~ConfigureUi() = default;
 
-void ConfigureUi::ApplyConfiguration() {
-    UISettings::values.theme =
-        ui->theme_combobox->itemData(ui->theme_combobox->currentIndex()).toString().toStdString();
-    UISettings::values.show_session_timer = ui->show_session_timer->isChecked();
-    UISettings::values.show_add_ons = ui->show_add_ons->isChecked();
-    UISettings::values.show_size = ui->show_size->isChecked();
-    UISettings::values.show_types = ui->show_types->isChecked();
-    UISettings::values.show_play_time = ui->show_play_time->isChecked();
-    UISettings::values.show_path = ui->show_path->isChecked();
-    std::vector<PerfOverlayEntry> overlay_entries;
-    overlay_entries.reserve(static_cast<size_t>(ui->perf_overlay_items_list->count()));
-    for (int i = 0; i < ui->perf_overlay_items_list->count(); ++i) {
-        const QListWidgetItem* const item = ui->perf_overlay_items_list->item(i);
-        overlay_entries.push_back(
-            {static_cast<PerfOverlayItem>(item->data(Qt::UserRole).toInt()),
-             item->checkState() == Qt::Checked});
-    }
-    UISettings::values.perf_overlay_layout = SerializePerfOverlayLayout(overlay_entries);
-    UISettings::values.perf_overlay_position =
-        static_cast<u8>(ui->perf_overlay_position_combobox->currentData().toInt());
-    UISettings::values.folder_icon_size = ui->folder_icon_size_combobox->currentData().toUInt();
-    UISettings::values.row_1_text_id = ui->row_1_text_combobox->currentData().toUInt();
-    UISettings::values.row_2_text_id = ui->row_2_text_combobox->currentData().toUInt();
-
-    UISettings::values.enable_screenshot_save_as = ui->enable_screenshot_save_as->isChecked();
-    Common::FS::SetEdenPath(Common::FS::EdenPath::ScreenshotsDir,
-                            ui->screenshot_path_edit->text().toStdString());
-
-    const u32 height = ScreenshotDimensionToInt(ui->screenshot_height->currentText());
-    UISettings::values.screenshot_height.SetValue(height);
-
-    RequestGameListUpdate();
-    system.ApplySettings();
-}
-
-void ConfigureUi::RequestGameListUpdate() {
-    UISettings::values.is_game_list_reload_pending.exchange(true);
-}
-
-void ConfigureUi::SetConfiguration() {
-    ui->theme_combobox->setCurrentIndex(
-        ui->theme_combobox->findData(QString::fromStdString(UISettings::values.theme)));
-    ui->language_combobox->setCurrentIndex(ui->language_combobox->findData(
-        QString::fromStdString(UISettings::values.language.GetValue())));
-    ui->show_session_timer->setChecked(UISettings::values.show_session_timer.GetValue());
-    ui->show_add_ons->setChecked(UISettings::values.show_add_ons.GetValue());
-    ui->show_size->setChecked(UISettings::values.show_size.GetValue());
-    ui->show_types->setChecked(UISettings::values.show_types.GetValue());
-    ui->show_play_time->setChecked(UISettings::values.show_play_time.GetValue());
-    ui->show_path->setChecked(UISettings::values.show_path.GetValue());
-    InitializePerfOverlayItems();
-    ui->perf_overlay_position_combobox->setCurrentIndex(
-        ui->perf_overlay_position_combobox->findData(
-            static_cast<int>(UISettings::values.perf_overlay_position.GetValue())));
-    ui->folder_icon_size_combobox->setCurrentIndex(
-        ui->folder_icon_size_combobox->findData(UISettings::values.folder_icon_size.GetValue()));
-
-    ui->enable_screenshot_save_as->setChecked(
-        UISettings::values.enable_screenshot_save_as.GetValue());
-    ui->screenshot_path_edit->setText(QString::fromStdString(
-        Common::FS::GetEdenPathString(Common::FS::EdenPath::ScreenshotsDir)));
-
-    const auto height = UISettings::values.screenshot_height.GetValue();
-    if (height == 0) {
-        ui->screenshot_height->setCurrentIndex(0);
-    } else {
-        ui->screenshot_height->setCurrentText(QStringLiteral("%1").arg(height));
-    }
-}
-
-void ConfigureUi::changeEvent(QEvent* event) {
-    if (event->type() == QEvent::LanguageChange) {
-        RetranslateUI();
-    }
-
-    QWidget::changeEvent(event);
-}
-
-void ConfigureUi::RetranslateUI() {
-    ui->retranslateUi(this);
-
-    for (int i = 0; i < ui->folder_icon_size_combobox->count(); i++) {
-        ui->folder_icon_size_combobox->setItemText(
-            i, GetTranslatedFolderIconSize(static_cast<size_t>(i)));
-    }
-
-    for (int i = 0; i < ui->row_1_text_combobox->count(); i++) {
-        const QString name = GetTranslatedRowTextName(static_cast<size_t>(i));
-
-        ui->row_1_text_combobox->setItemText(i, name);
-        ui->row_2_text_combobox->setItemText(i, name);
-    }
-
-    for (int i = 0; i < ui->perf_overlay_position_combobox->count(); i++) {
-        ui->perf_overlay_position_combobox->setItemText(
-            i, GetTranslatedPerfOverlayPosition(static_cast<size_t>(i)));
-    }
-
-    for (int i = 0; i < ui->perf_overlay_items_list->count(); i++) {
-        QListWidgetItem* const item = ui->perf_overlay_items_list->item(i);
-        item->setText(GetTranslatedPerfOverlayItemName(
-            static_cast<PerfOverlayItem>(item->data(Qt::UserRole).toInt())));
-    }
-}
-
 void ConfigureUi::InitializeLanguageComboBox() {
-    ui->language_combobox->addItem(tr("<System>"), QString{});
-    ui->language_combobox->addItem(tr("English"), QStringLiteral("en"));
+    language_locales_.clear();
+    QStringList texts;
+    texts.push_back(tr("<System>"));
+    language_locales_.push_back(QString{});
+    texts.push_back(tr("English"));
+    language_locales_.push_back(QStringLiteral("en"));
 
     QSet<QString> seen_locales;
     seen_locales.insert(QStringLiteral("en"));
@@ -541,105 +152,409 @@ void ConfigureUi::InitializeLanguageComboBox() {
             seen_locales.insert(locale);
             const QString lang = QLocale::languageToString(loc.language());
             const QString country = QLocale::territoryToString(loc.territory());
-            ui->language_combobox->addItem(QStringLiteral("%1 (%2)").arg(lang, country), locale);
+            texts.push_back(QStringLiteral("%1 (%2)").arg(lang, country));
+            language_locales_.push_back(locale);
         }
     }
 
-    connect(ui->language_combobox, qOverload<int>(&QComboBox::currentIndexChanged), this,
-            &ConfigureUi::OnLanguageChanged);
+    language_options_ = ToOptionList(texts);
 }
 
-void ConfigureUi::InitializeIconSizeComboBox() {
-    for (size_t i = 0; i < default_folder_icon_sizes.size(); i++) {
-        const auto size = default_folder_icon_sizes[i].first;
-        ui->folder_icon_size_combobox->addItem(GetTranslatedFolderIconSize(i), size);
+void ConfigureUi::InitializeOptions() {
+    theme_ids_.clear();
+    QStringList theme_texts;
+    for (const auto& theme : UISettings::themes) {
+        theme_ids_.push_back(QString::fromUtf8(theme.id));
+        theme_texts.push_back(tr(theme.name));
     }
+    theme_options_ = ToOptionList(theme_texts);
+
+    folder_icon_size_labels_.clear();
+    folder_icon_sizes_.clear();
+    QStringList folder_texts;
+    for (const auto& [size, name] : default_folder_icon_sizes) {
+        folder_icon_sizes_.push_back(size);
+        folder_icon_size_labels_.push_back(
+            QCoreApplication::translate("ConfigureUI", name));
+        folder_texts.push_back(folder_icon_size_labels_.back());
+    }
+    folder_icon_size_options_ = ToOptionList(folder_texts);
+
+    row_text_names_.clear();
+    for (const auto name : row_text_names) {
+        row_text_names_.push_back(QCoreApplication::translate("ConfigureUI", name));
+    }
+
+    QStringList position_texts;
+    for (size_t i = 0; i < perf_overlay_positions.size(); ++i) {
+        position_texts.push_back(GetTranslatedPerfOverlayPosition(i));
+    }
+    overlay_position_options_ = ToOptionList(position_texts);
+
+    screenshot_height_options_.clear();
+    const auto& enumeration =
+        Settings::EnumMetadata<Settings::ResolutionSetup>::Canonicalizations();
+    std::set<u32> resolutions{};
+    for (const auto& [name, value] : enumeration) {
+        const float up_factor = GetUpFactor(value);
+        const u32 height_undocked =
+            Layout::ScreenUndocked::Height * up_factor;
+        const u32 height_docked = Layout::ScreenDocked::Height * up_factor;
+        resolutions.emplace(height_undocked);
+        resolutions.emplace(height_docked);
+    }
+    QStringList height_texts;
+    height_texts.push_back(tr("Auto", "Screenshot height option"));
+    for (const auto resolution : resolutions) {
+        height_texts.push_back(QString::number(resolution));
+    }
+    screenshot_height_options_ = ToOptionList(height_texts);
 }
 
-void ConfigureUi::InitializeRowComboBoxes() {
-    UpdateFirstRowComboBox(true);
-    UpdateSecondRowComboBox(true);
+void ConfigureUi::SetConfiguration() {
+    current_theme_index_ = theme_ids_.indexOf(QString::fromStdString(UISettings::values.theme));
+    if (current_theme_index_ < 0) {
+        current_theme_index_ = 0;
+    }
+    current_language_index_ = language_locales_.indexOf(
+        QString::fromStdString(UISettings::values.language.GetValue()));
+    show_session_timer_ = UISettings::values.show_session_timer.GetValue();
+    show_add_ons_ = UISettings::values.show_add_ons.GetValue();
+    show_size_ = UISettings::values.show_size.GetValue();
+    show_types_ = UISettings::values.show_types.GetValue();
+    show_play_time_ = UISettings::values.show_play_time.GetValue();
+    show_path_ = UISettings::values.show_path.GetValue();
+
+    current_folder_icon_size_index_ = -1;
+    const u32 folder_size = UISettings::values.folder_icon_size.GetValue();
+    for (size_t i = 0; i < folder_icon_sizes_.size(); ++i) {
+        if (folder_icon_sizes_[i] == folder_size) {
+            current_folder_icon_size_index_ = static_cast<int>(i);
+            break;
+        }
+    }
+    if (current_folder_icon_size_index_ < 0) {
+        current_folder_icon_size_index_ = 0;
+    }
+    row1_text_id_ = UISettings::values.row_1_text_id.GetValue();
+    row2_text_id_ = UISettings::values.row_2_text_id.GetValue();
+    RebuildRowOptions();
+
+    RebuildOverlayItems();
+    perf_overlay_position_ = std::clamp(
+        static_cast<int>(UISettings::values.perf_overlay_position.GetValue()), 0, 3);
+    enable_screenshot_save_as_ = UISettings::values.enable_screenshot_save_as.GetValue();
+    screenshot_path_ = QString::fromStdString(
+        Common::FS::GetEdenPathString(Common::FS::EdenPath::ScreenshotsDir));
+    const auto height = UISettings::values.screenshot_height.GetValue();
+    screenshot_height_text_ =
+        height == 0 ? tr("Auto", "Screenshot height option") : QString::number(height);
+    UpdateWidthText();
+
+    emit currentLanguageIndexChanged();
+    emit currentThemeIndexChanged();
+    emit showSessionTimerChanged();
+    emit showAddOnsChanged();
+    emit showSizeChanged();
+    emit showTypesChanged();
+    emit showPlayTimeChanged();
+    emit showPathChanged();
+    emit currentFolderIconSizeIndexChanged();
+    emit perfOverlayPositionChanged();
+    emit enableScreenshotSaveAsChanged();
+    emit screenshotPathChanged();
+    emit screenshotHeightTextChanged();
 }
 
-void ConfigureUi::InitializePerfOverlayItems() {
-    ui->perf_overlay_items_list->clear();
+void ConfigureUi::RebuildRowOptions() {
+    for (int pass = 0; pass < 2; ++pass) {
+        row1_options_.clear();
+        row1_values_.clear();
+        for (qsizetype i = 0; i < row_text_names_.size(); ++i) {
+            if (i == 4 || static_cast<int>(i) == row2_text_id_) {
+                continue;
+            }
+            QVariantMap item;
+            item.insert(QStringLiteral("text"), row_text_names_[i]);
+            row1_options_.push_back(std::move(item));
+            row1_values_.push_back(static_cast<int>(i));
+        }
+        current_row1_index_ = -1;
+        for (size_t i = 0; i < row1_values_.size(); ++i) {
+            if (row1_values_[i] == row1_text_id_) {
+                current_row1_index_ = static_cast<int>(i);
+                break;
+            }
+        }
+        if (current_row1_index_ < 0 && !row1_values_.empty()) {
+            row1_text_id_ = row1_values_.back();
+            continue;
+        }
+        break;
+    }
+
+    for (int pass = 0; pass < 2; ++pass) {
+        row2_options_.clear();
+        row2_values_.clear();
+        for (qsizetype i = 0; i < row_text_names_.size(); ++i) {
+            if (static_cast<int>(i) == row1_text_id_) {
+                continue;
+            }
+            QVariantMap item;
+            item.insert(QStringLiteral("text"), row_text_names_[i]);
+            row2_options_.push_back(std::move(item));
+            row2_values_.push_back(static_cast<int>(i));
+        }
+        current_row2_index_ = -1;
+        for (size_t i = 0; i < row2_values_.size(); ++i) {
+            if (row2_values_[i] == row2_text_id_) {
+                current_row2_index_ = static_cast<int>(i);
+                break;
+            }
+        }
+        if (current_row2_index_ < 0 && !row2_values_.empty()) {
+            row2_text_id_ = row2_values_.back();
+            continue;
+        }
+        break;
+    }
+    emit rowOptionsChanged();
+}
+
+void ConfigureUi::RebuildOverlayItems() {
+    overlay_items_.clear();
     const auto entries = ParsePerfOverlayLayout(UISettings::values.perf_overlay_layout.GetValue());
     for (const PerfOverlayEntry& entry : entries) {
-        auto* const item = new QListWidgetItem(GetTranslatedPerfOverlayItemName(entry.item));
-        item->setData(Qt::UserRole, static_cast<int>(entry.item));
-        item->setFlags(item->flags() | Qt::ItemIsUserCheckable | Qt::ItemIsDragEnabled);
-        item->setCheckState(entry.enabled ? Qt::Checked : Qt::Unchecked);
-        ui->perf_overlay_items_list->addItem(item);
+        QVariantMap item;
+        item.insert(QStringLiteral("key"), QString::fromUtf8(PerfOverlayItemKey(entry.item)));
+        item.insert(QStringLiteral("label"), GetTranslatedPerfOverlayItemName(entry.item));
+        item.insert(QStringLiteral("checked"), entry.enabled);
+        overlay_items_.push_back(std::move(item));
     }
-    ui->perf_overlay_items_list->setCurrentRow(0);
-}
-
-void ConfigureUi::UpdateFirstRowComboBox(bool init) {
-    const int currentIndex =
-        init ? UISettings::values.row_1_text_id.GetValue()
-             : ui->row_1_text_combobox->findData(ui->row_1_text_combobox->currentData());
-
-    ui->row_1_text_combobox->clear();
-
-    for (std::size_t i = 0; i < row_text_names.size(); i++) {
-        const QString row_text_name = GetTranslatedRowTextName(i);
-        ui->row_1_text_combobox->addItem(row_text_name, QVariant::fromValue(i));
-    }
-
-    ui->row_1_text_combobox->setCurrentIndex(ui->row_1_text_combobox->findData(currentIndex));
-
-    ui->row_1_text_combobox->removeItem(4);
-    ui->row_1_text_combobox->removeItem(
-        ui->row_1_text_combobox->findData(ui->row_2_text_combobox->currentData()));
-}
-
-void ConfigureUi::UpdateSecondRowComboBox(bool init) {
-    const int currentIndex =
-        init ? UISettings::values.row_2_text_id.GetValue()
-             : ui->row_2_text_combobox->findData(ui->row_2_text_combobox->currentData());
-
-    ui->row_2_text_combobox->clear();
-
-    for (std::size_t i = 0; i < row_text_names.size(); ++i) {
-        const QString row_text_name = GetTranslatedRowTextName(i);
-        ui->row_2_text_combobox->addItem(row_text_name, QVariant::fromValue(i));
-    }
-
-    ui->row_2_text_combobox->setCurrentIndex(ui->row_2_text_combobox->findData(currentIndex));
-
-    ui->row_2_text_combobox->removeItem(
-        ui->row_2_text_combobox->findData(ui->row_1_text_combobox->currentData()));
-}
-
-void ConfigureUi::OnLanguageChanged(int index) {
-    if (index == -1)
-        return;
-
-    emit LanguageChanged(ui->language_combobox->itemData(index).toString());
+    perf_overlay_layout_ = QString::fromStdString(
+        UISettings::values.perf_overlay_layout.GetValue());
+    emit overlayItemsChanged();
 }
 
 void ConfigureUi::UpdateWidthText() {
-    const u32 height = ScreenshotDimensionToInt(ui->screenshot_height->currentText());
-    const u32 width = UISettings::CalculateWidth(height, ratio);
+    const u32 height = ScreenshotDimensionToInt(screenshot_height_text_);
+    QString text;
     if (height == 0) {
-        const auto up_factor = GetUpFactor(resolution_setting);
+        const auto up_factor = GetUpFactor(resolution_setting_);
         const u32 height_docked = Layout::ScreenDocked::Height * up_factor;
-        const u32 width_docked = UISettings::CalculateWidth(height_docked, ratio);
+        const u32 width_docked = UISettings::CalculateWidth(height_docked, ratio_);
         const u32 height_undocked = Layout::ScreenUndocked::Height * up_factor;
-        const u32 width_undocked = UISettings::CalculateWidth(height_undocked, ratio);
-        ui->screenshot_width->setText(tr("Auto (%1 x %2, %3 x %4)", "Screenshot width value")
-                                          .arg(width_undocked)
-                                          .arg(height_undocked)
-                                          .arg(width_docked)
-                                          .arg(height_docked));
+        const u32 width_undocked = UISettings::CalculateWidth(height_undocked, ratio_);
+        text = tr("Auto (%1 x %2, %3 x %4)", "Screenshot width value")
+                   .arg(width_undocked)
+                   .arg(height_undocked)
+                   .arg(width_docked)
+                   .arg(height_docked);
     } else {
-        ui->screenshot_width->setText(QStringLiteral("%1 x").arg(width));
+        text = QStringLiteral("%1 x").arg(UISettings::CalculateWidth(height, ratio_));
     }
+    if (screenshot_width_text_ == text) {
+        return;
+    }
+    screenshot_width_text_ = std::move(text);
+    emit screenshotWidthTextChanged();
 }
 
-void ConfigureUi::UpdateScreenshotInfo(Settings::AspectRatio ratio_,
-                                       Settings::ResolutionSetup resolution_setting_) {
-    ratio = ratio_;
-    resolution_setting = resolution_setting_;
+void ConfigureUi::ApplyConfiguration() {
+    if (current_theme_index_ >= 0 &&
+        static_cast<qsizetype>(current_theme_index_) < theme_ids_.size()) {
+        UISettings::values.theme = theme_ids_[current_theme_index_].toStdString();
+    } else {
+        UISettings::values.theme.clear();
+    }
+    UISettings::values.show_session_timer = show_session_timer_;
+    UISettings::values.show_add_ons = show_add_ons_;
+    UISettings::values.show_size = show_size_;
+    UISettings::values.show_types = show_types_;
+    UISettings::values.show_play_time = show_play_time_;
+    UISettings::values.show_path = show_path_;
+    UISettings::values.perf_overlay_layout = perf_overlay_layout_.toStdString();
+    UISettings::values.perf_overlay_position =
+        static_cast<u8>(std::clamp(perf_overlay_position_, 0, 3));
+    if (current_folder_icon_size_index_ >= 0 &&
+        static_cast<size_t>(current_folder_icon_size_index_) < folder_icon_sizes_.size()) {
+        UISettings::values.folder_icon_size =
+            folder_icon_sizes_[static_cast<size_t>(current_folder_icon_size_index_)];
+    } else {
+        UISettings::values.folder_icon_size = 0;
+    }
+    UISettings::values.row_1_text_id = static_cast<u8>(row1_text_id_);
+    UISettings::values.row_2_text_id = static_cast<u8>(row2_text_id_);
+    UISettings::values.enable_screenshot_save_as = enable_screenshot_save_as_;
+    Common::FS::SetEdenPath(Common::FS::EdenPath::ScreenshotsDir,
+                            screenshot_path_.toStdString());
+    UISettings::values.screenshot_height.SetValue(
+        ScreenshotDimensionToInt(screenshot_height_text_));
+
+    RequestGameListUpdate();
+    system.ApplySettings();
+}
+
+void ConfigureUi::RequestGameListUpdate() {
+    UISettings::values.is_game_list_reload_pending.exchange(true);
+}
+
+void ConfigureUi::UpdateScreenshotInfo(Settings::AspectRatio ratio,
+                                       Settings::ResolutionSetup resolution_setting) {
+    ratio_ = ratio;
+    resolution_setting_ = resolution_setting;
+    UpdateWidthText();
+}
+
+void ConfigureUi::selectLanguage(int index) {
+    if (index < 0 || static_cast<qsizetype>(index) >= language_locales_.size() ||
+        index == current_language_index_) {
+        return;
+    }
+    current_language_index_ = index;
+    emit currentLanguageIndexChanged();
+    emit LanguageChanged(language_locales_[static_cast<size_t>(index)]);
+}
+
+void ConfigureUi::selectRow1(int option_index) {
+    if (option_index < 0 ||
+        static_cast<size_t>(option_index) >= row1_values_.size()) {
+        return;
+    }
+    row1_text_id_ = row1_values_[static_cast<size_t>(option_index)];
+    RebuildRowOptions();
+    RequestGameListUpdate();
+}
+
+void ConfigureUi::selectRow2(int option_index) {
+    if (option_index < 0 ||
+        static_cast<size_t>(option_index) >= row2_values_.size()) {
+        return;
+    }
+    row2_text_id_ = row2_values_[static_cast<size_t>(option_index)];
+    RebuildRowOptions();
+    RequestGameListUpdate();
+}
+
+void ConfigureUi::setPerfOverlayLayout(const QString& layout) {
+    perf_overlay_layout_ = layout;
+}
+
+void ConfigureUi::browseScreenshotPath() {
+    auto dir = QFileDialog::getExistingDirectory(
+        this, tr("Select Screenshots Path..."),
+        QString::fromStdString(Common::FS::GetEdenPathString(Common::FS::EdenPath::ScreenshotsDir)));
+    if (dir.isEmpty()) {
+        return;
+    }
+    if (dir.back() != QChar::fromLatin1('/')) {
+        dir.append(QChar::fromLatin1('/'));
+    }
+    setScreenshotPath(dir);
+}
+
+void ConfigureUi::setCurrentThemeIndex(int index) {
+    if (index < 0 || static_cast<qsizetype>(index) >= theme_ids_.size() ||
+        current_theme_index_ == index) {
+        return;
+    }
+    current_theme_index_ = index;
+    emit currentThemeIndexChanged();
+}
+
+void ConfigureUi::setShowSessionTimer(bool enabled) {
+    if (show_session_timer_ == enabled) {
+        return;
+    }
+    show_session_timer_ = enabled;
+    emit showSessionTimerChanged();
+}
+
+void ConfigureUi::setShowAddOns(bool enabled) {
+    if (show_add_ons_ == enabled) {
+        return;
+    }
+    show_add_ons_ = enabled;
+    emit showAddOnsChanged();
+    RequestGameListUpdate();
+}
+
+void ConfigureUi::setShowSize(bool enabled) {
+    if (show_size_ == enabled) {
+        return;
+    }
+    show_size_ = enabled;
+    emit showSizeChanged();
+    RequestGameListUpdate();
+}
+
+void ConfigureUi::setShowTypes(bool enabled) {
+    if (show_types_ == enabled) {
+        return;
+    }
+    show_types_ = enabled;
+    emit showTypesChanged();
+    RequestGameListUpdate();
+}
+
+void ConfigureUi::setShowPlayTime(bool enabled) {
+    if (show_play_time_ == enabled) {
+        return;
+    }
+    show_play_time_ = enabled;
+    emit showPlayTimeChanged();
+    RequestGameListUpdate();
+}
+
+void ConfigureUi::setShowPath(bool enabled) {
+    if (show_path_ == enabled) {
+        return;
+    }
+    show_path_ = enabled;
+    emit showPathChanged();
+    RequestGameListUpdate();
+}
+
+void ConfigureUi::setCurrentFolderIconSizeIndex(int index) {
+    if (index < 0 || static_cast<size_t>(index) >= folder_icon_sizes_.size() ||
+        current_folder_icon_size_index_ == index) {
+        return;
+    }
+    current_folder_icon_size_index_ = index;
+    emit currentFolderIconSizeIndexChanged();
+    RequestGameListUpdate();
+}
+
+void ConfigureUi::setPerfOverlayPosition(int position) {
+    position = std::clamp(position, 0, 3);
+    if (perf_overlay_position_ == position) {
+        return;
+    }
+    perf_overlay_position_ = position;
+    emit perfOverlayPositionChanged();
+}
+
+void ConfigureUi::setEnableScreenshotSaveAs(bool enabled) {
+    if (enable_screenshot_save_as_ == enabled) {
+        return;
+    }
+    enable_screenshot_save_as_ = enabled;
+    emit enableScreenshotSaveAsChanged();
+}
+
+void ConfigureUi::setScreenshotPath(const QString& path) {
+    if (screenshot_path_ == path) {
+        return;
+    }
+    screenshot_path_ = path;
+    emit screenshotPathChanged();
+}
+
+void ConfigureUi::setScreenshotHeightText(const QString& text) {
+    if (screenshot_height_text_ == text) {
+        return;
+    }
+    screenshot_height_text_ = text;
+    emit screenshotHeightTextChanged();
     UpdateWidthText();
 }

@@ -4,6 +4,8 @@
 // SPDX-FileCopyrightText: Copyright 2021 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <thread>
+
 #include "core/hle/kernel/k_light_lock.h"
 #include "core/hle/kernel/k_scheduler.h"
 #include "core/hle/kernel/k_thread.h"
@@ -52,6 +54,19 @@ void KLightLock::Unlock() {
 
 bool KLightLock::LockSlowPath(uintptr_t _owner, uintptr_t _cur_thread) {
     KThread* cur_thread = reinterpret_cast<KThread*>(_cur_thread);
+    if (m_kernel.CurrentScheduler() == nullptr && !cur_thread->IsDummyThread()) {
+        {
+            KScopedSchedulerLock sl{m_kernel};
+            if (m_tag.load(std::memory_order_relaxed) == _owner) {
+                KThread* owner_thread = reinterpret_cast<KThread*>(_owner & ~1ULL);
+                if (owner_thread->IsSuspended()) {
+                    owner_thread->Continue(m_kernel);
+                }
+            }
+        }
+        std::this_thread::yield();
+        return false;
+    }
     ThreadQueueImplForKLightLock wait_queue(m_kernel);
 
     {

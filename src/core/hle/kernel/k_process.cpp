@@ -7,11 +7,20 @@
 // SPDX-FileCopyrightText: Copyright 2023 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+#include <cstdlib>
+#include <filesystem>
 #include <random>
+#include <span>
+#include <thread>
+#include <fmt/format.h>
+#include <fmt/ranges.h>
+#include "common/fs/path_util.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "core/arm/dynarmic/arm_dynarmic.h"
 #include "core/arm/dynarmic/dynarmic_exclusive_monitor.h"
+#include "core/arm/dynarmic/jit_block_journal.h"
 #include "core/core.h"
 #include "core/det_mode.h"
 #include "core/hle/kernel/k_process.h"
@@ -118,6 +127,23 @@ void GenerateRandom(std::span<u64> out_random) {
     std::generate(out_random.begin(), out_random.end(), [&] { return distribution(rng); });
 }
 
+bool CompileAheadEnabled() {
+    const char* const value = std::getenv("EDEN_NX2_JIT_AHEAD");
+    return value == nullptr || value[0] != '0';
+}
+
+std::filesystem::path JitJournalPath(u64 program_id, std::span<const u8> build_id) {
+    if (std::ranges::all_of(build_id, [](u8 byte) { return byte == 0; })) {
+        return {};
+    }
+    const char* const own_dir = std::getenv("EDEN_NX2_JIT_JOURNAL_DIR");
+    const auto dir = own_dir != nullptr && *own_dir != '\0'
+                         ? std::filesystem::path{own_dir}
+                         : Common::FS::GetEdenPath(Common::FS::EdenPath::CacheDir) / "jit_blocks";
+    return dir / fmt::format("{:016x}.{:02x}.bin", program_id,
+                             fmt::join(build_id.first(16), ""));
+}
+
 }
 
 void KProcess::Finalize(KernelCore& kernel) {
@@ -161,6 +187,10 @@ void KProcess::Finalize(KernelCore& kernel) {
         m_resource_limit->Close(kernel);
     }
 
+    m_compile_ahead_closed.store(true);
+    while (m_compile_ahead_users.load() != 0) {
+        std::this_thread::yield();
+    }
     for (auto& interface : m_arm_interfaces) {
         interface.reset();
     }
@@ -1184,6 +1214,18 @@ void KProcess::LoadModule(KernelCore& kernel, CodeSet code_set, KProcessAddress 
 #endif
 }
 
+bool KProcess::CompileAhead(size_t core_index) {
+    m_compile_ahead_users.fetch_add(1);
+    SCOPE_EXIT {
+        m_compile_ahead_users.fetch_sub(1);
+    };
+    if (m_compile_ahead_closed.load()) {
+        return false;
+    }
+    Core::ArmInterface* const interface = m_arm_interfaces[core_index].get();
+    return interface != nullptr && interface->CompileAhead();
+}
+
 Result KProcess::InitializeInterfaces(KernelCore& kernel) {
     auto exclusive_monitor =
         Core::MakeExclusiveMonitor(this->GetMemory(), Core::Hardware::NUM_CPU_CORES);
@@ -1205,10 +1247,18 @@ Result KProcess::InitializeInterfaces(KernelCore& kernel) {
     } else
 #endif
     if (this->Is64Bit()) {
+        std::shared_ptr<Core::JitBlockJournal> journal;
+        if (kernel.IsMulticore() && this->IsApplication() && CompileAheadEnabled()) {
+            journal = std::make_shared<Core::JitBlockJournal>(
+                GetInteger(m_code_address), m_code_size,
+                [&system = kernel.System(), program_id = m_program_id] {
+                    return JitJournalPath(program_id, system.GetApplicationProcessBuildID());
+                });
+        }
         for (size_t i = 0; i < Core::Hardware::NUM_CPU_CORES; i++) {
             auto interface = std::make_unique<Core::ArmDynarmic64>(
                 kernel.System(), kernel.IsMulticore(), this,
-                static_cast<Core::DynarmicExclusiveMonitor&>(*exclusive_monitor), i);
+                static_cast<Core::DynarmicExclusiveMonitor&>(*exclusive_monitor), i, journal);
             R_UNLESS(interface->IsInitialized(), ResultOutOfResource);
             interfaces[i] = std::move(interface);
         }

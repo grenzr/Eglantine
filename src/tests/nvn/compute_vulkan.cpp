@@ -29,6 +29,7 @@
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "video_core/nvn/guest_memory.h"
+#include "video_core/nvn/nvn_types.h"
 #include "video_core/nvn/record.h"
 #include "video_core/nvn/shader/nvn_program_map.h"
 #include "video_core/nvn/sink.h"
@@ -2011,6 +2012,85 @@ TEST_CASE("NVN smart BC: the first sample uses the recompressed image view", "[n
     srgb.view.format = 0x87;
     context.CreateTexture(srgb);
     sample(2, 11, 0.214f);
+}
+
+TEST_CASE("NVN compute: a texture view selects depth or stencil", "[nvn][compute]") {
+    auto vulkan = MakeHeadlessVulkan();
+    if (!vulkan) {
+        SKIP("no Vulkan device");
+    }
+    FakeMemory memory;
+    u8* output = memory.Add(POOL_VA, 64_KiB);
+    memory.Add(TEXTURE_POOL_VA, 1_MiB);
+    Vulkan::Nvn::Context context(*vulkan->device, vulkan->submit_mutex, nullptr, {});
+    context.SetGuestMemory(&memory);
+    context.CreatePool(
+        {.serial = 1, .guest_address = POOL_VA, .size = 64_KiB, .flags = POOL_CPU_CACHED});
+    context.CreatePool({.serial = 2, .guest_address = TEXTURE_POOL_VA, .size = 1_MiB, .flags = 1});
+    VC::TextureDesc texture{};
+    texture.target = 1;
+    texture.format = static_cast<s32>(VC::NVNformat::DEPTH24_STENCIL8);
+    texture.width = texture.height = 64;
+    texture.depth = texture.levels = 1;
+    texture.serial = 10;
+    texture.pool_serial = 2;
+    context.CreateTexture(texture);
+    const auto create_view = [&](u64 serial, VC::NVNtextureDepthStencilMode mode) {
+        VC::TextureDesc view = texture;
+        view.serial = serial;
+        view.view_of = texture.serial;
+        view.view.set_dsmode = 1;
+        view.view.dsmode = static_cast<u8>(mode);
+        context.CreateTexture(view);
+    };
+    create_view(11, VC::NVNtextureDepthStencilMode::DEPTH);
+    create_view(12, VC::NVNtextureDepthStencilMode::STENCIL);
+    VC::SamplerDesc sampler{};
+    sampler.serial = 20;
+    sampler.wrap_s = sampler.wrap_t = sampler.wrap_r = 7;
+    context.CreateSampler(sampler);
+    constexpr u64 SAMPLE_PROGRAM = 303;
+    context.CreateProgram(
+        MakeProgram(SAMPLE_PROGRAM, SampleTextureRedProgram(), {.storage = 1, .textures = 1}));
+
+    std::vector<u64> clear;
+    const VC::RenderTargetRef depth{.texture = {.serial = 10}};
+    Push(clear, VC::Op::SetRenderTargets, VC::SetRenderTargetsPayload{0, 1},
+         {reinterpret_cast<const u8*>(&depth), sizeof(depth)});
+    Push(clear, VC::Op::ClearDepthStencil,
+         VC::ClearDepthStencilPayload{
+             .depth = 0.5f, .depth_mask = 1, .stencil = 37, .stencil_mask = 255});
+    PushEnd(clear);
+    context.Submit(MakeSubmission(1, std::move(clear), {10, 1, 2}));
+    REQUIRE(context.Wait(1, 60s));
+
+    const auto sample = [&](u64 seq, u64 texture_serial) {
+        std::vector<u64> list;
+        BindCompute(list, SAMPLE_PROGRAM, POOL_VA + seq * 0x1000, 16);
+        const u64 handle = 1 | u64{1} << 20;
+        Push(list, VC::Op::BindTextures, VC::BindHandlesPayload{.stage = 5, .first = 0, .count = 1},
+             {reinterpret_cast<const u8*>(&handle), sizeof(handle)});
+        Push(list, VC::Op::Dispatch, VC::DispatchPayload{.x = 4, .y = 1, .z = 1});
+        PushEnd(list);
+        VC::Submission submission =
+            MakeSubmission(seq, std::move(list), {SAMPLE_PROGRAM, texture_serial, 10, 20, 1, 2});
+        submission.texture_pool_snapshot = VC::IdSnapshot{
+            std::make_shared<const std::vector<u64>>(std::vector<u64>{0, texture_serial})};
+        submission.sampler_pool_snapshot =
+            VC::IdSnapshot{std::make_shared<const std::vector<u64>>(std::vector<u64>{0, 20})};
+        context.Submit(std::move(submission));
+        REQUIRE(context.Wait(seq, 60s));
+        return WordAt(output, seq * 0x1000);
+    };
+    const auto is_half = [](u32 word) {
+        const f32 value = std::bit_cast<f32>(word);
+        return value > 0.499f && value < 0.501f;
+    };
+    CHECK(is_half(sample(2, 10)));
+    CHECK(is_half(sample(3, 11)));
+    CHECK(sample(4, 12) == 37);
+    CHECK(context.Stats().ops_failed == 0);
+    CHECK(context.Stats().ops_unsupported == 0);
 }
 
 TEST_CASE("MKW BC3: sparse atlas sampling and streaming copies preserve residency",

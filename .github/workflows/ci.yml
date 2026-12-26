@@ -191,7 +191,6 @@ jobs:
       sha: ${{ needs.prepare.outputs.sha }}
       version: ${{ needs.prepare.outputs.version }}
       display: ${{ needs.prepare.outputs.display }}
-      display_pgo: ${{ needs.prepare.outputs.display_pgo }}
       refspec: ${{ needs.prepare.outputs.refspec }}
       tag: ${{ needs.prepare.outputs.tag }}
       release: ${{ needs.prepare.outputs.kind == 'stable' || needs.prepare.outputs.kind == 'rc' }}

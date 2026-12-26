@@ -43,6 +43,25 @@ struct PresentSettingsView {
     return filter;
 }
 
+enum class WindowKernel {
+    Setting,
+    AlignedArea,
+    BicubicReduction,
+};
+
+[[nodiscard]] constexpr WindowKernel WindowKernelFor(Settings::ScalingFilter requested,
+                                                     Settings::ScalingFilter chosen,
+                                                     u32 source_width, u32 source_height,
+                                                     u32 target_width, u32 target_height) {
+    if (chosen != Settings::ScalingFilter::Area) {
+        return WindowKernel::Setting;
+    }
+    if (AreaHasAlignedKernel(source_width, source_height, target_width, target_height)) {
+        return WindowKernel::AlignedArea;
+    }
+    return requested == chosen ? WindowKernel::Setting : WindowKernel::BicubicReduction;
+}
+
 [[nodiscard]] constexpr bool AreaBlitMatches(u32 source_width, u32 source_height, u32 target_width,
                                              u32 target_height) {
     const auto axis = [](u32 source, u32 target) {
@@ -60,12 +79,13 @@ struct PresentSettingsView {
 
 [[nodiscard]] inline std::vector<std::string> SettingsNotApplied(const PresentSettingsView& view) {
     std::vector<std::string> result;
-    if (view.anti_aliasing != Settings::AntiAliasing::None || view.post_shader_active) {
-        result.emplace_back("Anti-aliasing or post-processing "
-                            "(not available on VTX-HLE)");
+#ifndef HAS_RESHADE
+    if (view.post_shader_active) {
+        result.emplace_back("Post-processing (not available in this build)");
     }
+#endif
     if (view.frame_gen && !FrameGenTypeSupported(view.frame_gen_type)) {
-        result.emplace_back("Frame Generation (not available on VTX-HLE)");
+        result.emplace_back("Frame Generation (not available in this build)");
     }
     return result;
 }

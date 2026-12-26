@@ -11,6 +11,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <unordered_set>
 #include <utility>
@@ -181,6 +182,11 @@ struct QueryBlock {
     u32 timestamp_used{};
 };
 
+struct GpuSpan {
+    QueryRef begin;
+    QueryRef end;
+};
+
 struct TimestampReport {
     QueryRef query;
     u64 address{};
@@ -192,6 +198,11 @@ struct CounterFlight {
     std::vector<QueryBlock> blocks;
     std::vector<TimestampReport> timestamps;
     std::vector<TimestampReport> traced_samples;
+};
+
+struct GpuSpanFlight {
+    CounterFlight queries;
+    std::vector<GpuSpan> spans;
 };
 
 struct CounterEngineStats {
@@ -281,7 +292,14 @@ public:
     void WriteTimestamp(vk::CommandBuffer cmd, CounterFlight& flight, bool top_of_pipe,
                         TimestampReport report);
 
-    void Complete(CounterFlight& flight, VideoCommon::Nvn::GuestMemory* memory,
+    [[nodiscard]] bool WantsGpuSpans() const noexcept {
+        return wants_gpu_spans.load(std::memory_order_relaxed);
+    }
+    void BeginGpuSpan(vk::CommandBuffer cmd, GpuSpanFlight& flight, bool top_of_pipe);
+    void EndGpuSpan(vk::CommandBuffer cmd, GpuSpanFlight& flight);
+
+    void Complete(CounterFlight* flight, GpuSpanFlight* spans,
+                  VideoCommon::Nvn::GuestMemory* memory,
                   VideoCommon::Nvn::FrameReportClock& report_clock);
 
     /// Stereo early fence: writes the timestamp reports of a submission the GPU has not completed
@@ -291,13 +309,17 @@ public:
     void Preview(const CounterFlight& flight, VideoCommon::Nvn::GuestMemory* memory,
                  VideoCommon::Nvn::FrameReportClock& report_clock);
 
-    [[nodiscard]] u64 TicksToNanoseconds(u64 ticks);
-
 private:
     void Sync(vk::CommandBuffer cmd) const;
     void Dispatch(vk::CommandBuffer cmd, u32 base_word, u32 mode, u32 accumulator_word) const;
     [[nodiscard]] u32 AllocateArea(u64 seq, u32 bytes);
     QueryBlock& BlockWithRoom(CounterFlight& flight, bool occlusion, u32& index);
+    [[nodiscard]] QueryRef Stamp(vk::CommandBuffer cmd, CounterFlight& flight, bool top_of_pipe);
+    [[nodiscard]] std::optional<u64> ReadTicks(const CounterFlight& flight, QueryRef query) const;
+    [[nodiscard]] s64 GpuNanoseconds(u64 ticks);
+    void ReleaseBlocks(CounterFlight& flight);
+    void CompleteReports(CounterFlight& flight, VideoCommon::Nvn::GuestMemory* memory,
+                         VideoCommon::Nvn::FrameReportClock& report_clock);
     QueryBlock NewBlock();
     void ResetBlock(QueryBlock& block);
 
@@ -310,6 +332,7 @@ private:
     bool in_pass_queries{};
     double timestamp_period{1.0};
     u64 timestamp_mask{~u64{0}};
+    std::atomic<bool> wants_gpu_spans{false};
 
     vk::Buffer scratch;
     vk::DescriptorPool descriptor_pool;

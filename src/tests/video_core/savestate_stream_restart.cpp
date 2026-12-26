@@ -86,6 +86,33 @@ TEST_CASE("H264 recovery keyframes get the kept parameter sets", "[video_core][s
     REQUIRE(complete == before);
 }
 
+TEST_CASE("AV1 recovery waits for a shown key frame with its sequence header",
+          "[video_core][savestate]") {
+    constexpr std::string_view Av1 = "video/av1";
+    using Tegra::Host1x::VideoRecoveryPacket;
+    const auto classify = [&](const Bytes& data) {
+        return Tegra::Host1x::ClassifyVideoRecoveryPacket(Av1, data);
+    };
+    REQUIRE(Tegra::Host1x::CanDetectVideoKeyframe(Av1));
+
+    REQUIRE(classify({0x12, 0x00, 0x0A, 0x02, 0x00, 0x00, 0x32, 0x02, 0x10, 0x00}) ==
+            VideoRecoveryPacket::Keyframe);
+    REQUIRE(classify({0x0A, 0x82, 0x00, 0x00, 0x00, 0x1A, 0x01, 0x10}) ==
+            VideoRecoveryPacket::Keyframe);
+    REQUIRE(classify({0x0E, 0x00, 0x01, 0x00, 0x30, 0x10}) == VideoRecoveryPacket::Keyframe);
+    REQUIRE(classify({0x0A, 0x01, 0x18, 0x32, 0x01, 0x00}) == VideoRecoveryPacket::Keyframe);
+
+    REQUIRE(classify({}) == VideoRecoveryPacket::Drop);
+    REQUIRE(classify({0x12, 0x00, 0x32, 0x01, 0x10}) == VideoRecoveryPacket::Drop);
+    REQUIRE(classify({0x0A, 0x01, 0x00, 0x32, 0x01, 0x30}) == VideoRecoveryPacket::Drop);
+    REQUIRE(classify({0x0A, 0x01, 0x00, 0x32, 0x01, 0x00}) == VideoRecoveryPacket::Drop);
+    REQUIRE(classify({0x0A, 0x01, 0x00, 0x1A, 0x01, 0x90}) == VideoRecoveryPacket::Drop);
+    REQUIRE(classify({0x0A, 0x7F, 0x00, 0x32, 0x01, 0x10}) == VideoRecoveryPacket::Drop);
+    REQUIRE(classify({0x0A, 0x01, 0x18, 0x32, 0x00}) == VideoRecoveryPacket::Drop);
+    REQUIRE(classify({0x0A, 0x80, 0x80}) == VideoRecoveryPacket::Drop);
+    REQUIRE(classify({0x0E}) == VideoRecoveryPacket::Drop);
+}
+
 TEST_CASE("Syncpoints advance to saved values in one step", "[video_core][savestate]") {
     Tegra::Host1x::SyncpointManager syncpoints;
     int early = 0;

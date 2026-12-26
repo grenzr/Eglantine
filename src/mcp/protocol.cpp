@@ -5,7 +5,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include <charconv>
 #include <random>
+#include <string_view>
 
 #include <fmt/format.h>
 
@@ -54,12 +56,69 @@ std::optional<std::string> HttpRequest::Header(const std::string& lowercase_name
     return it->second;
 }
 
+bool IsLoopbackAddress(std::string_view address) {
+    if (address == "localhost" || address == "::1") {
+        return true;
+    }
+    size_t octets = 0;
+    unsigned first = 0;
+    while (true) {
+        const size_t dot = address.find('.');
+        const std::string_view part = address.substr(0, dot);
+        unsigned value = 0;
+        const auto [end, error] = std::from_chars(part.data(), part.data() + part.size(), value);
+        if (part.empty() || error != std::errc{} || end != part.data() + part.size() ||
+            value > 255) {
+            return false;
+        }
+        if (octets++ == 0) {
+            first = value;
+        }
+        if (dot == std::string_view::npos) {
+            return octets == 4 && first == 127;
+        }
+        address.remove_prefix(dot + 1);
+    }
+}
+
+std::string EndpointUrl(std::string_view bind_address, u16 port, std::string_view path) {
+    std::string_view host = bind_address;
+    if (host.empty() || host == "0.0.0.0") {
+        host = "127.0.0.1";
+    } else if (host == "::") {
+        host = "::1";
+    }
+    if (host.find(':') != std::string_view::npos) {
+        return fmt::format("http://[{}]:{}{}", host, port, path);
+    }
+    return fmt::format("http://{}:{}{}", host, port, path);
+}
+
 Protocol::Protocol(const ToolRegistry& registry_, ProtocolOptions options_,
                    ContextFactory context_factory_)
     : registry{registry_}, options{std::move(options_)},
       context_factory{std::move(context_factory_)} {}
 
-bool Protocol::IsAllowedOrigin(const std::string& origin) {
+namespace {
+
+bool IsLoopbackBindAddress(const std::string& bind_address) {
+    std::string address = bind_address;
+    std::transform(address.begin(), address.end(), address.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return address.empty() || address == "[::1]" || IsLoopbackAddress(address);
+}
+
+bool IsHostWithOptionalPort(std::string_view value, std::string_view host) {
+    return !host.empty() && value.starts_with(host) &&
+           (value.size() == host.size() || value[host.size()] == ':');
+}
+
+}
+
+bool Protocol::IsAllowedOrigin(const std::string& origin, const std::string& bind_address) {
+    if (!IsLoopbackBindAddress(bind_address)) {
+        return true;
+    }
     for (const char* allowed : {"http://localhost", "https://localhost", "http://127.0.0.1",
                                 "https://127.0.0.1", "http://[::1]", "https://[::1]"}) {
         const std::string_view prefix{allowed};
@@ -70,20 +129,27 @@ bool Protocol::IsAllowedOrigin(const std::string& origin) {
             }
         }
     }
+    for (const std::string_view scheme : {"http://", "https://"}) {
+        if (origin.starts_with(scheme) &&
+            IsHostWithOptionalPort(std::string_view{origin}.substr(scheme.size()), bind_address)) {
+            return true;
+        }
+    }
     return false;
 }
 
-bool Protocol::IsAllowedHost(const std::string& host) {
+bool Protocol::IsAllowedHost(const std::string& host, const std::string& bind_address) {
+    if (!IsLoopbackBindAddress(bind_address)) {
+        return true;
+    }
     if (host.empty()) {
         return true;
     }
-    for (const char* allowed : {"localhost", "127.0.0.1", "[::1]"}) {
-        const std::string_view name{allowed};
-        if (host.starts_with(name)) {
-            const std::string_view rest = std::string_view{host}.substr(name.size());
-            if (rest.empty() || rest[0] == ':') {
-                return true;
-            }
+    for (const std::string_view name :
+         {std::string_view{"localhost"}, std::string_view{"127.0.0.1"}, std::string_view{"[::1]"},
+          std::string_view{bind_address}}) {
+        if (IsHostWithOptionalPort(host, name)) {
+            return true;
         }
     }
     return false;
@@ -103,11 +169,13 @@ HttpResponse Protocol::Handle(const HttpRequest& request) {
     if (request.path != "/mcp") {
         return Empty(404);
     }
-    if (const auto host = request.Header("host"); host && !IsAllowedHost(*host)) {
+    if (const auto host = request.Header("host");
+        host && !options.allow_remote_hosts && !IsAllowedHost(*host, options.bind_address)) {
         LOG_WARNING(Debug_MCP, "Rejected request for host {}", *host);
         return Empty(403);
     }
-    if (const auto origin = request.Header("origin"); origin && !IsAllowedOrigin(*origin)) {
+    if (const auto origin = request.Header("origin");
+        origin && !IsAllowedOrigin(*origin, options.bind_address)) {
         LOG_WARNING(Debug_MCP, "Rejected request from origin {}", *origin);
         return Empty(403);
     }

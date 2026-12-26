@@ -16,7 +16,9 @@ void KAutoObjectWithListContainer::Register(KAutoObjectWithList* obj) {
 void KAutoObjectWithListContainer::Unregister(KAutoObjectWithList* obj) {
     KScopedSpinLock lk(m_lock);
 
-    m_object_list.erase(*obj);
+    if (obj->is_linked()) {
+        m_object_list.erase(*obj);
+    }
 }
 
 size_t KAutoObjectWithListContainer::GetOwnedCount(KProcess* owner) {

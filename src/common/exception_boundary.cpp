@@ -33,7 +33,7 @@ std::string CurrentExceptionType() {
 }
 
 std::optional<std::string> TryGetHostTimeZone() {
-#if __cpp_lib_chrono >= 201907L && !defined(MINGW)
+#if __cpp_lib_chrono >= 201907L
     try {
         return std::string{std::chrono::get_tzdb().current_zone()->name()};
     } catch (const std::runtime_error& error) {
