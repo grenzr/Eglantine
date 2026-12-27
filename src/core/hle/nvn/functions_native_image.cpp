@@ -149,6 +149,8 @@ void nvnTextureInitializeFromNativeImage(Call& c) {
     c.CallNvn("nvnTextureBuilderSetFormat", {builder, format});
     c.CallNvn("nvnTextureBuilderSetSwizzle", {builder, red, SwizzleG, blue, SwizzleA});
     c.CallNvn("nvnTextureBuilderSetStorage", {builder, image, offset});
+    c.Store<u8>(builder + TextureBuilderBits,
+                c.Load<u8>(builder + TextureBuilderBits) | TextureBuilderSystemLayout);
     c.ret.SetBool((c.CallNvn("nvnTextureInitialize", {texture, builder}) & 0xFF) != 0);
 }
 

@@ -477,6 +477,11 @@ void EmitIR<IR::Opcode::ZeroExtendWordToLong>(biscuit::Assembler&, EmitContext&,
 }
 
 template<>
+void EmitIR<IR::Opcode::ZeroExtendWordToQuad>(biscuit::Assembler&, EmitContext&, IR::Inst*) {
+    ASSERT(false && "Unimplemented instruction");
+}
+
+template<>
 void EmitIR<IR::Opcode::ZeroExtendLongToQuad>(biscuit::Assembler&, EmitContext&, IR::Inst*) {
     ASSERT(false && "Unimplemented instruction");
 }

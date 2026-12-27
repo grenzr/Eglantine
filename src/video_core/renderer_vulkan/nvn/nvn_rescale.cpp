@@ -119,6 +119,55 @@ void Context::Impl::RecordScaleBlit(vk::CommandBuffer cmd, Storage& native, bool
                   filtered ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
 }
 
+DepthResampleGpu* Context::Impl::DepthResample() {
+    if (depth_resample_failed) {
+        return nullptr;
+    }
+    if (!depth_resample) {
+        if (!DepthResampleGpu::Supported(device)) {
+            depth_resample_failed = true;
+            return nullptr;
+        }
+        try {
+            depth_resample = std::make_unique<DepthResampleGpu>(device);
+        } catch (const std::exception& exception) {
+            LOG_ERROR(Render_Vulkan, "[nvn] resolution scale: depth resample unavailable: {}",
+                      exception.what());
+            depth_resample_failed = true;
+        }
+    }
+    return depth_resample.get();
+}
+
+bool Context::Impl::ResamplesDepth(const Storage& native) {
+    static constexpr VkImageUsageFlags USAGE =
+        VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+    return native.host.depth && native.layers == 1 && (native.usage & USAGE) == USAGE &&
+           (native.scaled->usage & USAGE) == USAGE && DepthResample() != nullptr;
+}
+
+std::shared_ptr<void> Context::Impl::RecordDepthResample(vk::CommandBuffer cmd, Storage& native,
+                                                         bool to_scaled) {
+    const auto image = [](const Storage& storage) {
+        return DepthResampleImage{
+            .image = *storage.image,
+            .format = storage.host.format,
+            .extent = {storage.extent.width, storage.extent.height},
+            .stencil = (storage.aspect & VK_IMAGE_ASPECT_STENCIL_BIT) != 0,
+        };
+    };
+    const Storage& twin = *native.scaled;
+    try {
+        return DepthResample()->Record(cmd, image(to_scaled ? native : twin),
+                                       image(to_scaled ? twin : native));
+    } catch (const vk::Exception& exception) {
+        LOG_ERROR(Render_Vulkan, "[nvn] resolution scale: depth resample failed: {}",
+                  exception.what());
+        depth_resample_failed = true;
+        return nullptr;
+    }
+}
+
 bool Context::Impl::DownscaleNow(Storage& s) {
     if (!s.scaled || s.scale_state != Rescale::State::Scaled) {
         return true;

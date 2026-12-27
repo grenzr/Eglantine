@@ -3,12 +3,16 @@
 
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <cstdlib>
 #include <string_view>
+#include <utility>
 
 #include "common/logging.h"
+#include "video_core/nvn/guest_memory.h"
 #include "video_core/renderer_vulkan/nvn/nvn_impl.h"
 #include "video_core/renderer_vulkan/nvn/nvn_pool_mirror.h"
+#include "video_core/renderer_vulkan/nvn/nvn_vtxcov.h"
 
 namespace Vulkan::Nvn {
 
@@ -56,6 +60,7 @@ void MirrorPages::Invalidate(u64 offset, u64 length) {
     if (!PageSpan(offset, length, first, last)) {
         return;
     }
+    may_have_invalid = true;
     for (u64 page = first; page <= last;) {
         const u64 bit = page % 64;
         const u64 count = (std::min)(64 - bit, last - page + 1);
@@ -69,6 +74,7 @@ void MirrorPages::Invalidate(u64 offset, u64 length) {
 void MirrorPages::InvalidateAll() {
     std::ranges::fill(valid, u64{0});
     invalid_pages = pages;
+    may_have_invalid = true;
 }
 
 bool MirrorPages::Set(u64 offset, u64 length) {
@@ -120,6 +126,7 @@ void MirrorPages::TakeInvalidWithin(MirrorPages& wanted, std::vector<std::pair<u
         valid[word] |= invalid;
         invalid_pages -= std::popcount(invalid);
         if (consume) {
+            wanted.may_have_invalid = true;
             wanted.valid[word] &= ~invalid;
         }
         const u64 base = word * 64;
@@ -147,8 +154,11 @@ void MirrorPages::TakeInvalid(u64 offset, u64 length, std::vector<std::pair<u64,
     }
     u64 first = 0;
     u64 last = 0;
-    if (!PageSpan(offset, length, first, last)) {
+    if (!may_have_invalid || !PageSpan(offset, length, first, last)) {
         return;
+    }
+    if (first == 0 && last + 1 == pages) {
+        may_have_invalid = false;
     }
     u64 run_begin = 0;
     bool in_run = false;
@@ -193,7 +203,63 @@ void MirrorPages::TakeInvalid(u64 offset, u64 length, std::vector<std::pair<u64,
     }
 }
 
+void CollectMirrorWrites(PoolMirror& mirror, VideoCommon::Nvn::GuestMemory& memory, u64 address,
+                         u64 pool_size, u64 offset, u64 size) {
+    u64 epoch = 0;
+    if (mirror.write_epoch) {
+        epoch = mirror.write_epoch->load(std::memory_order_acquire);
+        if (epoch == mirror.epoch_clean) {
+            return;
+        }
+        offset = 0;
+        size = pool_size;
+    }
+    thread_local std::vector<std::pair<u64, u64>> written;
+    written.clear();
+    if (mirror.storage) {
+        memory.TakeWritten(mirror.track_id, address + offset, size, written);
+    } else {
+        memory.DisarmWritten(mirror.track_id, address + offset, size, written);
+    }
+    for (const auto& [begin, end] : written) {
+        const u64 first = (std::max)(begin, address);
+        if (end <= first) {
+            continue;
+        }
+        mirror.pages.Invalidate(first - address, end - first);
+        mirror.InvalidateWanted();
+    }
+    if (mirror.write_epoch) {
+        mirror.epoch_clean = epoch;
+    }
+}
+
+void TakeWantedMirrorPages(PoolMirror& mirror, VideoCommon::Nvn::GuestMemory* memory, u64 address,
+                           u64 pool_size, std::vector<std::pair<u64, u64>>& runs) {
+    if (!mirror.wanted ||
+        (!mirror.wanted_dirty && mirror.write_epoch &&
+         mirror.write_epoch->load(std::memory_order_acquire) == mirror.epoch_clean)) {
+        return;
+    }
+    if (memory != nullptr) {
+        CollectMirrorWrites(mirror, *memory, address, pool_size, 0, pool_size);
+    }
+    if (!mirror.wanted_dirty) {
+        return;
+    }
+    const size_t first_new = runs.size();
+    mirror.pages.TakeInvalidWithin(*mirror.wanted, runs, !mirror.storage);
+    if (memory != nullptr && first_new < runs.size()) {
+        memory->ArmRuns(mirror.track_id, address,
+                        std::span<const std::pair<u64, u64>>{runs}.subspan(first_new));
+    }
+    mirror.wanted_dirty = false;
+}
+
 void Context::Impl::AttachStorageState(Pool& pool, PoolMirror& mirror) {
+    if (std::ranges::find(vram_storage_mirrored, &pool) == vram_storage_mirrored.end()) {
+        vram_storage_mirrored.push_back(&pool);
+    }
     mirror.storage = true;
     VC::GuestMemory* const memory = guest.load(std::memory_order_acquire);
     const Debug::Config& debug = Debug::Get();
@@ -277,17 +343,19 @@ PoolMirror* Context::Impl::VramMirror(Pool& pool, bool create, bool storage) {
         }
         return refuse("TRY_STORAGE_VRAM pool-size limit");
     }
-    if (!storage && vram_mirror_bytes + pool.size > debug.pool_mirror_max_bytes / 2) {
+    const u64 mirror_budget =
+        (std::min)(debug.pool_mirror_max_bytes, pool_mirror_budget.load(std::memory_order_relaxed));
+    if (!storage && vram_mirror_bytes + pool.size > mirror_budget / 2) {
         return nullptr;
     }
-    if (vram_mirror_bytes + pool.size > debug.pool_mirror_max_bytes) {
+    if (vram_mirror_bytes + pool.size > mirror_budget) {
         if (!vram_mirror_budget_logged) {
             vram_mirror_budget_logged = true;
             LOG_WARNING(Render_Vulkan,
                         "[nvn] pool mirrors: budget of {} MiB reached ({} MiB in {} pools); pool "
                         "{:#x} ({:#x} bytes) and later ones stay in guest memory "
                         "(EDEN_NX2_NVN_POOL_MIRROR_MAX_MIB)",
-                        debug.pool_mirror_max_bytes >> 20, vram_mirror_bytes >> 20,
+                        mirror_budget >> 20, vram_mirror_bytes >> 20,
                         vram_mirrored.size(), pool.address, pool.size);
         }
         return refuse("budget");
@@ -350,7 +418,9 @@ VtxCov Context::Impl::ReadOnlyMirrorMiss(const Pool& pool) const {
     if (pool.size > try_storage_vram_max_bytes && (vtxcov & VTXCOV_BIGPOOL) == 0) {
         return VtxCov::NoMirrorSize;
     }
-    if (vram_mirror_bytes + pool.size > Debug::Get().pool_mirror_max_bytes / 2) {
+    const u64 mirror_budget = (std::min)(Debug::Get().pool_mirror_max_bytes,
+                                         pool_mirror_budget.load(std::memory_order_relaxed));
+    if (vram_mirror_bytes + pool.size > mirror_budget / 2) {
         return VtxCov::NoMirrorBudget;
     }
     return VtxCov::Other;
@@ -361,44 +431,31 @@ bool Context::Impl::MirrorCurrent(Pool& pool, u64 offset, u64 size) {
     if (mirror == nullptr || !mirror->pages.AllValid(offset, size)) {
         return false;
     }
-    if (mirror->write_epoch &&
-        mirror->write_epoch->load(std::memory_order_acquire) == mirror->epoch_clean) {
+    const bool remember = mirror->write_epoch != nullptr;
+    const u64 epoch = mirror->write_epoch ? mirror->write_epoch->load(std::memory_order_acquire) : 0;
+    const u64 tracked = pool.address % MirrorPages::PAGE + offset;
+    if (mirror->write_epoch && epoch == mirror->epoch_clean) {
+        return true;
+    }
+    if (remember && mirror->clean.Knows(tracked, size, epoch)) {
         return true;
     }
     VC::GuestMemory* const memory = guest.load(std::memory_order_acquire);
-    return memory == nullptr || !memory->AnyWritten(mirror->track_id, pool.address + offset, size);
+    if (memory == nullptr) {
+        return true;
+    }
+    if (memory->AnyWritten(mirror->track_id, pool.address + offset, size)) {
+        return false;
+    }
+    if (remember) {
+        mirror->clean.Note(tracked, size, epoch);
+    }
+    return true;
 }
 
 void Context::Impl::MirrorCollectCpuWrites(Pool& pool, PoolMirror& mirror, u64 offset, u64 size) {
-    VC::GuestMemory* const memory = guest.load(std::memory_order_acquire);
-    if (memory == nullptr) {
-        return;
-    }
-    u64 epoch = 0;
-    if (mirror.write_epoch) {
-        epoch = mirror.write_epoch->load(std::memory_order_acquire);
-        if (epoch == mirror.epoch_clean) {
-            return;
-        }
-        offset = 0;
-        size = pool.size;
-    }
-    thread_local std::vector<std::pair<u64, u64>> written;
-    written.clear();
-    if (mirror.storage) {
-        memory->TakeWritten(mirror.track_id, pool.address + offset, size, written);
-    } else {
-        memory->DisarmWritten(mirror.track_id, pool.address + offset, size, written);
-    }
-    for (const auto& [begin, end] : written) {
-        const u64 first = (std::max)(begin, pool.address);
-        if (end > first) {
-            mirror.pages.Invalidate(first - pool.address, end - first);
-            mirror.InvalidateWanted();
-        }
-    }
-    if (mirror.write_epoch) {
-        mirror.epoch_clean = epoch;
+    if (VC::GuestMemory* const memory = guest.load(std::memory_order_acquire)) {
+        CollectMirrorWrites(mirror, *memory, pool.address, pool.size, offset, size);
     }
 }
 
@@ -449,22 +506,13 @@ void Context::Impl::MirrorMarkPrefetch(Pool& pool, u64 offset, u64 size) {
 
 void Context::Impl::MirrorTakeStaleWanted(Pool& pool, std::vector<std::pair<u64, u64>>& runs) {
     PoolMirror* const mirror = pool.vram_mirror.get();
-    if (mirror == nullptr || !mirror->wanted) {
-        return;
-    }
-    if (!mirror->wanted_dirty && mirror->write_epoch &&
-        mirror->write_epoch->load(std::memory_order_acquire) == mirror->epoch_clean) {
-        return;
-    }
-    VC::GuestMemory* const memory = guest.load(std::memory_order_acquire);
-    MirrorCollectCpuWrites(pool, *mirror, 0, pool.size);
-    if (!mirror->wanted_dirty) {
+    if (mirror == nullptr) {
         return;
     }
     const size_t first_new = runs.size();
-    mirror->pages.TakeInvalidWithin(*mirror->wanted, runs, !mirror->storage);
-    MirrorArmRuns(pool, *mirror, memory, first_new, runs);
-    mirror->wanted_dirty = false;
+    TakeWantedMirrorPages(*mirror, guest.load(std::memory_order_acquire), pool.address, pool.size,
+                          runs);
+    MirrorNoteCopyIns(*mirror, first_new, runs);
 }
 
 void Context::Impl::MirrorArmRuns(Pool& pool, PoolMirror& mirror, VC::GuestMemory* memory,
@@ -473,6 +521,11 @@ void Context::Impl::MirrorArmRuns(Pool& pool, PoolMirror& mirror, VC::GuestMemor
         memory->ArmRuns(mirror.track_id, pool.address,
                         std::span<const std::pair<u64, u64>>{runs}.subspan(first_new));
     }
+    MirrorNoteCopyIns(mirror, first_new, runs);
+}
+
+void Context::Impl::MirrorNoteCopyIns(PoolMirror& mirror, size_t first_new,
+                                      const std::vector<std::pair<u64, u64>>& runs) {
     for (size_t i = first_new; i < runs.size(); ++i) {
         const auto [begin, end] = runs[i];
         stats.vram_copy_in_runs.fetch_add(1, std::memory_order_relaxed);
@@ -537,6 +590,7 @@ void Context::Impl::ReleaseVramMirror(Pool& pool) {
         memory->Untrack(pool.vram_mirror->track_id);
     }
     std::erase(vram_mirrored, &pool);
+    std::erase(vram_storage_mirrored, &pool);
     if (auto* pending = std::exchange(pool.vram_mirror->prefetch_mask, nullptr)) {
         const auto group = std::ranges::find_if(vram_prefetch_mirrors, [&](const auto& candidate) {
             return &candidate->pending == pending;

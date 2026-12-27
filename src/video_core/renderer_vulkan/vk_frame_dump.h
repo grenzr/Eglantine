@@ -88,10 +88,12 @@ struct FrameDumpPreview {
 
 [[nodiscard]] FrameDumpPreview MakeFrameDumpPreview(VideoCore::Surface::PixelFormat format,
                                                     u32 width, u32 height,
-                                                    std::span<const u8> data);
+                                                    std::span<const u8> data,
+                                                    u32 max_side = 0);
 
 [[nodiscard]] FrameDumpPreview MakeFrameDumpDepthPreview(u32 depth_encoding, u32 width, u32 height,
-                                                         std::span<const u8> data);
+                                                         std::span<const u8> data,
+                                                         u32 max_side = 0);
 
 class FrameDump {
 public:
@@ -204,7 +206,8 @@ public:
     void DrainIfFull();
     void TickFrame();
     void Arm(std::filesystem::path directory, bool sampled, bool buffers, u64 ticket,
-             size_t sampled_max_bytes = 0, std::vector<u32> sampled_tics = {});
+             size_t sampled_max_bytes = 0, std::vector<u32> sampled_tics = {},
+             bool previews_only = false, u32 preview_max = 0);
 
 private:
     enum class DepthEncoding { None, Unorm16, Unorm24, Float32, Stencil8 };
@@ -271,6 +274,8 @@ private:
     Scheduler& scheduler;
 
     FrameDumpSchedule schedule;
+    bool previews_only{};
+    u32 preview_max{};
     bool truncated{};
     std::filesystem::path directory;
     std::chrono::steady_clock::time_point start;

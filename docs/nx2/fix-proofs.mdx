@@ -40,6 +40,11 @@ alternate, three runs each by default. Each side keeps its own shader cache acro
 stops if an emulator is already running or less than 14 GiB of memory is free (`--min-free-gib`).
 `--ignore-pid` allows one named emulator process that you know is idle.
 
+To compare profile-guided ScarletNX startup, pass `--scarletnx-profile-seed` with the title's
+saved `aot-profile-v2-<program id>.txt`. Each trial gets a fresh module cache and its own copy of
+that profile; the source stays unchanged. If `--shader-cache-seed` is also set, each trial gets a
+fresh copy of that shader cache. Each result records the first 16 hexadecimal digits of the profile seed's SHA-256 digest.
+
 Both sides use your settings, except debug knobs: leftover knobs change how the emulator works, so the
 tool resets `debug_knobs` to 0 and says so. A proof cannot set another value.
 

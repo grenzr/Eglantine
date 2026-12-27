@@ -118,12 +118,12 @@ void PatchPointSize(IR::Block& block, IR::Inst& inst) {
 [[nodiscard]] IR::U32 SubScale(IR::IREmitter& ir, const IR::U1& is_scaled, const IR::U32& value,
                                const IR::Attribute attrib) {
     const IR::F32 up_factor{ir.Imm32(Settings::values.resolution_info.up_factor)};
-    const IR::F32 base{ir.FPMul(ir.ConvertUToF(32, 32, value), up_factor)};
+    const IR::F32 base{ir.FPMul(ir.ConvertSToF(32, 32, value), up_factor)};
     const IR::F32 frag_coord{ir.GetAttribute(attrib)};
     const IR::F32 down_factor{ir.Imm32(Settings::values.resolution_info.down_factor)};
     const IR::F32 floor{ir.FPMul(up_factor, ir.FPFloor(ir.FPMul(frag_coord, down_factor)))};
     const IR::F16F32F64 deviation{ir.FPAdd(base, ir.FPAdd(frag_coord, ir.FPNeg(floor)))};
-    return IR::U32{ir.Select(is_scaled, ir.ConvertFToU(32, deviation), value)};
+    return IR::U32{ir.Select(is_scaled, ir.ConvertFToS(32, deviation), value)};
 }
 
 [[nodiscard]] IR::U32 DownScale(IR::IREmitter& ir, const IR::U1& is_scaled, const IR::U32& value) {
@@ -196,20 +196,26 @@ void ScaleIntegerComposite(IR::IREmitter& ir, IR::Inst& inst, const IR::U1& is_s
     }
 }
 
-void ScaleIntegerOffsetComposite(IR::IREmitter& ir, IR::Inst& inst, const IR::U1& is_scaled,
-                                 size_t index) {
-    const IR::Value composite{inst.Arg(index)};
-    if (composite.IsEmpty()) {
+void AddFetchOffsetToCoord(IR::IREmitter& ir, IR::Inst& inst) {
+    const IR::Value offset{inst.Arg(2)};
+    if (offset.IsEmpty()) {
         return;
     }
     const auto info{inst.Flags<IR::TextureInstInfo>()};
-    const IR::U32 x{Scale(ir, is_scaled, IR::U32{ir.CompositeExtract(composite, 0)})};
-    const IR::U32 y{Scale(ir, is_scaled, IR::U32{ir.CompositeExtract(composite, 1)})};
+    const IR::Value coord{inst.Arg(1)};
+    const IR::U32 x{ir.IAdd(IR::U32{ir.CompositeExtract(coord, 0)},
+                            IR::U32{ir.CompositeExtract(offset, 0)})};
+    const IR::U32 y{ir.IAdd(IR::U32{ir.CompositeExtract(coord, 1)},
+                            IR::U32{ir.CompositeExtract(offset, 1)})};
     switch (info.type) {
-    case TextureType::ColorArray2D:
     case TextureType::Color2D:
     case TextureType::Color2DRect:
-        inst.SetArg(index, ir.CompositeConstruct(x, y));
+        inst.SetArg(1, ir.CompositeConstruct(x, y));
+        inst.SetArg(2, IR::Value{});
+        break;
+    case TextureType::ColorArray2D:
+        inst.SetArg(1, ir.CompositeConstruct(x, y, IR::U32{ir.CompositeExtract(coord, 2)}));
+        inst.SetArg(2, IR::Value{});
         break;
     case TextureType::Color1D:
     case TextureType::ColorArray1D:
@@ -256,8 +262,8 @@ void SubScaleImageFetch(IR::Block& block, IR::Inst& inst) {
         return;
     }
     const IR::U1 is_scaled{ir.IsTextureScaled(ir.Imm32(info.descriptor_index))};
+    AddFetchOffsetToCoord(ir, inst);
     SubScaleCoord(ir, inst, is_scaled);
-    ScaleIntegerOffsetComposite(ir, inst, is_scaled, 2);
 }
 
 void SubScaleImageRead(IR::Block& block, IR::Inst& inst) {
@@ -277,8 +283,8 @@ void PatchImageFetch(IR::Block& block, IR::Inst& inst) {
         return;
     }
     const IR::U1 is_scaled{ir.IsTextureScaled(ir.Imm32(info.descriptor_index))};
+    AddFetchOffsetToCoord(ir, inst);
     ScaleIntegerComposite(ir, inst, is_scaled, 1);
-    ScaleIntegerOffsetComposite(ir, inst, is_scaled, 2);
 }
 
 void PatchImageRead(IR::Block& block, IR::Inst& inst) {

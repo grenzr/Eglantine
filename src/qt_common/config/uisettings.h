@@ -310,7 +310,7 @@ u32 GameIconSize();
 void SaveWindowState();
 void RestoreWindowState(std::unique_ptr<QtConfig>& qtConfig);
 
-extern const std::array<Shortcut, 38> default_hotkeys;
+extern const std::array<Shortcut, 39> default_hotkeys;
 
 }
 

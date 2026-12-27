@@ -10,6 +10,8 @@
 #include <thread>
 #include <vector>
 
+#include "yuzu/render/perf_metrics.h"
+
 struct PerfThreadGroup {
     std::string name;
     int count = 0;
@@ -18,8 +20,8 @@ struct PerfThreadGroup {
 
 struct PerfHostSnapshot {
     std::vector<PerfThreadGroup> threads;
-    std::optional<double> gpu_busy;
-    bool gpu_busy_device_wide = false;
+    PerfGpuLoad gpu;
+    std::optional<unsigned> gpu_clock_mhz;
     std::optional<double> process_cpu;
     std::optional<unsigned long long> ram_used;
     std::string cpu_name;

@@ -247,6 +247,7 @@ add_library(video_core STATIC
     renderer_vulkan/vk_raw_coverage.h
     renderer_vulkan/vk_viewport_scale.h
     renderer_vulkan/nvn/nvn_alias_gpu.cpp
+    renderer_vulkan/nvn/nvn_absent_shapes.h
     renderer_vulkan/nvn/nvn_alias_gpu.h
     renderer_vulkan/nvn/nvn_fsr3_gpu.cpp
     renderer_vulkan/nvn/nvn_fsr3_gpu.h
@@ -258,10 +259,14 @@ add_library(video_core STATIC
     renderer_vulkan/nvn/nvn_bc_encode.h
     renderer_vulkan/nvn/nvn_scaled_copy.cpp
     renderer_vulkan/nvn/nvn_scaled_copy.h
+    renderer_vulkan/nvn/nvn_depth_resample.cpp
+    renderer_vulkan/nvn/nvn_depth_resample.h
     renderer_vulkan/nvn/nvn_barrier_track.h
+    renderer_vulkan/nvn/nvn_binding_repeats.h
     renderer_vulkan/nvn/nvn_command_stream.cpp
     renderer_vulkan/nvn/nvn_command_stream.h
     renderer_vulkan/nvn/nvn_compute.cpp
+    renderer_vulkan/nvn/nvn_condition_lookahead.h
     renderer_vulkan/nvn/nvn_condition_prefetch.h
     renderer_vulkan/nvn/nvn_context.cpp
     renderer_vulkan/nvn/nvn_context.h
@@ -289,6 +294,7 @@ add_library(video_core STATIC
     renderer_vulkan/nvn/nvn_draw_log.cpp
     renderer_vulkan/nvn/nvn_draw_mesh.cpp
     renderer_vulkan/nvn/nvn_draw_plan.h
+    renderer_vulkan/nvn/nvn_pipeline_backlog.h
     renderer_vulkan/nvn/nvn_draw_resources.cpp
     renderer_vulkan/nvn/nvn_draw_resources.h
     renderer_vulkan/nvn/nvn_draw_shadow.cpp
@@ -301,17 +307,24 @@ add_library(video_core STATIC
     renderer_vulkan/nvn/nvn_gpu_profile.cpp
     renderer_vulkan/nvn/nvn_gpu_profile.h
     renderer_vulkan/nvn/nvn_gpu_writes.h
+    renderer_vulkan/nvn/nvn_handle_storage_memo.h
     renderer_vulkan/nvn/nvn_host_import.cpp
     renderer_vulkan/nvn/nvn_host_import.h
+    renderer_vulkan/nvn/nvn_image_set_memo.h
     renderer_vulkan/nvn/nvn_impl.h
+    renderer_vulkan/nvn/nvn_memory_policy.h
+    renderer_vulkan/nvn/nvn_standin_upgrade.cpp
+    renderer_vulkan/nvn/nvn_standin_upgrade.h
     renderer_vulkan/nvn/nvn_line_guard.cpp
     renderer_vulkan/nvn/nvn_line_guard.h
     renderer_vulkan/nvn/nvn_mesh_indirect.cpp
     renderer_vulkan/nvn/nvn_mesh_indirect.h
     renderer_vulkan/nvn/nvn_quad_indirect.cpp
     renderer_vulkan/nvn/nvn_quad_indirect.h
+    renderer_vulkan/nvn/nvn_pass_segments.h
     renderer_vulkan/nvn/nvn_pass_state.h
     renderer_vulkan/nvn/nvn_pathdiff.cpp
+    renderer_vulkan/nvn/nvn_pending_write_index.h
     renderer_vulkan/nvn/nvn_pipeline_cache.cpp
     renderer_vulkan/nvn/nvn_pipeline_cache.h
     renderer_vulkan/nvn/nvn_discovery_writer.cpp
@@ -321,8 +334,16 @@ add_library(video_core STATIC
     renderer_vulkan/nvn/nvn_pipeline_disk.cpp
     renderer_vulkan/nvn/nvn_pipeline_disk.h
     renderer_vulkan/nvn/nvn_pipeline_gpl.cpp
+    renderer_vulkan/nvn/nvn_pipeline_warmup.cpp
+    renderer_vulkan/nvn/nvn_input_use.cpp
     renderer_vulkan/nvn/nvn_program_warmup.cpp
+    renderer_vulkan/nvn/nvn_compute_chain.h
+    renderer_vulkan/nvn/nvn_movie_network.h
+    renderer_vulkan/nvn/nvn_compile_claims.h
+    renderer_vulkan/nvn/nvn_input_use.h
     renderer_vulkan/nvn/nvn_program_warmup.h
+    renderer_vulkan/nvn/nvn_recipe_schedule.cpp
+    renderer_vulkan/nvn/nvn_recipe_schedule.h
     renderer_vulkan/nvn/nvn_pipeline_impl.h
     renderer_vulkan/nvn/nvn_pipeline_log.cpp
     renderer_vulkan/nvn/nvn_pipeline_state.cpp
@@ -349,6 +370,7 @@ add_library(video_core STATIC
     renderer_vulkan/nvn/nvn_sparse_layout.h
     renderer_vulkan/nvn/nvn_storage.cpp
     renderer_vulkan/nvn/nvn_texture_layout.cpp
+    renderer_vulkan/nvn/nvn_target_history.h
     renderer_vulkan/nvn/nvn_texture_layout.h
     renderer_vulkan/nvn/nvn_uniform_snapshot.cpp
     renderer_vulkan/nvn/nvn_uniform_snapshot.h
@@ -356,6 +378,8 @@ add_library(video_core STATIC
     renderer_vulkan/nvn/nvn_untile_gpu.h
     renderer_vulkan/nvn/nvn_upload.cpp
     renderer_vulkan/nvn/nvn_upload.h
+    renderer_vulkan/nvn/nvn_camera_motion.cpp
+    renderer_vulkan/nvn/nvn_camera_motion.h
     renderer_vulkan/nvn/nvn_upscale.cpp
     renderer_vulkan/nvn/nvn_vertex_stage.h
     renderer_vulkan/nvn/nvn_vertex_stage_gpu.cpp
@@ -491,6 +515,8 @@ add_library(video_core STATIC
     shader_handle_program.h
     shader_notify.cpp
     shader_notify.h
+    shader_warm/library_programs.cpp
+    shader_warm/library_programs.h
     shader_warm/shader_archives.cpp
     shader_warm/shader_archives.h
     shader_warm/shader_warm_builder.cpp

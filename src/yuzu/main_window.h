@@ -36,6 +36,7 @@
 #include "qt_common/config/qt_config.h"
 #include "qt_common/qt_common.h"
 #include "qt_common/util/game.h"
+#include "yuzu/crash_report.h"
 #include "yuzu/hotkeys.h"
 
 #ifdef __unix__
@@ -290,6 +291,8 @@ private:
     void PreventOSSleep();
     void AllowOSSleep();
 
+    Core::SystemResultStatus LoadSystem(const std::string& path,
+                                        Service::AM::FrontendAppletParameters& params);
     bool LoadROM(const QString& filename, Service::AM::FrontendAppletParameters params,
                  const std::optional<std::filesystem::path>& pending_savestate = std::nullopt,
                  bool strict_savestate = false);
@@ -412,6 +415,10 @@ private slots:
     void OnOpenSDMCFolder();
     void OnOpenModFolder();
     void OnOpenLogFolder();
+    void OnReportBug();
+    void OnSentCrashReports();
+    void ProcessPendingCrashReports();
+    void OnFreezeTick();
     void OnVerifyInstalledContents();
     void OnInstallFirmware();
     void OnInstallFirmwareFromZIP();
@@ -519,6 +526,8 @@ private:
                                   std::optional<u64> expected_stop_count = std::nullopt);
     void StartSaveStateTask(bool is_save, const std::filesystem::path& path, bool was_running);
     bool ConfirmShutdownGame();
+    void StartFreezeSession();
+    void ResetFreezeWait();
 
     QString GetTasStateDescription() const;
     bool CreateShortcutMessagesGUI(QWidget* parent, int imsg, const QString& game_title);
@@ -651,6 +660,19 @@ private:
 #endif
     QTimer mouse_hide_timer;
     QTimer update_input_timer;
+    QTimer freeze_timer;
+    CrashReports::SessionFacts crash_facts;
+    s64 freeze_session_start_ns{};
+    s64 freeze_build_start_ns{};
+    s64 freeze_last_present_ns{};
+    u64 freeze_last_count{};
+    bool freeze_ever_presented{};
+    bool freeze_recorded{};
+    bool freeze_build_active{};
+    bool crash_prompt_active{};
+    bool crash_prompt_scheduled{};
+    bool manual_report_active{};
+    std::string last_load_failure_reason;
 
     QActionGroup* game_size_actions;
     QActionGroup* savestate_slot_group = nullptr;

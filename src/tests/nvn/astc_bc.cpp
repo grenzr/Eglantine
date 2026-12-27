@@ -9,7 +9,9 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
+#include <future>
 #include <iterator>
 #include <string>
 #include <memory>
@@ -25,11 +27,13 @@
 #include "video_core/renderer_vulkan/nvn/nvn_astc_gpu.h"
 #include "video_core/renderer_vulkan/nvn/nvn_bc_encode.h"
 #include "video_core/renderer_vulkan/nvn/nvn_format.h"
+#include "video_core/renderer_vulkan/nvn/nvn_standin_upgrade.h"
 #include "video_core/renderer_vulkan/nvn/nvn_texture_layout.h"
 #include "video_core/texture_cache/decode_bc.h"
 #include "video_core/texture_cache/types.h"
 #include "video_core/textures/astc.h"
 #include "video_core/textures/decoders.h"
+#include "video_core/textures/workers.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_instance.h"
 #include "video_core/vulkan_common/vulkan_library.h"
@@ -65,6 +69,41 @@ TEST_CASE("NVN batched ASTC decode matches row workers across slices", "[nvn][as
         CHECK(decoded.front() != decoded[width * height * 4]);
         CHECK(decoded.back() == 0xff);
     }
+}
+
+TEST_CASE("NVN small ASTC decodes do not wait for the shared workers", "[nvn][astc]") {
+    std::promise<void> release;
+    const std::shared_future<void> released = release.get_future().share();
+    auto& workers = Tegra::Texture::GetThreadWorkers();
+    workers.QueueWork([released] { released.wait(); });
+    auto decode = std::async(std::launch::async, [] {
+        bool complete = true;
+        for (const u32 size : {33U, 48U, 57U, 64U}) {
+            for (const u32 block : {4U, 5U, 8U, 12U}) {
+                const u32 blocks_wide = (size + block - 1) / block;
+                std::vector<u8> blocks(blocks_wide * blocks_wide * 16, 0xff);
+                for (size_t i = 0; i < blocks.size(); i += 16) {
+                    blocks[i] = 0xfc;
+                    blocks[i + 1] = 0xfd;
+                    blocks[i + 9] = static_cast<u8>(i / 16);
+                }
+                std::vector<u8> expected(size * size * 4);
+                std::vector<u8> decoded(expected.size());
+                Tegra::Texture::ASTC::Decompress(blocks, size, size, 1, block, block, expected,
+                                                 false, false);
+                Tegra::Texture::ASTC::Decompress(blocks, size, size, 1, block, block, decoded,
+                                                 false, true);
+                complete &= decoded == expected && decoded.back() == 0xff;
+            }
+        }
+        return complete;
+    });
+    const bool independent =
+        decode.wait_for(std::chrono::seconds{10}) == std::future_status::ready;
+    release.set_value();
+    CHECK(independent);
+    CHECK(decode.get());
+    workers.WaitForRequests();
 }
 
 HostFormat AstcRgba8StandIn(PixelFormat pixel_format, bool srgb) {
@@ -951,13 +990,26 @@ TEST_CASE("NVN ASTC stand-in: block-linear ASTC decodes and re-encodes into a BC
     if (AstcBcTranscoder::Supported(device)) {
         direct = std::make_unique<AstcBcTranscoder>(device);
     }
+    std::vector<BcChunk> strips;
+    for (u32 level = 0; level < LEVELS; ++level) {
+        std::ranges::copy(SplitBcUpgrade(level, LAYERS, WIDTH >> level, HEIGHT >> level,
+                                         levels[level].TileColumnTexels(),
+                                         levels[level].TileRowTexels(),
+                                         levels[0].TileColumnTexels() * step),
+                          std::back_inserter(strips));
+    }
+    REQUIRE(std::ranges::any_of(strips, [](const BcChunk& strip) { return strip.x != 0; }));
     std::array<std::vector<u8>, 2> reference;
-    for (const auto [bc3, fused] : {std::pair{true, false}, std::pair{false, false},
-                                    std::pair{true, true}, std::pair{false, true}}) {
+    enum class Path { Bands, Strips, Fused };
+    for (const auto [bc3, path] :
+         {std::pair{true, Path::Bands}, std::pair{false, Path::Bands},
+          std::pair{true, Path::Strips}, std::pair{false, Path::Strips},
+          std::pair{true, Path::Fused}, std::pair{false, Path::Fused}}) {
+        const bool fused = path == Path::Fused;
         if (fused && !direct) {
             continue;
         }
-        INFO((bc3 ? "BC3" : "BC1") << " fused " << fused);
+        INFO((bc3 ? "BC3" : "BC1") << " path " << static_cast<int>(path));
         const u32 block_bytes = bc3 ? 16 : 8;
         VmaAllocator vma = device.CreateThreadSafeAllocator();
         SCOPE_EXIT {
@@ -1061,7 +1113,7 @@ TEST_CASE("NVN ASTC stand-in: block-linear ASTC decodes and re-encodes into a BC
             };
             cmd.PipelineBarrier(VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
                                 to_dst);
-            std::span<const BcChunk> remaining = chunks;
+            std::span<const BcChunk> remaining = path == Path::Strips ? strips : chunks;
             if (fused) {
                 std::vector<AstcGpuDecoder::Level> parts;
                 for (const BcChunk& chunk : chunks) {
@@ -1084,8 +1136,11 @@ TEST_CASE("NVN ASTC stand-in: block-linear ASTC decodes and re-encodes into a BC
             for (const auto& chunk : remaining) {
                 const u32 width = chunk.width;
                 const u32 height = chunk.height;
-                const auto part =
+                auto part =
                     levels[chunk.level].Slice(chunk.first_layer, chunk.layers, chunk.y, height);
+                if (path == Path::Strips) {
+                    part = part.Columns(chunk.x, width);
+                }
                 const VkMemoryBarrier reuse{
                     .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
                     .pNext = nullptr,
@@ -1133,7 +1188,7 @@ TEST_CASE("NVN ASTC stand-in: block-linear ASTC decodes and re-encodes into a BC
                     .bufferImageHeight = (height + 3) / 4 * 4,
                     .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, chunk.level, chunk.first_layer,
                                          chunk.layers},
-                    .imageOffset = {0, static_cast<s32>(chunk.y), 0},
+                    .imageOffset = {static_cast<s32>(chunk.x), static_cast<s32>(chunk.y), 0},
                     .imageExtent = {width, height, 1},
                 };
                 cmd.CopyBufferToImage(*scratch->blocks, *image,
@@ -1170,7 +1225,7 @@ TEST_CASE("NVN ASTC stand-in: block-linear ASTC decodes and re-encodes into a BC
 
             const u8* blocks = download.Mapped().data();
             auto& baseline = reference[bc3 ? 1 : 0];
-            if (fused) {
+            if (path != Path::Bands) {
                 REQUIRE(baseline.size() == download_size);
                 CHECK(std::memcmp(blocks, baseline.data(), baseline.size()) == 0);
             } else {
@@ -2009,6 +2064,74 @@ TEST_CASE("NVN smart BC: encode cost of a 1365x1365 terrain array chunk per form
                          RUNS[i].name, best, best / per_layer[0], best * 90.0));
     }
     CHECK(per_layer[1] <= per_layer[0] * 3.5);
+}
+
+TEST_CASE("NVN smart BC: loss and cost on ASTC textures from files", "[.bc-encode-bench]") {
+    const char* const directory = std::getenv("EDEN_TEST_ASTC_DIR");
+    if (directory == nullptr) {
+        SKIP("EDEN_TEST_ASTC_DIR is not set");
+    }
+    auto vulkan = MakeHeadlessVulkan();
+    if (!vulkan) {
+        SKIP("no Vulkan device");
+    }
+    const Vulkan::Device& device = *vulkan->device;
+    if (!BcGpuEncoder::Supported(device) || !BcGpuEncoder::SupportsBc7(device)) {
+        SKIP("the device cannot run the BC7 encoder");
+    }
+    const bool dump = std::getenv("EDEN_TEST_ASTC_DUMP") != nullptr;
+    for (const auto& entry : std::filesystem::directory_iterator{directory}) {
+        if (entry.path().extension() != ".astx") {
+            continue;
+        }
+        std::ifstream file{entry.path(), std::ios::binary};
+        std::array<u32, 6> header{};
+        file.read(reinterpret_cast<char*>(header.data()), sizeof(header));
+        REQUIRE(header[0] == 0x58545341);
+        const auto [magic, width, height, block_width, block_height, srgb] = header;
+        std::vector<u8> blocks(size_t{(width + block_width - 1) / block_width} *
+                               ((height + block_height - 1) / block_height) * 16);
+        file.read(reinterpret_cast<char*>(blocks.data()),
+                  static_cast<std::streamsize>(blocks.size()));
+        REQUIRE(file.gcount() == static_cast<std::streamsize>(blocks.size()));
+        std::vector<Rgba8Level> levels{
+            Rgba8Level{width, height, 1, std::vector<u8>(size_t{width} * height * 4)}};
+        Tegra::Texture::ASTC::Decompress(blocks, width, height, 1, block_width, block_height,
+                                         levels[0].texels, false);
+        bool empty = false;
+        const auto channels = Tegra::Texture::ASTC::ClassifyChannels(blocks, block_width,
+                                                                     block_height, &empty);
+        const SmartBc smart{.enabled = true, .bc1 = true, .bc45 = true};
+        const AstcStandin kind = SmartStandinFor(channels, srgb != 0, smart);
+        const std::string name = entry.path().stem().string();
+        const auto write = [&](const char* suffix, const Rgba8Level& level) {
+            if (dump) {
+                std::ofstream out{entry.path().string() + "." + suffix + ".rgba",
+                                  std::ios::binary};
+                out.write(reinterpret_cast<const char*>(level.texels.data()),
+                          static_cast<std::streamsize>(level.texels.size()));
+            }
+        };
+        write("ref", levels[0]);
+        std::string line = fmt::format("{} {}x{} {}x{} {}{}:", name, width, height, block_width,
+                                       block_height, AstcStandinName(kind), srgb ? " sRGB" : "");
+        const auto run = [&](const char* label, AstcStandin standin, u32 quality, bool refine) {
+            const SmartEncode options{.smart = true, .refine = refine};
+            (void)EncodeOnGpu(device, levels, standin, quality, false, options);
+            const GpuEncodeResult result =
+                EncodeOnGpu(device, levels, standin, quality, true, options);
+            const Psnr psnr = LayerPsnr(levels[0], result.decoded[0], 0);
+            line += fmt::format(" | {} {:.2f}/{:.2f} dB {:.2f} ms", label, psnr.rgb, psnr.alpha,
+                                result.gpu_ms);
+            write(label, result.decoded[0]);
+        };
+        run("box", kind, 0, false);
+        run("refined", kind, 0, true);
+        run("bc7q0", AstcStandin::Bc7, 0, false);
+        run("bc7q1", AstcStandin::Bc7, 1, false);
+        run("bc7q2", AstcStandin::Bc7, 2, false);
+        WARN(line);
+    }
 }
 
 TEST_CASE("NVN smart BC: the emulated path's BC1/BC3 blocks are those of another build", "[nvn]") {

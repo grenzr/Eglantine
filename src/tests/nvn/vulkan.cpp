@@ -1172,9 +1172,11 @@ struct DeferredSubmitRig {
     static constexpr u64 POOL = 0x7800'0000;
     static constexpr u32 CLEARS = 6000;
 
-    DeferredSubmitRig(HeadlessVulkan& vulkan, std::function<void()> hook)
+    DeferredSubmitRig(HeadlessVulkan& vulkan, std::function<void()> hook, bool early_submit = true)
         : context{*vulkan.device, vulkan.submit_mutex, nullptr,
-                  {.report_device_loss = false, .on_queue_submit = std::move(hook)}} {
+                  {.early_submit = early_submit,
+                   .report_device_loss = false,
+                   .on_queue_submit = std::move(hook)}} {
         data = memory.Add(POOL, 64_KiB);
         std::memset(data, 0, 64_KiB);
         context.SetCompletionCallback([this](u64 seq) {
@@ -1245,6 +1247,61 @@ TEST_CASE("NVN Vulkan: deferred early submits complete in order and never before
     CHECK(word == 0x66666666u);
     const Vulkan::Nvn::ContextStats stats = rig.context.Stats();
     CHECK(stats.ops_failed == 0);
+}
+
+TEST_CASE("NVN Vulkan: fenced work is submitted before the work behind it",
+          "[nvn][nvn-encode]") {
+    auto vulkan = MakeHeadlessVulkan();
+    if (!vulkan) {
+        SKIP("no Vulkan device");
+    }
+    std::atomic<bool> entered{false};
+    std::atomic<bool> release{false};
+    std::atomic<u32> submits{0};
+    DeferredSubmitRig rig{*vulkan,
+                          [&] {
+                              if (++submits != 1) {
+                                  return;
+                              }
+                              entered = true;
+                              const auto deadline = std::chrono::steady_clock::now() + 20s;
+                              while (!release.load() &&
+                                     std::chrono::steady_clock::now() < deadline) {
+                                  std::this_thread::sleep_for(1ms);
+                              }
+                          },
+                          false};
+    const auto submit = [&rig](u64 seq, bool fence) {
+        std::vector<u64> list;
+        if (fence) {
+            Push(list, VC::Op::FenceSync, VC::FenceSyncPayload{.sync_serial = 77});
+        } else {
+            Push(list, VC::Op::ClearBuffer,
+                 VC::ClearBufferPayload{.address = DeferredSubmitRig::POOL, .size = 256,
+                                        .value = static_cast<u32>(seq)});
+        }
+        PushEnd(list);
+        rig.context.Submit(MakeSubmission(seq, 0, std::move(list)));
+    };
+    const bool fenced = GENERATE(false, true);
+    INFO("fenced " << fenced);
+    submit(1, false);
+    const auto deadline = std::chrono::steady_clock::now() + 20s;
+    while (!entered.load() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(1ms);
+    }
+    REQUIRE(entered.load());
+    submit(2, false);
+    submit(3, fenced);
+    submit(4, false);
+    release = true;
+    REQUIRE(rig.context.Wait(4, 60s));
+    CHECK(submits.load() == (fenced ? 3u : 2u));
+    CHECK(rig.Completed() == std::vector<u64>{1, 2, 3, 4});
+    u32 word{};
+    std::memcpy(&word, rig.data, sizeof(word));
+    CHECK(word == 4u);
+    CHECK(rig.context.Stats().ops_failed == 0);
 }
 
 TEST_CASE("NVN Vulkan: a failed deferred submit fails its submission and the next one still runs",

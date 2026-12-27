@@ -34,7 +34,9 @@ set(snx_patches
     sail-loader.patch
     sail-prune-helpers.patch
     sail-unit-cache.patch
-    sail-local-links.patch)
+    sail-local-links.patch
+    sail-prune-dlopen.patch
+    sail-loader-auto.patch)
 if (ARCHITECTURE_arm64)
     list(APPEND snx_patches sail-arm64.patch)
 endif()

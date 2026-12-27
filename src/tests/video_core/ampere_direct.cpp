@@ -648,6 +648,39 @@ TEST_CASE("Direct Ampere BRX/BRXU handles interleaved non-clobbering ops and R0/
     }
 }
 
+TEST_CASE("Direct Ampere BRX index beside a global load is lost only when the load writes it",
+          "[ampere_direct][video_core]") {
+    const auto brx_rel = Rel50(-6 * 16);
+    const auto self_rel = Rel50(-16);
+    std::array<Instruction, 11> code{{
+        {{0x20207817U, 1U, 0x03800000U, Sched}},
+        {{0x20307819U, 2U, 0x000006ffU, Sched}},
+        {{0x022f7981U, 0x00000004U, 0x081e8900U, Sched}},
+        {{0x30207b82U, (1U << 22), 0x00000800U, Sched}},
+        {{0xff217819U, 0x0000001fU, 0x00011420U, Sched}},
+        {{0x20007949U, brx_rel[0], 0x03800000U | brx_rel[1], Sched}},
+        {{0x00057802U, 11U, 0xf00U, Sched}},
+        EXIT,
+        {{0x00057802U, 22U, 0xf00U, Sched}},
+        EXIT,
+        {{0x00007947U, self_rel[0], 0x03800000U | self_rel[1], Sched}},
+    }};
+    SECTION("a 32-bit load into the register below the index") {
+        IrPools pools;
+        const auto program = TranslateDirect(pools, code, {6U * 16U, 8U * 16U});
+        CHECK(CountSyntaxNodes(program, Shader::IR::AbstractSyntaxNode::Type::If) >= 2);
+    }
+    SECTION("a 64-bit load that ends on the index") {
+        code[1].words[0] = 0x20317819U;
+        code[2].words[0] = 0x02307981U;
+        code[2].words[2] = 0x081e8b00U;
+        code[3].words[0] = 0x31207b82U;
+        IrPools pools;
+        CHECK_THROWS_AS(TranslateDirect(pools, code, {6U * 16U, 8U * 16U}),
+                        Shader::NotImplementedException);
+    }
+}
+
 TEST_CASE("Direct Ampere BRX finds a jump table loaded before an if/else",
           "[ampere_direct][video_core]") {
     const auto skip_rel = Rel50(16);

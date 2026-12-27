@@ -17,6 +17,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -27,11 +28,15 @@
 
 #include "common/cityhash.h"
 #include "common/diag_request.h"
+#include "common/frame_stats.h"
 #include "common/thread.h"
 #include "common/thread_worker.h"
 #include "shader_recompiler/backend/bindings.h"
 #include "video_core/native_tensor_programs.h"
 #include "video_core/pipeline_cache_files.h"
+#include "video_core/renderer_vulkan/nvn/nvn_compile_claims.h"
+#include "video_core/renderer_vulkan/nvn/nvn_input_use.h"
+#include "video_core/renderer_vulkan/nvn/nvn_pipeline_backlog.h"
 #include "video_core/renderer_vulkan/nvn/nvn_pipeline_cache.h"
 #include "video_core/renderer_vulkan/nvn/nvn_discovery_writer.h"
 #include "video_core/renderer_vulkan/nvn/nvn_pipeline_disk.h"
@@ -181,6 +186,8 @@ struct LoweredEntry {
 struct StageArtifact {
     std::shared_ptr<const Disk::ShaderRecord> record;
     std::shared_ptr<const std::vector<u32>> constants;
+    u32 types_read{~0U};
+    InputUse input_use;
 };
 
 struct PendingKey {
@@ -199,6 +206,27 @@ struct PendingKey {
         return true;
     }
 
+    void WaitUntilUsable() {
+        std::unique_lock lock{mutex};
+        cv.wait(lock, [this] { return Usable(); });
+    }
+
+    [[nodiscard]] bool WaitUntilUsable(std::chrono::steady_clock::time_point deadline) {
+        std::unique_lock lock{mutex};
+        return cv.wait_until(lock, deadline, [this] { return Usable(); });
+    }
+
+    [[nodiscard]] bool Usable() const {
+        return outstanding.load() == 0 || published.load();
+    }
+
+    void NotifyPublished() {
+        {
+            std::scoped_lock lock{mutex};
+        }
+        cv.notify_all();
+    }
+
     struct SavedRecipe {
         std::vector<TextureQuery> queries;
         Build build;
@@ -210,6 +238,10 @@ struct PendingKey {
     std::mutex mutex;
     std::condition_variable cv;
     Build queued;
+    std::atomic<u64> urgency{0};
+    std::atomic_bool linked_by_draw{false};
+    std::atomic_bool link_wait_expired{false};
+    std::atomic_bool published{false};
     std::atomic<int> outstanding{0};
     std::vector<std::shared_ptr<SavedRecipe>> saved_recipes;
 };
@@ -323,10 +355,12 @@ struct PipelineCache::Impl {
     std::shared_ptr<GraphicsPipeline> GetGraphics(const GraphicsRequest& request, bool* not_ready,
                                                   u64& key_hash,
                                                   const std::function<void(u64)>& look_ahead = {},
-                                                  std::optional<u64> prefetch_skip = {});
+                                                  std::optional<u64> prefetch_skip = {},
+                                                  PipelineBatch* batch = nullptr);
     std::shared_ptr<ComputePipeline> GetCompute(const ComputeRequest& request, bool* not_ready,
                                                 const std::function<void(u64)>& look_ahead = {},
-                                                std::optional<u64> prefetch_skip = {});
+                                                std::optional<u64> prefetch_skip = {},
+                                                bool movie = false);
     VkRenderPass GetRenderPass(const RenderPassKey& key, bool read_only_depth = false,
                                u16 clear_mask = 0);
     void Flush();
@@ -376,13 +410,23 @@ struct PipelineCache::Impl {
         const VC::DescriptorLayout& descriptors, bool is_compute, VkShaderStageFlags push_stages);
     VC::DescriptorLayout MergeLayouts(std::span<const StageArtifact* const> stages);
     struct ShaderSet;
-    enum class Assembly { Live, Preload, WarmParts };
+    enum class Assembly { Live, Preload, WarmParts, LinkReady, ProbeReady };
+    struct ReadyLink {
+        bool probe{};
+        bool parts_ready{};
+        bool waited{};
+        u32 missing_parts{};
+        std::string_view state{"new"};
+        std::string_view miss{"ready"};
+    };
     std::shared_ptr<GraphicsPipeline> AssembleGraphics(
         const GraphicsFixedState& state, const RenderPassKey& targets,
         const std::array<const StageArtifact*, GRAPHICS_STAGE_COUNT>& stages,
-        const std::shared_ptr<ShaderSet>& gpl_set = {}, Assembly mode = Assembly::Live);
+        const std::shared_ptr<ShaderSet>& gpl_set = {}, Assembly mode = Assembly::Live,
+        u32* missing_parts = nullptr);
     std::shared_ptr<ComputePipeline> AssembleCompute(const StageArtifact& stage,
-                                                     const VC::ComputeDriverLayout& layout);
+                                                     const VC::ComputeDriverLayout& layout,
+                                                     bool wait_for_other = true);
     void FillStages(PipelineBase& pipeline, std::span<const StageArtifact* const> stages);
 
     struct SharedModule {
@@ -393,8 +437,12 @@ struct PipelineCache::Impl {
     struct ShaderSet {
         TranslateOutput translated;
         std::once_flag created;
+        std::atomic_bool objects_ready{false};
         std::array<std::shared_ptr<SharedModule>, GRAPHICS_STAGE_COUNT> modules;
         std::shared_ptr<const SharedPipelineLayout> layout;
+        std::vector<TranslationState> states;
+        [[nodiscard]] TranslationReads Reads() const;
+        [[nodiscard]] bool StateMatches(const TranslationState& current) const;
         [[nodiscard]] bool QueriesMatch(const TextureOracle& oracle) const;
     };
     struct TranslationKey {
@@ -405,7 +453,6 @@ struct PipelineCache::Impl {
         void Finalize() {
             u64 h =
                 Common::CityHash64(reinterpret_cast<const char*>(hashes.data()), sizeof(hashes));
-            h = Common::CityHash64WithSeed(reinterpret_cast<const char*>(&state), sizeof(state), h);
             if (try_switch_hash != 0) {
                 h = Common::CityHash64WithSeed(reinterpret_cast<const char*>(&try_switch_hash),
                                                sizeof(try_switch_hash), h);
@@ -421,7 +468,12 @@ struct PipelineCache::Impl {
     struct TranslationKeyEqual {
         bool operator()(const TranslationKey& a, const TranslationKey& b) const noexcept {
             return a.hash == b.hash && a.hashes == b.hashes &&
-                   a.try_switch_hash == b.try_switch_hash &&
+                   a.try_switch_hash == b.try_switch_hash;
+        }
+    };
+    struct TranslationFlightEqual {
+        bool operator()(const TranslationKey& a, const TranslationKey& b) const noexcept {
+            return TranslationKeyEqual{}(a, b) &&
                    std::memcmp(&a.state, &b.state, sizeof(TranslationState)) == 0;
         }
     };
@@ -435,6 +487,7 @@ struct PipelineCache::Impl {
         const TranslationKey& key, const std::array<StageArtifact, GRAPHICS_STAGE_COUNT>& artifacts);
     std::shared_ptr<ShaderSet> FindShaderSet(const TranslationKey& key,
                                              const TextureOracle& oracle);
+    void NoteShaderSetMiss(const TranslationKey& key);
     std::shared_ptr<ShaderSet> AddShaderSet(const TranslationKey& key, TranslateOutput translated);
     std::shared_ptr<ShaderSet> FindShaderSetOf(
         const TranslationKey& key, const std::array<StageArtifact, GRAPHICS_STAGE_COUNT>& stages);
@@ -468,8 +521,31 @@ struct PipelineCache::Impl {
     void DeferOptimize(std::shared_ptr<GraphicsPipeline> pipeline, std::shared_ptr<ShaderSet> set,
                        const GraphicsFixedState& state, const RenderPassKey& targets);
     void ObserveProgram(const GraphicsRequest& request);
+    [[nodiscard]] bool WarmupMustYield() const;
+    [[nodiscard]] size_t WarmWorkerLimit() const;
+    [[nodiscard]] bool DrawPipelinesMissing() const;
+    [[nodiscard]] bool MayOptimize(std::chrono::steady_clock::time_point requested) const;
+    void WarmCompute(const ProgramWarmup::ComputeWork& work);
+    [[nodiscard]] std::optional<Disk::ContentId> CompileComputeAhead(const StageProgram& program);
+    void StartLibraryPrograms();
+    void ReadLibraryPrograms();
+    void CompileLibraryPrograms(size_t index);
+    void CompileLibraryProgram(const VideoCommon::ShaderWarm::LibraryProgram& program);
+    [[nodiscard]] bool LibraryWorkWaits() const;
+    [[nodiscard]] bool LargeLibraryProgramWaits() const;
+    [[nodiscard]] bool LibraryWorkReady() const;
+    [[nodiscard]] bool MayCompileLibraryProgram(size_t index) const;
+    void CheckLibraryMemory();
+    void LogDriverCacheSize(std::string_view moment);
+    void NoteLibraryUse(u64 hash, const Disk::ContentId& shader);
+    void NoteSlowCompute(u64 hash, std::chrono::steady_clock::time_point began,
+                         std::optional<std::chrono::steady_clock::time_point> created);
+    void ReportLibraryPrograms() const;
+    [[nodiscard]] bool MayWarmPrograms() const;
+    [[nodiscard]] bool WarmComputePromptly(const StageProgram& program,
+                                           const std::shared_ptr<const void>& owner);
     void QueueProgramWarmup();
-    void WarmProgram(const ProgramWarmup::Work& work);
+    bool WarmProgram(const ProgramWarmup::Work& work, bool may_correct = true);
     void NoteGraphicsUsed(GraphicsPipeline& pipeline);
     void OnPresent();
     void PrepareProgram(const std::array<StageProgram, STAGE_COUNT>& stages,
@@ -478,7 +554,17 @@ struct PipelineCache::Impl {
     void LogRuntimeCompile(const GraphicsKey& key, bool had_variants);
     std::shared_ptr<GraphicsPipeline> CompileGraphics(const GraphicsRequest& request,
                                                       const GraphicsKey& key, bool had_variants,
-                                                      bool speculative = false);
+                                                      bool speculative = false,
+                                                      ReadyLink* ready = nullptr);
+    std::shared_ptr<GraphicsPipeline> LinkIfReady(const GraphicsRequest& request,
+                                                  const GraphicsKey& key, bool had_variants,
+                                                  const std::shared_ptr<PendingKey>& pending,
+                                                  ReadyLink& attempt);
+    [[nodiscard]] bool HasGraphics(const GraphicsKey& key, const TextureOracle& oracle);
+    [[nodiscard]] bool WouldWait(const GraphicsRequest& source);
+    void Hurry(const std::shared_ptr<PendingKey>& pending, u64 urgency);
+    bool RunMostUrgent();
+    [[nodiscard]] size_t WaitForBatch(PipelineBatch& batch, std::chrono::nanoseconds limit);
     std::shared_ptr<ComputePipeline> CompileCompute(const ComputeRequest& request,
                                                     const ComputeKey& key, bool had_variants,
                                                     bool speculative = false);
@@ -506,9 +592,11 @@ struct PipelineCache::Impl {
     [[nodiscard]] bool AsyncEnabled(const bool* not_ready) const noexcept {
         return options.async_compile && not_ready != nullptr && async_workers != nullptr;
     }
+    [[nodiscard]] bool PrefetchReady() const noexcept;
     [[nodiscard]] bool CanPrefetch();
-    void ScanAhead(const std::function<void(u64)>& look_ahead, u64 key_hash);
-    void NoteNotReady(std::string_view what, std::span<const u64> hashes);
+    void ScanAhead(const std::function<void(u64)>& look_ahead, u64 key_hash, bool miss = true);
+    void NoteNotReady(std::string_view what, std::span<const u64> hashes, u64 key_hash = 0,
+                      const ReadyLink* attempt = nullptr);
     void QueueAsync(const std::shared_ptr<PendingKey>& key, PendingKey::Build build);
     void RunAsyncGraphics(AsyncGraphicsJob& job, const std::shared_ptr<PendingKey>& key);
     void RunAsyncCompute(AsyncComputeJob& job, const std::shared_ptr<PendingKey>& key);
@@ -559,6 +647,9 @@ struct PipelineCache::Impl {
     void BuildObserved(const Key& key, const Discovery::Inputs& observation);
     std::condition_variable_any portable_cv;
     size_t portable_pending{};
+    void NoteLoadedPrograms(std::span<const StageProgram> stages);
+    std::vector<u64> loaded_programs;
+    std::atomic<bool> loaded_recipes_done{};
     Discovery::RotatingWriter discovery_primary;
     Discovery::RotatingWriter discovery_appender{Discovery::MAX_RECORDS / 2,
                                                 Discovery::MAX_FILE_BYTES / 2};
@@ -598,7 +689,7 @@ struct PipelineCache::Impl {
     void WaitPending(const std::shared_ptr<PendingKey>& pending);
     std::shared_ptr<PendingKey::SavedRecipe> MatchSavedRecipe(
         std::shared_ptr<PendingKey>& pending, const TextureOracle& oracle);
-    void PrefetchSavedRecipe(std::shared_ptr<PendingKey> pending, const TextureOracle& oracle);
+    bool PrefetchSavedRecipe(std::shared_ptr<PendingKey> pending, const TextureOracle& oracle);
     bool WaitLoaderQueued();
     void NoteWait(std::chrono::steady_clock::time_point start);
 
@@ -607,6 +698,7 @@ struct PipelineCache::Impl {
     u64 try_generation_at_init{};
     Shader::Profile profile;
     VertexInputMode vertex_input_mode{VertexInputMode::Static};
+    bool feed_missing_inputs{};
     DynamicStateCaps dynamic_caps{};
     bool must_emulate_scaled_formats{};
     VideoCommon::NativeTensorLowering tensor_lowering{VideoCommon::NativeTensorLowering::None};
@@ -641,6 +733,16 @@ struct PipelineCache::Impl {
     std::atomic<u64> stat_async_first_ticks{};
     std::atomic<u64> stat_async_last_ticks{};
     size_t async_worker_count{};
+    std::atomic_bool whole_reach{false};
+    std::atomic_bool scan_whole{true};
+    std::atomic<u64> stat_whole_scans{};
+    std::atomic<u64> stat_whole_scan_draws{};
+    std::atomic<u64> stat_whole_scan_ns{};
+    std::atomic<u64> stat_whole_scan_max_ns{};
+    std::atomic<u64> stat_whole_scan_cut{};
+    std::atomic<u64> stat_optimize_delay_max_ns{};
+    size_t optimizing{};
+    std::chrono::steady_clock::time_point optimize_resume{};
 
     mutable std::mutex rows_mutex;
     std::map<std::string, u64> rows;
@@ -653,7 +755,8 @@ struct PipelineCache::Impl {
     struct Lowering {
         std::once_flag once;
         LoweredEntry result;
-        std::shared_ptr<const CachedStage> emitted;
+        static constexpr size_t MAX_EMITTED = 4;
+        std::vector<std::shared_ptr<const CachedStage>> emitted;
     };
     std::unordered_map<u64, std::shared_ptr<Lowering>> lowered;
     size_t preparation_stages{};
@@ -718,9 +821,17 @@ struct PipelineCache::Impl {
     std::unordered_set<ComputeKey, ComputeKeyHash> logged_rejected_compute;
     std::vector<std::pair<u64, std::string>> logged_fallbacks;
     std::unique_ptr<Common::ThreadWorker> async_workers;
+    std::unique_ptr<Common::ThreadWorker> async_helpers;
+    std::unique_ptr<Common::ThreadWorker> movie_workers;
+    std::atomic<u64> movie_outstanding{};
+    std::mutex urgent_mutex;
+    UrgentQueue<std::shared_ptr<PendingKey>> urgent;
+    void QueueHelper(Common::UniqueFunction<void> work);
+    void HelpAsyncBacklog();
+    void QueueMovie(const std::shared_ptr<PendingKey>& key, PendingKey::Build build);
     std::mutex async_mutex;
     std::condition_variable async_cv;
-    u64 async_outstanding{};
+    std::atomic<u64> async_outstanding{};
 
     std::shared_ptr<GraphicsPipelineLibraryCache> library_cache;
     bool gpl_dynamic_fixed{};
@@ -730,19 +841,34 @@ struct PipelineCache::Impl {
                        TranslationKeyEqual>
         translations;
     std::unordered_map<TranslationKey, std::shared_ptr<TranslationFlight>, TranslationKeyHash,
-                       TranslationKeyEqual>
+                       TranslationFlightEqual>
         translation_flights;
     std::atomic<u64> stat_prefetch_queued{};
     std::atomic<u64> stat_prefetch_used{};
     std::atomic<u64> stat_preload_promoted{};
     std::atomic<u64> stat_gpl_fast_links{};
     std::atomic<u64> stat_gpl_cached_links{};
+    std::atomic<u64> stat_draws_linked_ready{};
     std::atomic<u64> stat_gpl_reused{};
     std::atomic<u64> stat_stages_reused{};
+    std::atomic<u64> stat_sets_other_state{};
+    std::atomic<u64> stat_set_misses_new{};
+    std::atomic<u64> stat_set_misses_state{};
+    std::atomic<u64> stat_set_misses_textures{};
+    std::array<u64, 5> reported_sets{};
     std::atomic<u64> stat_gpl_modules_reused{};
     std::atomic<u64> stat_gpl_whole{};
     std::atomic<u64> stat_gpl_optimized{};
     std::atomic<u64> stat_gpl_warmed{};
+    std::atomic<u64> stat_compute_warmed{};
+    std::atomic<u64> stat_library_compiled{};
+    std::atomic<u64> stat_library_used{};
+    std::atomic<u64> stat_library_used_other{};
+    std::atomic<u64> stat_library_asked{};
+    std::atomic<u64> stat_library_left_out{};
+    std::atomic<u64> stat_library_ns{};
+    std::atomic<u64> stat_library_pauses{};
+    std::array<u64, 5> reported_library{};
     std::atomic<u64> stat_gpl_optimize_failed{};
     std::atomic<u64> stat_gpl_optimize_ns{};
     std::atomic<u64> stat_gpl_optimize_slow{};
@@ -756,16 +882,63 @@ struct PipelineCache::Impl {
     std::atomic<u64> present_counter{1};
     std::mutex gpl_mutex;
     std::condition_variable gpl_cv;
+    std::mutex warmup_mutex;
     ProgramWarmup program_warmup;
-    bool warming_program{};
+    ProgramWarmup::Inbox warmup_inbox;
+    std::atomic<bool> warmup_ready{};
+    std::atomic<size_t> warmup_backlog{};
+    ProgramWarmup::Activity warmup_activity;
+    size_t warming_programs{};
     u64 gpl_outstanding{};
     std::unordered_map<const GraphicsPipeline*, DeferredOptimize> deferred_optimizes;
     std::unique_ptr<Common::ThreadWorker> part_workers;
     std::unique_ptr<Common::ThreadWorker> optimize_workers;
+    std::unique_ptr<Common::ThreadWorker> warm_workers;
+    using ComputeClaims =
+        CompileClaims<Disk::ContentId, Disk::ContentIdHash, Common::RaisableThread>;
+    ComputeClaims compute_claims;
+    std::atomic<u64> stat_compute_joined{};
+    std::atomic<u64> stat_compute_joined_ns{};
+    bool warmups_paused{};
+    std::unordered_set<u64> prompt_seen;
+    size_t prompt_running{};
+    size_t prompt_threads{};
+    std::unique_ptr<Common::ThreadWorker> prompt_workers;
+    std::mutex library_early_mutex;
+    std::unordered_map<u64, Disk::ContentId> library_early;
+    std::deque<VideoCommon::ShaderWarm::LibraryProgram> library_queue;
+    std::condition_variable library_cv;
+    std::stop_source library_stop;
+    size_t library_running{};
+    std::unordered_map<u64, std::chrono::steady_clock::time_point> slow_compute;
+    bool library_measured{};
+    std::atomic<bool> library_paused{};
+    size_t library_share{};
+    std::unique_ptr<Common::ThreadWorker> library_workers;
+    size_t warm_worker_limit{};
+    size_t light_warm_worker_limit{};
+    size_t loading_warm_worker_limit{};
     std::unique_ptr<Common::ThreadWorker> prepare_workers;
 
     std::jthread loader;
 };
+
+inline thread_local bool warming_thread = false;
+
+[[nodiscard]] bool AllowSpeculativeLibraryWarmup(const Device& device);
+
+inline void RaiseTo(std::atomic<u64>& longest, u64 value) {
+    u64 current = longest.load(std::memory_order_relaxed);
+    while (current < value &&
+           !longest.compare_exchange_weak(current, value, std::memory_order_relaxed)) {
+    }
+}
+
+[[nodiscard]] inline u64 NanosecondsSince(std::chrono::steady_clock::time_point start) {
+    return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                std::chrono::steady_clock::now() - start)
+                                .count());
+}
 
 std::string& LastIssueSlot();
 u64 LogBaseKey(const ComputeKey& key);

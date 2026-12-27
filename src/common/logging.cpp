@@ -29,6 +29,7 @@
 #include <boost/algorithm/string/replace.hpp>
 #include <fmt/ranges.h>
 
+#include "common/background_writer.h"
 #include "common/exception_boundary.h"
 #include "common/fs/file.h"
 #include "common/fs/fs.h"
@@ -176,7 +177,8 @@ struct ColorConsoleBackend final : public Backend {
         console_handle = GetStdHandle(STD_ERROR_HANDLE);
         GetConsoleScreenBufferInfo(console_handle, &original_info);
     }
-    ~ColorConsoleBackend() noexcept override {
+    ~ColorConsoleBackend() noexcept override = default;
+    void Restore() noexcept {
         SetConsoleTextAttribute(console_handle, original_info.wAttributes);
     }
     void Write(const Entry& entry) noexcept override {
@@ -207,7 +209,8 @@ struct ColorConsoleBackend final : public Backend {
     std::atomic_bool enabled = false;
 #else
     explicit ColorConsoleBackend() noexcept {}
-    ~ColorConsoleBackend() noexcept override {}
+    ~ColorConsoleBackend() noexcept override = default;
+    void Restore() noexcept {}
     void Write(const Entry& entry) noexcept override {
         if (enabled) {
             auto const color_str = [&entry]() -> const char* {
@@ -235,17 +238,20 @@ struct ColorConsoleBackend final : public Backend {
 
 #ifndef __OPENORBIS__
 struct FileBackend final : public Backend {
-    explicit FileBackend(const std::filesystem::path filename) noexcept {
+    explicit FileBackend(const std::filesystem::path filename,
+                         std::chrono::steady_clock::time_point origin) noexcept
+        : time_origin{origin} {
         auto old_filename = filename;
         old_filename += ".old.txt";
         void(FS::RemoveFile(old_filename));
         void(FS::RenameFile(filename, old_filename));
         file.emplace(filename, FS::FileAccessMode::Write, FS::FileType::TextFile);
+        writer.emplace([this](std::string_view text, u64 dropped) { WriteToFile(text, dropped); });
     }
     ~FileBackend() noexcept override = default;
 
     void Write(const Entry& entry) noexcept override {
-        if (!enabled)
+        if (!enabled.load(std::memory_order_relaxed))
             return;
 
         auto message = FormatLogMessage(entry);
@@ -261,28 +267,55 @@ struct FileBackend final : public Backend {
                 boost::replace_all(message, username, "user");
         }
 #endif
-        bytes_written += file->WriteSpan(std::span<const char>{message.begin(), message.end()});
-
-        if (Settings::values.log_flush_line.GetValue())
-            file->Flush();
-
         using namespace Common::Literals;
         const auto write_limit = Settings::values.extended_logging.GetValue() ? 1_GiB : 100_MiB;
-        const bool write_limit_exceeded = bytes_written > write_limit;
-        if (entry.log_level >= Level::Error || write_limit_exceeded) {
-            if (write_limit_exceeded)
-                enabled = false;
-            file->Flush();
-        }
+        if (bytes_written.fetch_add(message.size(), std::memory_order_relaxed) + message.size() >
+            write_limit)
+            enabled.store(false, std::memory_order_relaxed);
+        writer->Append(std::string_view{message.data(), message.size()});
     }
 
     void Flush() noexcept override {
-        file->Flush();
+        void(writer->Drain(FlushLimit));
+    }
+
+    void Finish() {
+        writer->Finish();
     }
 private:
+    static constexpr std::chrono::milliseconds FlushLimit{2000};
+    static constexpr std::chrono::milliseconds SlowWrite{100};
+
+    void WriteToFile(std::string_view text, u64 dropped) {
+        const auto start = std::chrono::steady_clock::now();
+        void(file->WriteSpan(std::span<const char>{text.data(), text.size()}));
+        void(file->Flush());
+        const auto end = std::chrono::steady_clock::now();
+        const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(end - start);
+        if (took < SlowWrite && dropped == 0)
+            return;
+        const std::string note = fmt::format(
+            "the disk held a log write of {} bytes for {} ms, {} lines dropped", text.size(),
+            took.count(), dropped);
+        const std::string line = FormatLogMessage(Entry{
+            .message = note.c_str(),
+            .message_len = note.size(),
+            .timestamp = std::chrono::duration_cast<std::chrono::microseconds>(end - time_origin),
+            .log_class = Class::Log,
+            .log_level = Level::Warning,
+            .filename = "common/logging.cpp",
+            .function = __func__,
+            .line_num = __LINE__,
+        });
+        void(file->WriteSpan(std::span<const char>{line.data(), line.size()}));
+        void(file->Flush());
+    }
+
+    const std::chrono::steady_clock::time_point time_origin;
     std::optional<FS::IOFile> file;
-    std::size_t bytes_written = 0;
-    bool enabled = true;
+    std::atomic<std::size_t> bytes_written = 0;
+    std::atomic_bool enabled = true;
+    std::optional<BackgroundWriter> writer;
 };
 #endif
 struct RingBackend final : public Backend {
@@ -391,18 +424,29 @@ void Filter::ParseFilterString(std::string_view filter_view) {
     }
 }
 
-static std::optional<Common::Log::Impl> logging_instance{};
+static Common::Log::Impl* logging_instance{};
 static std::atomic<Common::Log::ExternalSink> external_sink{nullptr};
 
 void SetExternalSink(ExternalSink sink) {
     external_sink.store(sink, std::memory_order_release);
 }
 
+struct ExitGuard {
+    ~ExitGuard() {
+#ifndef __OPENORBIS__
+        if (logging_instance->file_backend)
+            logging_instance->file_backend->Finish();
+#endif
+        logging_instance->color_console_backend.Restore();
+    }
+};
+
 void Initialize() {
     if (logging_instance) {
         LOG_WARNING(Log, "Reinitializing logging backend");
     } else {
-        logging_instance.emplace();
+        logging_instance = new Impl;
+        static ExitGuard exit_guard;
         logging_instance->filter.ParseFilterString(Settings::values.log_filter.GetValue());
 #ifndef __OPENORBIS__
         using namespace Common::FS;
@@ -415,7 +459,7 @@ void Initialize() {
         if (log_path.has_parent_path()) {
             void(CreateDir(log_path.parent_path()));
         }
-        logging_instance->file_backend.emplace(log_path);
+        logging_instance->file_backend.emplace(log_path, logging_instance->time_origin);
 #endif
         InstallTerminateHandler();
     }

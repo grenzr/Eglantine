@@ -62,6 +62,7 @@ public:
     static_assert(sizeof(FastDispatchEntry) == 0x10);
     static constexpr u64 fast_dispatch_table_mask = 0xFFFFF0;
     static constexpr size_t fast_dispatch_table_size = 0x100000;
+    static constexpr int fast_dispatch_table_fold_shift = 10;
 
     void ClearFastDispatchTable();
     void GenMemory128Accessors();
@@ -114,6 +115,12 @@ public:
     void EmitPatchJz(const IR::LocationDescriptor& target_desc, CodePtr target_code_ptr = nullptr) override;
     void EmitPatchJmp(const IR::LocationDescriptor& target_desc, CodePtr target_code_ptr = nullptr) override;
     void EmitPatchMovRcx(CodePtr target_code_ptr = nullptr) override;
+    void EmitUnlinkedExit(const IR::LocationDescriptor& target_desc);
+    Xbyak::Reg8 check_bit_register;
+    const u8* check_bit_start = nullptr;
+    const u8* check_bit_end = nullptr;
+    void EmitLinkedExit(const IR::LocationDescriptor& target_desc, PatchKind kind);
+    void EmitLinkJump(PatchKind kind, CodePtr record, CodePtr target_code_ptr);
 
     const A64::UserConfig conf;
     RegAlloc reg_alloc;
@@ -126,6 +133,7 @@ public:
     ::Common::unordered_set<DoNotFastmemMarker> do_not_fastmem;
     boost::container::stable_vector<Xbyak::Label> shared_labels;
     const void* terminal_handler_pop_rsb_hint = nullptr;
+    const void* push_rsb = nullptr;
     const void* terminal_handler_fast_dispatch_hint = nullptr;
     FastDispatchEntry& (*fast_dispatch_table_lookup)(u64) = nullptr;
     A64::Jit* jit_interface = nullptr;

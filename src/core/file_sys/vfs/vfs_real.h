@@ -9,13 +9,17 @@
 
 #pragma once
 
+#include <atomic>
 #include <map>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string_view>
+#include <vector>
 #include "common/intrusive_list.h"
 #include "core/file_sys/fs_filesystem.h"
 #include "core/file_sys/vfs/vfs.h"
+#include "core/file_sys/vfs/vfs_read_part.h"
 
 namespace Common::FS {
 class IOFile;
@@ -96,14 +100,21 @@ public:
     std::size_t Read(u8* data, std::size_t length, std::size_t offset) const override;
     std::size_t Write(const u8* data, std::size_t length, std::size_t offset) override;
     bool Rename(std::string_view name) override;
+    bool SupportsConcurrentReads() const override;
 
 private:
+    std::optional<std::size_t> ReadShared(std::span<u8> out, std::size_t offset) const;
 
     RealVfsFilesystem& base;
     std::unique_ptr<FileReference> reference;
     std::string path;
     std::optional<u64> size;
     OpenMode perms;
+    mutable std::once_flag shared_reads_once;
+    mutable bool shared_reads{};
+    mutable std::atomic<std::size_t> read_part{MinimumReadPart};
+    mutable std::mutex idle_handles_mutex;
+    mutable std::vector<std::shared_ptr<Common::FS::IOFile>> idle_handles;
 };
 
 class RealVfsDirectory : public VfsDirectory {

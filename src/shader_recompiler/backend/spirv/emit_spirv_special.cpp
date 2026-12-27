@@ -113,7 +113,10 @@ void AlphaTest(EmitContext& ctx) {
 
     const Id true_label{ctx.OpLabel()};
     const Id discard_label{ctx.OpLabel()};
-    const Id alpha_reference{ctx.Const(ctx.runtime_info.alpha_test_reference)};
+    const auto& reference_offset{ctx.runtime_info.alpha_test_reference_offset};
+    const Id alpha_reference{
+        reference_offset ? EmitGetCbufF32(ctx, IR::Value{0u}, IR::Value{*reference_offset})
+                         : ctx.Const(ctx.runtime_info.alpha_test_reference)};
     const Id condition{ComparisonFunction(ctx, comparison, alpha, alpha_reference)};
 
     ctx.OpSelectionMerge(true_label, spv::SelectionControlMask::MaskNone);

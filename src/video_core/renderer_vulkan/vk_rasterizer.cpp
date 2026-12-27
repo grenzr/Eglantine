@@ -3827,7 +3827,8 @@ void RasterizerVulkan::ServiceNx2DebugRequests() {
             VideoCore::Nx2Debug::TakeCapture(VideoCore::Nx2Debug::Consumer::EmulatedGpu)) {
         frame_dump.Arm(std::move(capture->directory), capture->sampled, capture->buffers,
                        capture->ticket, capture->sampled_max_bytes,
-                       std::move(capture->sampled_tics));
+                       std::move(capture->sampled_tics), capture->previews_only,
+                       capture->preview_max);
     }
     if (const auto change = VideoCore::Nx2Debug::TakeRejectChange()) {
         pipeline_cache.EvictPipelinesUsing(

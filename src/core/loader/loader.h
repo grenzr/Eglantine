@@ -231,6 +231,8 @@ public:
         return ResultStatus::ErrorNotImplemented;
     }
 
+    virtual void CancelReads() {}
+
 protected:
     FileSys::VirtualFile file;
     bool is_loaded = false;

@@ -9,6 +9,7 @@
 #include "core/file_sys/fsa/fs_i_file.h"
 #include "core/hle/service/cmif_types.h"
 #include "core/hle/service/filesystem/filesystem.h"
+#include "core/hle/service/filesystem/fsp/fs_service_lock.h"
 #include "core/hle/service/service.h"
 
 namespace Service::FileSystem {
@@ -30,6 +31,11 @@ private:
     Result Flush();
     Result SetSize(s64 size);
     Result GetSize(Out<s64> out_size);
+
+protected:
+    std::unique_lock<std::mutex> LockService() noexcept override {
+        return LockFileServices();
+    }
 };
 
 }

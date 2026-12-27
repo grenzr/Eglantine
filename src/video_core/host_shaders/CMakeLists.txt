@@ -25,6 +25,7 @@ set(SHADER_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/astc_bc.comp
     ${CMAKE_CURRENT_SOURCE_DIR}/nvn_bc_copy.comp
     ${CMAKE_CURRENT_SOURCE_DIR}/nvn_scaled_copy.comp
+    ${CMAKE_CURRENT_SOURCE_DIR}/nvn_depth_resample.frag
     ${CMAKE_CURRENT_SOURCE_DIR}/bc7_encoder.comp
     ${CMAKE_CURRENT_SOURCE_DIR}/blit_color_float.frag
     ${CMAKE_CURRENT_SOURCE_DIR}/vulkan_blit_color_point.frag

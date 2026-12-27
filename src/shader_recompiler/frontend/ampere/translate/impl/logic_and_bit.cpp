@@ -183,16 +183,33 @@ void TranslatorVisitor::PRMT(const Instruction& insn) {
         return;
     }
 
+    const auto nibble = [sel](u32 i) { return (sel >> (i * 4U)) & 0xfU; };
     IR::U32 result = ir.Imm32(0U);
-    for (u32 i = 0; i < 4U; ++i) {
-        const u32 nib = (sel >> (i * 4U)) & 0xfU;
+    u32 count = 1U;
+    for (u32 i = 0; i < 4U; i += count) {
+        const u32 nib = nibble(i);
         const IR::U32 source = (nib & 4U) != 0 ? c : a;
         const u32 pos = (nib & 3U) * 8U;
-        const IR::U32 byte_val =
-            (nib & 8U) != 0
+        const bool replicates_sign = (nib & 8U) != 0;
+        count = 1U;
+        while (!replicates_sign && i + count < 4U && (nib & 3U) + count < 4U &&
+               nibble(i + count) == nib + count) {
+            ++count;
+        }
+        if (source.IsImmediate() && source.U32() == 0U) {
+            continue;
+        }
+        if (count == 4U) {
+            result = source;
+            break;
+        }
+        const IR::U32 value =
+            replicates_sign
                 ? ir.BitFieldExtract(source, ir.Imm32(pos + 7U), ir.Imm32(1U), true)
-                : ir.BitFieldExtract(source, ir.Imm32(pos), ir.Imm32(8U), false);
-        result = ir.BitFieldInsert(result, byte_val, ir.Imm32(i * 8U), ir.Imm32(8U));
+                : ir.BitFieldExtract(source, ir.Imm32(pos), ir.Imm32(count * 8U), false);
+        result = i == 0 && !replicates_sign
+                     ? value
+                     : ir.BitFieldInsert(result, value, ir.Imm32(i * 8U), ir.Imm32(count * 8U));
     }
     write_dst(result);
 }

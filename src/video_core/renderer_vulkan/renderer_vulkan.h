@@ -50,7 +50,8 @@ class RendererVulkan final : public VideoCore::RendererBase {
 public:
     explicit RendererVulkan(Core::Frontend::EmuWindow& emu_window,
                             Tegra::MaxwellDeviceMemoryManager& device_memory_, Tegra::GPU& gpu_,
-                            std::unique_ptr<Core::Frontend::GraphicsContext> context_);
+                            std::unique_ptr<Core::Frontend::GraphicsContext> context_,
+                            VideoCommon::ShaderWarm::LibraryProgramSource library_programs = {});
     ~RendererVulkan() override;
 
     void Composite(std::span<const Tegra::FramebufferConfig> framebuffers) override;
@@ -68,6 +69,8 @@ public:
     [[nodiscard]] std::string GetDeviceName() const override {
         return std::string{device.GetModelName()};
     }
+
+    [[nodiscard]] std::string GetDeviceDriverVersion() const override;
 
     [[nodiscard]] VideoCommon::Nvn::Sink* NvnSink() override {
         return nvn_context ? &*nvn_context : nullptr;

@@ -32,6 +32,9 @@ struct Factor {
     [[nodiscard]] constexpr bool Active() const noexcept {
         return up != Divisor();
     }
+    [[nodiscard]] constexpr bool Shrinks() const noexcept {
+        return up < Divisor();
+    }
     [[nodiscard]] constexpr u32 Scale(u32 value) const noexcept {
         if (value == 0) {
             return 0;
@@ -221,12 +224,44 @@ public:
     [[nodiscard]] size_t Size() const noexcept {
         return sizes.size();
     }
+    void AddMain(u32 width, u32 height) {
+        main_sizes.insert(Key(width, height));
+    }
+    void AddOutput(u32 width, u32 height) {
+        output_sizes.insert(Key(width, height));
+    }
+    [[nodiscard]] bool IsSmallIntermediate(u32 width, u32 height) const {
+        return IsFraction(width, height, SMALL_DIVISOR);
+    }
+    [[nodiscard]] bool IsHalfIntermediate(u32 width, u32 height) const {
+        const u64 key = Key(width, height);
+        return !main_sizes.contains(key) && !output_sizes.contains(key) &&
+               IsFraction(width, height, HALF_DIVISOR);
+    }
 
 private:
+    [[nodiscard]] bool IsFraction(u32 width, u32 height, s64 divisor) const {
+        if (width == 0 || height == 0) {
+            return false;
+        }
+        return std::ranges::any_of(main_sizes, [&](u64 key) {
+            const s64 main_width = static_cast<s64>(key >> 32);
+            const s64 main_height = static_cast<s64>(key & 0xFFFFFFFF);
+            const s64 skew = s64{width} * main_height - s64{height} * main_width;
+            return (s64{width} - 1) * divisor < main_width &&
+                   (s64{height} - 1) * divisor < main_height &&
+                   (skew < 0 ? -skew : skew) <= (std::max)(main_width, main_height);
+        });
+    }
+
+    static constexpr s64 SMALL_DIVISOR = 4;
+    static constexpr s64 HALF_DIVISOR = 2;
     static constexpr u64 Key(u32 width, u32 height) noexcept {
         return (u64{width} << 32) | height;
     }
     std::set<u64> sizes;
+    std::set<u64> main_sizes;
+    std::set<u64> output_sizes;
 };
 
 [[nodiscard]] inline bool PassScaled(const Factor& factor, std::span<const Shape> colors,
@@ -238,12 +273,21 @@ private:
         if (Classify(factor, shape) != Reason::Eligible) {
             return false;
         }
+        if ((factor.Shrinks() || depth == nullptr) &&
+            scene.IsSmallIntermediate(shape.width, shape.height)) {
+            return false;
+        }
+        if (depth == nullptr && scene.IsHalfIntermediate(shape.width, shape.height)) {
+            return false;
+        }
     }
     if (depth != nullptr) {
         if (Classify(factor, *depth) != Reason::Eligible) {
             return false;
         }
-        if (colors.empty() && !scene.Contains(depth->width, depth->height)) {
+        if (colors.empty() && (!scene.Contains(depth->width, depth->height) ||
+                               (factor.Shrinks() &&
+                                scene.IsSmallIntermediate(depth->width, depth->height)))) {
             return false;
         }
     }
@@ -299,6 +343,15 @@ struct CopyRegion {
     [[nodiscard]] constexpr bool operator==(const CopyRegion&) const noexcept = default;
 };
 
+[[nodiscard]] constexpr u32 ScaleCopySize(const Factor& factor, s32 at, u32 size) noexcept {
+    if (size == 0) {
+        return 0;
+    }
+    const s64 length =
+        factor.ScaleEdge(s64{at} + size, false) - factor.ScaleEdge(s64{at}, false);
+    return static_cast<u32>(std::clamp(length, s64{1}, s64{std::numeric_limits<u32>::max()}));
+}
+
 [[nodiscard]] constexpr CopyRegion ScaleCopy(const Factor& factor, const CopyRegion& region,
                                              u32 src_scaled_width, u32 src_scaled_height,
                                              u32 dst_scaled_width,
@@ -308,8 +361,8 @@ struct CopyRegion {
         .src_y = factor.ScaleStart(region.src_y),
         .dst_x = factor.ScaleStart(region.dst_x),
         .dst_y = factor.ScaleStart(region.dst_y),
-        .width = factor.Scale(region.width),
-        .height = factor.Scale(region.height),
+        .width = ScaleCopySize(factor, region.dst_x, region.width),
+        .height = ScaleCopySize(factor, region.dst_y, region.height),
     };
     const auto room = [](u32 size, s32 at) {
         return at < 0 ? 0u : (size > static_cast<u32>(at) ? size - static_cast<u32>(at) : 0u);

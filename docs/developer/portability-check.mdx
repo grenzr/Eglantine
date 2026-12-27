@@ -24,8 +24,8 @@ python3 -I tools/portability-check.py --target host src/common/settings.cpp
 ```
 
 Without file arguments it checks the C++ files changed from the merge base of
-`--base` (default: `origin/nx2-experimental`, or the current upstream branch) to
-the working tree, including untracked files. `--all-changed` names that mode
+`--base` (default: the current upstream branch, or `origin/nx2-experimental`
+when no upstream is set) to the working tree, including untracked files. `--all-changed` names that mode
 explicitly. With `FILES`, only those files are checked; a copy of a tracked file
 outside the checkout is matched to the unique `compile_commands.json` entry with
 the same name.

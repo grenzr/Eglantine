@@ -47,6 +47,7 @@ static_assert(SeparateSamplerBase + SeparateSamplerSlots * HandleStride == Handl
 constexpr u32 StorageBufferStride = 0x10;
 constexpr u32 StorageBufferSlots = 16;
 
+constexpr u32 DriverAlphaReferenceOffset = 0x614;
 constexpr u32 DriverDrawIdOffset = 0x648;
 constexpr u32 DriverMeshDimsOffset = 0x8e0;
 constexpr u32 DriverMeshFirstOffset = 0xf40;

@@ -685,7 +685,12 @@ struct AmpereBranchTableInfo {
         WritesDouble(insn) || (op == 0xb82 && insn.Bits(73, 3) >= 5U)) {
         return reg == rd + 1U;
     }
-    if (op == 0x381 || op == 0x981 || op == 0xb97 || op == 0xb60 || op == 0xf60 || op == 0x361 ||
+    if (op == 0x381 || op == 0x981) {
+        const u32 size = insn.Bits(73, 3);
+        const u32 count = size == 5U ? 2U : size < 5U ? 1U : 4U;
+        return reg >= rd && reg < rd + count;
+    }
+    if (op == 0xb97 || op == 0xb60 || op == 0xf60 || op == 0x361 ||
         op == 0x364 || op == 0xb63 || op == 0xf63 || op == 0xb66 || op == 0xf66 || op == 0x367 ||
         op == 0xb69 || op == 0xf69 || op == 0x36a || op == 0xb6c || op == 0xf6c || op == 0xb6f ||
         op == 0x370) {

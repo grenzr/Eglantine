@@ -2,12 +2,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 
+#include <algorithm>
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <cstdlib>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <unordered_set>
 
 #include <boost/container/small_vector.hpp>
@@ -15,6 +18,7 @@
 #include <fmt/format.h>
 
 #include "common/game_presets.h"
+#include "common/loading_signal.h"
 #include "common/logging.h"
 #include "common/scope_exit.h"
 #include "video_core/renderer_vulkan/nvn/nvn_debug.h"
@@ -23,12 +27,6 @@
 namespace Vulkan::Nvn {
 
 namespace {
-bool AllowSpeculativeLibraryWarmup(u64 title_id, const Device& device) {
-    constexpr u64 LIMITED_VRAM = u64{8} << 30;
-    return title_id != Settings::MarioKartWorldProgramId || !device.IsNvidia() ||
-           device.GetMainHeapSize() > LIMITED_VRAM;
-}
-
 bool AllowLiveGplOptimization(u64 title_id, const Device& device) {
     if (title_id != Settings::MarioKartWorldProgramId ||
         (!device.IsNvidia() && device.GetDriverID() != VK_DRIVER_ID_AMD_PROPRIETARY)) {
@@ -45,6 +43,7 @@ bool AllowLiveGplOptimization(u64 title_id, const Device& device) {
     }();
     return enabled;
 }
+
 }
 
 bool PipelineCache::Impl::ShaderSet::QueriesMatch(const TextureOracle& oracle) const {
@@ -61,6 +60,27 @@ bool PipelineCache::Impl::ShaderSet::QueriesMatch(const TextureOracle& oracle) c
     return true;
 }
 
+TranslationReads PipelineCache::Impl::ShaderSet::Reads() const {
+    const auto& stages = translated.stages;
+    const bool geometry = stages[STAGE_GEOMETRY].record != nullptr;
+    return {
+        .input_types = stages[STAGE_VERTEX].record ? stages[STAGE_VERTEX].record->input_types : 0U,
+        .vertex_types = stages[STAGE_VERTEX].record ? stages[STAGE_VERTEX].types_read : 0U,
+        .color_outputs = stages[STAGE_FRAGMENT].record ? stages[STAGE_FRAGMENT].types_read : 0U,
+        .topology = geometry,
+        .point_size = geometry || stages[STAGE_MESH].record != nullptr,
+    };
+}
+
+bool PipelineCache::Impl::ShaderSet::StateMatches(const TranslationState& current) const {
+    const auto reads = Reads();
+    const auto wanted = VisibleState(current, reads);
+    return std::ranges::any_of(states, [&](const TranslationState& state) {
+        const auto known = VisibleState(state, reads);
+        return std::memcmp(&known, &wanted, sizeof(known)) == 0;
+    });
+}
+
 std::shared_ptr<PipelineCache::Impl::ShaderSet> PipelineCache::Impl::FindShaderSet(
     const TranslationKey& key, const TextureOracle& oracle) {
     std::scoped_lock lock{translation_mutex};
@@ -69,17 +89,38 @@ std::shared_ptr<PipelineCache::Impl::ShaderSet> PipelineCache::Impl::FindShaderS
         return nullptr;
     }
     for (const std::shared_ptr<ShaderSet>& set : it->second) {
-        if (set->QueriesMatch(oracle)) {
+        if (set->StateMatches(key.state) && set->QueriesMatch(oracle)) {
+            if (!warming_thread &&
+                std::ranges::none_of(set->states, [&](const TranslationState& state) {
+                    return std::memcmp(&state, &key.state, sizeof(state)) == 0;
+                })) {
+                ++stat_sets_other_state;
+            }
             return set;
         }
     }
     return nullptr;
 }
 
+void PipelineCache::Impl::NoteShaderSetMiss(const TranslationKey& key) {
+    std::scoped_lock lock{translation_mutex};
+    const auto it = translations.find(key);
+    if (it == translations.end()) {
+        ++stat_set_misses_new;
+    } else if (std::ranges::any_of(it->second, [&](const std::shared_ptr<ShaderSet>& set) {
+                   return set->StateMatches(key.state);
+               })) {
+        ++stat_set_misses_textures;
+    } else {
+        ++stat_set_misses_state;
+    }
+}
+
 std::shared_ptr<PipelineCache::Impl::ShaderSet> PipelineCache::Impl::AddShaderSet(
     const TranslationKey& key, TranslateOutput translated) {
     auto set = std::make_shared<ShaderSet>();
     set->translated = std::move(translated);
+    set->states.push_back(key.state);
     std::scoped_lock lock{translation_mutex};
     translations[key].push_back(set);
     return set;
@@ -96,7 +137,18 @@ PipelineCache::Impl::TranslationHold::TranslationHold(Impl& impl_, const Transla
         flight = slot;
         ++flight->users;
     }
-    lock = std::unique_lock{flight->mutex};
+    lock = std::unique_lock{flight->mutex, std::try_to_lock};
+    if (!lock.owns_lock()) {
+        const auto start = std::chrono::steady_clock::now();
+        lock.lock();
+        if (!warming_thread) {
+            auto& activity = impl.warmup_activity;
+            const u64 ns = NanosecondsSince(start);
+            ++activity.hold_waits;
+            activity.hold_wait_ns += ns;
+            RaiseTo(activity.hold_wait_longest_ns, ns);
+        }
+    }
 }
 
 PipelineCache::Impl::TranslationHold::~TranslationHold() {
@@ -142,7 +194,21 @@ void PipelineCache::Impl::CreateShaderSetObjects(
             });
         }
         set.layout = layout;
+        set.objects_ready.store(true, std::memory_order_release);
     });
+}
+
+bool PipelineCache::Impl::MayOptimize(std::chrono::steady_clock::time_point requested) const {
+    constexpr std::chrono::seconds LONGEST_HOLD{60};
+    constexpr float BUSY_GPU = 0.6f;
+    if (Common::Loading::GpuLoad() < BUSY_GPU && MayWarmPrograms() && warmup_ready.load() &&
+        warmup_backlog.load() != 0 &&
+        std::chrono::steady_clock::now() - requested < LONGEST_HOLD) {
+        return false;
+    }
+    return async_outstanding == 0 &&
+           (Common::Loading::Active() ||
+            (optimizing == 0 && std::chrono::steady_clock::now() >= optimize_resume));
 }
 
 void PipelineCache::Impl::QueueOptimize(std::shared_ptr<GraphicsPipeline> pipeline,
@@ -157,11 +223,16 @@ void PipelineCache::Impl::QueueOptimize(std::shared_ptr<GraphicsPipeline> pipeli
         ++gpl_outstanding;
     }
     optimize_workers->QueueWork([this, pipeline = std::move(pipeline), set = std::move(set),
-                                 state, targets] {
+                                 state, targets,
+                                 requested = std::chrono::steady_clock::now()] {
         {
             std::unique_lock lock{async_mutex};
-            async_cv.wait(lock, [this] { return async_outstanding == 0 || stopping.load(); });
+            while (!stopping.load() && !MayOptimize(requested)) {
+                async_cv.wait_for(lock, std::chrono::milliseconds{20});
+            }
+            ++optimizing;
         }
+        const auto began = std::chrono::steady_clock::now();
         if (!stopping.load()) {
             const auto start = std::chrono::steady_clock::now();
             try {
@@ -224,6 +295,15 @@ void PipelineCache::Impl::QueueOptimize(std::shared_ptr<GraphicsPipeline> pipeli
             if (ns > 50'000'000) {
                 ++stat_gpl_optimize_slow;
             }
+            RaiseTo(stat_optimize_delay_max_ns, NanosecondsSince(requested));
+        }
+        {
+            constexpr std::chrono::steady_clock::duration LONGEST_REST =
+                std::chrono::milliseconds{100};
+            std::scoped_lock lock{async_mutex};
+            --optimizing;
+            const auto now = std::chrono::steady_clock::now();
+            optimize_resume = now + (std::min)(now - began, LONGEST_REST);
         }
         {
             std::scoped_lock lock{gpl_mutex};
@@ -231,88 +311,6 @@ void PipelineCache::Impl::QueueOptimize(std::shared_ptr<GraphicsPipeline> pipeli
         }
         gpl_cv.notify_all();
     });
-}
-
-void PipelineCache::Impl::OnPresent() {
-    present_counter.fetch_add(1, std::memory_order_relaxed);
-    QueueProgramWarmup();
-}
-
-void PipelineCache::Impl::ObserveProgram(const GraphicsRequest& request) {
-    if (GplEnabled() && options.prefetch_graphics) {
-        std::scoped_lock lock{gpl_mutex};
-        program_warmup.Observe(request);
-    }
-}
-
-void PipelineCache::Impl::QueueProgramWarmup() {
-    if (!optimize_workers || !options.prefetch_graphics || !loader_done.load() ||
-        live_recipe_compiles.load() || stopping.load() ||
-        !AllowSpeculativeLibraryWarmup(options.title_id, device) ||
-        stat_gpl_fast_links.load(std::memory_order_relaxed) == 0) {
-        return;
-    }
-    {
-        std::scoped_lock lock{gpl_mutex};
-        if (warming_program || !program_warmup.Ready()) {
-            return;
-        }
-        warming_program = true;
-        ++gpl_outstanding;
-    }
-    const auto done = [this] {
-        {
-            std::scoped_lock lock{gpl_mutex};
-            warming_program = false;
-            --gpl_outstanding;
-        }
-        gpl_cv.notify_all();
-    };
-    try {
-        optimize_workers->QueueWork([this, done] {
-            SCOPE_EXIT { done(); };
-            if (stopping.load() || live_recipe_compiles.load() ||
-                ShaderLog::Enabled() || !Debug::Get().dump_spirv.empty()) {
-                return;
-            }
-            try {
-                std::optional<ProgramWarmup::Work> work;
-                {
-                    std::scoped_lock lock{gpl_mutex};
-                    work = program_warmup.Next();
-                }
-                if (work) {
-                    WarmProgram(*work);
-                }
-            } catch (const std::exception& e) {
-                LOG_DEBUG(Render_Vulkan, "[nvn] skipped program warmup: {}", e.what());
-            }
-        });
-    } catch (...) {
-        done();
-        throw;
-    }
-}
-
-void PipelineCache::Impl::WarmProgram(const ProgramWarmup::Work& work) {
-    const auto& [state, targets] = work.recipe;
-    const auto translation =
-        MakeTranslationState(state, targets, vertex_input_mode, must_emulate_scaled_formats);
-    TranslateInput input;
-    input.purpose = TranslateInput::Purpose::ProgramHint;
-    input.oracle = &DEFAULT_ORACLE;
-    input.translation = &translation;
-    input.programs[STAGE_VERTEX] = &work.vertex;
-    input.programs[STAGE_FRAGMENT] = &work.fragment;
-
-    auto set = std::make_shared<ShaderSet>();
-    if (!Translate(input, set->translated) || stopping.load()) {
-        return;
-    }
-    std::array<const StageArtifact*, GRAPHICS_STAGE_COUNT> stages{};
-    stages[STAGE_VERTEX] = &set->translated.stages[STAGE_VERTEX];
-    stages[STAGE_FRAGMENT] = &set->translated.stages[STAGE_FRAGMENT];
-    AssembleGraphics(state, targets, stages, set, Assembly::WarmParts);
 }
 
 void PipelineCache::Impl::DeferOptimize(std::shared_ptr<GraphicsPipeline> pipeline,
@@ -365,80 +363,6 @@ void PipelineCache::Impl::NoteGraphicsUsed(GraphicsPipeline& pipeline) {
     }
 }
 
-void PipelineCache::Impl::PrepareProgram(const std::array<StageProgram, STAGE_COUNT>& stages,
-                                         std::shared_ptr<const void> owner) {
-    if (!prepare_workers || !owner || stopping.load(std::memory_order_relaxed)) {
-        return;
-    }
-    if (GplEnabled() && options.prefetch_graphics) {
-        std::scoped_lock lock{gpl_mutex};
-        program_warmup.Enqueue(stages, owner);
-    }
-    constexpr size_t MAX_STAGES = 128;
-    constexpr size_t MAX_BYTES = 8U << 20;
-    size_t bytes = 0;
-    for (const auto& stage : stages) {
-        if (stage.code && stage.control) {
-            bytes += stage.code->size() + stage.control->size();
-        }
-    }
-    u32 mask = 0;
-    {
-        std::scoped_lock lock{lowered_mutex};
-        if (preparation_stages >= MAX_STAGES || bytes > MAX_BYTES - preparation_bytes) {
-            return;
-        }
-        for (u32 i = 0; i < stages.size(); ++i) {
-            const auto& stage = stages[i];
-            if (stage.hash && stage.code && stage.control && !lowered.contains(stage.hash)) {
-                lowered.emplace(stage.hash, std::make_shared<Lowering>());
-                mask |= 1U << i;
-                if (preparation_stages + std::popcount(mask) == MAX_STAGES) {
-                    break;
-                }
-            }
-        }
-        if (!mask) {
-            return;
-        }
-        preparation_stages += std::popcount(mask);
-        preparation_bytes += bytes;
-    }
-    {
-        std::scoped_lock lock{gpl_mutex};
-        ++gpl_outstanding;
-    }
-    const auto done = [this, mask, bytes] {
-        {
-            std::scoped_lock lock{lowered_mutex};
-            preparation_stages -= std::popcount(mask);
-            preparation_bytes -= bytes;
-        }
-        {
-            std::scoped_lock lock{gpl_mutex};
-            --gpl_outstanding;
-        }
-        gpl_cv.notify_all();
-    };
-    try {
-        prepare_workers->QueueWork([this, stages, mask, done, owner = std::move(owner)] {
-            SCOPE_EXIT { done(); };
-            try {
-                for (u32 i = 0; i < stages.size() && !stopping.load(); ++i) {
-                    if (mask & (1U << i)) {
-                        (void)GetLowered(stages[i], i, true);
-                    }
-                }
-            } catch (const std::exception& e) {
-                LOG_WARNING(Render_Vulkan, "[nvn] background shader preparation failed: {}", e.what());
-            }
-        });
-    } catch (...) {
-        done();
-        throw;
-    }
-}
-
 std::shared_ptr<PipelineCache::Impl::ShaderSet> PipelineCache::Impl::FindShaderSetOf(
     const TranslationKey& key, const std::array<StageArtifact, GRAPHICS_STAGE_COUNT>& stages) {
     std::scoped_lock lock{translation_mutex};
@@ -455,6 +379,9 @@ std::shared_ptr<PipelineCache::Impl::ShaderSet> PipelineCache::Impl::FindShaderS
                    (!have || have->id == want->id);
         }
         if (same) {
+            if (!set->StateMatches(key.state)) {
+                set->states.push_back(key.state);
+            }
             return set;
         }
     }
@@ -489,7 +416,7 @@ void PipelineCache::Impl::QueueWarmShaderParts(
     const std::vector<Disk::GraphicsPipelineRecord>& records,
     const std::unordered_map<Disk::ContentId, StageArtifact, Disk::ContentIdHash>& shaders) {
     if (stat_gpl_fast_links.load(std::memory_order_relaxed) == 0 ||
-        !AllowSpeculativeLibraryWarmup(options.title_id, device)) {
+        !AllowSpeculativeLibraryWarmup(device)) {
         return;
     }
     constexpr size_t WARM_JOBS = 4;

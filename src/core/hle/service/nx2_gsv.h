@@ -31,6 +31,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/frame_stats.h"
 #include "common/alignment.h"
 #include "common/div_ceil.h"
 #include "common/frame_capture_list.h"
@@ -2307,6 +2308,7 @@ private:
         }
         const auto paced = std::chrono::steady_clock::now();
         VideoCommon::Nx2Spikes::OnPresent(entered, waited, composited, paced);
+        Common::FrameStats::NoteGuestPresent(paced);
         Nx2Sampler::NotePresent();
         if (const auto* const process = system.ApplicationProcess(); process != nullptr) {
             if (const u64 address = process->GetOotDeltaAddress(); address != 0) {
@@ -3428,6 +3430,7 @@ public:
             m_writing = false;
             m_writing_completed = false;
             m_parameter_sets = std::move(state.parameter_sets);
+            m_setup.Restore(m_parameter_sets);
             m_registered = std::set<u32>(state.registered.begin(), state.registered.end());
             m_release_fences.clear();
             for (const auto& f : state.release_fences) {
@@ -3535,6 +3538,7 @@ private:
 
     static constexpr u32 NoSyncpoint = ~0U;
     static constexpr size_t MaxDecodedAhead = 2;
+    static constexpr std::chrono::milliseconds FeedAheadWait{60};
     static constexpr u32 HostSyncpoints = 192;
     static constexpr u32 MaxDroppedInARow = 30;
     static constexpr size_t MaxHeldForPacing = 2;
@@ -3583,6 +3587,7 @@ private:
     void Configure(HLERequestContext& ctx) {
         const auto* w = ctx.CommandBuffer();
         std::string codec;
+        Tegra::Host1x::VideoSetupData setup;
         std::span<const u8> name_buf;
         if (!ctx.BufferDescriptorA().empty()) {
             name_buf = ctx.ReadBufferA(0);
@@ -3595,6 +3600,9 @@ private:
                          strnlen(reinterpret_cast<const char*>(name_buf.data()), name_buf.size()));
         }
         if (!name_buf.empty()) {
+            if (setup.Configure(name_buf)) {
+                codec = "video/avc";
+            }
             if (codec.empty()) {
                 const std::string_view sv{reinterpret_cast<const char*>(name_buf.data()), name_buf.size()};
                 for (const auto& candidate : {"video/avc", "video/vp9", "video/vp8", "video/hevc"}) {
@@ -3610,13 +3618,17 @@ private:
             }
         }
         Log(ctx, "configure");
-        LOG_INFO(Service, "{} configure codec \"{}\" {}x{} rate {}", GetServiceName(), codec, w[5],
-                 w[6], w[7]);
+        LOG_INFO(Service, "{} configure codec \"{}\" {}x{} rate {}, {} parameter sets",
+                 GetServiceName(), codec, w[5], w[6], w[7], setup.Count());
         {
             std::scoped_lock lk{m_mutex};
             if (!codec.empty() && codec != m_codec) {
                 m_parameter_sets.clear();
             }
+            if (setup.Count() != 0) {
+                m_parameter_sets = setup.Sets();
+            }
+            m_setup = std::move(setup);
             m_codec = std::move(codec);
             m_width = w[5];
             m_height = w[6];
@@ -4019,6 +4031,7 @@ private:
             }
             if (m_flush) {
                 m_flush = false;
+                m_setup.Restart();
                 m_decoded.clear();
                 m_last_decoded_pts = 0;
                 m_frame_interval = 16'667;
@@ -4107,6 +4120,7 @@ private:
                              GetServiceName(), input.pts, m_keyframe_drops);
                 }
             }
+            m_setup.Apply(m_codec, input.data);
             if (!input.end && Core::SaveState::Enabled()) {
                 Tegra::Host1x::CollectVideoParameterSets(m_codec, input.data, m_parameter_sets);
             }
@@ -4117,9 +4131,30 @@ private:
                 LOG_INFO(Service, "{} empty codec, detected H.264 stream: using \"{}\"",
                          GetServiceName(), codec);
             }
+            const bool open_decoder = !decoder || decoder->Name() != codec;
+            u32 frame_threads = 1;
+            if (open_decoder && !Core::Det::ModeActive()) {
+                frame_threads = Tegra::Host1x::Nx2VideoDecoder::CpuFrameThreads(codec);
+                if (frame_threads > 1) {
+                    const auto fed_ahead = [&] {
+                        return m_inputs.Size() >= frame_threads + MaxDecodedAhead;
+                    };
+                    m_cv.wait_for(lk, FeedAheadWait, [&] {
+                        return m_quit || m_flush || !m_inputs.HasRoom() || fed_ahead();
+                    });
+                    if (m_quit || m_flush) {
+                        continue;
+                    }
+                    if (!fed_ahead()) {
+                        frame_threads = 1;
+                    }
+                }
+            }
             lk.unlock();
-            if (!decoder || decoder->Name() != codec) {
-                decoder = std::make_unique<Tegra::Host1x::Nx2VideoDecoder>(codec);
+            if (open_decoder) {
+                decoder = std::make_unique<Tegra::Host1x::Nx2VideoDecoder>(codec, frame_threads);
+                LOG_INFO(Service, "{} decodes \"{}\" with {} CPU frame threads", GetServiceName(),
+                         codec, frame_threads);
             }
             pictures.clear();
             decoder->Decode(input.data, input.pts, pictures);
@@ -4315,6 +4350,7 @@ private:
     bool m_wait_keyframe{};
     u64 m_keyframe_drops{};
     std::vector<std::vector<u8>> m_parameter_sets;
+    Tegra::Host1x::VideoSetupData m_setup;
     static_assert(Tegra::Host1x::MaxVideoParameterSets ==
                       Core::SaveState::ServiceBlobs::Nx2VideoState::MaxParameterSets &&
                   Tegra::Host1x::MaxVideoParameterSetSize ==

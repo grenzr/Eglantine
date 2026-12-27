@@ -8,6 +8,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <iterator>
 #include <utility>
@@ -40,6 +41,9 @@ namespace FileSys {
 namespace FS = Common::FS;
 
 namespace {
+
+constexpr u64 SharedReadMinimumSize = 16ULL << 20;
+constexpr std::size_t MaxIdleHandles = 4;
 
 size_t MaxOpenFiles() {
 #ifdef _WIN32
@@ -348,7 +352,59 @@ bool RealVfsFile::IsReadable() const {
     return True(perms & OpenMode::Read);
 }
 
+bool RealVfsFile::SupportsConcurrentReads() const {
+    std::call_once(shared_reads_once, [this] {
+        shared_reads = perms == OpenMode::Read && GetSize() >= SharedReadMinimumSize;
+    });
+    return shared_reads;
+}
+
+std::optional<std::size_t> RealVfsFile::ReadShared(std::span<u8> out, std::size_t offset) const {
+    std::shared_ptr<FS::IOFile> handle;
+    {
+        std::scoped_lock lk{idle_handles_mutex};
+        if (!idle_handles.empty()) {
+            handle = std::move(idle_handles.back());
+            idle_handles.pop_back();
+        }
+    }
+    if (!handle) {
+        handle = FS::FileOpen(path, FS::FileAccessMode::Read, FS::FileType::BinaryFile);
+    }
+    if (!handle || !handle->IsOpen()) {
+        return std::nullopt;
+    }
+    std::size_t read = 0;
+    if (handle->Seek(static_cast<s64>(offset))) {
+        std::size_t part = read_part.load(std::memory_order_relaxed);
+        while (read < out.size()) {
+            const auto piece = out.subspan(read, std::min(part, out.size() - read));
+            const auto start = std::chrono::steady_clock::now();
+            const std::size_t got = handle->ReadSpan(piece);
+            read += got;
+            if (got != piece.size()) {
+                break;
+            }
+            if (got == part) {
+                part = NextReadPart(part, std::chrono::duration_cast<std::chrono::microseconds>(
+                                              std::chrono::steady_clock::now() - start));
+                read_part.store(part, std::memory_order_relaxed);
+            }
+        }
+    }
+    std::scoped_lock lk{idle_handles_mutex};
+    if (idle_handles.size() < MaxIdleHandles) {
+        idle_handles.push_back(std::move(handle));
+    }
+    return read;
+}
+
 std::size_t RealVfsFile::Read(u8* data, std::size_t length, std::size_t offset) const {
+    if (SupportsConcurrentReads()) {
+        if (const auto read = ReadShared(std::span{data, length}, offset)) {
+            return *read;
+        }
+    }
     auto lk = base.RefreshReference(path, perms, *reference);
     if (!reference->file || !reference->file->Seek(static_cast<s64>(offset))) {
         return 0;

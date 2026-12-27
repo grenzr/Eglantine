@@ -11,6 +11,7 @@
 
 #include "common/common_funcs.h"
 #include "common/common_types.h"
+#include "core/arm/stall_gate.h"
 #include "core/hardware_properties.h"
 
 #include "core/hle/kernel/svc_types.h"
@@ -44,10 +45,6 @@ DECLARE_ENUM_FLAG_OPERATORS(HaltReason);
 enum class Architecture {
     AArch64,
     AArch32,
-};
-
-struct StallGate {
-    std::atomic<u32> stalls{0};
 };
 
 class ArmInterface {

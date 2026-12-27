@@ -10,6 +10,10 @@
 
 #include "common/thread_worker.h"
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 TEST_CASE("ThreadWorker: destruction drops the queued backlog", "[common]") {
     constexpr int NumWorkers = 4;
     std::atomic<int> started{};
@@ -52,3 +56,28 @@ TEST_CASE("ThreadWorker: WaitForRequests finishes the queue", "[common]") {
     workers.WaitForRequests();
     REQUIRE(done == 100);
 }
+
+#ifdef _WIN32
+TEST_CASE("RaisableThread: a raise never lowers a thread and restore undoes it", "[common]") {
+    std::jthread{[] {
+        Common::SetCurrentThreadPriority(Common::ThreadPriority::Low);
+        Common::RaisableThread low;
+        low.Raise(Common::ThreadPriority::Normal);
+        CHECK(GetThreadPriority(GetCurrentThread()) == THREAD_PRIORITY_NORMAL);
+        {
+            Common::RaisableThread nested;
+            nested.Raise();
+            CHECK(GetThreadPriority(GetCurrentThread()) == THREAD_PRIORITY_ABOVE_NORMAL);
+            nested.Restore();
+        }
+        CHECK(GetThreadPriority(GetCurrentThread()) == THREAD_PRIORITY_NORMAL);
+        low.Restore();
+        CHECK(GetThreadPriority(GetCurrentThread()) == THREAD_PRIORITY_BELOW_NORMAL);
+
+        Common::SetCurrentThreadPriority(Common::ThreadPriority::High);
+        Common::RaisableThread high;
+        high.Raise(Common::ThreadPriority::Normal);
+        CHECK(GetThreadPriority(GetCurrentThread()) == THREAD_PRIORITY_ABOVE_NORMAL);
+    }}.join();
+}
+#endif

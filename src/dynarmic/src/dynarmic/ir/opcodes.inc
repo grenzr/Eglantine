@@ -89,6 +89,7 @@ OPCODE(ZeroExtendByteToLong,                                U64,            U8  
 OPCODE(ZeroExtendHalfToLong,                                U64,            U16                                                             )
 OPCODE(ZeroExtendWordToLong,                                U64,            U32                                                             )
 OPCODE(ZeroExtendLongToQuad,                                U128,           U64                                                             )
+OPCODE(ZeroExtendWordToQuad,                                U128,           U32                                                             )
 OPCODE(ByteReverseWord,                                     U32,            U32                                                             )
 OPCODE(ByteReverseHalf,                                     U16,            U16                                                             )
 OPCODE(ByteReverseDual,                                     U64,            U64                                                             )

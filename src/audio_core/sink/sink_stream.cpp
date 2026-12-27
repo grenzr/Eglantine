@@ -31,6 +31,13 @@ void SinkStream::AppendBuffer(SinkBuffer& buffer, std::span<s16> samples) {
     if (type == StreamType::In)
         return;
 
+    if (const auto silence = sound_onset.Add(samples, buffer.frames)) {
+        LOG_INFO(Audio_Sink,
+                 "{} sound begins after {} ms of silence, {} buffers queued, voice starts: {}", name,
+                 *silence, GetQueueSize(),
+                 VoiceStarts::Instance().Describe(VoiceStarts::Clock::now()));
+    }
+
     constexpr s32 min = (std::numeric_limits<s16>::min)();
     constexpr s32 max = (std::numeric_limits<s16>::max)();
 

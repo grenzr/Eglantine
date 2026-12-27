@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 
+#include <random>
 #include <array>
 #include <cstdint>
 #include <initializer_list>
@@ -272,6 +273,111 @@ TEST_CASE("NVN pass reads: unknown reads conflict with every write, a new pass f
     CHECK_FALSE(reads.CoversAllReads());
     CHECK_FALSE(reads.AnyOrdered());
     CHECK_FALSE(reads.WriteConflicts(&pool, 0, 64));
+}
+
+TEST_CASE("NVN pass reads: logged reads give the same answers as reads joined at once",
+          "[nvn][barrier]") {
+    std::mt19937 random{7};
+    const int pools[9]{};
+    PassReadTracker logged{true};
+    PassReadTracker joined{false};
+    u32 conflicts = 0;
+    for (u32 step = 0; step < 200000; ++step) {
+        const int* const pool = &pools[random() % 9];
+        const u64 begin = random() % 4096;
+        const u64 end = begin + random() % 64;
+        const u32 action = random() % 1000;
+        if (action < 900) {
+            logged.NoteRead(pool, begin, end);
+            joined.NoteRead(pool, begin, end);
+        } else if (action < 930) {
+            logged.OnBarrier();
+            joined.OnBarrier();
+        } else if (action < 995) {
+            const bool conflict = joined.WriteConflicts(pool, begin, end);
+            conflicts += conflict ? 1 : 0;
+            REQUIRE(logged.WriteConflicts(pool, begin, end) == conflict);
+        } else if (action < 996) {
+            logged.NoteUnknownRead();
+            joined.NoteUnknownRead();
+        } else {
+            logged.Clear();
+            joined.Clear();
+        }
+        REQUIRE(logged.AnyOrdered() == joined.AnyOrdered());
+        REQUIRE(logged.CoversAllReads() == joined.CoversAllReads());
+    }
+    CHECK(conflicts > 100);
+
+    logged.Clear();
+    for (size_t i = 0; i < 3 * PassReadTracker::MAX_DEFERRED; ++i) {
+        logged.NoteRead(&pools[1], 100 + i, 101 + i);
+    }
+    logged.OnBarrier();
+    CHECK(logged.WriteConflicts(&pools[1], 100, 101));
+    CHECK_FALSE(logged.WriteConflicts(&pools[1], 0, 100));
+}
+
+TEST_CASE("NVN pass reads: resources that share a slot keep their own ranges and barriers",
+          "[nvn][barrier]") {
+    alignas(4096) static const u8 storage[4096]{};
+    const u8* const first = storage;
+    const u8* const second = storage + 1024;
+    const u8* const third = storage + 2048;
+    for (const bool defer : {true, false}) {
+        INFO("logged " << defer);
+        PassReadTracker reads{defer};
+        reads.NoteRead(first, 0, 64);
+        reads.NoteRead(second, 256, 512);
+        reads.OnBarrier();
+        reads.NoteRead(first, 1024, 2048);
+        reads.NoteRead(third, 0, 64);
+        CHECK(reads.WriteConflicts(first, 0, 64));
+        CHECK_FALSE(reads.WriteConflicts(first, 1024, 2048));
+        CHECK(reads.WriteConflicts(second, 256, 512));
+        CHECK_FALSE(reads.WriteConflicts(second, 0, 64));
+        CHECK_FALSE(reads.WriteConflicts(third, 0, 64));
+        reads.NoteRead(first, 4096, 8192);
+        reads.OnBarrier();
+        CHECK(reads.WriteConflicts(first, 1024, 2048));
+        CHECK(reads.WriteConflicts(first, 4096, 8192));
+        CHECK(reads.WriteConflicts(third, 0, 64));
+        CHECK_FALSE(reads.WriteConflicts(third, 64, 128));
+        reads.NoteRead(second, 1024, 2048);
+        reads.Clear();
+        reads.OnBarrier();
+        CHECK_FALSE(reads.AnyOrdered());
+        reads.NoteRead(third, 0, 64);
+        reads.OnBarrier();
+        CHECK(reads.WriteConflicts(third, 0, 64));
+        CHECK_FALSE(reads.WriteConflicts(second, 1024, 2048));
+    }
+
+    std::mt19937 random{11};
+    PassReadTracker logged{true};
+    PassReadTracker joined{false};
+    u32 conflicts = 0;
+    for (u32 step = 0; step < 200000; ++step) {
+        const u8* const resource = storage + 1024 * (random() % 4) + 16 * (random() % 3);
+        const u64 begin = random() % 4096;
+        const u64 end = begin + random() % 64;
+        const u32 action = random() % 1000;
+        if (action < 900) {
+            logged.NoteRead(resource, begin, end);
+            joined.NoteRead(resource, begin, end);
+        } else if (action < 940) {
+            logged.OnBarrier();
+            joined.OnBarrier();
+        } else if (action < (step % 100000 < 60000 ? 940u : 995u)) {
+            const bool conflict = joined.WriteConflicts(resource, begin, end);
+            conflicts += conflict ? 1 : 0;
+            REQUIRE(logged.WriteConflicts(resource, begin, end) == conflict);
+        } else if (step % 100000 >= 60000) {
+            logged.Clear();
+            joined.Clear();
+        }
+    }
+    CHECK(conflicts > 100);
 }
 
 TEST_CASE("NVN pass reads: indexed resources remain distinct across growth and pass resets",

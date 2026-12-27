@@ -27,8 +27,9 @@ public:
     using CodecBackend = Nx2VideoDecoder::CodecBackend;
     using ReceiveResult = Nx2VideoDecoder::ReceiveResult;
 
-    static std::unique_ptr<Nx2VideoDecoder> Open(std::string_view mime, CodecBackend backend) {
-        return std::unique_ptr<Nx2VideoDecoder>{new Nx2VideoDecoder{mime, std::move(backend)}};
+    static std::unique_ptr<Nx2VideoDecoder> Open(std::string_view mime, CodecBackend backend,
+                                                 u32 cpu_frame_threads = 1) {
+        return std::unique_ptr<Nx2VideoDecoder>{new Nx2VideoDecoder{mime, std::move(backend), cpu_frame_threads}};
     }
 };
 
@@ -510,4 +511,135 @@ TEST_CASE("Nx2 video decodes on the CPU even with GPU video decoding", "[nx2_vid
     const auto pts = decoder.Play(Packets(), Fault::None);
     CHECK(pts == all_frames);
     CHECK(decoder.formats == std::vector<int>(pts.size(), AV_PIX_FMT_YUV420P));
+}
+
+TEST_CASE("Nx2 video leaves the guest cores free when it decodes on several threads",
+          "[nx2_video]") {
+    CHECK(Nx2VideoDecoder::CpuFrameThreads(Avc(), 0) == 1);
+    CHECK(Nx2VideoDecoder::CpuFrameThreads(Avc(), 4) == 1);
+    CHECK(Nx2VideoDecoder::CpuFrameThreads(Avc(), 6) == 1);
+    CHECK(Nx2VideoDecoder::CpuFrameThreads(Avc(), 8) == 2);
+    CHECK(Nx2VideoDecoder::CpuFrameThreads("video/x-vnd.on2.vp9", 64) == 1);
+    CHECK(Nx2VideoDecoder::CpuFrameThreads(Avc(), 64) == Nx2VideoDecoder::MaxCpuFrameThreads);
+}
+
+TEST_CASE("Nx2 video frame threads give every picture at the start, after a flush and at the end",
+          "[nx2_video]") {
+    using Access = Tegra::Host1x::Nx2VideoDecoderTestAccess;
+    const auto previous_mode = Settings::values.nvdec_emulation.GetValue();
+    Settings::values.nvdec_emulation.SetValue(Settings::NvdecEmulation::Cpu);
+    SCOPE_EXIT {
+        Settings::values.nvdec_emulation.SetValue(previous_mode);
+    };
+    const auto packets = Packets();
+    const auto pixels = [](const Nx2Picture& picture) {
+        const AVFrame* frame = picture.frame->GetFrame();
+        std::vector<u8> out;
+        for (int y = 0; y < frame->height; ++y) {
+            const u8* row = frame->data[0] + static_cast<ptrdiff_t>(y) * frame->linesize[0];
+            out.insert(out.end(), row, row + frame->width);
+        }
+        return out;
+    };
+    std::vector<std::vector<u8>> expected;
+    for (const u32 threads : {1U, 2U, Nx2VideoDecoder::MaxCpuFrameThreads}) {
+        const auto decoder = Access::Open(Avc(), {
+            .initialize_hardware = [](auto&, auto&, const auto&) { return false; },
+            .open = [threads](auto& context, const auto& codec, bool) {
+                const bool opened = context.OpenContext(codec);
+                if (threads > 1) {
+                    CHECK(context.GetCodecContext()->active_thread_type == FF_THREAD_FRAME);
+                    CHECK(context.GetCodecContext()->thread_count == static_cast<int>(threads));
+                }
+                return opened;
+            },
+            .send = [](auto& context, const AVPacket* packet, bool) {
+                return avcodec_send_packet(context.GetCodecContext(), packet);
+            },
+            .receive = [](auto& context, bool) -> Access::ReceiveResult {
+                auto frame = context.ReceiveFrame();
+                return {std::move(frame), context.ReceiveFailed()};
+            },
+        }, threads);
+        REQUIRE(decoder->IsOpen());
+        for (const size_t count : {size_t{1}, size_t{3}, size_t{40}}) {
+            std::vector<Nx2Picture> pictures;
+            for (size_t i = 0; i < 7; ++i) {
+                decoder->Decode(packets[i % packets.size()], 1000 + i, pictures);
+            }
+            decoder->Reset();
+            pictures.clear();
+            for (size_t i = 0; i < count; ++i) {
+                decoder->Decode(packets[i % packets.size()], i, pictures);
+                CHECK(pictures.size() + threads > i);
+            }
+            decoder->Drain(pictures);
+            REQUIRE(pictures.size() == count);
+            for (size_t i = 0; i < count; ++i) {
+                CHECK(pictures[i].pts == i);
+                if (i == expected.size()) {
+                    expected.push_back(pixels(pictures[i]));
+                }
+                CHECK(pixels(pictures[i]) == expected[i]);
+            }
+        }
+    }
+}
+
+TEST_CASE("Nx2 video takes the parameter sets from the setup data", "[nx2_video]") {
+    using Tegra::Host1x::VideoSetupData;
+    constexpr std::span<const u8> stream{clip};
+    const auto sps = stream.subspan(10, 22);
+    const auto pps = stream.subspan(36, 5);
+    const auto packets = [&] {
+        auto out = Packets();
+        for (const size_t i : {size_t{0}, size_t{2}}) {
+            out[i].erase(out[i].begin() + 6, out[i].begin() + 41);
+        }
+        return out;
+    };
+    Packet annex_b(stream.begin() + 6, stream.begin() + 41);
+    Packet avcc{1, sps[1], sps[2], sps[3], 0xff, 0xe1, 0, static_cast<u8>(sps.size())};
+    avcc.insert(avcc.end(), sps.begin(), sps.end());
+    avcc.insert(avcc.end(), {1, 0, static_cast<u8>(pps.size())});
+    avcc.insert(avcc.end(), pps.begin(), pps.end());
+
+    Decoder bare{Settings::NvdecEmulation::Cpu, Fault::None, Avc()};
+    CHECK(bare.Play(packets(), Fault::None).empty());
+
+    const auto named = [](size_t zeros, const Packet& data) {
+        constexpr std::string_view name{"video/avc"};
+        Packet out(name.begin(), name.end());
+        out.insert(out.end(), zeros, 0);
+        out.insert(out.end(), data.begin(), data.end());
+        return out;
+    };
+    for (const auto& data :
+         {annex_b, avcc, named(1, annex_b), named(23, annex_b), named(1, avcc)}) {
+        VideoSetupData setup;
+        REQUIRE(setup.Configure(data));
+        CHECK(setup.Count() == 2);
+        Decoder decoder{Settings::NvdecEmulation::Cpu, Fault::None, Avc()};
+        for (int round = 0; round < 2; ++round) {
+            auto input = packets();
+            for (auto& packet : input) {
+                setup.Apply(Avc(), packet);
+            }
+            CHECK(input[0].size() > packets()[0].size());
+            CHECK(input[2] == packets()[2]);
+            CHECK(decoder.Play(input, Fault::None) == all_frames);
+            decoder.decoder->Reset();
+            setup.Restart();
+        }
+    }
+
+    VideoSetupData setup;
+    const std::string_view name{"video/avc"};
+    CHECK_FALSE(setup.Configure({reinterpret_cast<const u8*>(name.data()), name.size()}));
+    CHECK_FALSE(setup.Configure({}));
+    CHECK_FALSE(setup.Configure(named(23, {})));
+    CHECK_FALSE(setup.Configure(std::span{avcc}.first(20)));
+    Packet untouched = packets()[0];
+    setup.Apply(Avc(), untouched);
+    CHECK(untouched == packets()[0]);
 }

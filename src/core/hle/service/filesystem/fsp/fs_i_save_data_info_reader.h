@@ -9,6 +9,7 @@
 #include <vector>
 #include "common/common_types.h"
 #include "core/hle/service/cmif_types.h"
+#include "core/hle/service/filesystem/fsp/fs_service_lock.h"
 #include "core/hle/service/service.h"
 
 namespace Service::FileSystem {
@@ -48,6 +49,11 @@ private:
     std::shared_ptr<SaveDataController> save_data_controller;
     std::vector<SaveDataInfo> info;
     u64 next_entry_index = 0;
+
+protected:
+    std::unique_lock<std::mutex> LockService() noexcept override {
+        return LockFileServices();
+    }
 };
 
 }

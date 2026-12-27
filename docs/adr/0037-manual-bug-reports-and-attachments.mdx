@@ -1,0 +1,62 @@
+---
+title: "ADR 0037: Manual bug reports can include a description, log and frame images"
+sidebar_label: "0037 Manual bug reports and frame attachments"
+---
+
+# ADR 0037: Manual bug reports can include a description, log and frame images
+
+- Status: Accepted; amends [ADR 0035](./0035-opt-in-crash-reports.mdx) and
+  [ADR 0036](./0036-optional-redacted-crash-logs.mdx)
+- Date: 2026-12-25
+
+## Context
+
+Automatic crash reports from ADR 0035 are deliberately small and anonymous, which makes them quick
+to triage but unsuitable for visual bugs and other problems that do not crash the emulator. Players
+need a way to report a bug while the game is running, describe what they saw, and attach the
+current frame so maintainers can inspect the rendering passes that produced it.
+
+Free text and game images are personal data in a way the fixed automatic schema is not: the text
+can contain names or paths, and a screenshot or color attachment can show game content or private
+details. They therefore need explicit, per-report consent, previews, optional inclusion, bounded
+sizes and clear retention and erasure rules.
+
+## Decision
+
+- Eglantine offers **Help → Report a Bug...** and a **Ctrl+F12** hotkey at any time. The manual
+  report dialog is opt-in like the crash dialog: nothing is sent until the player chooses
+  **Send report**, and **Cancel** closes without creating a pending report.
+- A manual report uses the same fixed metadata as an automatic report with `kind: manual`, empty
+  failure stack frames, an optional free-text `description` (up to 4,000 characters), the optional
+  redacted recent log, and optional frame images. Automatic kinds reject descriptions and
+  attachments in the server validator.
+- When a game is running, Eglantine asks its existing GPU debug capture path for a preview-only
+  capture of the next presented frame. The capture skips raw texture dumps, bounds each preview,
+  and takes the presented frame as a screenshot plus the unique pass color attachments (at most
+  31 color attachments and one screenshot, each at most 1.5 MiB and 7.5 MiB in total). The dialog
+  shows thumbnails and a checkbox per image; the player can uncheck the log or any image before
+  sending. Images are re-encoded to PNG or JPEG as needed and sent as base64 in the fixed report
+  schema.
+- The report server accepts an attachment object with `name`, `kind` (`screenshot`,
+  `color_attachment` or `present`), `mime` (`image/png` or `image/jpeg`) and `data_base64`,
+  validates names, kinds, MIME types, base64 and per-item and total size limits, and stores the
+  validated report in the same SQLite store with the same retention and deletion key. The privacy
+  notice and policy version (now 3) explain that manual reports are not anonymous, that typed text
+  and frame images are not redacted, and that the player chooses which images to include.
+- Frame capture uses `VideoCore::Nx2Debug` with a reference-counted capture session and automatic
+  consumer selection, so the feature works with both the emulated GPU and VTX-HLE paths without
+  requiring the debug server to be enabled. A failed or timed-out capture leaves the report usable
+  with text and log only and shows the reason in the dialog.
+- The upload limit grows to 16 MiB on the server and nginx allows 20 MiB request bodies, covering
+  the bounded base64 attachments plus metadata and log.
+
+## Consequences
+
+- Players can report visual and other non-crashing problems with context maintainers could not
+  get from automatic reports.
+- Manual reports are not anonymous. The privacy notice says so, the dialog shows image previews
+  and per-image checkboxes, and the server validates bounds but cannot redact image content or
+  free text.
+- Adding or changing attachment kinds, fields or limits requires updating the client dialog, the
+  server validator, the privacy notice with a new policy version, the server tests and this ADR
+  family.

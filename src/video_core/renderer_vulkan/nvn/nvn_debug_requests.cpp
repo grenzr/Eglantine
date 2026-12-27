@@ -184,6 +184,8 @@ void Context::Impl::ServiceDebugRequests() {
             .frame = std::make_shared<DebugCaptureFrame>(DebugCaptureOptions{
                 .sampled = request->sampled,
                 .buffers = request->buffers,
+                .previews_only = request->previews_only,
+                .preview_max = request->preview_max,
                 .sampled_max_bytes = static_cast<size_t>(request->sampled_max_bytes),
                 .sampled_tics = std::move(request->sampled_tics),
                 .max_bytes = limits.max_bytes,
@@ -261,6 +263,8 @@ void Context::Impl::QueueDebugCapture(const InFlight::Capture& capture) const tr
         job.draws = frame->draws;
         job.dispatches = frame->dispatches;
         job.buffers = frame->Options().buffers;
+        job.previews_only = frame->Options().previews_only;
+        job.preview_max = frame->Options().preview_max;
         job.present_sequence = frame->Sequence();
         job.collect_truncated = frame->Truncated();
     }

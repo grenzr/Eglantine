@@ -264,6 +264,64 @@ TEST_CASE("Rescale: a pass is scaled only when every attachment is eligible", "[
     CHECK(scene.Size() == 1);
 }
 
+TEST_CASE("Rescale: small targets of the scene stay at the guest size",
+          "[nvn][rescale]") {
+    const Factor shrink{3, 2};
+    const auto sized = [](Shape shape, u32 width, u32 height) {
+        shape.width = width;
+        shape.height = height;
+        return shape;
+    };
+    const auto scaled = [&](const Factor& factor, u32 width, u32 height,
+                            const Rescale::SceneSizes& scene) {
+        const std::array<Shape, 1> color{sized(SceneColor(), width, height)};
+        return Rescale::PassScaled(factor, color, nullptr, scene);
+    };
+    Rescale::SceneSizes scene;
+    CHECK(scaled(shrink, 640, 360, scene));
+    scene.Add(2560, 1440);
+    CHECK(scaled(shrink, 640, 360, scene));
+    scene.AddMain(2560, 1440);
+    CHECK_FALSE(scaled(shrink, 640, 360, scene));
+    CHECK_FALSE(scaled(shrink, 1280, 720, scene));
+    CHECK(scaled(shrink, 1282, 721, scene));
+    CHECK(scaled(shrink, 2560, 1440, scene));
+    CHECK(scaled(shrink, 480, 360, scene));
+    CHECK_FALSE(scaled(X2, 640, 360, scene));
+    CHECK_FALSE(scaled(X3_2, 640, 360, scene));
+    CHECK_FALSE(scaled(X3_2, 1280, 720, scene));
+    CHECK_FALSE(scaled(X2, 1280, 720, scene));
+    CHECK(scaled(X3_2, 2560, 1440, scene));
+    const std::array<Shape, 1> view{sized(SceneColor(), 640, 360)};
+    const Shape view_depth = sized(SceneDepth(), 640, 360);
+    CHECK(Rescale::PassScaled(X3_2, view, &view_depth, scene));
+    CHECK_FALSE(Rescale::PassScaled(shrink, view, &view_depth, scene));
+    const Shape depth = sized(SceneDepth(), 640, 360);
+    scene.Add(640, 360);
+    CHECK_FALSE(Rescale::PassScaled(shrink, {}, &depth, scene));
+    CHECK(Rescale::PassScaled(X2, {}, &depth, scene));
+
+    const std::array<Shape, 1> half{sized(SceneColor(), 1280, 720)};
+    const Shape half_depth = sized(SceneDepth(), 1280, 720);
+    CHECK(Rescale::PassScaled(X3_2, half, &half_depth, scene));
+    CHECK(Rescale::PassScaled(shrink, half, &half_depth, scene));
+    Rescale::SceneSizes upscaled = scene;
+    upscaled.AddMain(1280, 720);
+    CHECK(scaled(X3_2, 1280, 720, upscaled));
+    CHECK_FALSE(scaled(X3_2, 640, 360, upscaled));
+    Rescale::SceneSizes presented = scene;
+    presented.AddOutput(1280, 720);
+    CHECK(scaled(X2, 1280, 720, presented));
+
+    Rescale::SceneSizes odd;
+    odd.AddMain(2558, 1438);
+    CHECK(odd.IsSmallIntermediate(640, 360));
+    CHECK_FALSE(odd.IsSmallIntermediate(0, 0));
+    Rescale::SceneSizes shadow;
+    shadow.AddMain(4096, 4096);
+    CHECK(scaled(shrink, 864, 480, shadow));
+}
+
 TEST_CASE("Rescale: viewports, scissors and clears scale with the pass", "[nvn][rescale]") {
     const VkViewport viewport{10.0f, 20.0f, 100.0f, -50.0f, 0.0f, 1.0f};
     const VkViewport doubled = Rescale::ScaleViewport(X2, viewport);
@@ -307,6 +365,20 @@ TEST_CASE("Rescale: a copy between two scaled images", "[nvn][rescale]") {
     CHECK(clamped.width == 54);
     CHECK(clamped.height == 100);
     CHECK(Rescale::ScaleCopy(X2, {0, 0, 900, 0, 10, 10}, 1728, 960, 1728, 960).width == 0);
+    for (const Factor& factor : {X3_2, X4_3, X2}) {
+        for (s32 tile = 1; tile <= 7; ++tile) {
+            s32 end = 0;
+            for (s32 at = 0; at + tile <= 420; at += tile) {
+                const u32 size = static_cast<u32>(tile);
+                const Rescale::CopyRegion piece = Rescale::ScaleCopy(
+                    factor, {at, at, at, at, size, size}, 864, 960, 864, 960);
+                REQUIRE(piece.dst_x == end);
+                REQUIRE(piece.dst_y == end);
+                end = piece.dst_x + static_cast<s32>(piece.width);
+                REQUIRE(piece.dst_y + static_cast<s32>(piece.height) == end);
+            }
+        }
+    }
 }
 
 TEST_CASE("Rescale: which image of a storage holds the newest pixels", "[nvn][rescale]") {
@@ -555,6 +627,53 @@ TEST_CASE("Rescale: the recompiler's pass keeps a compute shader's reads in gues
     CHECK(f.Count(Opcode::FPFloor32) == 0);
     CHECK(f.Count(Opcode::ResolutionDownFactor) == 0);
     CHECK(buffer_fetch->Arg(1).InstRecursive() == line_coords.InstRecursive());
+}
+
+TEST_CASE("Rescale: a fetch offset joins the coordinate before the coordinate is scaled",
+          "[nvn][rescale]") {
+    using Shader::IR::Opcode;
+    const ScaledSetting setting;
+    Settings::values.resolution_info = {};
+    Settings::values.resolution_info.up_scale = 3;
+    Settings::values.resolution_info.down_shift = 2;
+    Settings::values.resolution_info.active = true;
+    IrFixture f{Shader::Stage::Compute};
+    Shader::IR::IREmitter ir{f.block};
+    Shader::IR::Inst* const fetch = f.Fetch(Shader::TextureType::Color2D, 0, 5);
+    Shader::IR::Inst* const array_fetch = f.Fetch(Shader::TextureType::ColorArray2D, 1, 5);
+    Shader::IR::Inst* const line_fetch = f.Fetch(Shader::TextureType::Color1D, 2, 5);
+    const auto offset = [&] {
+        Shader::IR::Inst* const at = &*f.block.begin();
+        Shader::IR::IREmitter front{f.block, Shader::IR::Block::InstructionList::s_iterator_to(*at)};
+        return front.CompositeConstruct(front.Imm32(static_cast<u32>(-2)), front.Imm32(1u));
+    }();
+    fetch->SetArg(2, offset);
+    array_fetch->SetArg(2, offset);
+    line_fetch->SetArg(2, offset);
+
+    Shader::Optimization::RescalingPass(f.program);
+
+    for (const Shader::IR::Inst* const inst : {fetch, array_fetch}) {
+        CHECK(inst->Arg(2).IsEmpty());
+        const auto* x = inst->Arg(1).InstRecursive()->Arg(0).InstRecursive();
+        REQUIRE(x->GetOpcode() == Opcode::SelectU32);
+        const auto* shifted = x->Arg(1).InstRecursive();
+        REQUIRE(shifted->GetOpcode() == Opcode::ShiftRightArithmetic32);
+        CHECK(shifted->Arg(1).U32() == 2);
+        const auto* product = shifted->Arg(0).InstRecursive();
+        REQUIRE(product->GetOpcode() == Opcode::IMul32);
+        CHECK(product->Arg(1).U32() == 3);
+        const auto* extract = product->Arg(0).InstRecursive();
+        REQUIRE((extract->GetOpcode() == Opcode::CompositeExtractU32x2 ||
+                 extract->GetOpcode() == Opcode::CompositeExtractU32x3));
+        const auto component = extract->Arg(0).InstRecursive()->Arg(extract->Arg(1).U32());
+        if (component.IsImmediate()) {
+            CHECK(component.U32() == 3);
+        } else {
+            CHECK(component.InstRecursive()->GetOpcode() == Opcode::IAdd32);
+        }
+    }
+    CHECK_FALSE(line_fetch->Arg(2).IsEmpty());
 }
 
 TEST_CASE("Rescale: a 2/3 shader uses signed floor for fetches and inverse sizes for queries",

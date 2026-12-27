@@ -6,7 +6,9 @@
 #include <array>
 #include <bit>
 #include <chrono>
+#include <cstdlib>
 #include <mutex>
+#include <optional>
 #include <span>
 
 #include "common/boot_counter.h"
@@ -353,12 +355,15 @@ void nvnWindowInitialize(Call& c) {
 void nvnWindowFinalize(Call& c) {
     const u64 window = c.args.NextPointer();
     c.rec.WindowFinalize(window);
-    std::scoped_lock lock{c.runtime.window_mutex};
-    c.runtime.windows.erase(window);
-    if (c.runtime.guest_request_producer == window) {
-        Common::Hdr::PublishGuestRequest({});
-        c.runtime.guest_request_producer = 0;
+    {
+        std::scoped_lock lock{c.runtime.window_mutex};
+        c.runtime.windows.erase(window);
+        if (c.runtime.guest_request_producer == window) {
+            Common::Hdr::PublishGuestRequest({});
+            c.runtime.guest_request_producer = 0;
+        }
     }
+    c.runtime.WakeWaiters();
 }
 
 void nvnWindowSetDebugLabel(Call& c) {
@@ -386,8 +391,11 @@ void nvnWindowSetPresentInterval(Call& c) {
     std::scoped_lock lock{c.runtime.window_mutex};
     if (const auto it = c.runtime.windows.find(window); it != c.runtime.windows.end()) {
         if (it->second.present_interval != interval) {
-            LOG_DEBUG(Core, "[nvn] the game sets present interval {} -> {}",
-                      it->second.present_interval, interval);
+            static Common::BootCounter logged;
+            if (logged.Next() < 32) {
+                LOG_INFO(Core, "[nvn] the game sets present interval {} -> {} at present {}",
+                         it->second.present_interval, interval, it->second.presents);
+            }
         }
         it->second.present_interval = interval;
     }
@@ -438,11 +446,24 @@ void nvnWindowGetNumTextures(Call& c) {
 void nvnWindowSetNumActiveTextures(Call& c) {
     const u64 window = c.args.NextPointer();
     const u32 active = c.args.NextU32();
-    std::scoped_lock lock{c.runtime.window_mutex};
-    if (const auto it = c.runtime.windows.find(window);
-        it != c.runtime.windows.end() && active > 0 && active <= it->second.count) {
-        it->second.active_count = active;
+    {
+        std::scoped_lock lock{c.runtime.window_mutex};
+        if (const auto it = c.runtime.windows.find(window);
+            it != c.runtime.windows.end() && active > 0 && active <= it->second.count) {
+            Runtime::WindowState& state = it->second;
+            if (active != state.active_count) {
+                if (active > state.active_count &&
+                    (state.extra_lead_ns != 0 || state.limited_presents != 0)) {
+                    state.limited_presents = active;
+                }
+                state.extra_lead_ns =
+                    ExtraLeadAfterSwitch(state.last_lead_ns, state.last_display_period_ns,
+                                         state.active_count, active);
+            }
+            state.active_count = active;
+        }
     }
+    c.runtime.WakeWaiters();
 }
 
 void nvnWindowGetNumActiveTextures(Call& c) {
@@ -451,8 +472,6 @@ void nvnWindowGetNumActiveTextures(Call& c) {
     const auto it = c.runtime.windows.find(window);
     c.ret.SetU32(it != c.runtime.windows.end() ? it->second.active_count : 0);
 }
-
-constexpr u64 OnDisplay = ~u64{0};
 
 u64 HostNanoseconds(const Call& c) {
     if (c.system != nullptr && Core::Det::ModeActive()) {
@@ -463,7 +482,29 @@ u64 HostNanoseconds(const Call& c) {
                                 .count());
 }
 
-int TryAcquireSlot(Call& c, u64 window, u64* wait_ns) {
+WindowSlotRelease SlotRelease(Call& c, u64 window, const Runtime::WindowState& state, u32 slot) {
+    const bool acquired = ((state.acquired_mask >> slot) & 1) != 0;
+    u64 release = state.avail_ns[slot];
+    if (release == SlotOnDisplay && (acquired || state.active_count == 1)) {
+        release = state.last_display_ns + state.last_display_period_ns;
+    }
+    if (release != SlotOnDisplay) {
+        release = ReleaseWithExtraLead(release, state.last_display_ns,
+                                       state.last_display_period_ns, state.active_count,
+                                       state.extra_lead_ns);
+        if (state.limited_presents != 0 && state.extra_lead_ns == 0) {
+            release = ReleaseWithinLead(release, state.last_display_ns,
+                                        state.last_display_period_ns, state.active_count);
+        }
+    }
+    return {
+        .acquired = acquired,
+        .seq = c.rec.WindowSlotSeq(window, slot),
+        .release_ns = release,
+    };
+}
+
+int TryAcquireSlot(Call& c, u64 window, u64 sync, u64* wait_ns) {
     const u64 completed = c.rec.CompletedSeq();
     const u64 now = HostNanoseconds(c);
     std::scoped_lock lock{c.runtime.window_mutex};
@@ -472,42 +513,93 @@ int TryAcquireSlot(Call& c, u64 window, u64* wait_ns) {
         return -2;
     }
     Runtime::WindowState& state = it->second;
-    int best = -1;
-    u64 best_seq = 0;
-    for (u32 slot = 0; slot < state.active_count; ++slot) {
-        if ((state.acquired_mask >> slot) & 1) {
-            continue;
-        }
-        const u64 seq = c.rec.WindowSlotSeq(window, slot);
-        if (seq > completed) {
-            continue;
-        }
-        u64 avail = state.avail_ns[slot];
-        if (avail == OnDisplay && state.active_count == 1) {
-            avail = state.last_display_ns + state.last_display_period_ns;
-        }
-        if (avail > now) {
-            if (avail != OnDisplay && wait_ns != nullptr && (*wait_ns == ~u64{0} || avail - now < *wait_ns)) {
-                *wait_ns = avail - now;
-            }
-            continue;
-        }
-        if (best < 0 || seq < best_seq) {
-            best = static_cast<int>(slot);
-            best_seq = seq;
-        }
+    std::array<WindowSlotRelease, MaxWindowTextures> slots;
+    const u32 count = std::min<u32>(state.active_count, MaxWindowTextures);
+    for (u32 slot = 0; slot < count; ++slot) {
+        slots[slot] = SlotRelease(c, window, state, slot);
     }
-    if (best >= 0) {
-        state.acquired_mask |= 1u << best;
+    const WindowSlotChoice choice =
+        ChooseWindowSlot(std::span{slots}.first(count), completed, now, sync != 0);
+    *wait_ns = choice.wait_ns;
+    if (choice.slot >= 0) {
+        state.acquired_mask |= 1u << choice.slot;
+        state.acquire_sync[choice.slot] = sync;
     }
-    return best;
+    return choice.slot;
 }
 
-bool AcquireTexture(Call& c, u64 window, u64 index_out) {
+template <typename Match>
+std::optional<WindowSlotRelease> FindPendingRelease(Call& c, const Match& match) {
+    std::scoped_lock lock{c.runtime.window_mutex};
+    for (const auto& [window, state] : c.runtime.windows) {
+        for (u32 slot = 0; slot < static_cast<u32>(MaxWindowTextures); ++slot) {
+            if (((state.acquired_mask >> slot) & 1) != 0 && state.acquire_sync[slot] != 0 &&
+                match(window, slot, state.acquire_sync[slot])) {
+                return SlotRelease(c, window, state, slot);
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+template <typename Match>
+WindowSyncWait WaitAcquireTextureRelease(Call& c, const Match& match,
+                                         std::chrono::nanoseconds timeout) {
+    using Clock = std::chrono::steady_clock;
+    const auto released = [&] {
+        const auto pending = FindPendingRelease(c, match);
+        return !pending ||
+               WindowSlotReleased(*pending, c.rec.CompletedSeq(), HostNanoseconds(c));
+    };
+    if (released()) {
+        return WindowSyncWait::Ready;
+    }
+    const bool infinite = timeout.count() < 0;
+    const auto deadline = Clock::now() + (infinite ? std::chrono::nanoseconds{0} : timeout);
+    while (true) {
+        std::chrono::nanoseconds wait{-1};
+        bool time_known = false;
+        if (const auto pending = FindPendingRelease(c, match);
+            pending && pending->seq <= c.rec.CompletedSeq()) {
+            const u64 now = HostNanoseconds(c);
+            time_known = true;
+            wait = std::chrono::nanoseconds{
+                pending->release_ns > now ? static_cast<s64>(pending->release_ns - now) : 0};
+        }
+        if (!infinite) {
+            const auto left =
+                std::chrono::duration_cast<std::chrono::nanoseconds>(deadline - Clock::now());
+            if (left.count() <= 0) {
+                return WindowSyncWait::Expired;
+            }
+            wait = time_known ? std::min(wait, left) : left;
+        }
+        const bool woken = c.WaitUntil(
+            [&] {
+                if (released()) {
+                    return true;
+                }
+                const auto pending = FindPendingRelease(c, match);
+                return !time_known && pending && pending->seq <= c.rec.CompletedSeq();
+            },
+            wait);
+        if (released()) {
+            return WindowSyncWait::Released;
+        }
+        if (!woken && !time_known && infinite) {
+            return WindowSyncWait::Expired;
+        }
+        if (c.runtime.HasFailed()) {
+            return WindowSyncWait::Expired;
+        }
+    }
+}
+
+bool AcquireTexture(Call& c, u64 window, u64 sync, u64 index_out) {
     int slot = -1;
     while (true) {
         u64 wait_ns = ~u64{0};
-        slot = TryAcquireSlot(c, window, &wait_ns);
+        slot = TryAcquireSlot(c, window, sync, &wait_ns);
         if (slot != -1) {
             break;
         }
@@ -517,7 +609,7 @@ bool AcquireTexture(Call& c, u64 window, u64 index_out) {
             ready = c.WaitUntil(
                 [&] {
                     next_wait_ns = ~u64{0};
-                    slot = TryAcquireSlot(c, window, &next_wait_ns);
+                    slot = TryAcquireSlot(c, window, sync, &next_wait_ns);
                     return slot != -1 || (wait_ns == ~u64{0} && next_wait_ns != ~u64{0});
                 },
                 wait_ns == ~u64{0} ? std::chrono::nanoseconds{-1}
@@ -537,10 +629,13 @@ bool AcquireTexture(Call& c, u64 window, u64 index_out) {
         return false;
     }
     if (!c.Store<s32>(index_out, slot)) {
-        std::scoped_lock lock{c.runtime.window_mutex};
-        if (const auto it = c.runtime.windows.find(window); it != c.runtime.windows.end()) {
-            it->second.acquired_mask &= ~(1u << slot);
+        {
+            std::scoped_lock lock{c.runtime.window_mutex};
+            if (const auto it = c.runtime.windows.find(window); it != c.runtime.windows.end()) {
+                it->second.acquired_mask &= ~(1u << slot);
+            }
         }
+        c.runtime.WakeWaiters();
         return false;
     }
     return true;
@@ -550,7 +645,7 @@ void nvnWindowAcquireTexture(Call& c) {
     const u64 window = c.args.NextPointer();
     const u64 sync = c.args.NextPointer();
     const u64 index_out = c.args.NextPointer();
-    const bool acquired = AcquireTexture(c, window, index_out);
+    const bool acquired = AcquireTexture(c, window, sync, index_out);
     if (acquired && sync != 0) {
         c.rec.SyncSetSignaled(sync);
     }
@@ -561,7 +656,7 @@ void nvnQueueAcquireTexture(Call& c) {
     static_cast<void>(c.args.NextPointer());
     const u64 window = c.args.NextPointer();
     const u64 index_out = c.args.NextPointer();
-    c.ret.SetU32(AcquireTexture(c, window, index_out) ? 0 : 1);
+    c.ret.SetU32(AcquireTexture(c, window, 0, index_out) ? 0 : 1);
 }
 
 void LogPresentStats(std::chrono::steady_clock::time_point entered,
@@ -695,6 +790,12 @@ void nvnQueuePresentTexture(Call& c) {
     const u64 queue = c.args.NextPointer();
     const u64 window = c.args.NextPointer();
     const s32 slot = c.args.NextS32();
+    static_cast<void>(WaitAcquireTextureRelease(
+        c,
+        [window, slot](u64 other, u32 index, u64) {
+            return other == window && static_cast<s32>(index) == slot;
+        },
+        std::chrono::nanoseconds{-1}));
     const u64 present_seq =
         slot < 0 ? 0 : c.rec.QueuePresentTexture(queue, window, static_cast<u32>(slot));
     if (present_seq == 0) {
@@ -705,6 +806,7 @@ void nvnQueuePresentTexture(Call& c) {
                 it->second.acquired_mask &= ~(1u << slot);
             }
         }
+        c.runtime.WakeWaiters();
         return;
     }
     PresentPaceInputs pace;
@@ -726,12 +828,16 @@ void nvnQueuePresentTexture(Call& c) {
                 state.displayed_slot < 4) {
                 state.avail_ns[state.displayed_slot] = display;
             }
-            state.avail_ns[slot] = OnDisplay;
+            state.avail_ns[slot] = SlotOnDisplay;
             state.displayed_slot = slot;
             state.last_display_ns = display;
+            state.last_lead_ns = display - now;
             state.last_display_period_ns = period;
+            state.extra_lead_ns = WindowLeadAfterPresent(state.extra_lead_ns, period);
+            state.limited_presents -= state.limited_presents != 0 ? 1 : 0;
         }
     }
+    c.runtime.WakeWaiters();
     const u64 presents = c.runtime.presents.fetch_add(1, std::memory_order_relaxed) + 1;
     if (presents <= 4 || presents % 600 == 0) {
         LOG_INFO(Core, "[nvn] present #{} (window {:#x}, slot {})", presents, window, slot);
@@ -777,6 +883,11 @@ void nvnQueuePresentTexture(Call& c) {
     }
 }
 
+}
+
+WindowSyncWait WaitWindowSync(Call& c, u64 sync, std::chrono::nanoseconds timeout) {
+    return WaitAcquireTextureRelease(
+        c, [sync](u64, u32, u64 other) { return other == sync; }, timeout);
 }
 
 void RestoreWindowHdrRequest(Call& c, u64 window, u32 color_space) {

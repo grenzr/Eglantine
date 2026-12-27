@@ -1173,6 +1173,15 @@ struct Values {
     Setting<bool> enable_fs_access_log{linkage, false, "enable_fs_access_log", Category::Debugging};
     Setting<bool> reporting_services{
                                      linkage, false, "reporting_services", Category::Debugging, Specialization::Default, false};
+    Setting<bool> crash_report_offer{linkage,
+                                     true,
+                                     "crash_report_offer",
+                                     Category::Debugging,
+                                     Specialization::Default,
+                                     true,
+                                     true,
+                                     nullptr,
+                                     RestartRequirement::None};
     Setting<bool> jit_compile_diagnostics{linkage, false, "jit_compile_diagnostics",
                                           Category::Debugging, Specialization::Default, false};
     Setting<bool> quest_flag{linkage, false, "quest_flag", Category::Debugging};

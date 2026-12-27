@@ -471,6 +471,8 @@ std::vector<u8> StageCache::RuntimeKey(const Shader::RuntimeInfo& info,
     writer.Put(info.alpha_test_func.has_value());
     writer.Put(info.alpha_test_func.value_or(Shader::CompareFunction{}));
     writer.Put(info.alpha_test_reference);
+    writer.Put(info.alpha_test_reference_offset.has_value());
+    writer.Put(info.alpha_test_reference_offset.value_or(0));
     writer.Put(info.y_negate);
     writer.Put(info.glasm_use_storage_buffers);
     writer.Put(info.xfb_count);

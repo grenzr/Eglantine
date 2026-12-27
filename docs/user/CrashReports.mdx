@@ -1,0 +1,127 @@
+---
+title: Crash Reports
+sidebar_label: Crash Reports
+---
+
+# Crash Reports
+
+Eglantine can offer to send a small anonymous diagnostic report when something goes wrong with a
+game, and you can send a manual bug report at any time. Reporting is strictly opt-in: nothing
+leaves your computer until you choose **Send report**.
+
+## When Eglantine offers a report
+
+Eglantine records a local pending report when:
+
+- the emulator process crashes during a game (including an unhandled C++ exception, a segfault,
+  or a crash caught by the optional Breakpad handler);
+- the Vulkan graphics device is lost;
+- the emulator runs out of memory;
+- a game does not start because of a video core, system file, shared font, or unknown load
+  failure;
+- a game stops presenting frames for a long time (a black screen or freeze).
+
+The frame watch runs once a second while a game is actually rendering (not paused, not on the
+loading screen, and not hidden or minimised). It offers a report after **30 seconds** without a
+new frame if the game has presented at least one frame, or **60 seconds** if it has not presented
+its first frame yet. While shaders or pipelines are building, Eglantine waits up to **5 minutes**
+before counting the wait. A game that resumes presenting frames before you close it clears the
+pending freeze report automatically.
+
+On the next start after a crash or freeze, or after a failed launch returns to the window, Eglantine
+shows what was recorded in a **Crash Reporter** dialog headed **Sorry, something went
+wrong...**. The dialog has **Show report details**, a **Privacy** link, **Don't send**, and **Send
+report**. Closing the dialog without
+choosing leaves the pending report for the next start. Choosing **Don't send** deletes it from
+your computer. When a log was captured, **Include recent log** is checked by default; you can
+uncheck it or review the redacted text in **Show report details** before sending.
+
+## Reporting a bug at any time
+
+Choose **Help → Report a Bug...** or press **Ctrl+F12** while Eglantine is open, with or without a
+game running. This is useful for visual bugs, rendering glitches, wrong text, or anything that does
+not crash the emulator.
+
+The **Report a bug** dialog lets you:
+
+- type a description of up to 4,000 characters;
+- keep or uncheck the redacted recent log;
+- review and choose which captured frame images to include.
+
+When a game is running, Eglantine captures the next presented frame as a preview-only capture. It
+adds the screenshot and each unique color attachment from that frame, each with a thumbnail and an
+**Include this image** checkbox. Frame images are optional and can be unchecked individually. If
+the game is paused, loading, or no frame arrives within a few seconds, the dialog explains that no
+frame images were captured and you can still send the description and log. **Cancel** closes the
+dialog without sending.
+
+## What is sent
+
+The report is built from a fixed list of fields and the server rejects reports with unknown
+fields or malformed values.
+
+### Automatic reports
+
+- the failure kind, a fixed failure code, an optional Eglantine source file name, a fixed thread
+  category, and up to 64 stack frames with fixed module categories and address offsets;
+- Eglantine's build tag/channel and commit hash when known;
+- the game's 16-digit program ID and version, when it is a Switch title;
+- operating system and version, architecture, processor or a coarse fallback, rounded physical
+  memory size, graphics card or a coarse fallback, driver version, and graphics API;
+- only changed, game-affecting boolean and numeric settings;
+- whether the game was in the menu, loading, or running, and the UTC date;
+- optionally, the last 256 KiB of `eglantine_log.txt` from the failed session, with your home
+  folder, user name and IP addresses redacted. Logs can still mention game titles, mod names or
+  other text written by the program, so review the preview or turn the checkbox off;
+- a consent marker and the privacy policy version.
+
+Automatic reports never contain your name, user name, PC name, file paths, screenshots, saves,
+keys, game files, accounts, IP address, or a persistent identifier. Each report gets a fresh
+random report ID and a fresh deletion key; the server stores only a hash of the deletion key.
+
+### Manual bug reports
+
+A manual report carries the same build, game, platform, hardware, settings, state, date, consent
+and optional redacted log fields, plus `kind: manual`, an empty failure field, and:
+
+- the description you type, up to 4,000 characters, sent as written and not redacted;
+- optionally, the current frame's screenshot and color attachment images (up to 32 images in
+  total, each at most about 1.5 MiB and 7.5 MiB together, encoded as PNG or JPEG).
+
+A manual report is **not anonymous**. Frame images are game content and can show names, text,
+scenes or other private details, and the text you type is sent as written. Previews and
+per-image checkboxes let you decide what to include before pressing **Send report**. The server
+accepts descriptions and attachments only for `kind: manual`.
+
+The current privacy notice is at [reports.eglantine-emu.org/privacy](https://reports.eglantine-emu.org/privacy).
+The server keeps reports, descriptions and attachments for 90 days and does not log or store IP
+addresses. The site is delivered through Cloudflare, which sees your IP address while forwarding
+requests.
+
+## Who can see a report
+
+Reports are **not public** and cannot be browsed by anyone on the internet. Only Eglantine
+maintainers can open the private report browser and maintenance API; they must sign in with a
+GitHub account that belongs to the project's allowed GitHub organization. The public report
+service only returns a report to someone who has both its report ID and its private deletion key.
+
+Keep the report ID and deletion key shown by Eglantine if you may want to access or delete the
+report yourself. The key is stored locally in `crash_reports/sent.json` until you delete the
+report or forget it locally.
+
+## Managing reports
+
+- **Turn offers off:** open **Emulation → Configure → General → Debug** and turn off **Offer to
+  send crash reports**. Turning it off also deletes pending reports on this PC.
+- **Delete a sent report:** open **Help → Sent Crash Reports...**, select the report, and choose
+  **Delete from server**. Eglantine uses the report ID and its private deletion key to remove it
+  and its attachments from the server and then forgets it locally.
+- **Inspect locally:** pending records are in `crash_reports/pending` and sent-report metadata is
+  in `crash_reports/sent.json` inside Eglantine's data directory. Manual reports are not saved as
+  pending local files.
+
+## Testing against a local server
+
+Set `EGLANTINE_CRASH_REPORT_URL` to a local server address (for example
+`http://127.0.0.1:8770`). Only HTTPS addresses and loopback HTTP addresses are accepted. See the
+[crash report server guide](../developer/crash-reports-server.mdx) for running the server.

@@ -1,0 +1,46 @@
+---
+title: "ADR 0035: Crash reports are opt-in and built from fixed fields"
+sidebar_label: "0035 Opt-in crash reports"
+---
+
+# ADR 0035: Crash reports are opt-in and built from fixed fields
+
+- Status: Accepted; log handling amended by [ADR 0036](./0036-optional-redacted-crash-logs.mdx),
+  manual reports and attachments added by
+  [ADR 0037](./0037-manual-bug-reports-and-attachments.mdx)
+- Date: 2026-12-25
+
+## Context
+
+Games can crash, lose the Vulkan device, run out of memory, fail to launch, or stop presenting
+frames for a long time. Players see the symptom, while maintainers need the failure, build, game
+identity, settings and hardware summary to reproduce it. Logs and dumps contain file paths,
+user names, and other private data, so collecting them automatically would be disproportionate
+and would violate the GDPR's data-minimisation and consent requirements.
+
+## Decision
+
+- The crash reporter is opt-in per incident. A local record is written when a failure happens,
+  and the next start (or after a launch failure) shows the exact report and asks for consent.
+  Nothing is sent without **Send report**, and **Don't send** deletes the local record.
+- Reports are built from a fixed allowlist of fields and sanitised values. The server separately
+  validates the exact schema and rejects unknown fields, unknown modules, unknown thread names,
+  unknown setting keys, and non-boolean/non-integer settings.
+- The client never sends names, paths, free text, logs, screenshots, saves, keys, or persistent
+  identifiers. Each report gets a new random ID and deletion key; only the key hash is stored on
+  the server. The server does not log or retain sender addresses.
+- Freeze detection uses the guest present counter from all present paths. It offers a report after
+  30 seconds without a new frame after a frame was shown, or 60 seconds before the first frame,
+  and lets shader or pipeline builds postpone the wait for up to five minutes. Recovery clears the
+  pending freeze record.
+- The server runs from `tools/crash-reports-server/` in Python to stay inside the project's
+  language policy, enforces a 90-day retention default, and exposes a deletion API and a local-only
+  authenticated admin page.
+
+## Consequences
+
+- Maintainers get reproducible triage data without collecting player files or identities.
+- Adding a field requires changing the client allowlist, the server validator, the privacy notice
+  (with a new policy version), and the tests together.
+- A report cannot be traced back to a player unless the player keeps the report ID and deletion
+  key; deletion and access therefore rely on keys stored on the player's computer.

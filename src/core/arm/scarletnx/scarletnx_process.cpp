@@ -14,10 +14,13 @@
 #include <ucontext.h>
 #endif
 
+#include "common/cityhash.h"
+#include "common/fs/fs.h"
 #include "common/fs/path_util.h"
 #include "common/logging.h"
 #include "common/settings.h"
 #include "core/arm/scarletnx/scarletnx_api.h"
+#include "core/arm/scarletnx/scarletnx_aot_profile.h"
 #include "core/arm/scarletnx/scarletnx_jit_budget.h"
 #include "core/arm/scarletnx/scarletnx_process.h"
 #include "core/core.h"
@@ -543,15 +546,18 @@ ScarletNxProcess::ScarletNxProcess(System& system, Kernel::KProcess& process)
 #ifdef _WIN32
     constexpr bool inprocess_loader = true;
     constexpr bool file_backed_rx = false;
+    constexpr bool fresh_image_loader = false;
 #elif defined(__linux__) && defined(ARCHITECTURE_x86_64)
     const char* loader = std::getenv("EDEN_SCARLETNX_INPROCESS_LOADER");
-    const bool inprocess_loader = loader && std::string_view{loader} == "1";
+    const bool inprocess_loader =
+        loader ? std::string_view{loader} == "1" : snx_recompiler_inprocess_loader_supported() != 0;
+    const bool fresh_image_loader = inprocess_loader;
     if (inprocess_loader) {
         snx_recompiler_set_inprocess_delta_loader(m_recompiler, 1);
-        const char* prune_helpers = std::getenv("EDEN_SCARLETNX_PRUNE_HELPERS");
-        snx_recompiler_set_prune_rtlib(m_recompiler,
-                                      !prune_helpers || std::string_view{prune_helpers} != "0");
     }
+    const char* prune_helpers = std::getenv("EDEN_SCARLETNX_PRUNE_HELPERS");
+    snx_recompiler_set_prune_rtlib(m_recompiler,
+                                  !prune_helpers || std::string_view{prune_helpers} != "0");
     const char* backing = std::getenv("EDEN_SCARLETNX_FILE_RX");
     const bool file_backed_rx = inprocess_loader && backing && std::string_view{backing} == "1";
     if (file_backed_rx) {
@@ -560,6 +566,7 @@ ScarletNxProcess::ScarletNxProcess(System& system, Kernel::KProcess& process)
 #else
     constexpr bool inprocess_loader = false;
     constexpr bool file_backed_rx = false;
+    constexpr bool fresh_image_loader = false;
 #endif
     if (const char* value = std::getenv("EDEN_SCARLETNX_PROFILE");
         value && std::string_view{value} == "1") {
@@ -572,8 +579,16 @@ ScarletNxProcess::ScarletNxProcess(System& system, Kernel::KProcess& process)
     }
 
     const auto cache = Common::FS::GetEdenPath(Common::FS::EdenPath::CacheDir) / "scarletnx-sail";
-    if (snx_recompiler_set_cache(m_recompiler, Common::FS::PathToUTF8String(cache).c_str()) != 0)
+    if (process.Is64Bit() && Common::FS::CreateDirs(cache)) {
+        m_aot_profile = std::make_unique<ScarletNxAotProfile>(
+            cache / fmt::format("aot-profile-v2-{:016x}.txt", process.GetProgramId()));
+    }
+    if (fresh_image_loader && !file_backed_rx) {
+        LOG_INFO(Core_ARM, "ScarletNX in-process loader skips the persistent module cache");
+    } else if (snx_recompiler_set_cache(m_recompiler,
+                                       Common::FS::PathToUTF8String(cache).c_str()) != 0) {
         LOG_WARNING(Core_ARM, "no code cache: {}", snx_recompiler_error(m_recompiler));
+    }
 }
 
 ScarletNxProcess::~ScarletNxProcess() {
@@ -741,6 +756,7 @@ void ScarletNxProcess::Resolve(u64 pc) {
     }
 
     snx_recompiled* module{};
+    std::optional<u64> profile_hash;
     if (range) {
         sample.Start();
         std::vector<u8> snapshot(range->size);
@@ -760,12 +776,36 @@ void ScarletNxProcess::Resolve(u64 pc) {
         }
         sample.Record(Profile::Snapshot, read, snapshot.size());
         if (read) {
+            if (m_aot_profile && !range->thunk_slot) {
+                constexpr std::size_t ProfilePageSize = 4096;
+                const auto offset = static_cast<std::size_t>(pc - range->addr) & ~(ProfilePageSize - 1);
+                const auto size = std::min(ProfilePageSize, snapshot.size() - offset);
+                profile_hash = Common::CityHash64(
+                    reinterpret_cast<const char*>(snapshot.data() + offset), size);
+            }
+            constexpr std::size_t MaxBatchHints = 16;
+            std::array<u64, MaxBatchHints> hints{pc};
+            std::size_t hint_count = 1;
+            const char* batch = std::getenv("EDEN_SCARLETNX_PROFILE_BATCH");
+            if (profile_hash && (!batch || std::string_view{batch} != "0")) {
+                constexpr std::size_t ProfilePageSize = 4096;
+                const auto offset = static_cast<std::size_t>(pc - range->addr) & ~(ProfilePageSize - 1);
+                const auto size = std::min(ProfilePageSize, snapshot.size() - offset);
+                std::scoped_lock lk{m_mutex};
+                const auto batch_hints = m_aot_profile->Batch(
+                    *profile_hash, range->addr + offset, size, pc, MaxBatchHints, [&](u64 candidate) {
+                        const auto known_candidate = FindFunctionLocked(candidate);
+                        return known_candidate.entry || known_candidate.failed;
+                    });
+                hint_count = batch_hints.size();
+                std::copy(batch_hints.begin(), batch_hints.end(), hints.begin());
+            }
             const snx_code_range code{range->addr, snapshot.data(), snapshot.size()};
             LOG_DEBUG(Core_ARM, "ScarletNX compiling from {:#x}", pc);
             sample.AttachLibrary(m_recompiler);
             sample.Start();
-            module = snx_recompile_from(m_recompiler, &code, 1, &pc, 1, m_compile_instruction_budget,
-                                        nullptr, nullptr);
+            module = snx_recompile_from(m_recompiler, &code, 1, hints.data(), hint_count,
+                                        m_compile_instruction_budget, nullptr, nullptr);
             sample.Record(Profile::Library, module != nullptr);
             sample.DetachLibrary(m_recompiler);
             if (!module) {
@@ -785,6 +825,9 @@ void ScarletNxProcess::Resolve(u64 pc) {
         std::scoped_lock lk{m_mutex};
         if (generation == CodeGeneration()) {
             if (module && snx_recompiled_function(module, pc)) {
+                if (profile_hash) {
+                    m_aot_profile->Record(*profile_hash, static_cast<u32>((pc - range->addr) % 4096));
+                }
                 auto& mod = m_windows[CodeWindow(pc)].emplace_back(Module{*range, 0, 0, module});
                 snx_recompiled_range(module, &mod.lo, &mod.hi);
                 m_nvn_dispatch.PublishModule(module);

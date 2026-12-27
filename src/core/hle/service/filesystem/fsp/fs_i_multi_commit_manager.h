@@ -7,6 +7,7 @@
 #pragma once
 
 #include "core/file_sys/vfs/vfs.h"
+#include "core/hle/service/filesystem/fsp/fs_service_lock.h"
 #include "core/hle/service/service.h"
 
 namespace Service::FileSystem {
@@ -21,6 +22,11 @@ private:
     Result Commit();
 
     FileSys::VirtualFile backend;
+
+protected:
+    std::unique_lock<std::mutex> LockService() noexcept override {
+        return LockFileServices();
+    }
 };
 
 }

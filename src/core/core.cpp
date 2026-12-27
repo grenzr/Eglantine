@@ -510,6 +510,9 @@ struct System::Impl {
         stop_event.request_stop();
         core_timing.SyncPause(false);
         Network::CancelPendingSocketOperations();
+        if (app_loader) {
+            app_loader->CancelReads();
+        }
         kernel.SuspendEmulation(true);
         kernel.CloseServices();
         kernel.ShutdownCores();

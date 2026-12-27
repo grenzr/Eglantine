@@ -110,6 +110,7 @@ struct RuntimeInfo {
     std::optional<float> fixed_state_point_size;
     std::optional<CompareFunction> alpha_test_func;
     float alpha_test_reference{};
+    std::optional<u32> alpha_test_reference_offset;
 
     bool y_negate{};
     bool glasm_use_storage_buffers{};

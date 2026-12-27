@@ -5,6 +5,7 @@
 
 #include "core/hle/service/nx2_native_image_directory.h"
 #include "tests/nvn/hle_rig.h"
+#include "video_core/textures/decoders.h"
 
 using namespace NvnHleTest;
 using Service::Nx2NativeImageDirectory;
@@ -96,6 +97,38 @@ TEST_CASE("nvn hle native image: the pool is the image's pages and the texture i
     rig.Call(Finalize, {Rig::I(IMAGE)});
     CHECK(!rig.recorder.GetMemoryPool(IMAGE).has_value());
     CHECK(rig.memory.Get<u64>(IMAGE + 0x100) == 0);
+}
+
+TEST_CASE("nvn hle native image: the system's picture keeps the system's layout on a high storage "
+          "class device",
+          "[nvn][nativeimage]") {
+    Rig rig;
+    rig.runtime.device.flags = 0x10000;
+    const ScopedImage image_source{Info(1, 0)};
+    WriteBuilder(rig, HANDLE, FORMAT_RGBA8);
+    REQUIRE(rig.Call(Initialize, {Rig::I(IMAGE), Rig::I(BUILDER)}) == 1);
+    REQUIRE(rig.Call(TextureFrom, {Rig::I(TEXTURE), Rig::I(IMAGE)}) == 1);
+    const auto texture = rig.recorder.GetTexture(TEXTURE);
+    REQUIRE(texture.has_value());
+    CHECK(texture->maxwell_gob_layout == 0);
+
+    constexpr u32 WIDTH = 256;
+    constexpr u32 HEIGHT = 128;
+    std::vector<u8> picture(WIDTH * HEIGHT * 4);
+    for (size_t i = 0; i < picture.size(); ++i) {
+        picture[i] = static_cast<u8>(i * 7 + (i >> 10) * 13);
+    }
+    std::vector<u8> tiled(picture.size());
+    Tegra::Texture::SwizzleTexture(tiled, picture, 4, WIDTH, HEIGHT, 1, 4, 0, 1, true);
+    REQUIRE(rig.memory.Write(Rig::STORAGE, tiled.data(), tiled.size()));
+
+    constexpr u64 REGION = Rig::Obj(70);
+    constexpr u64 TEXELS = Rig::STORAGE + 0x40000;
+    rig.memory.Put(REGION, std::array<s32, 6>{0, 0, 0, WIDTH, HEIGHT, 1});
+    rig.Call("nvnTextureReadTexels", {Rig::I(TEXTURE), Rig::I(0), Rig::I(REGION), Rig::I(TEXELS)});
+    std::vector<u8> read(picture.size());
+    REQUIRE(rig.memory.Read(TEXELS, read.data(), read.size()));
+    CHECK(read == picture);
 }
 
 TEST_CASE("nvn hle native image: refusals", "[nvn][nativeimage]") {

@@ -15,6 +15,7 @@
 #error Minidump creation not supported on this platform
 #endif
 
+#include "common/crash_record.h"
 #include "common/fs/fs_paths.h"
 #include "common/fs/path_util.h"
 #include "yuzu/breakpad.h"
@@ -48,25 +49,31 @@ static void PruneDumpDirectory(const std::filesystem::path& dump_path) {
     }
 }
 
-#if defined(__linux__)
-[[noreturn]] static bool DumpCallback(const google_breakpad::MinidumpDescriptor& descriptor,
-                                      void* context, bool succeeded) {
-    _exit(1);
-}
-#endif
-
 void InstallCrashHandler() {
     const auto dump_path = GetEdenPath(Common::FS::EdenPath::CrashDumpsDir);
     PruneDumpDirectory(dump_path);
 
 #if defined(_WIN32)
-    static google_breakpad::ExceptionHandler eh{dump_path, nullptr, nullptr, nullptr,
-                                                google_breakpad::ExceptionHandler::HANDLER_ALL};
+    static google_breakpad::ExceptionHandler eh{
+        dump_path, nullptr,
+        [](const wchar_t*, const wchar_t*, void*, EXCEPTION_POINTERS*, MDRawAssertionInfo*,
+           bool) {
+            Common::CrashRecord::WriteHere(Common::CrashRecord::Kind::Crash,
+                                           std::source_location::current(), "minidump");
+            return true;
+        },
+        nullptr, google_breakpad::ExceptionHandler::HANDLER_ALL};
 #elif defined(__linux__)
     static google_breakpad::MinidumpDescriptor descriptor{dump_path};
     descriptor.set_size_limit(256 * 1024 * 1024);
-    static google_breakpad::ExceptionHandler eh{descriptor, nullptr, DumpCallback,
-                                                nullptr,    true,    -1};
+    static google_breakpad::ExceptionHandler eh{
+        descriptor, nullptr,
+        [](const google_breakpad::MinidumpDescriptor&, void*, bool) -> bool {
+            Common::CrashRecord::WriteHere(Common::CrashRecord::Kind::Crash,
+                                           std::source_location::current(), "minidump");
+            _exit(1);
+        },
+        nullptr, true, -1};
 #endif
 }
 

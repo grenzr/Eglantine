@@ -100,7 +100,23 @@ public:
     virtual std::string LocationDescriptorToFriendlyName(const IR::LocationDescriptor&) const = 0;
     void EmitAddCycles(size_t cycles);
     Xbyak::Label EmitCond(IR::Cond cond);
+    struct HostFlags {
+        const IR::Inst* nzcv = nullptr;
+        const u8* end = nullptr;
+        bool stored = false;
+    };
+    HostFlags host_flags;
+    void HoldHostFlags(const IR::Inst* nzcv);
+    template<typename F>
+    void KeepHostFlags(F&& emit) {
+        const bool held = host_flags.end == code.getCurr<const u8*>();
+        emit();
+        if (held) {
+            host_flags.end = code.getCurr<const u8*>();
+        }
+    }
     BlockDescriptor RegisterBlock(const IR::LocationDescriptor& location_descriptor, CodePtr entrypoint, size_t size);
+    void EmitReturnTarget(IR::LocationDescriptor target);
     void PushRSBHelper(Xbyak::Reg64 loc_desc_reg, Xbyak::Reg64 index_reg, IR::LocationDescriptor target);
 
 #ifndef NDEBUG

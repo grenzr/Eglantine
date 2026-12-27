@@ -2,8 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <chrono>
+#include <system_error>
+#include <thread>
 
 #ifdef __linux__
 #include <sys/mman.h>
@@ -19,7 +22,9 @@
 
 namespace Vulkan::Nvn {
 
-void HostImporter::MakeResident(const u8* ptr, VkDeviceSize size) {
+namespace {
+
+void TouchPages(const u8* ptr, VkDeviceSize size) {
     constexpr VkDeviceSize PageSize = 4096;
     const auto touch = [](const u8* begin, const u8* end) {
         for (const u8* page = begin; page < end; page += PageSize) {
@@ -46,6 +51,56 @@ void HostImporter::MakeResident(const u8* ptr, VkDeviceSize size) {
     }
 #else
     touch(ptr, ptr + size);
+#endif
+}
+
+}
+
+void HostImporter::MakeResident(const u8* ptr, VkDeviceSize size) {
+    constexpr VkDeviceSize ParallelSize = VkDeviceSize{64} << 20;
+    constexpr VkDeviceSize PartAlignment = VkDeviceSize{1} << 20;
+    if (size < ParallelSize) {
+        TouchPages(ptr, size);
+        return;
+    }
+    std::array<std::thread, 3> helpers;
+    const VkDeviceSize part = size / (helpers.size() + 1) / PartAlignment * PartAlignment;
+    VkDeviceSize offset = 0;
+    for (std::thread& helper : helpers) {
+        try {
+            helper = std::thread(TouchPages, ptr + offset, part);
+        } catch (const std::system_error&) {
+            break;
+        }
+        offset += part;
+    }
+    TouchPages(ptr + offset, size - offset);
+    for (std::thread& helper : helpers) {
+        if (helper.joinable()) {
+            helper.join();
+        }
+    }
+}
+
+HostImporter::PhysicalMemory HostImporter::QueryPhysicalMemory() noexcept {
+#ifdef _WIN32
+    MEMORYSTATUSEX status{};
+    status.dwLength = sizeof(status);
+    if (!GlobalMemoryStatusEx(&status)) {
+        return {};
+    }
+    return {.total = status.ullTotalPhys, .available = status.ullAvailPhys};
+#elif defined(__linux__)
+    const long page = sysconf(_SC_PAGESIZE);
+    const long total = sysconf(_SC_PHYS_PAGES);
+    const long available = sysconf(_SC_AVPHYS_PAGES);
+    if (page <= 0 || total <= 0 || available <= 0) {
+        return {};
+    }
+    return {.total = static_cast<u64>(total) * static_cast<u64>(page),
+            .available = static_cast<u64>(available) * static_cast<u64>(page)};
+#else
+    return {};
 #endif
 }
 

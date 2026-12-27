@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Eglantine crash and bug reports — Privacy</title>
+<style>
+body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; max-width: 780px; margin: 2rem auto; padding: 0 1.25rem; line-height: 1.55; color: #1b1b1f; background: #fff; }
+h1, h2 { line-height: 1.25; }
+a { color: #9f2d5a; }
+code { background: #f3f3f6; padding: .1rem .3rem; border-radius: 4px; }
+table { border-collapse: collapse; width: 100%; margin: 1rem 0; }
+th, td { text-align: left; border-bottom: 1px solid #ddd; padding: .45rem .5rem; vertical-align: top; }
+small.muted { color: #555; }
+</style>
+</head>
+<body>
+<h1>Eglantine crash and bug reports — Privacy notice</h1>
+<p><small class="muted">Policy version {{POLICY_VERSION}} · Last updated {{UPDATED}}</small></p>
+
+<p>Eglantine can offer to send a small, anonymous diagnostic report when a game crashes, the
+graphics device is lost, the emulator runs out of memory, the game does not start, or a game stops
+presenting frames for a long time (a black screen or freeze). You can also send a manual bug report
+from <strong>Help → Report a Bug</strong> or the <strong>Ctrl+F12</strong> hotkey at any time, for
+example to report a visual problem. Both features are opt-in: nothing is sent until you explicitly
+choose <strong>Send report</strong> in the dialog shown in the application. Closing the dialog
+without sending leaves an automatic pending report on your computer for the next start; choosing
+<strong>Don't send</strong> or <strong>Cancel</strong> deletes it.</p>
+
+<h2>Who is responsible</h2>
+<p>The Eglantine community project maintains this report service. Contact:
+<a href="{{CONTACT_URL}}">{{CONTACT_URL}}</a>.</p>
+
+<h2>What a report contains</h2>
+<p>The application builds a report from a fixed list of fields. The server accepts only the fields
+allowed for the report kind and rejects any report with unknown fields, unknown values or values
+of the wrong shape. Reports are private to authorised maintainers; players can access or delete
+their own report with its report ID and deletion key.</p>
+
+<h3>Common fields</h3>
+<ul>
+  <li><strong>Kind and date:</strong> the kind of report (crash, device lost, out of memory, freeze,
+      launch failure or manual bug report) and the UTC date (no time of day).</li>
+  <li><strong>Failure:</strong> for automatic reports, a fixed failure code, an optional source
+      file name from Eglantine, a fixed thread category, and up to 64 stack frames with a fixed
+      module category and an address offset. A manual report has an empty failure field and no
+      stack frames.</li>
+  <li><strong>Build:</strong> Eglantine's build tag or channel, and its commit hash when known.</li>
+  <li><strong>Game:</strong> the game's 16-digit program ID and version, when it is a Switch
+      title. The game's title and your file paths are not sent.</li>
+  <li><strong>Platform and hardware:</strong> operating system name and version, architecture,
+      processor model or a coarse fallback, rounded physical memory size, graphics card model or
+      a coarse fallback, graphics driver version, and graphics API.</li>
+  <li><strong>Settings:</strong> only game-affecting boolean and numeric settings whose value
+      differs from the default. Text settings are never sent.</li>
+  <li><strong>State:</strong> whether the game was in the menu, loading or running.</li>
+  <li><strong>Recent log (optional):</strong> if you leave <strong>Include recent log</strong>
+      checked in the dialog, the last 256 KiB of <code>eglantine_log.txt</code> from the affected
+      session. Eglantine redacts your home folder, user name and IP addresses before showing it in
+      <strong>Show report details</strong>. Logs can still mention game names, mod names,
+      settings, or other text a program wrote; review the preview or uncheck the box before
+      sending.</li>
+  <li><strong>Consent:</strong> a record that you granted consent and the version of this notice.</li>
+</ul>
+
+<h3>Manual bug reports</h3>
+<p>A manual report can additionally contain:</p>
+<ul>
+  <li><strong>Description:</strong> text you type in the report dialog, up to 4,000 characters.
+      It is sent as written and is not redacted.</li>
+  <li><strong>Frame images (optional):</strong> if a game is running, Eglantine can capture the
+      current frame and add a screenshot and the color attachments of that frame (up to 32 images,
+      each up to about 1.5 MiB and 7.5 MiB in total, encoded as PNG or JPEG). You see a preview of
+      each image and can uncheck any you do not want to send. Frame images are game content and
+      can show names, text, scenes or other private details; they are not redacted.</li>
+</ul>
+<p>Automatic reports never include a description, screenshots or attachments; the server rejects
+those fields for automatic report kinds. A manual report does not contain stack frames.</p>
+
+<p>Each report receives a fresh random report ID and a fresh random deletion key. The server stores
+only a hash of the deletion key. The key stays on your computer unless you use it to delete the
+report. Apart from the optional log, the common fields do not include your name, user name, PC
+name, file paths, save files, console keys, game files, accounts, IP address, or any persistent
+identifier for you or your computer. A manual report is <strong>not anonymous</strong>: the text
+you type and the frame images you choose to include can identify you or the game session.</p>
+
+<h2>Why and on what legal basis</h2>
+<p>We use reports only to find, prioritise and fix problems in Eglantine, including crashes,
+freezes, black screens, device losses, launch failures and visual or other bugs. The legal basis
+is your consent (Article 6(1)(a) of the EU General Data Protection Regulation and equivalent UK
+law). You can withdraw consent at any time; withdrawing stops future reports and does not affect
+earlier lawful processing.</p>
+
+<p>We do not carry out automated decision-making or profiling with reports.</p>
+
+<h2>Who receives it</h2>
+<p>Reports are sent over HTTPS to the Eglantine report server. The site is delivered through
+Cloudflare, which necessarily sees your IP address while forwarding the request and may keep
+its own logs under Cloudflare's privacy policy; the report server itself does not log or store
+IP addresses. Maintainers of the Eglantine project can read stored reports. Reports are not sold,
+published, or shared with advertisers or other third parties. The server runs on infrastructure
+chosen by the Eglantine project; if data is transferred outside your region, it is protected by
+the same retention and access limits.</p>
+
+<h2>How long we keep it</h2>
+<p>Every report is deleted automatically {{RETENTION_DAYS}} days after it arrives. You can also
+delete it sooner yourself (see below). The server records the arrival time and date only for
+this retention period; the optional <em>day</em> field in the report is the UTC date supplied by
+your computer.</p>
+
+<h2>Your rights</h2>
+<p>You have the right to access your report, to have it corrected, to have it erased, to restrict
+or object to processing, to receive a copy, and to withdraw consent at any time. Because a
+report has no identifier linking it to you, we can only find or delete it if you keep its
+report ID and deletion key (the application shows the ID and stores the key locally).</p>
+<ul>
+  <li><strong>Delete from the application:</strong> open <strong>Help → Sent Crash Reports...</strong>,
+      select the report and choose <strong>Delete from server</strong>. The application sends the
+      report ID and its deletion key over HTTPS and removes the report and its attachments from
+      the server and from your computer.</li>
+  <li><strong>Delete from a script:</strong> send <code>DELETE {{PUBLIC_URL}}/v1/reports/&lt;ID&gt;</code>
+      with the header <code>X-Delete-Key: &lt;key&gt;</code>.</li>
+  <li><strong>Access a copy:</strong> send <code>GET {{PUBLIC_URL}}/v1/reports/&lt;ID&gt;</code>
+      with the same header.</li>
+  <li><strong>Other requests or complaints:</strong> contact us at
+      <a href="{{CONTACT_URL}}">{{CONTACT_URL}}</a> and include the report ID if you have it. You
+      can also complain to your local data protection authority.</li>
+</ul>
+
+<h2>Retention and security</h2>
+<p>Reports, including any description, log and attachments, are stored in a private SQLite
+database with owner-only permissions on the server. Reports are not public and cannot be browsed
+by the general public. Eglantine maintainers can open the private report browser and maintenance
+API by signing in with a GitHub account that is an active member of the project's configured
+GitHub organization, or with a server-side administrator credential available only on the server.
+GitHub sees that sign-in and membership check under GitHub's privacy policy; the report server does
+not send report contents to GitHub. Transport is encrypted with HTTPS. No system is perfectly
+secure, but we minimise what is stored and how long it is kept.</p>
+
+<h2>Changes</h2>
+<p>We may update this notice when the fields change or the law requires it. A changed notice gets
+a new policy version number; reports under the old version are refused until the application is
+updated and asks again.</p>
+</body>
+</html>

@@ -395,7 +395,7 @@ void PipelineCache::Impl::FillStages(PipelineBase& pipeline,
 std::shared_ptr<GraphicsPipeline> PipelineCache::Impl::AssembleGraphics(
     const GraphicsFixedState& state, const RenderPassKey& targets,
     const std::array<const StageArtifact*, GRAPHICS_STAGE_COUNT>& stages,
-    const std::shared_ptr<ShaderSet>& gpl_set, Assembly mode) {
+    const std::shared_ptr<ShaderSet>& gpl_set, Assembly mode, u32* missing_parts) {
     try {
         auto pipeline = std::make_shared<GraphicsPipeline>();
         pipeline->render_pass = GetRenderPass(targets);
@@ -474,6 +474,7 @@ std::shared_ptr<GraphicsPipeline> PipelineCache::Impl::AssembleGraphics(
         const StageArtifact* const fragment = stages[STAGE_FRAGMENT];
         pipeline->viewport_count = viewport_count;
         pipeline->attributes_read = vertex != nullptr ? vertex->record->attributes_read : 0;
+        pipeline->input_types = vertex != nullptr ? vertex->record->input_types : 0;
         pipeline->color_outputs_written =
             fragment != nullptr ? fragment->record->outputs_written : 0;
         pipeline->dynamic_vertex_input = !mesh && vertex_input_mode == VertexInputMode::Dynamic;
@@ -542,12 +543,25 @@ std::shared_ptr<GraphicsPipeline> PipelineCache::Impl::AssembleGraphics(
             }
             return nullptr;
         }
+        const bool ready_only = mode == Assembly::LinkReady || mode == Assembly::ProbeReady;
+        if (ready_only) {
+            const u32 missing = library_cache->MissingParts(description.ci, library_owner);
+            if (missing_parts != nullptr) {
+                *missing_parts = missing;
+            }
+            if (missing != 0) {
+                return nullptr;
+            }
+            if (mode == Assembly::ProbeReady) {
+                return pipeline;
+            }
+        }
         if (gpl_set) {
             try {
                 bool cached = false;
                 auto* workers_for_parts = mode == Assembly::Live ? part_workers.get() : nullptr;
                 pipeline->pipeline = library_cache->Link(description.ci, *vk_cache, library_owner,
-                                                         false, workers_for_parts, &cached);
+                                                         ready_only, workers_for_parts, &cached);
                 if (pipeline->pipeline && cached) {
                     ++stat_gpl_cached_links;
                 }
@@ -555,6 +569,9 @@ std::shared_ptr<GraphicsPipeline> PipelineCache::Impl::AssembleGraphics(
                 NoteIssue(fmt::format("pipeline: library link failed, compiling whole: {}",
                                       FirstLine(e.what())));
                 pipeline->pipeline = vk::Pipeline{};
+            }
+            if (ready_only && !pipeline->pipeline) {
+                return nullptr;
             }
             pipeline->fast_linked = static_cast<bool>(pipeline->pipeline);
             if (pipeline->fast_linked) {
@@ -594,7 +611,8 @@ std::shared_ptr<GraphicsPipeline> PipelineCache::Impl::AssembleGraphics(
 }
 
 std::shared_ptr<ComputePipeline> PipelineCache::Impl::AssembleCompute(
-    const StageArtifact& stage, const VC::ComputeDriverLayout& compute_layout) {
+    const StageArtifact& stage, const VC::ComputeDriverLayout& compute_layout,
+    bool wait_for_other) {
     try {
         auto pipeline = std::make_shared<ComputePipeline>();
         const std::array<const StageArtifact*, 1> single{&stage};
@@ -602,6 +620,18 @@ std::shared_ptr<ComputePipeline> PipelineCache::Impl::AssembleCompute(
         const std::shared_ptr<const SharedPipelineLayout> layout =
             CreateLayoutObjects(pipeline->descriptors, true, VK_SHADER_STAGE_COMPUTE_BIT);
         const Disk::ShaderRecord& record = *stage.record;
+        const auto claim_start = std::chrono::steady_clock::now();
+        const auto claim = compute_claims.Take(record.id, wait_for_other);
+        if (claim.Outcome() == ComputeClaims::Result::Busy) {
+            return nullptr;
+        }
+        if (claim.Outcome() == ComputeClaims::Result::Joined) {
+            ++stat_compute_joined;
+            stat_compute_joined_ns += static_cast<u64>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - claim_start)
+                    .count());
+        }
         vk::ShaderModule shader_module;
         const VkResult status = BuildShader(device, record.spirv, shader_module);
         if (status != VK_SUCCESS) {

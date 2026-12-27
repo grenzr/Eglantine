@@ -2,12 +2,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
 #include <memory>
+#include <random>
+#include <set>
+#include <span>
+#include <thread>
 #include <tuple>
 #include <vector>
 
@@ -18,6 +23,7 @@
 #include "video_core/renderer_vulkan/nvn/nvn_draw_resources.h"
 #include "video_core/renderer_vulkan/nvn/nvn_descriptor_template.h"
 #include "video_core/renderer_vulkan/nvn/nvn_pass_state.h"
+#include "video_core/renderer_vulkan/nvn/nvn_pipeline_state.h"
 #include "video_core/renderer_vulkan/nvn/nvn_uniform_snapshot.h"
 #include "video_core/renderer_vulkan/nvn/nvn_vertex_stage.h"
 
@@ -648,6 +654,82 @@ TEST_CASE("NVN vertex staging: one copy per address, the largest size, within th
     CHECK_FALSE(scan.capped);
 }
 
+TEST_CASE("NVN vertex staging: segments scanned ahead give the same scan", "[nvn][pass_state]") {
+    std::mt19937 random{0x5E6};
+    const auto roll = [&](u32 bound) { return static_cast<u32>(random() % bound); };
+    const Vulkan::Nvn::VertexStageLimits limits{
+        .min_draws = 2, .max_range_bytes = 0x1000, .max_total_bytes = 0x20000};
+    for (u32 round = 0; round < 60; ++round) {
+        std::vector<std::vector<u64>> lists(1);
+        Records list;
+        std::vector<size_t> starts{0};
+        for (u32 i = 0; i < 700; ++i) {
+            const u32 kind = roll(100);
+            if (kind < 45) {
+                list.BindVertex(roll(3), {{0x10000 + u64{roll(48)} * 0x1000, 0x40u << roll(8)}});
+            } else if (kind < 96) {
+                list.Draws(1 + roll(3));
+            } else if (kind == 96) {
+                list.Add(VC::Op::Dispatch, VC::DispatchPayload{1, 1, 1});
+            } else {
+                list.Add(VC::Op::SetRenderTargets, VC::DispatchPayload{});
+            }
+            starts.push_back(list.words.size());
+        }
+        list.End();
+        lists[0] = list.words;
+        Vulkan::Nvn::PassSegments segments{lists, NO_INDICES};
+        segments.Run(KeepsPass);
+        for (const size_t start : starts) {
+            const auto records = std::span<const u64>{lists[0]}.subspan(start);
+            const std::array<VC::BufferRange, 1> bound{{{0x50000, 0x80}}};
+            Vulkan::Nvn::VertexStageScan plain;
+            Vulkan::Nvn::VertexStageScan ahead;
+            Vulkan::Nvn::ScanPassVertexRanges(records, bound, limits, NO_INDICES,
+                                              Vulkan::Nvn::SpanWindow{KeepsPass}, plain);
+            Vulkan::Nvn::ScanPassVertexRanges(records, bound, limits, NO_INDICES,
+                                              Vulkan::Nvn::SpanWindow{KeepsPass}, ahead,
+                                              Vulkan::Nvn::ScanEveryRange{},
+                                              segments.CursorOf(0, lists[0]));
+            REQUIRE(ahead.draws == plain.draws);
+            REQUIRE(ahead.end == plain.end);
+            REQUIRE(ahead.bytes == plain.bytes);
+            REQUIRE(ahead.capped == plain.capped);
+            REQUIRE(ahead.ranges.size() == plain.ranges.size());
+            for (size_t i = 0; i < plain.ranges.size(); ++i) {
+                REQUIRE(ahead.ranges[i].address == plain.ranges[i].address);
+                REQUIRE(ahead.ranges[i].size == plain.ranges[i].size);
+            }
+        }
+        CHECK(segments.CursorOf(1, lists[0]).At(lists[0].data()) == nullptr);
+        CHECK(segments.CursorOf(0, list.words).At(list.words.data()) == nullptr);
+    }
+}
+
+TEST_CASE("NVN vertex staging: a scan ahead stops before its records go away",
+          "[nvn][pass_state]") {
+    Records list;
+    list.Draws(200000);
+    list.End();
+    for (u32 round = 0; round < 40; ++round) {
+        std::vector<std::vector<u64>> lists{list.words};
+        auto segments = std::make_shared<Vulkan::Nvn::PassSegments>(lists, NO_INDICES);
+        std::thread worker{[segments] { segments->Run(KeepsPass); }};
+        if (round % 2 != 0) {
+            while (segments->CursorOf(0, lists[0]).At(lists[0].data()) == nullptr) {
+                std::this_thread::yield();
+            }
+        }
+        {
+            const Vulkan::Nvn::PassSegmentsHold hold{std::move(segments)};
+        }
+        std::ranges::fill(lists[0], 0);
+        lists.clear();
+        worker.join();
+    }
+    CHECK(list.words.size() > 200000);
+}
+
 TEST_CASE("NVN vertex staging: a malformed or missing list stops the scan", "[nvn][pass_state]") {
     Records list;
     list.BindVertex(0, {{0x10000, 0x100}});
@@ -1087,4 +1169,123 @@ TEST_CASE("NVN pass reads: a sampled image is tracked when a write keeps its lay
     CHECK(use.ReadNeedsTracking());
     use.is_storage_image = true;
     CHECK(use.ReadNeedsTracking());
+}
+
+TEST_CASE("NVN draw buffers: a range in the pool of the last draw needs no lookup",
+          "[nvn][pass_state]") {
+    using Vulkan::Nvn::BufferRef;
+    using Vulkan::Nvn::Pool;
+    using Vulkan::Nvn::RebaseInPool;
+    Pool pool;
+    pool.address = 0x10000;
+    pool.size = 0x1000;
+    pool.backing = Pool::Backing::Imported;
+    pool.pending = false;
+    pool.upload_pending = false;
+    const BufferRef known{.range = 64, .pool = &pool};
+    BufferRef out;
+    REQUIRE(RebaseInPool(known, 0x10100, 0x200, out));
+    CHECK(out.pool == &pool);
+    CHECK(out.offset == 0x100);
+    CHECK(out.pool_offset == 0x100);
+    CHECK(out.range == 0x200);
+    CHECK_FALSE(out.direct_imported);
+    CHECK(RebaseInPool(known, 0x10000, 0x1000, out));
+    CHECK_FALSE(RebaseInPool(known, 0x10000, 0x1001, out));
+    CHECK_FALSE(RebaseInPool(known, 0x10f00, 0x101, out));
+    CHECK_FALSE(RebaseInPool(known, 0x11000, 1, out));
+    CHECK_FALSE(RebaseInPool(known, 0xffff, 1, out));
+    CHECK_FALSE(RebaseInPool(known, 0x10000, 0, out));
+    CHECK_FALSE(RebaseInPool(BufferRef{}, 0x10100, 0x200, out));
+    pool.pending = true;
+    CHECK_FALSE(RebaseInPool(known, 0x10100, 0x200, out));
+    pool.pending = false;
+    pool.upload_pending = true;
+    CHECK_FALSE(RebaseInPool(known, 0x10100, 0x200, out));
+    pool.upload_pending = false;
+    pool.backing = Pool::Backing::Mirror;
+    CHECK_FALSE(RebaseInPool(known, 0x10100, 0x200, out));
+}
+
+TEST_CASE("NVN vertex staging: merged runs cover only the pages of their ranges",
+          "[nvn][pass_state]") {
+    using VideoCommon::Nvn::BufferRange;
+    using namespace Vulkan::Nvn;
+    std::vector<BufferRange> sorted;
+    std::vector<VertexRun> runs;
+    const std::vector<BufferRange> few{{0x5000, 0x100}, {0x1000, 0x80}, {0x2ff0, 0x10},
+                                       {0x1040, 0x20},  {0, 0x100},     {0x9000, 0},
+                                       {0x20000, MAX_VERTEX_RANGE_BYTES + 1}};
+    MergeVertexRuns(few, sorted, runs);
+    REQUIRE(runs.size() == 2);
+    CHECK(runs[0].address == 0x1000);
+    CHECK(runs[0].size == 0x2000);
+    CHECK(runs[0].ranges == 3);
+    CHECK(runs[1].address == 0x5000);
+    CHECK(runs[1].size == 0x100);
+    CHECK(InVertexRuns(runs, 0x2ff0));
+    CHECK_FALSE(InVertexRuns(runs, 0x3000));
+    CHECK_FALSE(InVertexRuns(runs, 0xfff));
+    CHECK_FALSE(InVertexRuns({}, 0x1000));
+
+    std::mt19937_64 random{7};
+    for (u32 round = 0; round < 200; ++round) {
+        std::vector<BufferRange> ranges(1 + random() % 60);
+        std::set<u64> touched;
+        for (BufferRange& range : ranges) {
+            range = {0x100000 + random() % 0x80000, 1 + random() % 0x3000};
+            for (u64 page = range.address / 4096; page <= (range.address + range.size - 1) / 4096;
+                 ++page) {
+                touched.insert(page);
+            }
+        }
+        MergeVertexRuns(ranges, sorted, runs);
+        std::set<u64> covered;
+        u64 count = 0;
+        for (const VertexRun& run : runs) {
+            count += run.ranges;
+            for (u64 page = run.address / 4096; page <= (run.address + run.size - 1) / 4096;
+                 ++page) {
+                covered.insert(page);
+            }
+        }
+        CHECK(count == ranges.size());
+        CHECK(covered == touched);
+        for (const BufferRange& range : ranges) {
+            CHECK(InVertexRuns(runs, range.address));
+        }
+    }
+}
+
+TEST_CASE("NVN short pipeline key: tells apart every state the full key tells apart",
+          "[nvn][pipeline]") {
+    using namespace Vulkan::Nvn;
+    const auto canonical = [](GraphicsFixedState state) {
+        MakeKeyState(state, VertexInputMode::Dynamic, false);
+        return state;
+    };
+    GraphicsFixedState raw{};
+    const GraphicsFixedState base = canonical(raw);
+    const std::array<u64, GRAPHICS_STAGE_COUNT> programs{1, 2};
+    const RenderPassKey targets{};
+    const ShortPipelineKey key = ShortPipelineKey::Make(base, programs, targets);
+    CHECK(key == ShortPipelineKey::Make(base, programs, targets));
+
+    std::mt19937 random{0x4B4559};
+    u32 different = 0;
+    for (u32 i = 0; i < 4000; ++i) {
+        GraphicsFixedState changed = raw;
+        reinterpret_cast<u8*>(&changed)[random() % sizeof(changed)] ^=
+            static_cast<u8>(1u << random() % 8);
+        const GraphicsFixedState state = canonical(changed);
+        const bool same = std::memcmp(&state, &base, sizeof(state)) == 0;
+        different += same ? 0 : 1;
+        CHECK((ShortPipelineKey::Make(state, programs, targets) == key) == same);
+    }
+    CHECK(different > 100);
+
+    CHECK_FALSE(ShortPipelineKey::Make(base, {1, 3}, targets) == key);
+    RenderPassKey other = targets;
+    other.samples = 4;
+    CHECK_FALSE(ShortPipelineKey::Make(base, programs, other) == key);
 }

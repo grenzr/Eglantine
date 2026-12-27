@@ -284,6 +284,7 @@ std::string SmartBcName(const SmartBc& smart) {
     }
     std::string parts;
     for (const auto& [part, name] : {std::pair{smart.bc1, "BC1"}, std::pair{smart.bc45, "BC4/BC5"},
+                                     std::pair{smart.bc7, "BC7"},
                                      std::pair{smart.refine, "refined endpoints"}}) {
         if (part) {
             parts += parts.empty() ? name : std::string{", "} + name;

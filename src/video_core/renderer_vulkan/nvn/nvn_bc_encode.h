@@ -108,6 +108,7 @@ struct BcUploadTimes {
         s32 format{};
         u64 bytes{};
         const char* kind{};
+        bool upgrade{};
     };
     vk::QueryPool pool;
     std::vector<Upload> uploads;

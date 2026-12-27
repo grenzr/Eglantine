@@ -106,7 +106,7 @@ std::string ImageHeader(const DebugCaptureImage& image) {
                        image.depth, image.level, image.layer, image.gpu_addr);
 }
 
-FrameDumpPreview BlockPreview(const DebugCaptureImage& image) {
+FrameDumpPreview BlockPreview(const DebugCaptureImage& image, u32 max_side) {
     using VideoCore::Surface::PixelFormat;
     const PixelFormat blocks = *image.host_blocks;
     const u32 bytes = VideoCommon::ConvertedBytesPerBlock(blocks);
@@ -127,18 +127,19 @@ FrameDumpPreview BlockPreview(const DebugCaptureImage& image) {
                                : bytes == 8 ? PixelFormat::R16G16B16A16_FLOAT
                                : srgb       ? PixelFormat::A8B8G8R8_SRGB
                                             : PixelFormat::A8B8G8R8_UNORM;
-    return MakeFrameDumpPreview(format, image.width, image.height, decoded);
+    return MakeFrameDumpPreview(format, image.width, image.height, decoded, max_side);
 }
 
-FrameDumpPreview ImagePreview(const DebugCaptureImage& image) {
+FrameDumpPreview ImagePreview(const DebugCaptureImage& image, u32 max_side) {
     if (image.host_blocks) {
-        return BlockPreview(image);
+        return BlockPreview(image, max_side);
     }
     if (image.depth_encoding != DebugDepthEncoding::None) {
         return MakeFrameDumpDepthPreview(static_cast<u32>(image.depth_encoding), image.width,
-                                         image.height * image.depth, image.data);
+                                         image.height * image.depth, image.data, max_side);
     }
-    return MakeFrameDumpPreview(image.format, image.width, image.height * image.depth, image.data);
+    return MakeFrameDumpPreview(image.format, image.width, image.height * image.depth, image.data,
+                                max_side);
 }
 
 std::string WriteImage(const DebugCaptureJob& job, const DebugCaptureImage& image,
@@ -156,23 +157,27 @@ std::string WriteImage(const DebugCaptureJob& job, const DebugCaptureImage& imag
     if (!skipped.empty()) {
         return fmt::format(R"({{{},"skipped":"{}"}})", ImageHeader(image), skipped);
     }
-    const std::vector<u8> compressed =
-        Common::Compression::CompressDataZSTDDefault(image.data.data(), image.data.size());
-    if (!WriteBinary(job.directory / (image.name + ".raw.zst"), compressed)) {
-        error = fmt::format("cannot write {}.raw.zst", image.name);
-        return {};
+    std::string raw{"null"};
+    if (!job.previews_only) {
+        const std::vector<u8> compressed =
+            Common::Compression::CompressDataZSTDDefault(image.data.data(), image.data.size());
+        if (!WriteBinary(job.directory / (image.name + ".raw.zst"), compressed)) {
+            error = fmt::format("cannot write {}.raw.zst", image.name);
+            return {};
+        }
+        outcome.bytes += compressed.size();
+        raw = fmt::format("\"{}.raw.zst\"", image.name);
     }
-    outcome.bytes += compressed.size();
     ++outcome.images;
-    const FrameDumpPreview preview = ImagePreview(image);
+    const FrameDumpPreview preview = ImagePreview(image, job.preview_max);
     std::string png = "null";
     if (!preview.png.empty() && WriteBinary(job.directory / (image.name + ".png"), preview.png)) {
         outcome.bytes += preview.png.size();
         png = fmt::format("\"{}.png\"", image.name);
     }
-    return fmt::format(R"({{{},"rescaled":{},"depth_encoding":{},"raw":"{}.raw.zst","png":{}{}{}}})",
+    return fmt::format(R"({{{},"rescaled":{},"depth_encoding":{},"raw":{},"png":{}{}{}}})",
                        ImageHeader(image), image.rescaled,
-                       static_cast<u32>(image.depth_encoding), image.name, png, preview.stats,
+                       static_cast<u32>(image.depth_encoding), raw, png, preview.stats,
                        image.host_blocks
                            ? fmt::format(R"(,"host_format":"{}","preview":"decoded")",
                                          FormatName(*image.host_blocks))
@@ -399,7 +404,7 @@ DebugCaptureOutcome WriteDebugCapture(const DebugCaptureJob& job, const DebugCap
         manifest << Summary(job, outcome) << '\n';
         return outcome;
     }
-    if (skipped.empty()) {
+    if (skipped.empty() && !job.previews_only) {
         const std::vector<u8> compressed =
             Common::Compression::CompressDataZSTDDefault(raw.data.data(), raw.data.size());
         if (!WriteBinary(job.directory / (name + ".raw.zst"), compressed)) {
@@ -410,7 +415,7 @@ DebugCaptureOutcome WriteDebugCapture(const DebugCaptureJob& job, const DebugCap
         ++outcome.images;
         raw_file = fmt::format("\"{}.raw.zst\"", name);
         const FrameDumpPreview preview =
-            MakeFrameDumpPreview(*raw.format, raw.width, raw.height, raw.data);
+            MakeFrameDumpPreview(*raw.format, raw.width, raw.height, raw.data, job.preview_max);
         stats = preview.stats;
         if (!preview.png.empty() && WriteBinary(job.directory / (name + ".png"), preview.png)) {
             outcome.bytes += preview.png.size();

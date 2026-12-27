@@ -188,7 +188,7 @@ std::string JsonArray(std::span<T> values) {
 
 template <typename Decoder>
 FrameDumpPreview PreviewPixels(u32 width, u32 rows, u32 bytes_per_pixel, bool encode,
-                               std::span<const u8> data, Decoder&& decode) {
+                               std::span<const u8> data, Decoder&& decode, u32 max_side = 0) {
     FrameDumpPreview preview;
     const size_t pixels = size_t{width} * rows;
     if (pixels == 0 || bytes_per_pixel == 0 || data.size() < pixels * bytes_per_pixel) {
@@ -245,6 +245,29 @@ FrameDumpPreview PreviewPixels(u32 width, u32 rows, u32 bytes_per_pixel, bool en
     preview.stats = fmt::format(R"(,"min":{},"max":{},"mean":{},"nan":{},"inf":{})",
                                 JsonArray(first(lo)), JsonArray(first(hi)), JsonArray(first(mean)),
                                 JsonArray(first(nans)), JsonArray(first(infs)));
+    if (max_side != 0 && std::max(width, rows) > max_side) {
+        const u32 largest = std::max(width, rows);
+        const u32 scaled_width =
+            std::max<u32>(1, static_cast<u32>(static_cast<u64>(width) * max_side / largest));
+        const u32 scaled_rows =
+            std::max<u32>(1, static_cast<u32>(static_cast<u64>(rows) * max_side / largest));
+        std::vector<u8> scaled(static_cast<size_t>(scaled_width) * scaled_rows * 3);
+        for (u32 y = 0; y < scaled_rows; ++y) {
+            const u32 source_y = static_cast<u32>(static_cast<u64>(y) * rows / scaled_rows);
+            for (u32 x = 0; x < scaled_width; ++x) {
+                const u32 source_x = static_cast<u32>(static_cast<u64>(x) * width / scaled_width);
+                const u8* const source =
+                    &rgb[(static_cast<size_t>(source_y) * width + source_x) * 3];
+                u8* const dest = &scaled[(static_cast<size_t>(y) * scaled_width + x) * 3];
+                dest[0] = source[0];
+                dest[1] = source[1];
+                dest[2] = source[2];
+            }
+        }
+        rgb = std::move(scaled);
+        width = scaled_width;
+        rows = scaled_rows;
+    }
     const int ok = stbi_write_png_to_func(
         [](void* context, void* bytes, int size) {
             auto* const out = static_cast<std::vector<u8>*>(context);
@@ -310,19 +333,21 @@ std::string SamplerJson(const Sampler* sampler) {
 }
 
 FrameDumpPreview MakeFrameDumpPreview(PixelFormat format, u32 width, u32 height,
-                                      std::span<const u8> data) {
+                                      std::span<const u8> data, u32 max_side) {
     if (VideoCore::Surface::DefaultBlockWidth(format) != 1 ||
         VideoCore::Surface::DefaultBlockHeight(format) != 1) {
         return {};
     }
     return PreviewPixels(width, height, VideoCore::Surface::BytesPerBlock(format), IsFloat(format),
-                         data, [format](const u8* texel, std::array<float, 4>& out) {
+                         data,
+                         [format](const u8* texel, std::array<float, 4>& out) {
                              return DecodePixel(format, texel, out);
-                         });
+                         },
+                         max_side);
 }
 
 FrameDumpPreview MakeFrameDumpDepthPreview(u32 depth_encoding, u32 width, u32 height,
-                                           std::span<const u8> data) {
+                                           std::span<const u8> data, u32 max_side) {
     const u32 bytes = depth_encoding == 1 ? 2 : depth_encoding == 4 ? 1 : 4;
     if (depth_encoding == 0 || depth_encoding > 4) {
         return {};
@@ -346,7 +371,8 @@ FrameDumpPreview MakeFrameDumpDepthPreview(u32 depth_encoding, u32 width, u32 he
                                  break;
                              }
                              return 1;
-                         });
+                         },
+                         max_side);
 }
 
 FrameDump::FrameDump(const Device& device_, MemoryAllocator& memory_allocator_,
@@ -385,7 +411,8 @@ void FrameDump::StopWriter() {
 }
 
 void FrameDump::Arm(std::filesystem::path directory_, bool sampled, bool buffers, u64 ticket,
-                    size_t sampled_max_bytes_, std::vector<u32> sampled_tics_) {
+                    size_t sampled_max_bytes_, std::vector<u32> sampled_tics_,
+                    bool previews_only_, u32 preview_max_) {
     AbortCanceledCapture();
     if (schedule.Capturing()) {
         VideoCore::Nx2Debug::FinishCapture(ticket, {.error = "another capture is in progress"});
@@ -394,6 +421,8 @@ void FrameDump::Arm(std::filesystem::path directory_, bool sampled, bool buffers
     StopWriter();
     static_cast<void>(schedule.Arm(sampled, buffers, ticket));
     directory = std::move(directory_);
+    previews_only = previews_only_;
+    preview_max = preview_max_;
     sampled_max_bytes = sampled_max_bytes_;
     sampled_tics = std::move(sampled_tics_);
     truncated = false;
@@ -1175,8 +1204,12 @@ void FrameDump::Write(const Job& job) {
     const Target& target = job.target;
     const u32 bytes_per_pixel = TexelBytes(target);
     const std::span<const u8> data = job.data;
-    WriteFile(job.name + ".raw.zst",
-              Common::Compression::CompressDataZSTDDefault(data.data(), data.size()));
+    std::string raw{"null"};
+    if (!previews_only) {
+        WriteFile(job.name + ".raw.zst",
+                  Common::Compression::CompressDataZSTDDefault(data.data(), data.size()));
+        raw = fmt::format("\"{}.raw.zst\"", job.name);
+    }
     ++images;
 
     FrameDumpPreview preview;
@@ -1186,7 +1219,8 @@ void FrameDump::Write(const Job& job) {
             target.depth_encoding == DepthEncoding::None && IsFloat(target.format), data,
             [&target](const u8* texel, std::array<float, 4>& out) {
                 return Decode(target, texel, out);
-            });
+            },
+            preview_max);
     }
     const std::string& stats = preview.stats;
     std::string png{"null"};
@@ -1199,11 +1233,11 @@ void FrameDump::Write(const Job& job) {
                R"({{"name":"{}",{},"format":"{}","width":{},"height":{},"depth":{},"level":{},)"
                R"("layer":{},"gpu_addr":"{:#x}","rescaled":{},"depth_encoding":{},)"
                R"("host_image":"{:#x}","view_image":"{:#x}","view_mip_count":{},)"
-               R"("raw":"{}.raw.zst","png":{}{}{}}})",
+               R"("raw":{},"png":{}{}{}}})",
                job.name, job.tags, target.format, target.width, target.height, target.depth,
                target.level, target.layer, target.gpu_addr, target.rescaled,
                static_cast<u32>(target.depth_encoding), std::bit_cast<u64>(target.image),
-               std::bit_cast<u64>(target.view_image), target.view_mip_count, job.name, png, stats,
+               std::bit_cast<u64>(target.view_image), target.view_mip_count, raw, png, stats,
                target.host_blocks ? fmt::format(R"(,"host_format":"{}")", *target.host_blocks)
                                   : std::string{})
         << '\n';

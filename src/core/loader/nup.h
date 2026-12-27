@@ -46,6 +46,7 @@ public:
     ResultStatus ReadAddOnContent(std::vector<std::pair<u64, u32>>& out_content) override;
     ResultStatus ReadControlData(FileSys::NACP& control) override;
     ResultStatus ReadNSOModules(Modules& modules) override;
+    void CancelReads() override;
 
 private:
     [[nodiscard]] u64 AddonApplicationId() const;

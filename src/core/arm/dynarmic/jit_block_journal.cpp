@@ -7,11 +7,13 @@
 #include <cstring>
 #include <fstream>
 #include <system_error>
+#include <vector>
 
 #include "common/cityhash.h"
 #include "common/logging.h"
 #include "common/thread.h"
 #include "core/arm/dynarmic/jit_block_journal.h"
+#include "core/arm/stall_gate.h"
 #include "dynarmic/interface/jit_stats.h"
 
 namespace Core {
@@ -61,16 +63,31 @@ std::optional<JitBlockJournal::Block> JitBlockJournal::Next(std::size_t& cursor)
     if (cursor >= Size()) {
         return std::nullopt;
     }
-    std::scoped_lock lock{m_mutex};
-    return m_blocks[cursor++];
+    return At(cursor++);
+}
+
+std::optional<JitBlockJournal::Block> JitBlockJournal::Latest() const {
+    const std::size_t size = Size();
+    if (size == 0) {
+        return std::nullopt;
+    }
+    return At(size - 1);
 }
 
 bool JitBlockJournal::Append(Block block) {
-    if (m_blocks.size() >= MaxBlocks || !m_known.insert(block.descriptor).second) {
+    const std::size_t index = m_size.load(std::memory_order_relaxed);
+    if (index >= MaxBlocks) {
         return false;
     }
-    m_blocks.push_back(block);
-    m_size.store(m_blocks.size(), std::memory_order_release);
+    auto& part = m_parts[index / PartBlocks];
+    if (!part) {
+        part = std::make_unique_for_overwrite<Block[]>(PartBlocks);
+    }
+    if (!m_known.insert(block.descriptor).second) {
+        return false;
+    }
+    part[index % PartBlocks] = block;
+    m_size.store(index + 1, std::memory_order_release);
     return true;
 }
 
@@ -94,7 +111,7 @@ void JitBlockJournal::Load() {
     in.read(magic.data(), magic.size());
     m_rewrite = !in || magic != Magic;
     std::scoped_lock lock{m_mutex};
-    while (!m_rewrite && m_blocks.size() < MaxBlocks) {
+    while (!m_rewrite && Size() < MaxBlocks) {
         Record record{};
         in.read(reinterpret_cast<char*>(&record), sizeof(record));
         if (in.gcount() == 0) {
@@ -108,9 +125,9 @@ void JitBlockJournal::Load() {
         }
         Append({(record.descriptor & ~PcMask) | (m_code_base + offset), record.first_word});
     }
-    m_written = m_rewrite ? 0 : m_blocks.size();
-    m_loaded.store(m_blocks.size(), std::memory_order_release);
-    LOG_INFO(Core_ARM, "JIT journal: {} blocks known from earlier sessions", m_blocks.size());
+    m_written = m_rewrite ? 0 : Size();
+    m_loaded.store(Size(), std::memory_order_release);
+    LOG_INFO(Core_ARM, "JIT journal: {} blocks known from earlier sessions", Size());
 }
 
 void JitBlockJournal::Flush() {
@@ -118,18 +135,15 @@ void JitBlockJournal::Flush() {
     if (m_path.empty()) {
         return;
     }
+    const std::size_t size = Size();
     std::vector<Record> records;
-    {
-        std::scoped_lock lock{m_mutex};
-        records.reserve(m_blocks.size() - m_written);
-        for (std::size_t i = m_written; i < m_blocks.size(); ++i) {
-            const Block& block = m_blocks[i];
-            Record record{(block.descriptor & ~PcMask) |
-                              ((block.descriptor & PcMask) - m_code_base),
-                          block.first_word, 0};
-            record.check = Check(record);
-            records.push_back(record);
-        }
+    records.reserve(size - m_written);
+    for (std::size_t i = m_written; i < size; ++i) {
+        const Block& block = At(i);
+        Record record{(block.descriptor & ~PcMask) | ((block.descriptor & PcMask) - m_code_base),
+                      block.first_word, 0};
+        record.check = Check(record);
+        records.push_back(record);
     }
     if (records.empty()) {
         return;
@@ -154,11 +168,16 @@ void JitBlockJournal::Flush() {
     const auto& stats = Dynarmic::g_jit_stats;
     LOG_INFO(Core_ARM,
              "JIT journal: {} blocks known, {} compiled on demand ({} ms), {} compiled ahead on "
-             "idle cores ({} ms)",
+             "idle cores ({} ms); {} of them while waiting for another core's compile, which held "
+             "{} gate openings for {} us, {} past the limit",
              m_written, stats.blocks_compiled.load(std::memory_order_relaxed),
              stats.compile_ns.load(std::memory_order_relaxed) / 1'000'000,
              stats.blocks_compiled_ahead.load(std::memory_order_relaxed),
-             stats.compile_ahead_ns.load(std::memory_order_relaxed) / 1'000'000);
+             stats.compile_ahead_ns.load(std::memory_order_relaxed) / 1'000'000,
+             g_stall_gate_stats.blocks_helped.load(std::memory_order_relaxed),
+             g_stall_gate_stats.held_opens.load(std::memory_order_relaxed),
+             g_stall_gate_stats.held_ns.load(std::memory_order_relaxed) / 1'000,
+             g_stall_gate_stats.late_opens.load(std::memory_order_relaxed));
 }
 
 void JitBlockJournal::WriterLoop(std::stop_token token) {

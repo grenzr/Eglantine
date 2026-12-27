@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 
+#include <array>
 #include <chrono>
 
 #include <catch2/catch_test_macros.hpp>
@@ -267,4 +268,66 @@ TEST_CASE("NVN present depth limit: EDEN_NX2_MAX_FRAMES_IN_FLIGHT parsing", "[nv
     REQUIRE(ParseMaxFramesInFlight("99") == Core::NvnHle::PresentDepthLimit::MaxDepth);
     REQUIRE(ParseMaxFramesInFlight("self") == 0u);
     REQUIRE_FALSE(ParseMaxFramesInFlight("Self").has_value());
+}
+
+TEST_CASE("NVN window slots: a sync takes the oldest texture before the display frees it",
+          "[nvn][present]") {
+    using namespace Core::NvnHle;
+    const std::array slots{
+        WindowSlotRelease{.seq = 7, .release_ns = SlotOnDisplay},
+        WindowSlotRelease{.seq = 5, .release_ns = 2000},
+        WindowSlotRelease{.acquired = true, .seq = 3, .release_ns = 0},
+    };
+    const auto with_sync = ChooseWindowSlot(slots, 7, 500, true);
+    CHECK(with_sync.slot == 1);
+    CHECK_FALSE(WindowSlotReleased(slots[1], 7, 500));
+    CHECK_FALSE(WindowSlotReleased(slots[1], 4, 2000));
+    CHECK(WindowSlotReleased(slots[1], 5, 2000));
+
+    const auto without_sync = ChooseWindowSlot(slots, 7, 500, false);
+    CHECK(without_sync.slot == -1);
+    CHECK(without_sync.wait_ns == 1500);
+    CHECK(ChooseWindowSlot(slots, 7, 2000, false).slot == 1);
+    CHECK(ChooseWindowSlot(slots, 4, 2000, false).slot == -1);
+}
+
+TEST_CASE("NVN window slots: a removed lead over the display shrinks to nothing",
+          "[nvn][present]") {
+    using namespace Core::NvnHle;
+    CHECK(ReleaseWithExtraLead(1000, 1000, 160, 2, 0) == 1000);
+    CHECK(ReleaseWithExtraLead(1000, 1000, 160, 2, 160) == 840);
+    CHECK(ReleaseWithExtraLead(1000, 1000, 160, 2, 40) == 960);
+    CHECK(ReleaseWithExtraLead(700, 1000, 160, 2, 40) == 700);
+    CHECK(ReleaseWithExtraLead(1160, 1000, 160, 1, 160) == 1000);
+    CHECK(ReleaseWithExtraLead(50, 50, 160, 2, 160) == 0);
+    u64 extra = 160;
+    for (u32 i = 0; i < WindowLeadSteps; ++i) {
+        CHECK(extra > 0);
+        extra = WindowLeadAfterPresent(extra, 160);
+    }
+    CHECK(extra == 0);
+    CHECK(WindowLeadAfterPresent(5, 0) == 4);
+    CHECK(ExtraLeadAfterSwitch(320, 160, 3, 2) == 160);
+    CHECK(ExtraLeadAfterSwitch(200, 160, 3, 2) == 40);
+    CHECK(ExtraLeadAfterSwitch(160, 160, 3, 2) == 0);
+    CHECK(ExtraLeadAfterSwitch(0, 160, 3, 2) == 0);
+    CHECK(ExtraLeadAfterSwitch(480, 160, 4, 2) == 320);
+    CHECK(ExtraLeadAfterSwitch(900, 160, 3, 2) == 160);
+    CHECK(ExtraLeadAfterSwitch(320, 160, 2, 3) == 0);
+    CHECK(ReleaseWithinLead(0, 1000, 160, 3) == 840);
+    CHECK(ReleaseWithinLead(840, 1000, 160, 3) == 840);
+    CHECK(ReleaseWithinLead(900, 1000, 160, 3) == 900);
+    CHECK(ReleaseWithinLead(0, 1000, 160, 1) == 1160);
+    CHECK(ReleaseWithinLead(0, 50, 160, 4) == 0);
+}
+
+TEST_CASE("NVN window slots: the texture on display has no known release", "[nvn][present]") {
+    using namespace Core::NvnHle;
+    const std::array slots{
+        WindowSlotRelease{.seq = 7, .release_ns = SlotOnDisplay},
+        WindowSlotRelease{.acquired = true, .seq = 6, .release_ns = 0},
+    };
+    const auto choice = ChooseWindowSlot(slots, 7, 500, true);
+    CHECK(choice.slot == -1);
+    CHECK(choice.wait_ns == ~u64{0});
 }

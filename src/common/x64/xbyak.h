@@ -249,8 +249,8 @@ enum {
 };
 
 constexpr bool IsWithin2G(uintptr_t ref, uintptr_t target) noexcept {
-    u64 const distance = target - (ref + 5);
-    return (distance & 0xffff'ffff) == distance;
+    const auto distance = static_cast<s64>(target - (ref + 5));
+    return distance == static_cast<s32>(distance);
 }
 
 template <typename T>

@@ -196,6 +196,7 @@ public:
     void ReleaseStackSpace(BlockOfCode& code, const size_t stack_space);
 
     inline void EndOfAllocScope() noexcept {
+        inputs_released = true;
         for (size_t i = 0; i < touched.size(); ++i) {
             for (u64 mask = touched[i]; mask != 0; mask &= mask - 1) {
                 hostloc_info[i * 64 + std::countr_zero(mask)].ReleaseAll();
@@ -233,6 +234,7 @@ private:
 
     void SpillRegister(BlockOfCode& code, HostLoc loc);
     HostLoc FindFreeSpill(bool is_xmm) const noexcept;
+    std::optional<HostLoc> FindFreeRegister(bool is_xmm) const noexcept;
 
     inline HostLocInfo& LocInfo(const HostLoc loc) noexcept {
         DEBUG_ASSERT(loc != HostLoc::RSP && loc != ABI_JIT_PTR);
@@ -249,6 +251,7 @@ private:
 
     alignas(64) std::array<HostLocInfo, NonSpillHostLocCount + SpillCount> hostloc_info;
     std::array<u64, (NonSpillHostLocCount + SpillCount + 63) / 64> touched{};
+    bool inputs_released = true;
     std::array<HostLoc, 128> definition_locations{};
     std::bitset<32> gpr_order;
     std::bitset<32> xmm_order;

@@ -9,6 +9,7 @@
 #include <bit>
 #include <cstdint>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "common/common_types.h"
@@ -150,18 +151,35 @@ private:
 class PassReadTracker {
 public:
     static constexpr u64 WHOLE = ~u64{0};
+    static constexpr size_t MAX_DEFERRED = 16384;
+
+    explicit PassReadTracker(bool defer_ = true) : defer{defer_} {}
 
     void NoteRead(const void* resource, u64 begin, u64 end) {
         if (begin >= end) {
             return;
         }
-        const u32 at = Find(resource);
-        if (at < resources.size()) {
-            resources[at].recent.Join(begin, end);
+        reads_since_barrier = true;
+        if (!defer) {
+            Join(resource, begin, end);
             return;
         }
-        resources.push_back({resource, {begin, end}, {}});
-        Insert(static_cast<u32>(resources.size() - 1));
+        const size_t bucket = Bucket(resource);
+        const u64 bit = u64{1} << bucket;
+        Deferred& slot = slots[bucket];
+        if ((occupied & bit) != 0) {
+            if (slot.resource == resource) {
+                slot.begin = (std::min)(slot.begin, begin);
+                slot.end = (std::max)(slot.end, end);
+                return;
+            }
+            if (deferred.size() >= MAX_DEFERRED) {
+                SettleLog();
+            }
+            deferred.push_back(slot);
+        }
+        occupied |= bit;
+        slot = {resource, begin, end};
     }
 
     [[nodiscard]] bool CoversAllReads() const noexcept {
@@ -172,19 +190,25 @@ public:
         unknown_recent = true;
     }
 
-    void OnBarrier() noexcept {
+    void OnBarrier() {
         if (CoversAllReads()) {
             unknown_ordered = true;
             unknown_recent = false;
             any_ordered = true;
             return;
         }
-        for (Reads& reads : resources) {
-            if (!reads.recent.Empty()) {
-                reads.ordered.Join(reads.recent.begin, reads.recent.end);
-                reads.recent = {};
-                any_ordered = true;
+        if (!std::exchange(reads_since_barrier, false)) {
+            return;
+        }
+        any_ordered = true;
+        if (defer) {
+            if (deferred.size() >= MAX_DEFERRED) {
+                SettleLog();
             }
+            LogSlots();
+            deferred.push_back({});
+        } else {
+            OrderRecent();
         }
     }
 
@@ -192,13 +216,14 @@ public:
         return any_ordered;
     }
 
-    [[nodiscard]] bool WriteConflicts(const void* resource, u64 begin, u64 end) const noexcept {
+    [[nodiscard]] bool WriteConflicts(const void* resource, u64 begin, u64 end) {
         if (!any_ordered || begin >= end) {
             return false;
         }
         if (unknown_ordered) {
             return true;
         }
+        Settle();
         const u32 at = Find(resource);
         if (at < resources.size()) {
             const Reads& reads = resources[at];
@@ -208,9 +233,12 @@ public:
     }
 
     void Clear() noexcept {
+        deferred.clear();
+        occupied = 0;
+        reads_since_barrier = false;
         resources.clear();
         if (++bucket_stamp == 0) {
-            for (Bucket& bucket : buckets) {
+            for (BucketEntry& bucket : buckets) {
                 bucket.stamp = 0;
             }
             bucket_stamp = 1;
@@ -222,58 +250,60 @@ public:
     }
 
 private:
-    static constexpr size_t BUCKETS = 512;
-    struct Bucket {
-        u32 stamp{};
-        u32 index{};
+    static constexpr size_t BUCKETS = 64;
+    static size_t Bucket(const void* resource) noexcept {
+        const auto key = reinterpret_cast<std::uintptr_t>(resource);
+        return ((key >> 4) ^ (key >> 12)) % BUCKETS;
+    }
+    static_assert(BUCKETS == 64);
+
+    struct Deferred {
+        const void* resource{};
+        u64 begin{};
+        u64 end{};
     };
-    [[nodiscard]] u32 BucketSlot(const void* resource) const noexcept {
-        const u64 hash = reinterpret_cast<std::uintptr_t>(resource) * 0x9e3779b97f4a7c15ULL;
-        return static_cast<u32>(hash >> (64 - std::countr_zero(BUCKETS)));
-    }
-    [[nodiscard]] u32 Find(const void* resource) const noexcept {
-        if (!indexed) {
-            for (u32 i = 0; i < static_cast<u32>(resources.size()); ++i) {
-                if (resources[i].resource == resource) {
-                    return i;
-                }
-            }
-            return static_cast<u32>(resources.size());
+
+    void LogSlots() {
+        for (; occupied != 0; occupied &= occupied - 1) {
+            deferred.push_back(slots[std::countr_zero(occupied)]);
         }
-        u32 at = BucketSlot(resource);
-        while (buckets[at].stamp == bucket_stamp) {
-            const u32 index = buckets[at].index;
-            if (resources[index].resource == resource) {
-                return index;
-            }
-            at = (at + 1) & (BUCKETS - 1);
-        }
-        return static_cast<u32>(resources.size());
-    }
-    void Insert(u32 index) noexcept {
-        if (resources.size() * 2 > BUCKETS) {
-            indexed = 0;
-            return;
-        }
-        if (!indexed) {
-            for (u32 i = 0; i < index; ++i) {
-                InsertRaw(i);
-            }
-            indexed = 1;
-        }
-        InsertRaw(index);
-    }
-    void InsertRaw(u32 index) noexcept {
-        u32 at = BucketSlot(resources[index].resource);
-        while (buckets[at].stamp == bucket_stamp) {
-            at = (at + 1) & (BUCKETS - 1);
-        }
-        buckets[at] = {bucket_stamp, index};
     }
 
-    std::array<Bucket, BUCKETS> buckets{};
-    u32 bucket_stamp{1};
-    u8 indexed{};
+    void Settle() {
+        LogSlots();
+        SettleLog();
+    }
+
+    void SettleLog() {
+        for (const Deferred& read : deferred) {
+            if (read.begin < read.end) {
+                Join(read.resource, read.begin, read.end);
+            } else {
+                OrderRecent();
+            }
+        }
+        deferred.clear();
+    }
+
+    void Join(const void* resource, u64 begin, u64 end) {
+        const u32 at = Find(resource);
+        if (at < resources.size()) {
+            resources[at].recent.Join(begin, end);
+            return;
+        }
+        resources.push_back({resource, {begin, end}, {}});
+        Insert(static_cast<u32>(resources.size() - 1));
+    }
+
+    void OrderRecent() noexcept {
+        for (Reads& reads : resources) {
+            if (!reads.recent.Empty()) {
+                reads.ordered.Join(reads.recent.begin, reads.recent.end);
+                reads.recent = {};
+            }
+        }
+    }
+
     struct Span {
         u64 begin{};
         u64 end{};
@@ -297,7 +327,64 @@ private:
         Span ordered;
     };
 
+    static constexpr size_t TABLE_SIZE = 512;
+    struct BucketEntry {
+        u32 stamp{};
+        u32 index{};
+    };
+    [[nodiscard]] u32 BucketSlot(const void* resource) const noexcept {
+        const u64 hash = reinterpret_cast<std::uintptr_t>(resource) * 0x9e3779b97f4a7c15ULL;
+        return static_cast<u32>(hash >> (64 - std::countr_zero(TABLE_SIZE)));
+    }
+    [[nodiscard]] u32 Find(const void* resource) const noexcept {
+        if (!indexed) {
+            for (u32 i = 0; i < static_cast<u32>(resources.size()); ++i) {
+                if (resources[i].resource == resource) {
+                    return i;
+                }
+            }
+            return static_cast<u32>(resources.size());
+        }
+        u32 at = BucketSlot(resource);
+        while (buckets[at].stamp == bucket_stamp) {
+            const u32 index = buckets[at].index;
+            if (resources[index].resource == resource) {
+                return index;
+            }
+            at = (at + 1) & (TABLE_SIZE - 1);
+        }
+        return static_cast<u32>(resources.size());
+    }
+    void Insert(u32 index) noexcept {
+        if (resources.size() * 2 > TABLE_SIZE) {
+            indexed = 0;
+            return;
+        }
+        if (!indexed) {
+            for (u32 i = 0; i < index; ++i) {
+                InsertRaw(i);
+            }
+            indexed = 1;
+        }
+        InsertRaw(index);
+    }
+    void InsertRaw(u32 index) noexcept {
+        u32 at = BucketSlot(resources[index].resource);
+        while (buckets[at].stamp == bucket_stamp) {
+            at = (at + 1) & (TABLE_SIZE - 1);
+        }
+        buckets[at] = {bucket_stamp, index};
+    }
+
+    std::array<BucketEntry, TABLE_SIZE> buckets{};
+    u32 bucket_stamp{1};
+    u8 indexed{};
     std::vector<Reads> resources;
+    std::vector<Deferred> deferred;
+    std::array<Deferred, BUCKETS> slots{};
+    u64 occupied{};
+    bool defer{true};
+    bool reads_since_barrier{false};
     bool unknown_recent{false};
     bool unknown_ordered{false};
     bool any_ordered{false};

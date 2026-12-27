@@ -92,6 +92,9 @@ public:
     void SetWaitHook(WaitHook hook) {
         wait_hook = std::move(hook);
     }
+    void SetWakeHook(std::function<void()> hook) {
+        wake_hook = std::move(hook);
+    }
 
     DeviceState device;
 
@@ -108,8 +111,12 @@ public:
         u32 first_height{};
         u64 last_display_ns{};
         u64 last_display_period_ns{};
+        u64 last_lead_ns{};
+        u64 extra_lead_ns{};
+        u32 limited_presents{};
         s32 displayed_slot{-1};
         u64 avail_ns[4]{};
+        u64 acquire_sync[4]{};
     };
     std::mutex window_mutex;
     std::map<u64, WindowState> windows;
@@ -167,6 +174,7 @@ private:
     std::unique_ptr<VideoCommon::Nvn::Recorder> recorder;
     Kernel::KernelCore* kernel{};
     WaitHook wait_hook;
+    std::function<void()> wake_hook;
     std::mutex heartbeat_mutex;
     std::jthread heartbeat;
     void HeartbeatLoop(std::stop_token token);
@@ -210,6 +218,14 @@ void RestoreTextureBindings(const std::vector<TextureBindingEntry>& entries);
 void RestoreEventStorage(const std::vector<EventStorageEntry>& entries);
 void RestorePoolTable(const std::vector<PoolTableEntry>& entries);
 void RestoreWindowHdrRequest(Call& c, u64 window, u32 color_space);
+
+enum class WindowSyncWait {
+    Ready,
+    Released,
+    Expired,
+};
+
+[[nodiscard]] WindowSyncWait WaitWindowSync(Call& c, u64 sync, std::chrono::nanoseconds timeout);
 [[nodiscard]] u32 NextDlssNetworkHandle();
 void RaiseNextDlssNetworkHandle(u32 at_least);
 

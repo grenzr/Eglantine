@@ -51,6 +51,11 @@ std::string GetFutureSaveDataPath(SaveDataSpaceId space_id, SaveDataType type, u
     }
 }
 
+bool HoldsSaveData(const VirtualDir& dir, const std::string& path) {
+    const auto save = dir->GetDirectoryRelative(path);
+    return save != nullptr && (!save->GetFiles().empty() || !save->GetSubdirectories().empty());
+}
+
 }
 
 SaveDataFactory::SaveDataFactory(Core::System& system_, ProgramId program_id_,
@@ -129,9 +134,22 @@ std::string SaveDataFactory::GetFullPath(ProgramId program_id, VirtualDir dir,
     case SaveDataType::System:
         return fmt::format("{}save/{:016X}/{:016X}{:016X}", out, save_id, user_id[1], user_id[0]);
     case SaveDataType::Account:
-    case SaveDataType::Device:
-        return fmt::format("{}save/{:016X}/{:016X}{:016X}/{:016X}", out, 0, user_id[1], user_id[0],
-                           title_id);
+    case SaveDataType::Device: {
+        const auto save_path = [&](u64 id) {
+            return fmt::format("{}save/{:016X}/{:016X}{:016X}/{:016X}", out, 0, user_id[1],
+                               user_id[0], id);
+        };
+        const u64 application_id = title_id & ~(0xFFULL);
+        std::string own_path = save_path(title_id);
+        if (application_id != title_id && !HoldsSaveData(dir, own_path)) {
+            std::string application_path = save_path(application_id);
+            if (HoldsSaveData(dir, application_path)) {
+                LOG_INFO(Service_FS, "Using the application's save: {}", application_path);
+                return application_path;
+            }
+        }
+        return own_path;
+    }
     case SaveDataType::Temporary:
         return fmt::format("{}{:016X}/{:016X}{:016X}/{:016X}", out, 0, user_id[1], user_id[0],
                            title_id);

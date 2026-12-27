@@ -33,6 +33,10 @@ public:
 
     std::size_t GetOffset() const;
 
+    bool SupportsConcurrentReads() const override {
+        return file->SupportsConcurrentReads();
+    }
+
 private:
     std::size_t TrimToFit(std::size_t r_size, std::size_t r_offset) const;
 

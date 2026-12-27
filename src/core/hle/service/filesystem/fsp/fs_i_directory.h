@@ -10,6 +10,7 @@
 #include "core/file_sys/vfs/vfs.h"
 #include "core/hle/service/cmif_types.h"
 #include "core/hle/service/filesystem/filesystem.h"
+#include "core/hle/service/filesystem/fsp/fs_service_lock.h"
 #include "core/hle/service/service.h"
 
 namespace FileSys {
@@ -29,6 +30,11 @@ private:
     Result Read(Out<s64> out_count,
                 const OutArray<FileSys::DirectoryEntry, BufferAttr_HipcMapAlias> out_entries);
     Result GetEntryCount(Out<s64> out_count);
+
+protected:
+    std::unique_lock<std::mutex> LockService() noexcept override {
+        return LockFileServices();
+    }
 };
 
 }

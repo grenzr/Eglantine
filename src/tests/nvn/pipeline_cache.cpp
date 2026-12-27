@@ -14,7 +14,9 @@
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <map>
 #include <memory>
+#include <numeric>
 #include <mutex>
 #include <optional>
 #include <random>
@@ -23,6 +25,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -42,12 +45,18 @@
 #include "video_core/shader_environment.h"
 #include "video_core/shader_notify.h"
 #include "video_core/renderer_vulkan/nvn/nvn_pipeline_cache.h"
+#include "video_core/renderer_vulkan/nvn/nvn_pipeline_impl.h"
 #include "video_core/renderer_vulkan/nvn/nvn_format.h"
 #include "video_core/renderer_vulkan/nvn/nvn_discovery_writer.h"
 #include "video_core/renderer_vulkan/nvn/nvn_pipeline_discovery.h"
+#include "video_core/renderer_vulkan/nvn/nvn_movie_network.h"
 #include "video_core/renderer_vulkan/nvn/nvn_program_warmup.h"
+#include "video_core/renderer_vulkan/nvn/nvn_recipe_schedule.h"
 #include "video_core/renderer_vulkan/nvn/nvn_pipeline_disk.h"
 #include "video_core/renderer_vulkan/nvn/nvn_pipeline_state.h"
+#include "video_core/renderer_vulkan/nvn/nvn_absent_shapes.h"
+#include "video_core/renderer_vulkan/nvn/nvn_pipeline_backlog.h"
+#include "video_core/renderer_vulkan/nvn/nvn_target_history.h"
 #include "video_core/renderer_vulkan/vk_pipeline_library.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_instance.h"
@@ -216,6 +225,7 @@ Disk::ShaderRecord MakeShader(u32 stage, u64 program_hash, size_t words) {
     record.program_hash = program_hash;
     record.flags = Disk::SHADER_STORES_VIEWPORT_INDEX;
     record.attributes_read = 0x0000'0F0Fu;
+    record.input_types = 0xE400'0000'00E4'0039ULL;
     record.outputs_written = 0b101;
     record.workgroup_size = {8, 4, 2};
     record.shared_memory_size = 1024;
@@ -237,6 +247,7 @@ void RequireSameShader(const Disk::ShaderRecord& x, const Disk::ShaderRecord& y)
     REQUIRE(x.program_hash == y.program_hash);
     REQUIRE(x.flags == y.flags);
     REQUIRE(x.attributes_read == y.attributes_read);
+    REQUIRE(x.input_types == y.input_types);
     REQUIRE(x.outputs_written == y.outputs_written);
     REQUIRE(x.workgroup_size == y.workgroup_size);
     REQUIRE(x.shared_memory_size == y.shared_memory_size);
@@ -491,6 +502,400 @@ TEST_CASE("MaySkipUnbuiltDraw follows the emulated path's async skip rule", "[nv
     static_assert(!MaySkipUnbuiltDraw(false, false, 6, false));
     static_assert(MaySkipUnbuiltDraw(false, false, 7, false));
     static_assert(!MaySkipUnbuiltDraw(false, true, 1000, true));
+    SUCCEED();
+}
+
+TEST_CASE("A target cleared in this frame may be skipped sooner than one that is not",
+          "[nvn][nvn-absent-shapes]") {
+    using namespace Vulkan::Nvn;
+    constexpr TargetHistory cleared{.last_drawn_frame = 100, .drawn_frames = 2, .cleared_frame = 101};
+    constexpr TargetHistory loaded{.last_drawn_frame = 100, .drawn_frames = 7, .cleared_frame = 100};
+    constexpr TargetHistory once{.last_drawn_frame = 101, .drawn_frames = 1, .cleared_frame = 101};
+    CHECK(RedrawnUse(cleared, 101, SOON_CLEARED_FRAMES) == TargetUse::Repeated);
+    CHECK(RedrawnUse(cleared, 101) == TargetUse::New);
+    CHECK(RedrawnUse(loaded, 101, SOON_CLEARED_FRAMES) == TargetUse::New);
+    CHECK(RedrawnUse(once, 101, SOON_CLEARED_FRAMES) == TargetUse::New);
+    CHECK(ClearedFramesNeeded(1920, 1080, false) == SOON_CLEARED_FRAMES);
+    CHECK(ClearedFramesNeeded(1920, 1080, true) == CLEARED_FRAMES);
+    CHECK(ClearedFramesNeeded(2048, 2048, false) == CLEARED_FRAMES);
+    CHECK(ClearedFramesNeeded(512, 1024, false) == CLEARED_FRAMES);
+}
+
+TEST_CASE("A map drawn twice and then kept is not skipped, a hole in a view is noticed",
+          "[nvn][nvn-absent-shapes]") {
+    using namespace Vulkan::Nvn;
+    const auto use = [](u32 width, u32 height, u32 drawn_frames) {
+        return RedrawnUse({.last_drawn_frame = 101, .drawn_frames = drawn_frames, .cleared_frame = 101},
+                          101, ClearedFramesNeeded(width, height, false));
+    };
+    CHECK(use(2048, 2048, 2) == TargetUse::New);
+    CHECK(use(2048, 2048, 3) == TargetUse::New);
+    CHECK(use(2048, 2048, 4) == TargetUse::Repeated);
+    CHECK(use(1920, 1080, 2) == TargetUse::Repeated);
+    CHECK(UseAfterSkip(101, 101, 106, 106) == AfterSkip::Kept);
+    CHECK(UseAfterSkip(101, 102, 106, 106) == AfterSkip::Redrawn);
+}
+
+TEST_CASE("An image becomes a view after eight frames of drawing", "[nvn][nvn-absent-shapes]") {
+    using namespace Vulkan::Nvn;
+    CHECK_FALSE(IsRedrawnView(1920, 1080, 1));
+    CHECK_FALSE(IsRedrawnView(1920, 1080, 7));
+    CHECK(IsRedrawnView(1920, 1080, 8));
+    CHECK_FALSE(IsRedrawnView(2048, 2048, 100));
+}
+
+TEST_CASE("Depth passes are told apart from coloured draws", "[nvn][nvn-absent-shapes]") {
+    using namespace Vulkan::Nvn;
+    GraphicsFixedState state{};
+    state.depth_stencil = VideoCommon::Nvn::DepthStencilState::Defaults();
+    state.channel_mask = VideoCommon::Nvn::ChannelMaskState::Defaults();
+    CHECK_FALSE(LaysDownDepth(state, true));
+    const DynamicFixedState depth = MakeDynamicFixedState(state);
+    const bool writes = depth.depth_test_enable && depth.depth_write_enable;
+    CHECK(LaysDownDepth(state, false) == writes);
+    state.channel_mask = 0;
+    CHECK(LaysDownDepth(state, true) == writes);
+}
+
+TEST_CASE("A shape without its colour pipeline is left out of the depth pass too",
+          "[nvn][nvn-absent-shapes]") {
+    using namespace Vulkan::Nvn;
+    using enum AbsentShapes::Partner;
+    AbsentShapes shapes;
+    CHECK_FALSE(shapes.Watches(100));
+    CHECK_FALSE(shapes.Hides(7, 100));
+    CHECK(shapes.DepthPassOf(7, 100) == Unknown);
+
+    shapes.NoteDepthPass(7, 100, false);
+    CHECK(shapes.DepthPassOf(7, 100) == Drawn);
+    shapes.NoteLeftOut(7, 9, 100);
+    CHECK(shapes.Watches(101));
+
+    REQUIRE(shapes.Hides(7, 101));
+    shapes.NoteDepthPass(7, 101, true);
+    CHECK(shapes.DepthPassOf(7, 101) == LeftOut);
+    CHECK(shapes.MissedLately(9, 101));
+    CHECK_FALSE(shapes.MissedLately(8, 101));
+
+    CHECK_FALSE(shapes.Hides(7, 102));
+    CHECK_FALSE(shapes.Hides(8, 101));
+    CHECK_FALSE(shapes.MissedLately(9, 102));
+    CHECK_FALSE(shapes.Watches(104));
+}
+
+TEST_CASE("A predicted wait is trusted only while skipped draws confirm it",
+          "[nvn][nvn-absent-shapes]") {
+    using namespace Vulkan::Nvn;
+    constexpr u64 PIPELINE = 9;
+    AbsentShapes shapes;
+    const auto scan = [&](u64 shape, u64 frame) {
+        if (shapes.MissedLately(PIPELINE, frame) || shapes.TrustsPrediction(PIPELINE, frame)) {
+            shapes.Hide(shape, frame);
+        }
+        return shapes.Hides(shape, frame);
+    };
+
+    SECTION("never ready, with a new shape in every frame") {
+        for (u64 frame = 100; frame < 103; ++frame) {
+            CHECK(scan(1000 + frame, frame));
+            CHECK(scan(2000 + frame, frame));
+        }
+        for (u64 frame = 103; frame < 140; ++frame) {
+            CHECK_FALSE(scan(1000 + frame, frame));
+        }
+        CHECK_FALSE(shapes.Watches(140));
+        CHECK(shapes.TrustsPrediction(PIPELINE + 1, 140));
+    }
+    SECTION("skipped colour draws keep the depth pass out") {
+        for (u64 frame = 100; frame < 140; ++frame) {
+            CHECK(scan(1000 + frame, frame));
+            shapes.NoteLeftOut(1000 + frame, PIPELINE, frame);
+        }
+    }
+}
+
+TEST_CASE("A shape whose arguments move every frame is hidden by the scan of its own frame",
+          "[nvn][nvn-absent-shapes]") {
+    using namespace Vulkan::Nvn;
+    AbsentShapes shapes;
+    for (u64 frame = 100; frame < 110; ++frame) {
+        VideoCommon::Nvn::DrawIndexedPayload draw{};
+        draw.indirect = 0x1000 * frame;
+        const u64 key = DrawShape::Of(draw).Key(1920, 1080);
+        REQUIRE_FALSE(shapes.Hides(key, frame));
+        shapes.Hide(key, frame);
+        REQUIRE(shapes.Hides(key, frame));
+        shapes.NoteDepthPass(key, frame, true);
+        REQUIRE(shapes.DepthPassOf(key, frame) == AbsentShapes::Partner::LeftOut);
+        REQUIRE(shapes.Watches(frame + 1));
+    }
+}
+
+TEST_CASE("A shape that stays uncoloured is left out by its depth program",
+          "[nvn][nvn-absent-shapes]") {
+    using namespace Vulkan::Nvn;
+    using enum AbsentShapes::Partner;
+    constexpr u64 pipeline = 9;
+    constexpr u64 depth_program = 5;
+    AbsentShapes shapes;
+    const auto groups_of = [&](u64 frame, u64 buffer) {
+        VideoCommon::Nvn::DrawIndexedPayload draw{};
+        draw.index_address = buffer;
+        draw.indirect = frame;
+        return DepthGroups::Of(DrawShape::Of(draw), depth_program, 1920, 1080);
+    };
+    const auto replay = [&](u64 frame, u64 buffer) {
+        const u64 shape = frame * 100;
+        const DepthGroups groups = groups_of(frame, buffer);
+        const u64 group = shapes.HiddenGroup(shape, groups, frame);
+        shapes.NoteDepthPass(shape, frame, group != 0, groups, group);
+        const auto partner = shapes.DepthPassOf(shape, frame);
+        shapes.NoteLeftOut(shape, pipeline, frame);
+        return partner;
+    };
+    SECTION("the same buffer: open for two frames, then absent until it is ready") {
+        CHECK(replay(100, 0x1000) == Drawn);
+        CHECK(replay(101, 0x1000) == Drawn);
+        for (u64 frame = 102; frame < 120; ++frame) {
+            REQUIRE(replay(frame, 0x1000) == LeftOut);
+            REQUIRE(shapes.HiddenGroup(1, groups_of(frame, 0x2000), frame) == 0);
+            REQUIRE(shapes.HidesGroups(frame));
+            shapes.NoteReady(2, frame);
+            REQUIRE(shapes.HiddenGroup(2, groups_of(frame, 0x1000), frame) == 0);
+            REQUIRE(shapes.HiddenGroup(3, groups_of(frame, 0x1000), frame) != 0);
+        }
+        CHECK(shapes.HiddenGroup(3, groups_of(121, 0x1000), 121) == 0);
+        CHECK_FALSE(shapes.HidesGroups(121));
+    }
+    SECTION("a buffer that moves too: the whole depth program goes after the third frame") {
+        CHECK(replay(100, 0x1000) == Drawn);
+        CHECK(replay(101, 0x2000) == Drawn);
+        CHECK(replay(102, 0x3000) == Drawn);
+        for (u64 frame = 103; frame < 120; ++frame) {
+            REQUIRE(replay(frame, 0x1000 * frame) == LeftOut);
+        }
+    }
+}
+
+TEST_CASE("Logged depth draws give the same answers as depth draws indexed at once",
+          "[nvn][nvn-absent-shapes]") {
+    using namespace Vulkan::Nvn;
+    std::mt19937_64 random{11};
+    AbsentShapes logged{true};
+    AbsentShapes indexed{false};
+    u32 left_out = 0;
+    u32 grouped = 0;
+    for (u64 frame = 1; frame < 1500; ++frame) {
+        const bool missing = frame % 100 < 20;
+        for (u32 draw = 0; draw < 40; ++draw) {
+            const u64 shape = 1 + random() % 60;
+            const DepthGroups groups{1000 + shape % 7, 2000 + shape % 3};
+            const u64 group = indexed.HiddenGroup(shape, groups, frame);
+            REQUIRE(logged.HiddenGroup(shape, groups, frame) == group);
+            const bool hides = indexed.Hides(shape, frame);
+            REQUIRE(logged.Hides(shape, frame) == hides);
+            grouped += group != 0 ? 1 : 0;
+            left_out += hides ? 1 : 0;
+            logged.NoteDepthPass(shape, frame, hides || group != 0, groups, group);
+            indexed.NoteDepthPass(shape, frame, hides || group != 0, groups, group);
+            if (!missing) {
+                continue;
+            }
+            const u64 asked = 1 + random() % 70;
+            REQUIRE(logged.DepthPassOf(asked, frame) == indexed.DepthPassOf(asked, frame));
+            if (random() % 4 == 0) {
+                logged.NoteLeftOut(asked, 1 + asked % 5, frame);
+                indexed.NoteLeftOut(asked, 1 + asked % 5, frame);
+            }
+        }
+    }
+    CHECK(left_out > 100);
+    CHECK(grouped > 100);
+}
+
+TEST_CASE("A frame with very many depth draws keeps the latest of each shape",
+          "[nvn][nvn-absent-shapes]") {
+    using namespace Vulkan::Nvn;
+    using enum AbsentShapes::Partner;
+    AbsentShapes shapes;
+    for (u32 i = 0; i < 400000; ++i) {
+        shapes.NoteDepthPass(1 + i % 90000, 50, i < 180000);
+    }
+    CHECK(shapes.DepthPassOf(1, 50) == Drawn);
+    CHECK(shapes.DepthPassOf(90000, 51) == Drawn);
+    CHECK(shapes.DepthPassOf(90001, 50) == Unknown);
+    shapes.NoteDepthPass(1, 50, true);
+    CHECK(shapes.DepthPassOf(1, 50) == LeftOut);
+    shapes.NoteDepthPass(1, 51, false);
+    CHECK(shapes.DepthPassOf(1, 51) == Drawn);
+    CHECK(shapes.DepthPassOf(2, 52) == Unknown);
+}
+
+TEST_CASE("An upper bound of the draws never rules out a scene start that the count allows",
+          "[nvn][nvn-absent-shapes]") {
+    using namespace Vulkan::Nvn;
+    std::mt19937 random{3};
+    SceneStart scene;
+    u32 ruled_out = 0;
+    for (u64 frame = 1; frame < 3000; ++frame) {
+        const u32 draws = frame % 500 < 60 ? random() % 50 : 200 + random() % 400;
+        const u32 bound = draws + random() % 500;
+        if (!scene.MayHold(bound, frame)) {
+            ++ruled_out;
+            REQUIRE_FALSE(scene.MayHold(draws, frame));
+        }
+        scene.NoteDraws(draws, frame);
+    }
+    CHECK(ruled_out > 1000);
+    for (u64 frame = 3000; frame < 3040; ++frame) {
+        scene.NoteDraws(5, frame);
+    }
+    CHECK(scene.MayHold(900, 3040));
+}
+
+TEST_CASE("A scene start is held while it brings batches of missing pipelines",
+          "[nvn][nvn-absent-shapes]") {
+    using namespace Vulkan::Nvn;
+    using namespace std::chrono_literals;
+    SceneStart scene;
+    const auto play = [&](u32 draws, u64 first, u64 count) {
+        for (u64 frame = first; frame < first + count; ++frame) {
+            scene.NoteDraws(draws, frame);
+        }
+    };
+    SECTION("a load: few draws, then a full scene") {
+        play(5, 100, 40);
+        REQUIRE(scene.MayHold(865, 140));
+        CHECK_FALSE(scene.Holds(SceneStart::FIRST_BATCH - 1, 140, true));
+        REQUIRE(scene.Holds(60, 140, true));
+        scene.NoteHeld(2s);
+        scene.NoteDraws(865, 140);
+        CHECK(scene.MayHold(20, 150));
+        CHECK_FALSE(scene.Holds(SceneStart::NEXT_BATCH - 1, 150, false));
+        CHECK(scene.Holds(SceneStart::NEXT_BATCH, 150, false));
+        CHECK(scene.AfterLoading());
+        CHECK(scene.Remaining() == 6s);
+        scene.NoteHeld(7s);
+        CHECK(scene.Remaining() == 0s);
+        CHECK_FALSE(scene.Holds(60, 151, true));
+        play(900, 151, 40);
+        CHECK_FALSE(scene.MayHold(900, 191));
+    }
+    SECTION("a cut during play is held for a tenth of a second at most") {
+        play(5, 100, 40);
+        REQUIRE(scene.Holds(60, 140, false));
+        CHECK_FALSE(scene.AfterLoading());
+        CHECK(scene.Remaining() == 100ms);
+        scene.NoteHeld(100ms);
+        CHECK_FALSE(scene.Holds(60, 141, false));
+        CHECK(scene.Holds(60, 142, true));
+    }
+    SECTION("play: a new room brings many pipelines into a running scene") {
+        play(700, 100, 40);
+        CHECK_FALSE(scene.MayHold(1100, 140));
+        CHECK(scene.MayHold(5000, 140));
+    }
+    SECTION("a small picture is no scene") {
+        play(5, 100, 40);
+        CHECK_FALSE(scene.MayHold(SceneStart::MIN_DRAWS - 1, 140));
+    }
+    SECTION("a scene drawn in several submissions counts as one frame") {
+        for (u64 frame = 100; frame < 140; ++frame) {
+            for (u32 i = 0; i < 3; ++i) {
+                scene.NoteDraws(200, frame);
+            }
+        }
+        CHECK_FALSE(scene.MayHold(1200, 140));
+    }
+}
+
+TEST_CASE("Missing pipelines are built largest first", "[nvn][nvn-absent-shapes]") {
+    using namespace Vulkan::Nvn;
+    UrgentQueue<int> queue;
+    queue.Push(1, PipelineUrgency(128, 128, 3000));
+    queue.Push(2, PipelineUrgency(1920, 1080, 300));
+    queue.Push(3, PipelineUrgency(1920, 1080, 30000));
+    queue.Push(4, PipelineUrgency(1920, 1080, 300));
+    CHECK(queue.Pop() == 3);
+    CHECK(queue.Pop() == 2);
+    CHECK(queue.Pop() == 4);
+    CHECK(queue.Pop() == 1);
+    CHECK_FALSE(queue.Pop());
+    CHECK(PipelineUrgency(0, 0, 0) > 0);
+}
+
+TEST_CASE("A backlog is reported once it is over", "[nvn][nvn-absent-shapes]") {
+    using namespace Vulkan::Nvn;
+    PipelineBacklog backlog;
+    CHECK_FALSE(backlog.Finish(100));
+    for (u64 frame = 100; frame < 110; ++frame) {
+        backlog.Note(1, {SkippedKind::TestsDepth, 1920, 1080, 600}, frame);
+        if (frame < 103) {
+            backlog.Note(2, {SkippedKind::ShadesDepth, 1920, 1080, 9000}, frame);
+        }
+    }
+    CHECK_FALSE(backlog.Finish(114));
+    const auto report = backlog.Finish(115);
+    REQUIRE(report);
+    CHECK(report->first == 100);
+    CHECK(report->frames == 10);
+    CHECK(report->draws == std::array<u32, 4>{3, 0, 10, 0});
+    REQUIRE(report->longest.size() == 2);
+    CHECK(report->longest[0].pipeline == 1);
+    CHECK(report->longest[0].Frames() == 10);
+    CHECK(report->longest[1].Frames() == 3);
+    CHECK_FALSE(backlog.Finish(130));
+}
+
+TEST_CASE("A target that is kept after a skipped draw is told from one that is redrawn",
+          "[nvn][nvn-absent-shapes]") {
+    using namespace Vulkan::Nvn;
+    CHECK(UseAfterSkip(100, 100, 100, 101) == AfterSkip::Undecided);
+    CHECK(UseAfterSkip(100, 101, 101, 101) == AfterSkip::Redrawn);
+    CHECK(UseAfterSkip(100, 100, 102, 102) == AfterSkip::Undecided);
+    CHECK(UseAfterSkip(100, 100, 105, 105) == AfterSkip::Kept);
+    CHECK(UseAfterSkip(100, 100, 101, 161) == AfterSkip::Unused);
+    KeptPictures pictures;
+    CHECK_FALSE(pictures.Keeps(1920, 1080));
+    pictures.NoteKept(1920, 1080);
+    CHECK(pictures.Keeps(1920, 1080));
+    CHECK_FALSE(pictures.Keeps(1280, 720));
+}
+
+TEST_CASE("The colour draw and its depth pass have the same shape key",
+          "[nvn][nvn-absent-shapes]") {
+    using namespace Vulkan::Nvn;
+    VideoCommon::Nvn::DrawIndexedPayload indexed{};
+    indexed.mode = 4;
+    indexed.count = 300;
+    indexed.index_address = 0x1000;
+    const u64 key = DrawShape::Of(indexed).Key(1920, 1080);
+    CHECK(DrawShape::Of(indexed).Key(1920, 1080) == key);
+    CHECK(DrawShape::Of(indexed).Key(2048, 2048) != key);
+    auto other = indexed;
+    other.index_address = 0x2000;
+    CHECK(DrawShape::Of(other).Key(1920, 1080) != key);
+    other = indexed;
+    other.base_instance = 1;
+    CHECK(DrawShape::Of(other).Key(1920, 1080) != key);
+    VideoCommon::Nvn::DrawPayload arrays{};
+    arrays.count = 300;
+    CHECK(DrawShape::Of(arrays, 0x1000).Key(1, 1) != DrawShape::Of(arrays, 0x2000).Key(1, 1));
+    CHECK_FALSE(DrawShape{}.Known());
+}
+
+TEST_CASE("A draw may be left out only of a target that is redrawn every frame",
+          "[nvn][nvn-target-history]") {
+    using namespace Vulkan::Nvn;
+    using enum TargetUse;
+    static_assert(RedrawnUse({}, 1) == New);
+    static_assert(RedrawnUse({100, 3, 100}, 100) == New);
+    static_assert(RedrawnUse({100, 4, 100}, 100) == Repeated);
+    static_assert(RedrawnUse({100, 7, 99}, 100) == New);
+    static_assert(RedrawnUse({100, 8, 99}, 100) == Repeated);
+    static_assert(RedrawnUse({96, 8, 99}, 100) == Repeated);
+    static_assert(RedrawnUse({95, 8, 99}, 100) == New);
+    static_assert(RedrawnUse({101, 8, 99}, 100) == New);
     SUCCEED();
 }
 
@@ -2131,6 +2536,12 @@ ComputeRequest MakeComputeRequest(const TestProgram& program, const TextureOracl
     return request;
 }
 
+TestProgram WithColorOutput(TestProgram program) {
+    PutWord(program.code, offsetof(Shader::ProgramHeader, ps.omap.target), 0xf);
+    program.hash = HashProgramStage(program.control, program.code);
+    return program;
+}
+
 GraphicsRequest MakeGraphicsRequest(const TestProgram& vertex, const TestProgram& fragment,
                                     const TextureOracle* oracle) {
     GraphicsRequest request;
@@ -2283,12 +2694,111 @@ TEST_CASE("NVN geometry stages are rejected before the driver sees them when it 
     }
     SECTION("not allowed") {
         VideoCommon::SetNativeGeometryAllowed(false);
+        CHECK(cache.WouldWait(request));
         CHECK(cache.GetGraphics(request) == nullptr);
+        CHECK_FALSE(cache.WouldWait(request));
         CHECK(cache.Stats().rejected_shaders == 1);
         CHECK(cache.Stats().graphics_pipelines == 0);
         request.stages[2] = {};
         CHECK(cache.GetGraphics(request) != nullptr);
     }
+}
+
+TEST_CASE("NVN pass-through geometry builds on a device without the pass-through extension",
+          "[nvn][geometry]") {
+    const char* const previous = std::getenv("EDEN_NX2_NV_GEOMETRY_PASSTHROUGH");
+    const std::string saved = previous != nullptr ? previous : "";
+    const auto set = [](const char* value) {
+#ifdef _WIN32
+        _putenv_s("EDEN_NX2_NV_GEOMETRY_PASSTHROUGH", value);
+#else
+        setenv("EDEN_NX2_NV_GEOMETRY_PASSTHROUGH", value, 1);
+#endif
+    };
+    set("0");
+    const auto vulkan = MakeHeadlessVulkan();
+    set(saved.c_str());
+    if (!vulkan || !vulkan->device->SupportsExperimentalGeometry()) {
+        SKIP("no Vulkan device that may use geometry stages");
+    }
+    REQUIRE_FALSE(vulkan->device->IsNvGeometryShaderPassthroughSupported());
+    const bool allowed = VideoCommon::NativeGeometryAllowed();
+    VideoCommon::SetNativeGeometryAllowed(true);
+    SCOPE_EXIT {
+        VideoCommon::SetNativeGeometryAllowed(allowed);
+    };
+    PipelineCacheOptions options;
+    SECTION("monolithic") {}
+    SECTION("pipeline library") {
+        options.graphics_pipeline_library = true;
+    }
+    PipelineCache cache{*vulkan->device, options};
+    const auto vertex = MakeAddProgram(0, 11);
+    const auto fragment = MakeAddProgram(1, 22);
+    auto geometry = MakeTestProgram(2, EXIT_INSTRUCTION);
+    PutWord(geometry.code, 0, (4u << 10) | (1u << 24));
+    PutWord(geometry.code, 8, 1u << 24);
+    PutWord(geometry.code, 12, 7u << 24);
+    PutWord(geometry.code, 16, 3);
+    geometry.hash = HashProgramStage(geometry.control, geometry.code);
+    auto request = MakeGraphicsRequest(vertex, fragment, nullptr);
+    request.stages[2] = geometry.View();
+    const auto pipeline = cache.GetGraphics(request);
+    REQUIRE(pipeline);
+    CHECK(pipeline->stages[2].present);
+    CHECK(cache.Stats().rejected_shaders == 0);
+}
+
+TEST_CASE("NVN stored geometry programs build on this device", "[.geometry-files]") {
+    const char* const dir = std::getenv("EDEN_NVN_GEOMETRY_PROGRAM_DIR");
+    if (dir == nullptr) {
+        SKIP("EDEN_NVN_GEOMETRY_PROGRAM_DIR is not set");
+    }
+    const auto vulkan = MakeHeadlessVulkan();
+    if (!vulkan || !vulkan->device->SupportsExperimentalGeometry()) {
+        SKIP("no Vulkan device that may use geometry stages");
+    }
+    const auto read = [](const std::filesystem::path& path) {
+        std::ifstream file{path, std::ios::binary};
+        return std::vector<u8>{std::istreambuf_iterator<char>{file}, {}};
+    };
+    std::array<std::vector<TestProgram>, 3> programs;
+    for (const auto& entry : std::filesystem::directory_iterator{dir}) {
+        if (entry.path().extension() != ".ctl") {
+            continue;
+        }
+        TestProgram program;
+        program.control = read(entry.path());
+        program.code = read(std::filesystem::path{entry.path()}.replace_extension(".code"));
+        REQUIRE(program.control.size() > 0x56);
+        const u32 stage = program.control[0x56];
+        REQUIRE(stage < programs.size());
+        program.hash = HashProgramStage(program.control, program.code);
+        programs[stage].push_back(std::move(program));
+    }
+    const bool allowed = VideoCommon::NativeGeometryAllowed();
+    VideoCommon::SetNativeGeometryAllowed(true);
+    SCOPE_EXIT {
+        VideoCommon::SetNativeGeometryAllowed(allowed);
+    };
+    PipelineCacheOptions options;
+    options.graphics_pipeline_library = GENERATE(false, true);
+    PipelineCache cache{*vulkan->device, options};
+    size_t built = 0;
+    for (const auto& geometry : programs[2]) {
+        for (const auto& vertex : programs[0]) {
+            for (const auto& fragment : programs[1]) {
+                auto request = MakeGraphicsRequest(vertex, fragment, nullptr);
+                request.stages[2] = geometry.View();
+                const auto pipeline = cache.GetGraphics(request);
+                CHECK(pipeline);
+                built += pipeline && pipeline->stages[2].present ? 1 : 0;
+            }
+        }
+    }
+    CHECK(built == programs[0].size() * programs[1].size() * programs[2].size());
+    CHECK(built > 0);
+    CHECK(cache.Stats().rejected_shaders == 0);
 }
 
 TEST_CASE("Compute shader cache separates identical code with different bank layouts",
@@ -2463,7 +2973,7 @@ TEST_CASE("Async compile: graphics answers at request time and keeps variants", 
     REQUIRE(cache.GetGraphics(request, &not_ready) == nullptr);
     REQUIRE(not_ready);
     REQUIRE(oracle.freeze_masks == std::vector<u32>{0b00011});
-    oracle.answer.type = Shader::TextureType::ColorArray2D;
+    oracle.answer.type = Shader::TextureType::Color2DRect;
     oracle.SetGate(true);
     cache.Flush();
     REQUIRE(oracle.gate->frozen_queries.load() > 0);
@@ -2478,7 +2988,7 @@ TEST_CASE("Async compile: graphics answers at request time and keeps variants", 
     REQUIRE_FALSE(not_ready);
     REQUIRE_FALSE(array_variant->queries.empty());
     for (const TextureQuery& query : array_variant->queries) {
-        REQUIRE(query.info.type == Shader::TextureType::ColorArray2D);
+        REQUIRE(query.info.type == Shader::TextureType::Color2DRect);
     }
     oracle.answer.type = Shader::TextureType::Color2D;
     const auto plain_variant = cache.GetGraphics(request, &not_ready);
@@ -2623,7 +3133,7 @@ TEST_CASE("A draw claims a queued prefetch while all compile workers are busy",
     blocked.SetGate(false);
     SCOPE_EXIT { blocked.SetGate(true); };
 
-    const auto workers = std::clamp(std::thread::hardware_concurrency() / 3, 2u, 4u);
+    const auto workers = std::clamp(std::thread::hardware_concurrency() / 2, 2u, 8u);
     for (u32 i = 0; i < workers; ++i) {
         const auto vertex = MakeAddProgram(0, 12 + i);
         cache.PrefetchGraphics(MakeGraphicsRequest(vertex, fragment, &blocked), 0);
@@ -2644,6 +3154,41 @@ TEST_CASE("A draw claims a queued prefetch while all compile workers are busy",
     CHECK(cache.GetGraphics(request) == result);
     CHECK(cache.Stats().compiled_at_runtime == workers + 1);
     CHECK(cache.Stats().prefetch_used == 1);
+}
+
+TEST_CASE("A whole-submission scan queues every new pipeline, a near one stops at its limit",
+          "[nvn][pipeline-lookahead]") {
+    const auto vulkan = MakeHeadlessVulkan();
+    if (!vulkan) {
+        SKIP("no Vulkan device");
+    }
+    auto options = AsyncOptions(false);
+    options.prefetch_graphics = true;
+    PipelineCache cache{*vulkan->device, options};
+    const auto fragment = MakeTexturedFragment();
+    FreezableOracle blocked;
+    blocked.SetGate(false);
+    SCOPE_EXIT { blocked.SetGate(true); };
+    constexpr u32 COUNT = 40;
+    const auto queue = [&](u32 first) {
+        for (u32 i = 0; i < COUNT; ++i) {
+            const auto vertex = MakeAddProgram(0, first + i);
+            cache.PrefetchGraphics(MakeGraphicsRequest(vertex, fragment, &blocked), 0);
+        }
+        return cache.Stats().prefetch_queued;
+    };
+    const auto near_limit = queue(100);
+    CHECK(near_limit < COUNT);
+    CHECK_FALSE(cache.CanPrefetch());
+    cache.SetPrefetchReach(true);
+    CHECK(cache.CanPrefetch());
+    CHECK(queue(200) == near_limit + COUNT);
+    cache.SetPrefetchReach(false);
+    CHECK_FALSE(cache.CanPrefetch());
+    CHECK(queue(300) == near_limit + COUNT);
+    blocked.SetGate(true);
+    cache.Flush();
+    CHECK(cache.Stats().graphics_pipelines == near_limit + COUNT);
 }
 
 TEST_CASE("Lookahead defers an uncaptured texture query without rejecting the program",
@@ -2672,7 +3217,7 @@ TEST_CASE("Lookahead defers an uncaptured texture query without rejecting the pr
     CHECK(cache.Stats().prefetch_queued == 1);
     CHECK(cache.Stats().graphics_pipelines == 0);
     FreezableOracle live;
-    live.answer.type = Shader::TextureType::ColorArray2D;
+    live.answer.type = Shader::TextureType::Color2DRect;
     const auto request = MakeGraphicsRequest(vertex, fragment, &live);
     const auto pipeline = cache.GetGraphics(request);
     REQUIRE(pipeline);
@@ -3219,7 +3764,7 @@ TEST_CASE("TranslationState holds the state the translation reads and nothing el
         alpha.color = VC::ColorState::WithAlphaFunc(base.color, 2);
         GraphicsFixedState alpha_ref = alpha;
         alpha_ref.alpha_ref_bits = std::bit_cast<u32>(0.5f);
-        REQUIRE(TranslationBytes(alpha, targets) != TranslationBytes(alpha_ref, targets));
+        REQUIRE(TranslationBytes(alpha, targets) == TranslationBytes(alpha_ref, targets));
         RenderPassKey integer = targets;
         integer.color[0] = VK_FORMAT_R32_UINT;
         REQUIRE(TranslationBytes(base, integer) != reference);
@@ -3595,6 +4140,98 @@ TEST_CASE("GPL with asynchronous shaders: a draw that may be skipped waits for t
     REQUIRE(stats.gpl_optimized == 1);
 }
 
+TEST_CASE("GPL with asynchronous shaders: a draw links a pipeline whose parts are ready", "[nvn]") {
+    const auto vulkan = MakeHeadlessVulkan({.nvn_hle = true, .nvn_pipeline_library = true});
+    if (!vulkan || !vulkan->device->IsExtGraphicsPipelineLibrarySupported()) {
+        SKIP("no Vulkan device with VK_EXT_graphics_pipeline_library");
+    }
+    auto options = GplOptions();
+    options.prefetch_graphics = true;
+    const TestProgram vertex = MakeAddProgram(0, 23);
+    const TestProgram fragment = MakeTexturedFragment();
+    FreezableOracle oracle;
+    GraphicsRequest request = MakeGraphicsRequest(vertex, fragment, &oracle);
+    request.state.polygon = VC::PolygonState::Defaults();
+    request.state.color = VC::ColorState::Defaults();
+    request.state.channel_mask = 0xFFFF'FFFFu;
+    request.state.depth_stencil = VC::DepthStencilState::Defaults();
+    request.state.blend.fill(VC::BlendState::Defaults());
+    request.targets.depth = VK_FORMAT_D32_SFLOAT;
+    GraphicsRequest culled = request;
+    culled.state.polygon =
+        VC::PolygonState::WithCullFace(request.state.polygon, VC::STATE_FACE_BACK);
+    bool not_ready = true;
+
+    SECTION("nobody has asked for the pipeline yet") {
+        PipelineCache cache{*vulkan->device, options};
+        const auto first = cache.GetGraphics(request);
+        REQUIRE(first);
+        if (!first->dynamic_fixed) {
+            SKIP("the cull mode is part of the libraries on this device");
+        }
+        const auto linked = cache.GetGraphics(culled, &not_ready);
+        REQUIRE(linked);
+        CHECK_FALSE(not_ready);
+        CHECK(linked != first);
+        CHECK(linked->fast_linked);
+        CHECK(oracle.freeze_masks.empty());
+        CHECK(cache.GetGraphics(culled, &not_ready) == linked);
+        cache.Flush();
+        CHECK(linked->optimized_handle.load() != VK_NULL_HANDLE);
+        const auto stats = cache.Stats();
+        CHECK(stats.async_queued == 0);
+        CHECK(stats.async_not_ready == 0);
+        CHECK(stats.draws_linked_ready == 1);
+        CHECK(stats.gpl_fast_links == 2);
+        CHECK(stats.gpl_optimized == 2);
+    }
+    SECTION("a missing part is still left to the workers") {
+        PipelineCache cache{*vulkan->device, options};
+        REQUIRE(cache.GetGraphics(request));
+        GraphicsRequest blended = request;
+        blended.state.color = VC::ColorState::WithBlendEnabled(request.state.color, 0, true);
+        blended.state.blend[0] = VC::BlendState::WithSrcRgbFunc(VC::BlendState::Defaults(), 5);
+        not_ready = false;
+        REQUIRE(cache.GetGraphics(blended, &not_ready) == nullptr);
+        CHECK(not_ready);
+        CHECK(cache.Stats().async_queued == 1);
+        cache.Flush();
+        REQUIRE(cache.GetGraphics(blended, &not_ready));
+        CHECK_FALSE(not_ready);
+        CHECK(cache.Stats().draws_linked_ready == 0);
+        CHECK(cache.Stats().translation_failures == 0);
+    }
+    SECTION("a queued prefetch is linked by the draw and not built again") {
+        PipelineCache cache{*vulkan->device, options};
+        cache.SetPrefetchReach(true);
+        const auto first = cache.GetGraphics(request);
+        REQUIRE(first);
+        if (!first->dynamic_fixed) {
+            SKIP("the cull mode is part of the libraries on this device");
+        }
+        FreezableOracle blocked;
+        blocked.SetGate(false);
+        SCOPE_EXIT { blocked.SetGate(true); };
+        const u32 busy = std::clamp(std::thread::hardware_concurrency() / 2, 2u, 8u) + 4;
+        for (u32 i = 0; i < busy; ++i) {
+            const auto other = MakeAddProgram(0, 40 + i);
+            cache.PrefetchGraphics(MakeGraphicsRequest(other, fragment, &blocked), 0);
+        }
+        cache.PrefetchGraphics(culled, 0);
+        REQUIRE(cache.Stats().prefetch_queued == busy + 1);
+        const auto linked = cache.GetGraphics(culled, &not_ready);
+        REQUIRE(linked);
+        CHECK_FALSE(not_ready);
+        CHECK(cache.Stats().draws_linked_ready == 1);
+        CHECK(cache.Stats().compiled_at_runtime == 2);
+        blocked.SetGate(true);
+        cache.Flush();
+        CHECK(cache.GetGraphics(culled, &not_ready) == linked);
+        CHECK(cache.Stats().compiled_at_runtime == busy + 2);
+        CHECK(cache.Stats().async_failed == 0);
+    }
+}
+
 TEST_CASE("GPL with asynchronous shaders: a draw that must not be skipped builds inline",
           "[nvn]") {
     const auto vulkan = MakeHeadlessVulkan({.nvn_hle = true, .nvn_pipeline_library = true});
@@ -3717,7 +4354,7 @@ TEST_CASE("NVN stage reuse checks texture answers and the preceding stage interf
     REQUIRE(plain);
     CHECK(cache.Stats().stages_reused == 1);
 
-    oracle.answer.type = Shader::TextureType::ColorArray2D;
+    oracle.answer.type = Shader::TextureType::Color2DRect;
     const auto array = cache.GetGraphics(pair);
     REQUIRE(array);
     REQUIRE(array != plain);
@@ -3740,6 +4377,236 @@ TEST_CASE("NVN stage reuse checks texture answers and the preceding stage interf
     cache.ClearShaders();
     REQUIRE(cache.GetGraphics(pair));
     CHECK(cache.Stats().stages_reused == 2);
+
+    oracle.answer.type = Shader::TextureType::Color2D;
+    REQUIRE(cache.GetGraphics(pair));
+    CHECK(cache.Stats().stages_reused == 3);
+    for (const auto type : {Shader::TextureType::Color2DRect, Shader::TextureType::Color2D}) {
+        const auto reused = cache.Stats().stages_reused;
+        oracle.answer.type = type;
+        const auto partner = MakeAddProgram(0, type == Shader::TextureType::Color2D ? 39 : 40);
+        const auto other = cache.GetGraphics(MakeGraphicsRequest(partner, fragment, &oracle));
+        REQUIRE(other);
+        CHECK(other->QueriesMatch(oracle));
+        CHECK(cache.Stats().stages_reused == reused + 1);
+    }
+}
+
+TEST_CASE("GPL: a draw finds a shader set by what its translation read",
+          "[nvn][nvn-shader-parts]") {
+    const auto vulkan = MakeHeadlessVulkan({.nvn_hle = true, .nvn_pipeline_library = true});
+    if (!vulkan || !vulkan->device->IsExtGraphicsPipelineLibrarySupported()) {
+        SKIP("no Vulkan device with VK_EXT_graphics_pipeline_library");
+    }
+    constexpr u32 sched = 0x000fe200;
+    const std::array<u32, 12> words{
+        0xff047321U,         (0x80U << 8) | 0xffU, (3U << 10),          sched,
+        0xff007322U,         (0x70U << 8) | 4U,    (3U << 10) | 0xffU,  sched,
+        EXIT_INSTRUCTION[0], EXIT_INSTRUCTION[1],  EXIT_INSTRUCTION[2], EXIT_INSTRUCTION[3],
+    };
+    const auto vertex = MakeTestProgram(0, words);
+    const auto fragment = WithColorOutput(MakeTexturedFragment());
+    PipelineCache cache{*vulkan->device, GplOptions()};
+    constexpr u32 rgba8_unorm = 0x25;
+    constexpr u32 rgba8_uint = 0x27;
+    constexpr u32 rgba8_sint = 0x28;
+    constexpr u32 not_supplied = 0;
+    FreezableOracle oracle;
+    auto base = MakeGraphicsRequest(vertex, fragment, &oracle);
+    base.state.attributes[0] = rgba8_unorm;
+    const auto first = cache.GetGraphics(base);
+    REQUIRE(first);
+    REQUIRE((first->attributes_read & 3) == 1);
+    REQUIRE((first->color_outputs_written & 3) == 1);
+    REQUIRE(cache.Stats().gpl_translations_reused == 0);
+
+    SECTION("fields the shaders do not read") {
+        auto request = base;
+        request.state.attributes[1] = rgba8_uint;
+        request.targets.color[1] = VK_FORMAT_R32_UINT;
+        REQUIRE(cache.GetGraphics(request));
+        CHECK(cache.Stats().gpl_translations_reused == 1);
+        oracle.answer.type = Shader::TextureType::ColorArray2D;
+        oracle.answer.format = Shader::TexturePixelFormat::R32_FLOAT;
+        CHECK(first->QueriesMatch(oracle));
+        CHECK(cache.GetGraphics(base) == first);
+    }
+    SECTION("the type of an attribute that is read") {
+        auto request = base;
+        request.state.attributes[0] = rgba8_uint;
+        const auto other = cache.GetGraphics(request);
+        REQUIRE(other);
+        CHECK(other != first);
+        CHECK(cache.Stats().gpl_translations_reused == 0);
+    }
+    SECTION("an attribute that is read but not supplied") {
+        if (!first->dynamic_vertex_input ||
+            vulkan->device->GetMaxVertexInputBindings() <= Vulkan::Nvn::MISSING_INPUT_BINDING) {
+            SKIP("missing inputs stay constants on this device");
+        }
+        using Supplied = std::pair<Shader::AttributeType, u32>;
+        for (const auto& [type, format] :
+             {Supplied{Shader::AttributeType::Float, rgba8_unorm},
+              Supplied{Shader::AttributeType::SignedInt, rgba8_sint},
+              Supplied{Shader::AttributeType::UnsignedInt, rgba8_uint}}) {
+            for (const bool feed : {true, false}) {
+                auto options = GplOptions();
+                options.feed_missing_inputs = feed;
+                PipelineCache other{*vulkan->device, options};
+                auto request = base;
+                request.state.attributes[0] = format;
+                const auto supplied = other.GetGraphics(request);
+                REQUIRE(supplied);
+                request.state.attributes[0] = not_supplied;
+                const auto result = other.GetGraphics(request);
+                REQUIRE(result);
+                CHECK(result != supplied);
+                CHECK(other.Stats().gpl_translations_reused == (feed ? 1 : 0));
+                CHECK(result->input_types ==
+                      (feed ? Vulkan::Nvn::PackInputType(0, type) : u64{0}));
+            }
+        }
+        PipelineCache reversed{*vulkan->device, GplOptions()};
+        auto request = base;
+        request.state.attributes[0] = not_supplied;
+        const auto constant = reversed.GetGraphics(request);
+        REQUIRE(constant);
+        CHECK(constant->input_types == 0);
+        REQUIRE(reversed.GetGraphics(base));
+        CHECK(reversed.Stats().gpl_translations_reused == 0);
+    }
+    SECTION("the type of a colour that is written") {
+        auto request = base;
+        request.targets.color[0] = VK_FORMAT_R32_UINT;
+        REQUIRE(cache.GetGraphics(request));
+        CHECK(cache.Stats().gpl_translations_reused == 0);
+    }
+    SECTION("texture answers that are read") {
+        oracle.answer.type = Shader::TextureType::Color2DRect;
+        CHECK_FALSE(first->QueriesMatch(oracle));
+        REQUIRE(cache.GetGraphics(base));
+        oracle.answer = {};
+        oracle.answer.is_integer = true;
+        CHECK_FALSE(first->QueriesMatch(oracle));
+        REQUIRE(cache.GetGraphics(base));
+        CHECK(cache.Stats().gpl_translations_reused == 0);
+    }
+}
+
+TEST_CASE("NVN shader sets compare only the state their stages read", "[nvn]") {
+    using Vulkan::Nvn::VisibleState;
+    const auto same = [](const TranslationState& a, const TranslationState& b,
+                         const Vulkan::Nvn::TranslationReads& reads) {
+        const auto left = VisibleState(a, reads);
+        const auto right = VisibleState(b, reads);
+        return std::memcmp(&left, &right, sizeof(left)) == 0;
+    };
+    const Vulkan::Nvn::TranslationReads reads{
+        .vertex_types = 1, .color_outputs = 2, .topology = false, .point_size = false};
+    TranslationState base{};
+    base.input_topology = static_cast<u32>(Shader::InputTopology::Triangles);
+    const auto check = [&](auto change, bool matches) {
+        auto other = base;
+        change(other);
+        CHECK(same(base, other, reads) == matches);
+        CHECK_FALSE(same(base, other, {}));
+    };
+    check([](auto& s) { s.vertex_types[0] = 1; }, false);
+    check([](auto& s) { s.vertex_types[1] = 1; }, true);
+    check([](auto& s) { s.color_output_types[1] = 1; }, false);
+    check([](auto& s) { s.color_output_types[0] = 1; }, true);
+    check([](auto& s) { s.input_topology = static_cast<u32>(Shader::InputTopology::Lines); },
+          true);
+    check([](auto& s) { s.input_topology = static_cast<u32>(Shader::InputTopology::Points); },
+          false);
+    check([](auto& s) { s.point_size_bits = 1; }, true);
+    check([](auto& s) { s.alpha_func = 1; }, false);
+    check([](auto& s) { s.convert_depth_mode = 1; }, false);
+    check([](auto& s) { s.dual_source_blend = 1; }, false);
+    base.alpha_func = 1;
+    check([](auto& s) { s.alpha_ref_bits = 1; }, false);
+}
+
+TEST_CASE("NVN shader sets with a real input also serve draws that do not supply it", "[nvn]") {
+    using Shader::AttributeType;
+    using Vulkan::Nvn::VisibleState;
+    const auto matches = [](AttributeType compiled, AttributeType drawn) {
+        TranslationState known{};
+        TranslationState current{};
+        known.vertex_types[3] = static_cast<u8>(compiled);
+        current.vertex_types[3] = static_cast<u8>(drawn);
+        const Vulkan::Nvn::TranslationReads reads{
+            .input_types = Vulkan::Nvn::PackInputType(3, compiled), .vertex_types = 1U << 3};
+        const auto left = VisibleState(known, reads);
+        const auto right = VisibleState(current, reads);
+        return std::memcmp(&left, &right, sizeof(left)) == 0;
+    };
+    for (const auto type :
+         {AttributeType::Float, AttributeType::SignedInt, AttributeType::UnsignedInt}) {
+        CHECK(matches(type, type));
+        CHECK(matches(type, AttributeType::Disabled));
+        CHECK_FALSE(matches(AttributeType::Disabled, type));
+    }
+    CHECK_FALSE(matches(AttributeType::Float, AttributeType::UnsignedInt));
+    CHECK_FALSE(matches(AttributeType::SignedScaled, AttributeType::Disabled));
+    CHECK(matches(AttributeType::Disabled, AttributeType::Disabled));
+}
+
+TEST_CASE("NVN missing vertex inputs are fed from one binding of their own", "[nvn]") {
+    using Shader::AttributeType;
+    using namespace Vulkan::Nvn;
+    const auto vulkan = MakeHeadlessVulkan();
+    if (!vulkan || vulkan->device->GetMaxVertexInputBindings() <= MISSING_INPUT_BINDING) {
+        SKIP("no Vulkan device with a vertex binding to spare");
+    }
+    GraphicsFixedState state{};
+    state.attributes[0] = 0x2e;
+    state.stream_stride[0] = 16;
+    const u64 types =
+        PackInputType(0, AttributeType::Float) | PackInputType(1, AttributeType::Float) |
+        PackInputType(2, AttributeType::SignedInt) | PackInputType(5, AttributeType::UnsignedInt) |
+        PackInputType(6, AttributeType::Float);
+    VertexInput input;
+    std::vector<std::string> issues;
+    BuildVertexInput(*vulkan->device, state, 0b101111, types, input, issues);
+    CHECK(issues.empty());
+    CHECK(input.feeds_missing);
+    CHECK(input.used_streams == 1);
+    REQUIRE(input.attribute_count == 4);
+    std::map<u32, std::pair<u32, VkFormat>> found;
+    for (u32 index = 0; index < input.attribute_count; ++index) {
+        const auto& attribute = input.attributes[index];
+        found[attribute.location] = {attribute.binding, attribute.format};
+    }
+    CHECK(found[0].first == 0);
+    CHECK(found[1] == std::pair{MISSING_INPUT_BINDING, VK_FORMAT_R32G32B32A32_SFLOAT});
+    CHECK(found[2] == std::pair{MISSING_INPUT_BINDING, VK_FORMAT_R32G32B32A32_SINT});
+    CHECK(found[5] == std::pair{MISSING_INPUT_BINDING, VK_FORMAT_R32G32B32A32_UINT});
+    REQUIRE(input.binding_count == 2);
+    for (u32 index = 0; index < input.binding_count; ++index) {
+        CHECK((input.bindings[index].binding != MISSING_INPUT_BINDING ||
+               input.bindings[index].stride == 0));
+    }
+    BuildVertexInput(*vulkan->device, state, 0b101111, 0, input, issues);
+    CHECK_FALSE(input.feeds_missing);
+    CHECK(input.attribute_count == 1);
+    CHECK(input.binding_count == 1);
+}
+
+TEST_CASE("NVN texture queries compare only the answers that were read", "[nvn]") {
+    TextureQuery query{};
+    auto other = query.info;
+    other.type = Shader::TextureType::ColorArray2D;
+    query.reads = VC::TextureRead::IsRectangle | VC::TextureRead::IsBuffer;
+    CHECK(query.Matches(other));
+    other.type = Shader::TextureType::Buffer;
+    CHECK_FALSE(query.Matches(other));
+    query.reads = VC::TextureRead::IsRectangle;
+    CHECK(query.Matches(other));
+    other.is_integer = true;
+    CHECK(query.Matches(other));
+    query.reads |= VC::TextureRead::Integer;
+    CHECK_FALSE(query.Matches(other));
 }
 
 TEST_CASE("GPL: distinct program sets share identical modules until refresh",
@@ -3818,7 +4685,7 @@ TEST_CASE("GPL: state variants reuse the translation and the shader parts", "[nv
         REQUIRE(first->fixed_values.cull_mode == VK_CULL_MODE_NONE);
     }
 
-    oracle.answer.type = Shader::TextureType::ColorArray2D;
+    oracle.answer.type = Shader::TextureType::Color2DRect;
     const auto array_variant = cache.GetGraphics(request);
     REQUIRE(array_variant != nullptr);
     REQUIRE(array_variant != first);
@@ -3830,7 +4697,7 @@ TEST_CASE("GPL: state variants reuse the translation and the shader parts", "[nv
     integer.targets.color[0] = VK_FORMAT_R32_UINT;
     const auto integer_pipeline = cache.GetGraphics(integer);
     REQUIRE(integer_pipeline != nullptr);
-    REQUIRE(cache.Stats().gpl_translations_reused == 2);
+    REQUIRE(cache.Stats().gpl_translations_reused == 3);
 
     cache.Flush();
     const auto stats = cache.Stats();
@@ -3876,6 +4743,25 @@ TEST_CASE("GPL: loading the disk cache respects driver cache and optimization po
         REQUIRE(stats.loaded == 1);
         REQUIRE(stats.compiled_at_runtime == 0);
         REQUIRE(stats.gpl_fast_links == 0);
+    }
+    SECTION("a scan that cannot read the texture handle expects no wait for a loaded pipeline") {
+        class PartialOracle final : public TextureOracle {
+        public:
+            [[nodiscard]] TextureInfo Query(u32, const VC::NvnHandleRecord&) const override {
+                throw Vulkan::Nvn::UncapturedTextureQuery{};
+            }
+        } partial;
+        PipelineCache warm{*vulkan->device, options};
+        warm.Flush();
+        REQUIRE(warm.Stats().loaded == 1);
+        REQUIRE(warm.Stats().gpl_shader_sets_warmed == 0);
+        CHECK_FALSE(warm.WouldWait(MakeGraphicsRequest(vertex, fragment, &partial)));
+        CHECK_FALSE(warm.WouldWait(request));
+        const TestProgram unseen = MakeAddProgram(0, 14);
+        CHECK(warm.WouldWait(MakeGraphicsRequest(unseen, fragment, &partial)));
+        bool not_ready = true;
+        REQUIRE(warm.GetGraphics(request, &not_ready) != nullptr);
+        CHECK_FALSE(not_ready);
     }
     SECTION("a cold driver links the saved parts and optimizes only on repeated use") {
         options.driver_cache_file = false;
@@ -4065,6 +4951,592 @@ TEST_CASE("NVN program hints distinguish fragment passes and retain the matching
     CHECK_FALSE(warmup.Next());
 }
 
+TEST_CASE("NVN program hints wait for a matching pipeline to be seen",
+          "[nvn][nvn-shader-parts][pipeline-lookahead]") {
+    Vulkan::Nvn::Detail::ProgramWarmup warmup;
+    const auto program = std::make_shared<std::array<TestProgram, 2>>(
+        std::array<TestProgram, 2>{MakeAddProgram(0, 2), MakeTexturedFragment()});
+    const auto upcoming = MakeGraphicsRequest((*program)[0], (*program)[1], nullptr);
+    warmup.Enqueue(upcoming.stages, program);
+    CHECK_FALSE(warmup.Ready());
+    CHECK_FALSE(warmup.Next());
+
+    const auto seen_vertex = MakeAddProgram(0, 3);
+    auto seen = MakeGraphicsRequest(seen_vertex, (*program)[1], nullptr);
+    seen.targets.color[0] = VK_FORMAT_R16G16B16A16_SFLOAT;
+    warmup.Observe(seen);
+    REQUIRE(warmup.Ready());
+    const auto work = warmup.Next();
+    REQUIRE(work);
+    CHECK(work->stages[Vulkan::Nvn::STAGE_VERTEX].hash == (*program)[0].hash);
+    CHECK(work->recipe.targets == seen.targets);
+    CHECK_FALSE(warmup.Next());
+    CHECK_FALSE(warmup.Ready());
+}
+
+TEST_CASE("NVN program hints left as notes arrive in order and do not keep programs alive",
+          "[nvn][nvn-shader-parts][pipeline-lookahead]") {
+    using namespace Vulkan::Nvn;
+    Detail::ProgramWarmup warmup;
+    Detail::ProgramWarmup::Inbox inbox;
+    auto program = std::make_shared<std::array<TestProgram, 2>>(
+        std::array<TestProgram, 2>{MakeAddProgram(0, 2), MakeTexturedFragment()});
+    const auto hash = (*program)[0].hash;
+    const auto seen_vertex = MakeAddProgram(0, 3);
+    const auto upcoming = MakeGraphicsRequest((*program)[0], (*program)[1], nullptr);
+    auto seen = MakeGraphicsRequest(seen_vertex, (*program)[1], nullptr);
+    seen.targets.color[0] = VK_FORMAT_R16G16B16A16_SFLOAT;
+    inbox.Enqueue(upcoming.stages, nullptr);
+    CHECK_FALSE(inbox.Waiting());
+    inbox.Enqueue(upcoming.stages, program);
+    inbox.Observe(seen);
+    REQUIRE(inbox.Waiting());
+    CHECK_FALSE(warmup.Ready());
+
+    SECTION("A worker takes every note") {
+        inbox.Deliver(warmup);
+        CHECK_FALSE(inbox.Waiting());
+        const auto work = warmup.Next();
+        REQUIRE(work);
+        CHECK(work->stages[STAGE_VERTEX].hash == hash);
+        CHECK(work->recipe.targets == seen.targets);
+        CHECK_FALSE(warmup.Next());
+        CHECK(inbox.Times().count == 2);
+    }
+    SECTION("A recipe corrected by the program counts as the prepared one") {
+        PutWord((*program)[0].code, offsetof(Shader::ProgramHeader, vtg.imap_generic_vector), 0xf);
+        (*program)[0].hash = HashProgramStage((*program)[0].control, (*program)[0].code);
+        auto draw = MakeGraphicsRequest((*program)[0], (*program)[1], nullptr);
+        draw.targets = seen.targets;
+        draw.state.vertex_types[0] = 2;
+        inbox.Clear();
+        inbox.Enqueue(draw.stages, program);
+        inbox.Observe(seen);
+        inbox.Deliver(warmup);
+        const auto work = warmup.Next();
+        REQUIRE(work);
+        CHECK(work->recipe.state.vertex_types[0] == 0);
+        auto corrected = work->recipe;
+        const InputUse use{.integers = 1};
+        REQUIRE(use.Correct(corrected.state.vertex_types));
+        inbox.Correct(*work, corrected, use);
+        inbox.Observe(draw);
+        inbox.Deliver(warmup);
+        CHECK(warmup.Uses().corrected == 1);
+        CHECK(warmup.Uses().same_recipe == 1);
+        CHECK(warmup.Uses().other_recipe == 0);
+    }
+    SECTION("A draw that leaves out an input still uses the prepared recipe") {
+        const auto missing = static_cast<u8>(Shader::AttributeType::Disabled);
+        PutWord((*program)[0].code, offsetof(Shader::ProgramHeader, vtg.imap_generic_vector), 0xf);
+        (*program)[0].hash = HashProgramStage((*program)[0].control, (*program)[0].code);
+        auto draw = MakeGraphicsRequest((*program)[0], (*program)[1], nullptr);
+        draw.targets = seen.targets;
+        draw.state.vertex_types[0] = missing;
+        auto same_interface = MakeAddProgram(0, 9);
+        PutWord(same_interface.code, offsetof(Shader::ProgramHeader, vtg.imap_generic_vector), 0xf);
+        same_interface.hash = HashProgramStage(same_interface.control, same_interface.code);
+        auto earlier = MakeGraphicsRequest(same_interface, (*program)[1], nullptr);
+        earlier.targets = seen.targets;
+        earlier.state.vertex_types[0] = missing;
+        for (const bool feeds : {true, false}) {
+            Detail::ProgramWarmup other{feeds};
+            Detail::ProgramWarmup::Inbox notes;
+            notes.Enqueue(draw.stages, program);
+            notes.Observe(earlier);
+            notes.Deliver(other);
+            const auto work = other.Next();
+            REQUIRE(work);
+            CHECK((work->recipe.state.vertex_types[0] == missing) == !feeds);
+            if (feeds) {
+                notes.Correct(*work, work->recipe, {});
+            }
+            notes.Observe(draw);
+            notes.Deliver(other);
+            CHECK(other.Uses().corrected == 0);
+            CHECK(other.Uses().same_recipe == 1);
+        }
+    }
+    SECTION("A program deleted before delivery is not prepared") {
+        const std::weak_ptr<const void> released = program;
+        program.reset();
+        CHECK(released.expired());
+        inbox.Deliver(warmup);
+        CHECK_FALSE(warmup.Next());
+        CHECK(warmup.Uses().released == 1);
+    }
+    SECTION("A use noted before the creation stops the warmup of the program") {
+        inbox.Clear();
+        inbox.Observe(upcoming);
+        inbox.Enqueue(upcoming.stages, program);
+        inbox.Deliver(warmup);
+        CHECK_FALSE(warmup.Next());
+        CHECK(warmup.Uses().unannounced == 1);
+    }
+}
+
+TEST_CASE("NVN library programs take a quarter of the loading workers",
+          "[nvn][nvn-shader-parts][pipeline-lookahead]") {
+    using Vulkan::Nvn::Detail::LibraryWorkerShare;
+    CHECK(LibraryWorkerShare(1) == 0);
+    CHECK(LibraryWorkerShare(2) == 0);
+    CHECK(LibraryWorkerShare(3) == 1);
+    CHECK(LibraryWorkerShare(7) == 1);
+    CHECK(LibraryWorkerShare(8) == 2);
+    CHECK(LibraryWorkerShare(16) == 4);
+}
+
+TEST_CASE("NVN large library programs keep one of four workers in play",
+          "[nvn][nvn-shader-parts][pipeline-lookahead]") {
+    using Vulkan::Nvn::Detail::LiveLibraryWorkerShare;
+    CHECK(LiveLibraryWorkerShare(1, true) == 0);
+    CHECK(LiveLibraryWorkerShare(3, true) == 0);
+    CHECK(LiveLibraryWorkerShare(4, true) == 1);
+    CHECK(LiveLibraryWorkerShare(16, true) == 1);
+    CHECK(LiveLibraryWorkerShare(4, false) == 0);
+
+}
+
+TEST_CASE("NVN program hints guess the pass of an interface that was never seen",
+          "[nvn][nvn-shader-parts][pipeline-lookahead]") {
+    using namespace Vulkan::Nvn;
+    const auto variant = [](TestProgram program, u32 offset, u8 value) {
+        program.code[offset] = value;
+        program.hash = HashProgramStage(program.control, program.code);
+        return program;
+    };
+    const auto program = std::make_shared<std::array<TestProgram, 4>>(std::array<TestProgram, 4>{
+        variant(MakeAddProgram(0, 2), 24, 0x0f), variant(MakeTexturedFragment(), 72, 0x0f),
+        variant(MakeAddProgram(0, 3), 24, 0xff),
+        variant(variant(MakeTexturedFragment(), 24, 0x55), 72, 0x0f)});
+    Detail::ProgramWarmup warmup;
+    auto seen = MakeGraphicsRequest((*program)[0], (*program)[1], nullptr);
+    seen.state.vertex_types[0] = 2;
+    seen.targets.color[0] = VK_FORMAT_R16G16B16A16_SFLOAT;
+    const auto unseen = MakeGraphicsRequest((*program)[2], (*program)[3], nullptr);
+    const auto related = MakeGraphicsRequest((*program)[2], (*program)[1], nullptr);
+    warmup.Enqueue(related.stages, program);
+    warmup.Enqueue(unseen.stages, program);
+    CHECK_FALSE(warmup.Ready());
+    warmup.Observe(seen);
+    REQUIRE(warmup.Ready());
+
+    const auto matched = warmup.Next();
+    REQUIRE(matched);
+    CHECK(matched->stages[STAGE_FRAGMENT].hash == (*program)[1].hash);
+    const auto guess = warmup.Next();
+    REQUIRE(guess);
+    CHECK(guess->stages[STAGE_FRAGMENT].hash == (*program)[3].hash);
+    CHECK(guess->recipe.targets == seen.targets);
+    CHECK(guess->recipe.state.vertex_types[0] == 2);
+    CHECK(guess->recipe.state.vertex_types[1] == 0);
+    CHECK_FALSE(warmup.Next());
+    CHECK_FALSE(warmup.Ready());
+
+    SECTION("A new pass for the same interface is prepared too") {
+        auto other = MakeGraphicsRequest((*program)[0], (*program)[3], nullptr);
+        other.state.vertex_types[0] = 2;
+        other.targets.color[0] = VK_FORMAT_R8G8B8A8_UINT;
+        warmup.Observe(other);
+        REQUIRE(warmup.Ready());
+        const auto again = warmup.Next();
+        REQUIRE(again);
+        CHECK(again->stages[STAGE_FRAGMENT].hash == (*program)[3].hash);
+        CHECK(again->recipe.targets == other.targets);
+    }
+    SECTION("First uses are compared with the prepared recipes") {
+        auto used = unseen;
+        used.state = guess->recipe.state;
+        used.targets = guess->recipe.targets;
+        used.state.vertex_types[31] = 3;
+        warmup.Observe(used);
+        auto different = related;
+        different.state = matched->recipe.state;
+        different.targets.color[0] = VK_FORMAT_R8_UINT;
+        warmup.Observe(different);
+        CHECK(warmup.TakeChanged());
+        CHECK_FALSE(warmup.TakeChanged());
+        const auto& uses = warmup.Uses();
+        CHECK(uses.unannounced == 1);
+        CHECK(uses.same_recipe == 1);
+        CHECK(uses.other_recipe == 1);
+        CHECK(uses.unprepared == 0);
+        CHECK(std::accumulate(uses.ages.begin(), uses.ages.end(), u64{}) == 2);
+    }
+}
+
+TEST_CASE("NVN program hints keep every waiting program and follow the last copy of it",
+          "[nvn][nvn-shader-parts][pipeline-lookahead]") {
+    using namespace Vulkan::Nvn;
+    using Programs = std::array<TestProgram, 2>;
+    Detail::ProgramWarmup warmup;
+    auto program = std::make_shared<Programs>(Programs{MakeAddProgram(0, 2), MakeTexturedFragment()});
+    const auto seen_shader = MakeAddProgram(0, 3);
+    const auto seen = MakeGraphicsRequest(seen_shader, (*program)[1], nullptr);
+    const auto upcoming = MakeGraphicsRequest((*program)[0], (*program)[1], nullptr);
+
+    SECTION("A long queue loses nothing and holds each program once") {
+        constexpr u64 count = 5000;
+        for (u64 round = 0; round < 2; ++round) {
+            for (u64 i = 0; i < count; ++i) {
+                auto stages = upcoming.stages;
+                stages[STAGE_VERTEX].hash = i + 1;
+                warmup.Enqueue(stages, program);
+            }
+        }
+        CHECK(warmup.Backlog().pending == count);
+        warmup.Observe(seen);
+        std::set<u64> prepared;
+        while (const auto work = warmup.Next()) {
+            prepared.insert(work->stages[STAGE_VERTEX].hash);
+        }
+        CHECK(prepared.size() == count);
+        CHECK(prepared.contains(1));
+    }
+    SECTION("The newest and the oldest program are prepared in turn") {
+        warmup.Observe(seen);
+        for (u64 i = 1; i <= 5; ++i) {
+            auto stages = upcoming.stages;
+            stages[STAGE_VERTEX].hash = i;
+            warmup.Enqueue(stages, program);
+        }
+        for (const u64 expected : {5, 1, 4, 2, 3}) {
+            const auto work = warmup.Next();
+            REQUIRE(work);
+            CHECK(work->stages[STAGE_VERTEX].hash == expected);
+        }
+    }
+    SECTION("A slow program reports when it was drawn") {
+        const auto finished = Detail::ProgramWarmup::Clock::now();
+        warmup.Observe(seen);
+        warmup.Enqueue(upcoming.stages, program);
+        const auto work = warmup.Next();
+        REQUIRE(work);
+        CHECK(work->created);
+        CHECK_FALSE(warmup.FinishSlow(work->stages, finished));
+        CHECK(warmup.TakeSlowUses().empty());
+        warmup.Observe(upcoming);
+        const auto uses = warmup.TakeSlowUses();
+        REQUIRE(uses.size() == 1);
+        CHECK(uses[0].geometry == upcoming.stages[STAGE_VERTEX].hash);
+        CHECK(uses[0].after >= Detail::ProgramWarmup::Clock::duration::zero());
+        CHECK(warmup.FinishSlow(work->stages, finished));
+    }
+    SECTION("Programs created next to a drawn one come first") {
+        constexpr u64 count = 200;
+        constexpr u64 drawn = 70;
+        Detail::ProgramWarmup queue;
+        const auto stages_of = [&](u64 hash) {
+            auto stages = upcoming.stages;
+            stages[STAGE_VERTEX].hash = hash;
+            return stages;
+        };
+        for (u64 i = 1; i <= count; ++i) {
+            queue.Enqueue(stages_of(i), program);
+        }
+        auto request = upcoming;
+        request.stages = stages_of(drawn);
+        queue.Observe(request);
+        std::set<u64> first;
+        for (u32 turn = 0; turn < 2; ++turn) {
+            const auto work = queue.Next();
+            REQUIRE(work);
+            first.insert(work->stages[STAGE_VERTEX].hash);
+        }
+        CHECK(first == std::set<u64>{drawn - 1, drawn + 1});
+    }
+    SECTION("Programs shaped like the drawn ones come first") {
+        constexpr u64 count = 200;
+        const u64 like_drawn = GENERATE(u64{1}, u64{70}, u64{200});
+        const bool drawn_first = GENERATE(true, false);
+        Detail::ProgramWarmup queue;
+        const auto unlike = std::make_shared<Programs>(*program);
+        (*unlike)[0].code[25] = 0xff;
+        (*unlike)[1].code[25] = 0x55;
+        if (drawn_first) {
+            queue.Observe(seen);
+        }
+        for (u64 i = 1; i <= count; ++i) {
+            const auto& source = i == like_drawn ? program : unlike;
+            auto stages = MakeGraphicsRequest((*source)[0], (*source)[1], nullptr).stages;
+            stages[STAGE_VERTEX].hash = i;
+            queue.Enqueue(stages, source);
+        }
+        if (!drawn_first) {
+            queue.Observe(seen);
+        }
+        std::set<u64> prepared;
+        std::optional<u64> first;
+        for (u64 turn = 0; turn < 10 * count && queue.Ready(); ++turn) {
+            if (const auto work = queue.Next()) {
+                first = first.value_or(work->stages[STAGE_VERTEX].hash);
+                prepared.insert(work->stages[STAGE_VERTEX].hash);
+            }
+        }
+        CHECK(first == like_drawn);
+        CHECK(prepared.size() == count);
+    }
+    SECTION("A deleted program is prepared from the copy created after it") {
+        const auto second = std::make_shared<Programs>(*program);
+        warmup.Enqueue(upcoming.stages, program);
+        warmup.Enqueue(MakeGraphicsRequest((*second)[0], (*second)[1], nullptr).stages, second);
+        warmup.Observe(seen);
+        program.reset();
+        const auto work = warmup.Next();
+        REQUIRE(work);
+        CHECK(work->owner == second);
+        CHECK(work->stages[STAGE_VERTEX].code == &(*second)[0].code);
+        CHECK(warmup.Uses().released == 0);
+    }
+    SECTION("A program created again after its queue entry was dropped is queued again") {
+        const auto second = std::make_shared<Programs>(*program);
+        warmup.Enqueue(upcoming.stages, program);
+        warmup.Observe(seen);
+        program.reset();
+        CHECK_FALSE(warmup.Next());
+        CHECK(warmup.Uses().released == 1);
+        warmup.Enqueue(MakeGraphicsRequest((*second)[0], (*second)[1], nullptr).stages, second);
+        CHECK(warmup.Next());
+    }
+}
+
+TEST_CASE("NVN program hints cover task and mesh programs with recipes of their own kind",
+          "[nvn][nvn-shader-parts][pipeline-lookahead]") {
+    using namespace Vulkan::Nvn;
+    Detail::ProgramWarmup warmup;
+    auto fragment = MakeTexturedFragment();
+    fragment.code[72] = 0x0f;
+    fragment.hash = HashProgramStage(fragment.control, fragment.code);
+    const auto program = std::make_shared<std::array<TestProgram, 3>>(
+        std::array<TestProgram, 3>{MakeAddProgram(0, 2), MakeAddProgram(0, 3), fragment});
+    const auto as_mesh = [](const TestProgram& task, const TestProgram& mesh,
+                            const TestProgram& fragment) {
+        auto request = MakeGraphicsRequest(mesh, fragment, nullptr);
+        request.stages[STAGE_MESH] = std::exchange(request.stages[STAGE_VERTEX], {});
+        request.stages[STAGE_TASK] = task.View();
+        return request;
+    };
+    const auto upcoming = as_mesh((*program)[0], (*program)[1], (*program)[2]);
+    warmup.Enqueue(upcoming.stages, program);
+    CHECK_FALSE(warmup.Next());
+
+    const auto seen_shader = MakeAddProgram(0, 4);
+    warmup.Observe(MakeGraphicsRequest(seen_shader, (*program)[2], nullptr));
+    const auto borrowed = warmup.Next();
+    REQUIRE(borrowed);
+    CHECK(borrowed->stages[STAGE_MESH].hash == (*program)[1].hash);
+    CHECK(borrowed->recipe.targets.color[0] != 0);
+    CHECK_FALSE(warmup.Next());
+
+    auto seen = as_mesh((*program)[0], seen_shader, (*program)[2]);
+    seen.targets.color[0] = VK_FORMAT_R32G32B32A32_UINT;
+    warmup.Observe(seen);
+    REQUIRE(warmup.Ready());
+    const auto work = warmup.Next();
+    REQUIRE(work);
+    CHECK(work->stages[STAGE_VERTEX].hash == 0);
+    CHECK(work->stages[STAGE_TASK].hash == (*program)[0].hash);
+    CHECK(work->stages[STAGE_MESH].hash == (*program)[1].hash);
+    CHECK(work->stages[STAGE_FRAGMENT].hash == (*program)[2].hash);
+    CHECK(work->recipe.targets == seen.targets);
+    CHECK_FALSE(warmup.Next());
+
+    auto broken = upcoming;
+    broken.stages[STAGE_VERTEX] = seen_shader.View();
+    Detail::ProgramWarmup rejected;
+    rejected.Observe(broken);
+    rejected.Enqueue(upcoming.stages, program);
+    CHECK_FALSE(rejected.Ready());
+}
+
+TEST_CASE("NVN program hints continue past the program count of a large game",
+          "[nvn][nvn-shader-parts][pipeline-lookahead]") {
+    using namespace Vulkan::Nvn;
+    Detail::ProgramWarmup warmup;
+    const auto program = std::make_shared<std::array<TestProgram, 2>>(
+        std::array<TestProgram, 2>{MakeAddProgram(0, 2), MakeTexturedFragment()});
+    const auto seen = MakeGraphicsRequest((*program)[0], (*program)[1], nullptr);
+    warmup.Observe(seen);
+    constexpr u64 PROGRAMS = 6000;
+    u64 warmed = 0;
+    for (u64 i = 0; i < PROGRAMS; ++i) {
+        auto stages = seen.stages;
+        stages[STAGE_VERTEX].hash = seen.stages[STAGE_VERTEX].hash + 1 + i;
+        warmup.Enqueue(stages, program);
+        warmed += warmup.Next().has_value();
+    }
+    CHECK(warmed == PROGRAMS);
+    while (warmup.Ready()) {
+        CHECK_FALSE(warmup.Next());
+    }
+}
+
+TEST_CASE("NVN compute hints are handed out once while their program lives",
+          "[nvn][nvn-shader-parts][pipeline-lookahead]") {
+    Vulkan::Nvn::Detail::ProgramWarmup warmup;
+    auto program = std::make_shared<TestProgram>(MakeTexturedFragment());
+    const auto view = program->View();
+    warmup.EnqueueCompute(view, program);
+    warmup.EnqueueCompute(view, program);
+    REQUIRE(warmup.Ready());
+    const auto work = warmup.NextCompute();
+    REQUIRE(work);
+    CHECK(work->program.hash == program->hash);
+    CHECK_FALSE(warmup.NextCompute());
+
+    Vulkan::Nvn::Detail::ProgramWarmup released;
+    released.EnqueueCompute(view, std::make_shared<int>(0));
+    CHECK_FALSE(released.NextCompute());
+}
+
+TEST_CASE("NVN compute hints marked first are handed out before the others",
+          "[nvn][nvn-shader-parts][pipeline-lookahead]") {
+    Vulkan::Nvn::Detail::ProgramWarmup warmup;
+    auto program = std::make_shared<TestProgram>(MakeTexturedFragment());
+    const auto enqueue = [&](u64 hash, bool first) {
+        auto view = program->View();
+        view.hash = hash;
+        warmup.EnqueueCompute(view, program, first);
+    };
+    enqueue(1, false);
+    enqueue(2, true);
+    enqueue(3, false);
+    enqueue(4, true);
+    for (const u64 expected : {2, 4, 1, 3}) {
+        REQUIRE(warmup.Ready());
+        const auto work = warmup.NextCompute();
+        REQUIRE(work);
+        CHECK(work->program.hash == expected);
+    }
+    CHECK_FALSE(warmup.NextCompute());
+}
+
+TEST_CASE("NVN movie network runs only when the whole chain is ready",
+          "[nvn][nvn-shader-parts][movie-network]") {
+    using Vulkan::Nvn::MovieNetwork;
+    CHECK(Vulkan::Nvn::IsMovieNetworkProgram({32, 1, 1}, true));
+    CHECK_FALSE(Vulkan::Nvn::IsMovieNetworkProgram({32, 1, 1}, false));
+    CHECK_FALSE(Vulkan::Nvn::IsMovieNetworkProgram({128, 1, 1}, true));
+
+    MovieNetwork network;
+    network.Begin(1, true);
+    network.Note(2, false);
+    CHECK_FALSE(network.Finish(3, true));
+    CHECK_FALSE(network.Runs(1));
+
+    network.Begin(1, true);
+    network.Note(2, true);
+    CHECK(network.Finish(3, true));
+    CHECK(network.Runs(1));
+    CHECK(network.Runs(2));
+    CHECK(network.Starts(1));
+    CHECK_FALSE(network.Starts(2));
+    CHECK(network.Ends(3));
+    CHECK_FALSE(network.Runs(4));
+
+    const auto sample = [&](u64 ns) {
+        u64 median = 0;
+        for (size_t i = 0; i < MovieNetwork::GPU_SAMPLES; ++i) {
+            median = network.NoteGpuTime(i == 0 ? 90'000'000 : ns);
+        }
+        return median;
+    };
+    CHECK(sample(5'000'000) == 5'000'000);
+    CHECK(network.Runs(1));
+    CHECK(sample(12'000'000) == 12'000'000);
+    CHECK(network.TooSlow());
+    CHECK_FALSE(network.Runs(1));
+}
+
+TEST_CASE("Recorded pipelines of the programs a game has loaded are prepared first",
+          "[nvn][pipeline-lookahead]") {
+    using Vulkan::Nvn::Detail::RecipeSchedule;
+    constexpr size_t COUNT = 100;
+    std::vector<RecipeSchedule::Hashes> recipes(COUNT);
+    for (size_t index = 0; index < COUNT; ++index) {
+        recipes[index][Vulkan::Nvn::STAGE_VERTEX] = 1000 + index / 2;
+        recipes[index][Vulkan::Nvn::STAGE_FRAGMENT] = 2000 + index;
+    }
+    RecipeSchedule schedule{recipes};
+    CHECK(schedule.LoadedDone());
+
+    schedule.OnProgramLoaded(1030, 0);
+    CHECK(schedule.LoadedDone());
+    schedule.OnProgramLoaded(2061, 0);
+    CHECK_FALSE(schedule.LoadedDone());
+    const auto urgent = schedule.Next();
+    REQUIRE(urgent);
+    CHECK(urgent->index == 61);
+    CHECK(urgent->loaded);
+    CHECK(schedule.LoadedDone());
+
+    const auto other = schedule.Next();
+    REQUIRE(other);
+    CHECK(other->index == 0);
+    CHECK_FALSE(other->loaded);
+    schedule.OnProgramLoaded(1000, 0);
+    schedule.OnProgramLoaded(2000, 0);
+    schedule.OnProgramLoaded(2061, 0);
+    CHECK(schedule.LoadedDone());
+
+    std::set<size_t> seen{61, 0};
+    for (const u64 hash : {1005, 2011, 2010, 1020, 2041, 2040}) {
+        schedule.OnProgramLoaded(hash, hash % 1000 < 20 ? 1 : 2);
+    }
+    for (const size_t index : {40, 41, 10, 11}) {
+        const auto pick = schedule.Next();
+        REQUIRE(pick);
+        CHECK(pick->loaded);
+        CHECK(pick->index == index);
+        seen.insert(index);
+    }
+    while (const auto pick = schedule.Next()) {
+        CHECK_FALSE(pick->loaded);
+        CHECK(seen.insert(pick->index).second);
+    }
+    CHECK(seen.size() == COUNT);
+}
+
+TEST_CASE("GPL: a wrongly guessed pass leaves the first draw as it is without a guess",
+          "[nvn][nvn-shader-parts][pipeline-lookahead]") {
+    const auto vulkan = MakeHeadlessVulkan({.nvn_hle = true, .nvn_pipeline_library = true});
+    if (!vulkan || !vulkan->device->IsExtGraphicsPipelineLibrarySupported()) {
+        SKIP("no Vulkan device with VK_EXT_graphics_pipeline_library");
+    }
+
+    auto options = GplOptions();
+    options.prefetch_graphics = true;
+    options.gpl_optimize_after_presents = 30;
+    FreezableOracle oracle;
+    const auto previous = MakeAddProgram(0, 7);
+    const auto program = std::make_shared<std::array<TestProgram, 2>>(
+        std::array<TestProgram, 2>{MakeAddProgram(0, 28), WithColorOutput(MakeTexturedFragment())});
+    const auto seen = MakeGraphicsRequest(previous, (*program)[1], &oracle);
+    auto request = MakeGraphicsRequest((*program)[0], (*program)[1], &oracle);
+    request.targets.color[0] = VK_FORMAT_R32_UINT;
+    const auto draw = [&](bool guess) {
+        PipelineCache cache{*vulkan->device, options};
+        REQUIRE(cache.GetGraphics(seen));
+        if (guess) {
+            cache.PrepareProgram(request.stages, program);
+            cache.OnPresent();
+            cache.Flush();
+        }
+        const auto before = cache.Stats();
+        CHECK(before.gpl_shader_sets_warmed == (guess ? 1 : 0));
+        const auto result = cache.GetGraphics(request);
+        REQUIRE(result);
+        CHECK(result->fast_linked);
+        CHECK(result->QueriesMatch(oracle));
+        const auto after = cache.Stats();
+        CHECK(after.translation_failures == 0);
+        CHECK(after.compiled_at_runtime == before.compiled_at_runtime + 1);
+        CHECK(after.gpl_translations_reused == before.gpl_translations_reused);
+    };
+    draw(false);
+    draw(true);
+}
+
 TEST_CASE("GPL: an interface hint warms reusable stages without bypassing live validation",
           "[nvn][nvn-shader-parts][pipeline-lookahead]") {
     const auto vulkan = MakeHeadlessVulkan({.nvn_hle = true, .nvn_pipeline_library = true});
@@ -4099,13 +5571,13 @@ TEST_CASE("GPL: an interface hint warms reusable stages without bypassing live v
         REQUIRE(result);
         CHECK(result->fast_linked);
         CHECK(cache.Stats().gpl_cached_links == warmed.gpl_cached_links + 1);
-        CHECK(cache.Stats().stages_reused == warmed.stages_reused + 2);
+        CHECK(cache.Stats().gpl_translations_reused == warmed.gpl_translations_reused + 1);
         CHECK(cache.Stats().compiled_at_runtime == 2);
     }
 
     SECTION("Changing just the texture type invalidates the hinted fragment stage") {
         FreezableOracle actual;
-        actual.answer.type = Shader::TextureType::ColorArray2D;
+        actual.answer.type = Shader::TextureType::Color2DRect;
         request.oracle = &actual;
         const auto result = cache.GetGraphics(request);
         REQUIRE(result);
@@ -4116,7 +5588,7 @@ TEST_CASE("GPL: an interface hint warms reusable stages without bypassing live v
 
     SECTION("A different render target and texture type are respected") {
         FreezableOracle actual;
-        actual.answer.type = Shader::TextureType::ColorArray2D;
+        actual.answer.type = Shader::TextureType::Color2DRect;
         request.oracle = &actual;
         request.targets.color[0] = VK_FORMAT_R32_UINT;
         const auto result = cache.GetGraphics(request);
@@ -4127,23 +5599,154 @@ TEST_CASE("GPL: an interface hint warms reusable stages without bypassing live v
         CHECK(cache.Stats().translation_failures == 0);
     }
 
-    SECTION("Released, previously observed and cleared programs cost no new warmups") {
+    SECTION("A new program is warmed without a present and a cleared cache starts none") {
         auto expired = std::make_shared<std::array<TestProgram, 2>>(
             std::array<TestProgram, 2>{MakeAddProgram(0, 77), MakeTexturedFragment()});
         cache.PrepareProgram(MakeGraphicsRequest((*expired)[0], (*expired)[1], &oracle).stages,
                              expired);
         cache.Flush();
+        CHECK(cache.Stats().gpl_shader_sets_warmed == 2);
         expired.reset();
         cache.OnPresent();
         cache.Flush();
-        CHECK(cache.Stats().gpl_shader_sets_warmed == 1);
+        CHECK(cache.Stats().gpl_shader_sets_warmed == 2);
         cache.ClearShaders();
         cache.PrepareProgram(request.stages, program);
         cache.OnPresent();
         cache.Flush();
-        CHECK(cache.Stats().gpl_shader_sets_warmed == 1);
+        CHECK(cache.Stats().gpl_shader_sets_warmed == 2);
         CHECK(cache.Stats().graphics_pipelines == 0);
     }
+}
+
+TEST_CASE("GPL: a new compute program is warmed once without a present",
+          "[nvn][nvn-shader-parts][pipeline-lookahead]") {
+    const auto vulkan = MakeHeadlessVulkan({.nvn_hle = true, .nvn_pipeline_library = true});
+    if (!vulkan || !vulkan->device->IsExtGraphicsPipelineLibrarySupported()) {
+        SKIP("no Vulkan device with VK_EXT_graphics_pipeline_library");
+    }
+    auto options = GplOptions();
+    options.prefetch_graphics = true;
+    PipelineCache cache{*vulkan->device, options};
+    const auto program = std::make_shared<TestProgram>(MakeAddProgram(5, 42));
+    const auto request = MakeComputeRequest(*program, nullptr);
+    cache.PrepareCompute(request.program, program);
+    cache.PrepareCompute(request.program, program);
+    cache.Flush();
+    CHECK(cache.Stats().compute_programs_warmed == 1);
+    CHECK(cache.Stats().compute_pipelines == 0);
+    CHECK(cache.GetCompute(request));
+
+    cache.ClearShaders();
+    cache.PrepareCompute(request.program, program);
+    cache.Flush();
+    CHECK(cache.Stats().compute_programs_warmed == 2);
+}
+
+TEST_CASE("GPL: a library compute program is compiled before the game asks for it",
+          "[nvn][nvn-shader-parts][pipeline-lookahead]") {
+    const auto vulkan = MakeHeadlessVulkan({.nvn_hle = true, .nvn_pipeline_library = true});
+    if (!vulkan || !vulkan->device->IsExtGraphicsPipelineLibrarySupported()) {
+        SKIP("no Vulkan device with VK_EXT_graphics_pipeline_library");
+    }
+    const auto program = MakeAddProgram(5, 42);
+    auto options = GplOptions();
+    options.prefetch_graphics = true;
+    options.library_programs = [&program](std::stop_token) {
+        VideoCommon::ShaderWarm::LibraryPrograms programs;
+        programs.compute.push_back({program.control, program.code});
+        return programs;
+    };
+    PipelineCache cache{*vulkan->device, options};
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+    while (cache.Stats().library_compiled == 0 && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    }
+    cache.Flush();
+    CHECK(cache.Stats().library_compiled == 1);
+    CHECK(cache.Stats().compute_pipelines == 0);
+    CHECK(cache.Stats().lowered_programs == 0);
+
+    CHECK(cache.GetCompute(MakeComputeRequest(program, nullptr)));
+    CHECK(cache.Stats().library_used == 1);
+    CHECK(cache.Stats().library_used_other == 0);
+}
+
+TEST_CASE("GPL: a library compute program that reads a buffer texture is compiled as the game uses it",
+          "[nvn][nvn-shader-parts][pipeline-lookahead]") {
+    const auto vulkan = MakeHeadlessVulkan({.nvn_hle = true, .nvn_pipeline_library = true});
+    if (!vulkan || !vulkan->device->IsExtGraphicsPipelineLibrarySupported()) {
+        SKIP("no Vulkan device with VK_EXT_graphics_pipeline_library");
+    }
+    static constexpr u32 BUFFER_HANDLE = 0x28;
+    static constexpr u32 IMAGE_HANDLE = 0x2a;
+    class SceneOracle final : public TextureOracle {
+    public:
+        [[nodiscard]] TextureInfo Query(u32, const VC::NvnHandleRecord& record) const override {
+            TextureInfo info;
+            if (record.offset == BUFFER_HANDLE * sizeof(u32)) {
+                info.type = Shader::TextureType::Buffer;
+            }
+            return info;
+        }
+    };
+    static constexpr std::array<u32, 4> FETCH_BUFFER{0xff067b66, 0x108000ff | (BUFFER_HANDLE << 8),
+                                                     0x008e01ff, 0x000fe200};
+    static constexpr std::array<u32, 4> FETCH_IMAGE{
+        0xff077b66, 0x308000ff | (IMAGE_HANDLE << 8), 0x008e01ff, 0x000fe200};
+    static constexpr std::array<u32, 4> LOAD_ADDRESS_LOW{0xff027624, 0x00000400, 0x078e00ff,
+                                                         0x000fe200};
+    static constexpr std::array<u32, 4> LOAD_ADDRESS_HIGH{0xff037624, 0x00000500, 0x078e00ff,
+                                                          0x000fe200};
+    static constexpr std::array<u32, 4> STORE_BUFFER{0x02007386, 0x00000006, 0x0010a900,
+                                                     0x000fe200};
+    static constexpr std::array<u32, 4> STORE_IMAGE{0x02007386, 0x00000407, 0x0010a900, 0x000fe200};
+    std::vector<u32> words;
+    const auto append = [&](const std::array<u32, 4>& instruction) {
+        words.insert(words.end(), instruction.begin(), instruction.end());
+    };
+    const bool with_image = GENERATE(false, true);
+    append(LOAD_ADDRESS_LOW);
+    append(LOAD_ADDRESS_HIGH);
+    append(FETCH_BUFFER);
+    append(STORE_BUFFER);
+    if (with_image) {
+        append(FETCH_IMAGE);
+        append(STORE_IMAGE);
+    }
+    append(EXIT_INSTRUCTION);
+    TestProgram program = MakeTestProgram(5, words);
+    program.control[0xb2] = 1;
+    program.control[0xba] = 0x20;
+    program.hash = HashProgramStage(program.control, program.code);
+    const auto prepared = VC::PrepareNvnProgram(
+        VC::NvnProgramBinary{VC::ShaderStage::Compute, program.control, program.code});
+    INFO(prepared->error);
+    REQUIRE(prepared->error.empty());
+    auto options = GplOptions();
+    options.prefetch_graphics = true;
+    options.library_programs = [&program](std::stop_token) {
+        VideoCommon::ShaderWarm::LibraryPrograms programs;
+        programs.compute.push_back({program.control, program.code});
+        return programs;
+    };
+    PipelineCache cache{*vulkan->device, options};
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+    while (cache.Stats().library_compiled == 0 && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    }
+    cache.Flush();
+    REQUIRE(cache.Stats().library_compiled == 1);
+
+    const SceneOracle oracle;
+    const auto pipeline = cache.GetCompute(MakeComputeRequest(program, &oracle));
+    REQUIRE(pipeline);
+    CHECK(std::ranges::any_of(pipeline->descriptors.bindings, [](const VC::DescriptorBinding& binding) {
+        return binding.type == Shader::TextureType::Buffer &&
+               binding.role == VC::DescriptorRole::TexelBuffer;
+    }));
+    CHECK(cache.Stats().library_used == 1);
+    CHECK(cache.Stats().library_used_other == 0);
 }
 
 TEST_CASE("GPL: the emulated GPU path ignores nvn_pipeline_library", "[nvn]") {
@@ -4316,6 +5919,9 @@ TEST_CASE("dedup_dynamic_state: dynamic states and unread vertex inputs share on
         const auto p_alpha = cold.GetGraphics(alpha_test);
         REQUIRE(p_alpha != nullptr);
         REQUIRE(p_alpha != first);
+        GraphicsRequest faded = alpha_test;
+        faded.state.alpha_ref_bits = 0x3E800000u;
+        REQUIRE(cold.GetGraphics(faded) == p_alpha);
 
         GraphicsRequest dual_src = base;
         dual_src.state.color = VC::ColorState::WithBlendEnabled(dual_src.state.color, 0, true);
@@ -4436,6 +6042,24 @@ struct RecipePreloadProbe {
     std::atomic<long long> last_compute_us{-1};
 };
 
+}
+
+TEST_CASE("A dispatch continues once its pipeline is published, before the worker is done",
+          "[nvn]") {
+    using namespace std::chrono_literals;
+    const auto pending = std::make_shared<Vulkan::Nvn::Detail::PendingKey>();
+    pending->outstanding = 1;
+    auto waiter = std::async(std::launch::async, [&] { pending->WaitUntilUsable(); });
+    CHECK(waiter.wait_for(50ms) == std::future_status::timeout);
+    pending->published = true;
+    pending->NotifyPublished();
+    const bool released = waiter.wait_for(5s) == std::future_status::ready;
+    CHECK(released);
+    CHECK(pending->outstanding == 1);
+    if (!released) {
+        pending->outstanding = 0;
+        pending->NotifyPublished();
+    }
 }
 
 TEST_CASE("Mandatory compute can take over its saved recipe behind graphics",
@@ -4584,7 +6208,7 @@ TEST_CASE("Mandatory graphics waits only for its matching saved texture variant"
     FreezableOracle saved_oracle;
     FreezableOracle live_oracle;
     saved_oracle.answer.type = Shader::TextureType::Color2D;
-    live_oracle.answer.type = Shader::TextureType::ColorArray2D;
+    live_oracle.answer.type = Shader::TextureType::Color2DRect;
     const auto saved = MakeGraphicsRequest(vertex, fragment, &saved_oracle);
     const auto live = MakeGraphicsRequest(vertex, fragment, &live_oracle);
     {
@@ -4848,7 +6472,7 @@ TEST_CASE("Portable NVN discovery rederives exact pipelines after translation ca
         train.Flush();
         REQUIRE(train.RecordsPortableDiscovery());
         REQUIRE(train.GetGraphics(graphics));
-        oracle.answer.type = Shader::TextureType::ColorArray2D;
+        oracle.answer.type = Shader::TextureType::Color2DRect;
         REQUIRE(train.GetGraphics(graphics));
         REQUIRE(train.GetCompute(dispatch));
         train.Flush();
@@ -4865,7 +6489,7 @@ TEST_CASE("Portable NVN discovery rederives exact pipelines after translation ca
         PipelineCache rebuilt{*vulkan->device, options};
         rebuilt.Flush();
         REQUIRE(rebuilt.Stats().loaded == 3);
-        oracle.answer.type = Shader::TextureType::ColorArray2D;
+        oracle.answer.type = Shader::TextureType::Color2DRect;
         const auto array = rebuilt.GetGraphics(graphics);
         REQUIRE(array);
         oracle.answer.type = Shader::TextureType::Color2D;
@@ -4882,7 +6506,7 @@ TEST_CASE("Portable NVN discovery rederives exact pipelines after translation ca
         PipelineCache cached{*vulkan->device, options};
         cached.Flush();
         REQUIRE(cached.Stats().loaded == 3);
-        oracle.answer.type = Shader::TextureType::ColorArray2D;
+        oracle.answer.type = Shader::TextureType::Color2DRect;
         const auto array = cached.GetGraphics(graphics);
         REQUIRE(array);
         oracle.answer.type = Shader::TextureType::Color2D;

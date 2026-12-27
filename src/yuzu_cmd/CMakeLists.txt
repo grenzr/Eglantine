@@ -57,6 +57,7 @@ target_link_libraries(yuzu-cmd PRIVATE SDL3::SDL3)
 if(ENABLE_QT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_sources(yuzu-cmd PRIVATE
         ../yuzu/render/performance_overlay.cpp ../yuzu/render/performance_overlay.h
+        ../yuzu/render/perf_metrics.h
         ../yuzu/render/perf_overlay_layout.h
         ../yuzu/render/perf_sampler.cpp ../yuzu/render/perf_sampler.h)
     target_link_libraries(yuzu-cmd PRIVATE Qt6::Widgets)

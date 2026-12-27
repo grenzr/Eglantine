@@ -187,6 +187,9 @@ void RegisterDeviceFunctions(Registry&);
 void RegisterQueueFunctions(Registry&);
 void RegisterWindowFunctions(Registry&);
 void RegisterNvFunctions(Registry&);
+inline constexpr u64 TextureBuilderBits = 0x58;
+inline constexpr u8 TextureBuilderSystemLayout = 1 << 2;
+
 void RegisterNativeImageFunctions(Registry&);
 void RegisterPoolFunctions(Registry&);
 void RegisterBufferFunctions(Registry&);

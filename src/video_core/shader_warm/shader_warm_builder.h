@@ -12,8 +12,10 @@
 #include <optional>
 #include <stop_token>
 #include <string>
+#include <vector>
 
 #include "common/common_types.h"
+#include "video_core/shader_warm/library_programs.h"
 
 namespace Core {
 class System;
@@ -73,6 +75,8 @@ struct Result {
 std::optional<std::string> WarmFilesStale(const std::filesystem::path& warm_file);
 
 bool RefreshWarmFiles(Core::System& system, u64 title_id, std::stop_token stop);
+
+LibraryPrograms ReadLibraryPrograms(Core::System& system, std::stop_token stop);
 
 Result BuildWarmFiles(Core::System& system, const std::filesystem::path& game_path, u64 title_id,
                       const std::function<void(const Progress&)>& progress,

@@ -9,6 +9,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <fmt/format.h>
 
 #include "common/log_ring.h"
@@ -16,6 +17,7 @@
 namespace Common {
 
 std::optional<std::string> TryGetHostTimeZone();
+[[nodiscard]] bool TryAppendBackgroundText(std::string& pending, std::string_view text) noexcept;
 [[noreturn]] void ThrowUnicodeConversionError(const char* message);
 void ReportUncaughtException(const std::exception_ptr& exception);
 

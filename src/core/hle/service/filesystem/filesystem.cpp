@@ -12,6 +12,7 @@
 #include "common/logging.h"
 #include "common/settings.h"
 #include "core/core.h"
+#include "core/det_mode.h"
 #include "core/file_sys/bis_factory.h"
 #include "core/file_sys/card_image.h"
 #include "core/file_sys/control_metadata.h"
@@ -794,6 +795,9 @@ void LoopProcess(Core::System& system) {
     server_manager->RegisterNamedService("fsp-ldr", std::make_shared<FSP_LDR>(system), 61);
     server_manager->RegisterNamedService("fsp-pr", std::make_shared<FSP_PR>(system), 61);
     server_manager->RegisterNamedService("fsp-srv", std::move(FileSystemProxyFactory), 61);
+    if (!Core::Det::g_mode_requested) {
+        server_manager->StartAdditionalHostThreads("FS", 3);
+    }
     ServerManager::RunServer(std::move(server_manager));
 }
 

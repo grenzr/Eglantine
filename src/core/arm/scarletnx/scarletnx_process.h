@@ -36,6 +36,7 @@ namespace Core {
 
 class System;
 class ScarletNxProfile;
+class ScarletNxAotProfile;
 namespace Timing {
 class CoreTiming;
 }
@@ -103,6 +104,7 @@ private:
     const std::size_t m_compile_instruction_budget;
     snx_recompiler* m_recompiler{};
     std::unique_ptr<ScarletNxProfile> m_profile;
+    std::unique_ptr<ScarletNxAotProfile> m_aot_profile;
 
     std::mutex m_compile_mutex;
     std::mutex m_mutex;

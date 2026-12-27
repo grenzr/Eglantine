@@ -14,6 +14,8 @@
 
 #include "common/common_types.h"
 #include "common/dynamic_library.h"
+#include "common/frame_stats.h"
+#include "common/loading_signal.h"
 #include "yuzu/render/perf_sampler.h"
 
 #ifdef _WIN32
@@ -307,7 +309,41 @@ private:
         return name.empty() ? "tid " + std::to_string(tid) : name;
     }
 
+    using GetNextThreadFn = LONG(NTAPI*)(HANDLE, HANDLE, ACCESS_MASK, ULONG, ULONG, PHANDLE);
+
+    void RecordThread(HANDLE handle, DWORD tid, bool refresh_names, double wall_s) {
+        FILETIME created, exited, kernel, user;
+        if (!GetThreadTimes(handle, &created, &exited, &kernel, &user)) {
+            return;
+        }
+        const u64 ticks = (u64{kernel.dwHighDateTime} << 32 | kernel.dwLowDateTime) +
+                          (u64{user.dwHighDateTime} << 32 | user.dwLowDateTime);
+        const bool describe = refresh_names || !threads.contains(tid);
+        const std::string name = describe ? Describe(handle, tid) : std::string{};
+        Record(tid, static_cast<double>(ticks) * 1e-7, wall_s, describe ? &name : nullptr);
+    }
+
     void Collect(bool refresh_names, double wall_s) {
+        if (get_next_thread == nullptr) {
+            CollectFromSystemList(refresh_names, wall_s);
+            return;
+        }
+        HANDLE previous = nullptr;
+        HANDLE handle = nullptr;
+        while (get_next_thread(GetCurrentProcess(), previous, THREAD_QUERY_LIMITED_INFORMATION, 0,
+                               0, &handle) >= 0) {
+            if (previous != nullptr) {
+                CloseHandle(previous);
+            }
+            previous = handle;
+            RecordThread(handle, GetThreadId(handle), refresh_names, wall_s);
+        }
+        if (previous != nullptr) {
+            CloseHandle(previous);
+        }
+    }
+
+    void CollectFromSystemList(bool refresh_names, double wall_s) {
         const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
         if (snapshot == INVALID_HANDLE_VALUE) {
             return;
@@ -324,23 +360,14 @@ private:
             if (handle == nullptr) {
                 continue;
             }
-            FILETIME created, exited, kernel, user;
-            if (GetThreadTimes(handle, &created, &exited, &kernel, &user)) {
-                const u64 ticks = (u64{kernel.dwHighDateTime} << 32 | kernel.dwLowDateTime) +
-                                  (u64{user.dwHighDateTime} << 32 | user.dwLowDateTime);
-                const bool known = threads.contains(entry.th32ThreadID);
-                std::string name;
-                if (!known || refresh_names) {
-                    name = Describe(handle, entry.th32ThreadID);
-                }
-                Record(entry.th32ThreadID, static_cast<double>(ticks) * 1e-7, wall_s,
-                       !known || refresh_names ? &name : nullptr);
-            }
+            RecordThread(handle, entry.th32ThreadID, refresh_names, wall_s);
             CloseHandle(handle);
         }
         CloseHandle(snapshot);
     }
 
+    GetNextThreadFn get_next_thread = reinterpret_cast<GetNextThreadFn>(reinterpret_cast<void*>(
+        GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtGetNextThread")));
     GetThreadDescriptionFn get_description = nullptr;
 #else
     void Collect(bool refresh_names, double wall_s) {
@@ -465,6 +492,7 @@ public:
         initialized = true;
         (void)library.GetSymbol("nvmlDeviceGetProcessUtilization", &get_process_utilization);
         (void)library.GetSymbol("nvmlDeviceGetTemperature", &get_temperature);
+        (void)library.GetSymbol("nvmlDeviceGetClockInfo", &get_clock);
         unsigned count = 0;
         if (get_count(&count) == 0) {
             for (unsigned i = 0; i < count; ++i) {
@@ -491,40 +519,46 @@ public:
         return initialized && !devices.empty();
     }
 
-    std::optional<std::pair<double, bool>> Sample() {
-        if (!Available()) {
-            return std::nullopt;
-        }
-        if (get_process_utilization != nullptr) {
-            if (const auto process = ProcessBusy()) {
-                return std::pair{*process, false};
-            }
-        }
-        std::optional<double> best;
-        for (void* device : devices) {
-            Utilization utilization{};
-            if (get_utilization(device, &utilization) == 0) {
-                best = std::max(best.value_or(0.0), static_cast<double>(utilization.gpu));
-            }
-        }
-        if (!best) {
-            return std::nullopt;
-        }
-        return std::pair{*best, true};
-    }
+    struct Reading {
+        std::optional<double> own;
+        std::optional<double> device;
+        double others = 0.0;
+        std::optional<double> temperature;
+        std::optional<unsigned> clock_mhz;
+    };
 
-    std::optional<double> Temperature() const {
-        if (!Available() || get_temperature == nullptr) {
-            return std::nullopt;
+    Reading Sample() {
+        Reading out;
+        if (!Available()) {
+            return out;
         }
-        std::optional<double> best;
-        for (void* device : devices) {
-            unsigned temperature = 0;
-            if (get_temperature(device, 0, &temperature) == 0 && temperature > 0) {
-                best = std::max(best.value_or(0.0), static_cast<double>(temperature));
+        for (size_t i = 0; i < devices.size(); ++i) {
+            const auto share = ProcessShare(devices[i]);
+            if (share && share->own && (!out.own || *share->own > *out.own)) {
+                out.own = share->own;
+                out.others = share->others;
+                active = i;
+                seen_process = true;
+            } else if (share && i == active && !out.own) {
+                out.others = share->others;
+                if (seen_process) {
+                    out.own = 0.0;
+                }
             }
         }
-        return best;
+        void* const device = devices[active];
+        Utilization utilization{};
+        if (get_utilization(device, &utilization) == 0) {
+            out.device = static_cast<double>(utilization.gpu);
+        }
+        unsigned value = 0;
+        if (get_temperature != nullptr && get_temperature(device, 0, &value) == 0 && value > 0) {
+            out.temperature = static_cast<double>(value);
+        }
+        if (get_clock != nullptr && get_clock(device, 0, &value) == 0 && value > 0) {
+            out.clock_mhz = value;
+        }
+        return out;
     }
 
 private:
@@ -538,35 +572,36 @@ private:
         unsigned sm, memory, encoder, decoder;
     };
 
-    std::optional<double> ProcessBusy() {
+    std::optional<PerfDeviceShare> ProcessShare(void* device) const {
+        constexpr int NotFound = 6;
+        constexpr int InsufficientSize = 7;
+        if (get_process_utilization == nullptr) {
+            return std::nullopt;
+        }
         const auto since_us = static_cast<unsigned long long>(
             std::chrono::duration_cast<std::chrono::microseconds>(
                 std::chrono::system_clock::now().time_since_epoch())
                 .count() -
             1'000'000);
-        double sum = 0.0;
-        int samples = 0;
-        for (void* device : devices) {
-            unsigned count = 0;
-            if (get_process_utilization(device, nullptr, &count, since_us) != 7 || count == 0) {
-                continue;
-            }
-            std::vector<ProcessSample> buffer(count);
-            if (get_process_utilization(device, buffer.data(), &count, since_us) != 0) {
-                continue;
-            }
-            for (unsigned i = 0; i < count; ++i) {
-                if (buffer[i].pid == pid) {
-                    sum += buffer[i].sm;
-                    ++samples;
-                }
+        unsigned count = 0;
+        const int result = get_process_utilization(device, nullptr, &count, since_us);
+        if (result == NotFound || (result == 0 && count == 0)) {
+            return PerfDeviceShare{};
+        }
+        if (result != InsufficientSize || count == 0) {
+            return std::nullopt;
+        }
+        std::vector<ProcessSample> buffer(count);
+        if (get_process_utilization(device, buffer.data(), &count, since_us) != 0) {
+            return std::nullopt;
+        }
+        std::vector<PerfProcessShare> shares;
+        for (size_t i = 0; i < std::min<size_t>(count, buffer.size()); ++i) {
+            if (buffer[i].timestamp >= since_us) {
+                shares.push_back({buffer[i].pid, buffer[i].sm});
             }
         }
-        if (samples > 0) {
-            seen_process = true;
-            return std::min(100.0, sum / samples);
-        }
-        return seen_process ? std::optional<double>{0.0} : std::nullopt;
+        return SplitProcessShares(shares, pid);
     }
 
     Common::DynamicLibrary library;
@@ -577,7 +612,9 @@ private:
     int (*get_utilization)(void*, Utilization*) = nullptr;
     int (*get_process_utilization)(void*, ProcessSample*, unsigned*, unsigned long long) = nullptr;
     int (*get_temperature)(void*, int, unsigned*) = nullptr;
+    int (*get_clock)(void*, int, unsigned*) = nullptr;
     std::vector<void*> devices;
+    size_t active = 0;
     unsigned pid = 0;
     bool initialized = false;
     bool seen_process = false;
@@ -630,22 +667,13 @@ public:
             ERROR_SUCCESS) {
             return std::nullopt;
         }
-        std::map<std::wstring, double> by_type;
+        double busiest = 0.0;
         for (DWORD i = 0; i < count; ++i) {
             if (items[i].FmtValue.CStatus != PDH_CSTATUS_VALID_DATA &&
                 items[i].FmtValue.CStatus != PDH_CSTATUS_NEW_DATA) {
                 continue;
             }
-            const std::wstring_view name = items[i].szName ? items[i].szName : L"";
-            std::wstring type = L"Other";
-            if (const size_t at = name.find(L"engtype_"); at != std::wstring_view::npos) {
-                type = std::wstring(name.substr(at + 8));
-            }
-            by_type[type] += items[i].FmtValue.doubleValue;
-        }
-        double busiest = 0.0;
-        for (const auto& [type, value] : by_type) {
-            busiest = std::max(busiest, value);
+            busiest = std::max(busiest, items[i].FmtValue.doubleValue);
         }
         return std::min(100.0, busiest);
     }
@@ -737,32 +765,43 @@ struct PerfSampler::Impl {
     AmdSysfsSampler amd;
 #endif
 
-    void SampleGpu(PerfHostSnapshot& out) {
+    PerfBusyWindow stamps;
+    PerfHeldValue<PerfGpuLoad> held;
+
+    PerfGpuLoad GpuLoad(double now, const NvmlSampler::Reading& driver) {
+        constexpr double OthersNoticeable = 10.0;
+        const bool others = driver.others >= OthersNoticeable;
+        if (const auto busy = stamps.Add(now, Common::Loading::GpuBusyNs())) {
+            return {.percent = busy, .source = PerfGpuSource::Timestamps, .shared = others};
+        }
+        if (driver.own) {
+            return {.percent = driver.own, .source = PerfGpuSource::Driver};
+        }
+        if (driver.device) {
+            return {.percent = driver.device, .source = PerfGpuSource::Device};
+        }
 #ifdef _WIN32
-        if (pdh.Available()) {
-            if (const auto busy = pdh.Sample()) {
-                out.gpu_busy = busy;
-            }
-        } else
+        return {.percent = pdh.Sample(), .source = PerfGpuSource::SystemCounter};
+#else
+        return {.percent = amd.Sample(), .source = PerfGpuSource::Device};
 #endif
-        if (const auto sample = nvml.Sample()) {
-            out.gpu_busy = sample->first;
-            out.gpu_busy_device_wide = sample->second;
-        }
+    }
+
+    void SampleGpu(PerfHostSnapshot& out) {
+        const double now = Seconds(Clock::now());
+        const auto driver = nvml.Sample();
+        const PerfGpuLoad load = GpuLoad(now, driver);
+        out.gpu = held.Update(now, load, load.percent.has_value());
+        out.gpu_clock_mhz = driver.clock_mhz;
+        out.gpu_temp = driver.temperature;
 #ifndef _WIN32
-        else if (const auto busy = amd.Sample()) {
-            out.gpu_busy = busy;
-            out.gpu_busy_device_wide = true;
+        if (!out.gpu_temp) {
+            out.gpu_temp = amd.Temperature();
         }
 #endif
-        if (const auto temperature = nvml.Temperature()) {
-            out.gpu_temp = temperature;
+        if (load.percent) {
+            Common::FrameStats::NoteOverlayGpu(*load.percent, PerfGpuSourceName(load.source));
         }
-#ifndef _WIN32
-        else if (const auto amd_temperature = amd.Temperature()) {
-            out.gpu_temp = amd_temperature;
-        }
-#endif
     }
 };
 
@@ -783,8 +822,6 @@ PerfHostSnapshot PerfSampler::Snapshot() const {
 
 void PerfSampler::Run(std::stop_token stop) {
     impl = std::make_unique<Impl>();
-    std::optional<double> last_busy;
-    bool last_device_wide = false;
     while (!stop.stop_requested()) {
         const auto next = Clock::now() + SampleInterval;
 
@@ -795,12 +832,6 @@ void PerfSampler::Run(std::stop_token stop) {
         sample.cpu_name = impl->cpu.Name();
         sample.cpu_temp = impl->cpu.Temperature();
         impl->SampleGpu(sample);
-        if (!sample.gpu_busy) {
-            sample.gpu_busy = last_busy;
-            sample.gpu_busy_device_wide = last_device_wide;
-        }
-        last_busy = sample.gpu_busy;
-        last_device_wide = sample.gpu_busy_device_wide;
         {
             std::scoped_lock lock{mutex};
             snapshot = std::move(sample);

@@ -62,6 +62,8 @@ struct DebugCaptureImage {
 struct DebugCaptureOptions {
     bool sampled{};
     bool buffers{};
+    bool previews_only{};
+    u32 preview_max{};
     size_t sampled_max_bytes{};
     std::vector<u32> sampled_tics;
     size_t max_bytes{size_t{2} << 30};
@@ -144,6 +146,8 @@ struct DebugCaptureJob {
     std::optional<u32> draws;
     std::optional<u32> dispatches;
     bool buffers{};
+    bool previews_only{};
+    u32 preview_max{};
     u32 present_sequence{};
     bool collect_truncated{};
 };

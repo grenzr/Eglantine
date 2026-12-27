@@ -22,6 +22,7 @@ enum class EdenPath {
     CacheDir,
     ConfigDir,
     CrashDumpsDir,
+    CrashReportsDir,
     DumpDir,
     KeysDir,
     LoadDir,

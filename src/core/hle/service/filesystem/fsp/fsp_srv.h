@@ -10,6 +10,7 @@
 #include "core/file_sys/fs_save_data_types.h"
 #include "core/hle/service/cmif_types.h"
 #include "core/hle/service/filesystem/fsp/fsp_types.h"
+#include "core/hle/service/filesystem/fsp/fs_service_lock.h"
 #include "core/hle/service/service.h"
 
 namespace Core {
@@ -126,6 +127,11 @@ private:
     u64 program_id = 0;
     std::shared_ptr<SaveDataController> save_data_controller;
     std::shared_ptr<RomFsController> romfs_controller;
+
+protected:
+    std::unique_lock<std::mutex> LockService() noexcept override {
+        return LockFileServices();
+    }
 };
 
 }

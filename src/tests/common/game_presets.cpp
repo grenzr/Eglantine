@@ -146,6 +146,14 @@ TEST_CASE("Game preset overrides saved settings for the session", "[game_presets
     CheckPreset(*settings, program_id);
 }
 
+TEST_CASE("Mario Kart World preset selects the NVN graphics path", "[game_presets]") {
+    auto settings = std::make_unique<Settings::Values>();
+    REQUIRE(settings->graphics_path.GetValue() == Settings::GraphicsPath::Emulated);
+    REQUIRE(Settings::ApplyGamePreset(*settings, Settings::MarioKartWorldProgramId, true));
+    CHECK(settings->graphics_path.GetValue() == Settings::GraphicsPath::Hle);
+    CHECK(settings->graphics_path.GetValue(true) == Settings::GraphicsPath::Emulated);
+}
+
 TEST_CASE("Donkey Kong Bananza preset uses real GPU time and no memory operation sync",
           "[game_presets]") {
     auto settings = std::make_unique<Settings::Values>();

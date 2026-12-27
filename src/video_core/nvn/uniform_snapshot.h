@@ -51,9 +51,13 @@ public:
         return write_generation.load(std::memory_order_acquire);
     }
     [[nodiscard]] size_t Runs() const;
+    [[nodiscard]] u64 ForgetEpoch() const noexcept {
+        return forget_epoch.load(std::memory_order_acquire);
+    }
 
 private:
     std::atomic<UniformSnapshotMode> mode{UniformSnapshotMode::Off};
+    std::atomic<u64> forget_epoch{1};
     mutable std::mutex mutex;
     std::map<u64, u64> written;
     std::atomic<u64> write_generation{0};

@@ -5,6 +5,9 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <string>
+
+#include <fmt/format.h>
 
 #include "common/boot_counter.h"
 #include "common/logging.h"
@@ -28,6 +31,22 @@ constexpr u32 PoolPhysical = 0x100;
 constexpr u32 PoolVirtual = 0x200;
 
 constexpr u64 BufferObjectBytes = 0x30;
+
+constexpr u32 LoggedCallers = 8;
+
+std::string DescribeCallers(Call& c) {
+    std::string callers = fmt::format("{:#x}", c.ctx.lr);
+    u64 frame = c.ctx.fp;
+    for (u32 i = 0; i < LoggedCallers && frame != 0 && frame % 16 == 0; ++i) {
+        callers += fmt::format(" {:#x}", c.Load<u64>(frame + 8));
+        const u64 next = c.Load<u64>(frame);
+        if (next <= frame) {
+            break;
+        }
+        frame = next;
+    }
+    return callers;
+}
 
 void nvnBufferBuilderSetDefaults(Call& c) {
     const u64 builder = c.args.NextPointer();
@@ -87,8 +106,8 @@ void nvnBufferInitialize(Call& c) {
         if (logged.First()) {
             LOG_WARNING(Core,
                         "[nvn] BufferInitialize failed (pool {:#x} offset {:#x} size {:#x}): the "
-                        "pool is not an initialized memory pool",
-                        pool, offset, size);
+                        "pool is not an initialized memory pool, called from {}",
+                        pool, offset, size, DescribeCallers(c));
         }
         c.ret.SetBool(false);
         return;

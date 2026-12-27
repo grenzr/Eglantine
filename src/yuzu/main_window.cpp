@@ -15,13 +15,17 @@
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
+#include <future>
 
 #include <boost/algorithm/string/split.hpp>
+#include "common/crash_record.h"
 #include "common/driver_shader_cache.h"
+#include "common/frame_stats.h"
 #include "common/fs/path_util.h"
 #include "common/game_presets.h"
 #include "common/settings.h"
 #include "common/settings_enums.h"
+#include "common/thread.h"
 #include "frontend_common/settings_generator.h"
 #include "render/performance_overlay.h"
 #include "render/shader_status_overlay.h"
@@ -239,6 +243,10 @@ static FileSys::VirtualFile VfsDirectoryCreateFileWrapper(const FileSys::Virtual
 #include "video_core/renderer_base.h"
 #include "video_core/shader_notify.h"
 #include "video_core/shader_warm/shader_warm_builder.h"
+#ifdef EGLANTINE_STREAMLINE
+#include "video_core/vulkan_common/streamline.h"
+#include "yuzu/configuration/nvidia_dlss_panel.h"
+#endif
 
 #include <SDL3/SDL.h>
 
@@ -392,6 +400,8 @@ static void RemoveTitlebarFilter() {
 
 #endif
 
+#include "yuzu/crash_report.h"
+#include "yuzu/crash_report_dialog.h"
 #ifdef YUZU_CRASH_DUMPS
 #include "yuzu/breakpad.h"
 #endif
@@ -432,6 +442,7 @@ constexpr size_t CopyBufferSize = 1_MiB;
 
 enum class CalloutFlag : uint32_t {
     DRDDeprecation = 0x2,
+    NvidiaDlssOffer = 0x4,
 };
 
 const int MainWindow::max_recent_files_item;
@@ -443,6 +454,41 @@ constexpr std::array<std::pair<u32, const char*>, 3> default_game_icon_sizes{
     std::make_pair(128, QT_TRANSLATE_NOOP("MainWindow", "Large (128x128)")),
     std::make_pair(256, QT_TRANSLATE_NOOP("MainWindow", "Full Size (256x256)")),
 };
+
+#ifdef EGLANTINE_STREAMLINE
+void OfferNvidiaDlss(QWidget* parent, bool rtx_card) {
+    constexpr u32 asked = static_cast<u32>(CalloutFlag::NvidiaDlssOffer);
+    if (!rtx_card || (UISettings::values.callout_flags.GetValue() & asked) != 0) {
+        return;
+    }
+    const auto ready = [] {
+        const Vulkan::Streamline::DlssFiles files = Vulkan::Streamline::FindDlssFiles();
+        return !files.interposer.empty() && (!files.model.empty() || !files.app_model.empty());
+    };
+    if (Settings::values.nvidia_dlss.GetValue(true) && ready()) {
+        return;
+    }
+    UISettings::values.callout_flags =
+        UISettings::values.callout_flags.GetValue() | asked;
+    const auto choice = QMessageBox::question(
+        parent, QCoreApplication::translate("MainWindow", "NVIDIA DLSS"),
+        QCoreApplication::translate(
+            "MainWindow",
+            "Your graphics card supports NVIDIA DLSS, which gives a sharper, steadier picture in "
+            "games that upscale. Use it?\n\nIf NVIDIA's files are missing, they are downloaded once "
+            "from NVIDIA. You can change this later in the Graphics settings."),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
+    if (choice != QMessageBox::Yes) {
+        return;
+    }
+    if (!ready()) {
+        NvidiaDlssPanel{parent}.download();
+    }
+    if (ready()) {
+        Settings::values.nvidia_dlss.SetValue(true);
+    }
+}
+#endif
 
 QString GetTranslatedGameIconSize(size_t index) {
     return QCoreApplication::translate("MainWindow", default_game_icon_sizes[index].second);
@@ -464,6 +510,7 @@ MainWindow::MainWindow(bool has_broken_vulkan)
     QtCommon::Init(this);
 
     Common::FS::CreateEdenPaths();
+    CrashReports::PrunePendingReports();
     Common::CreateDriverShaderCacheFolder();
     const bool first_launch = !Common::FS::Exists(
         Common::FS::GetEdenPath(Common::FS::EdenPath::ConfigDir) / "qt-config.ini");
@@ -572,6 +619,9 @@ MainWindow::MainWindow(bool has_broken_vulkan)
     connect(&update_input_timer, &QTimer::timeout, this, &MainWindow::UpdateInputDrivers);
     update_input_timer.start();
 
+    freeze_timer.setInterval(1000);
+    connect(&freeze_timer, &QTimer::timeout, this, &MainWindow::OnFreezeTick);
+
     if (has_broken_vulkan) {
         UISettings::values.has_broken_vulkan = true;
 
@@ -648,6 +698,8 @@ MainWindow::MainWindow(bool has_broken_vulkan)
         (lp.quickstart || !UISettings::values.quickstart_completed.GetValue())) {
         QTimer::singleShot(0, this, &MainWindow::ShowQuickStart);
     }
+
+    QTimer::singleShot(900, this, &MainWindow::ProcessPendingCrashReports);
 }
 
 void MainWindow::OnQuickStart() {
@@ -2265,6 +2317,7 @@ void MainWindow::InitializeHotkeys() {
                        QStringLiteral("Toggle Performance Overlay"));
     LinkActionShortcut(ui->action_Fullscreen, QStringLiteral("Fullscreen"));
     LinkActionShortcut(ui->action_Capture_Screenshot, QStringLiteral("Capture Screenshot"));
+    LinkActionShortcut(ui->action_Report_a_Bug, QStringLiteral("Report a Bug"));
     LinkActionShortcut(ui->action_TAS_Start, QStringLiteral("TAS Start/Stop"), true);
     LinkActionShortcut(ui->action_TAS_Record, QStringLiteral("TAS Record"), true);
     LinkActionShortcut(ui->action_TAS_Reset, QStringLiteral("TAS Reset"), true);
@@ -2716,6 +2769,8 @@ void MainWindow::InitializeMenuIcons() {
         {ui->action_Check_For_Updates, "circle-fading-arrow-up"},
         {ui->action_Version_Manager, "layers"},
         {ui->action_Quick_Start, "sparkles"},
+        {ui->action_Report_a_Bug, "bug"},
+        {ui->action_Sent_Crash_Reports, "bug"},
         {ui->action_About, "info"},
         {ui->action_Eden_Dependencies, "package"},
         {ui->action_Restore_Previous_Version, "undo-2"},
@@ -2949,6 +3004,8 @@ void MainWindow::ConnectMenuEvents() {
     });
 #endif
     connect_menu(ui->action_Quick_Start, &MainWindow::OnQuickStart);
+    connect_menu(ui->action_Report_a_Bug, &MainWindow::OnReportBug);
+    connect_menu(ui->action_Sent_Crash_Reports, &MainWindow::OnSentCrashReports);
     connect_menu(ui->action_About, &MainWindow::OnAbout);
     connect_menu(ui->action_Quick_Start, &MainWindow::OnQuickStart);
     connect_menu(ui->action_Eden_Dependencies, &MainWindow::OnEdenDependencies);
@@ -3151,14 +3208,42 @@ void MainWindow::AllowOSSleep() {
 #endif
 }
 
+Core::SystemResultStatus MainWindow::LoadSystem(const std::string& path,
+                                                Service::AM::FrontendAppletParameters& params) {
+    const auto load = [this, &path, &params] {
+        return QtCommon::system->Load(*render_window, path, params);
+    };
+    const bool may_leave_gui_thread =
+        QtCommon::GetWindowSystemType() == Core::Frontend::WindowSystemType::Windows &&
+        Settings::values.renderer_backend.GetValue() == Settings::RendererBackend::Vulkan;
+    if (!may_leave_gui_thread) {
+        return load();
+    }
+
+    std::packaged_task<Core::SystemResultStatus()> task{load};
+    auto result = task.get_future();
+    const std::unique_ptr<QThread> thread{QThread::create([&task] {
+        Common::SetCurrentThreadName("GameLoad");
+        task();
+    })};
+    QEventLoop loop;
+    connect(thread.get(), &QThread::finished, &loop, &QEventLoop::quit, Qt::QueuedConnection);
+    thread->start();
+    loop.exec(QEventLoop::ExcludeUserInputEvents);
+    thread->wait();
+    return result.get();
+}
+
 bool MainWindow::LoadROM(const QString& filename, Service::AM::FrontendAppletParameters params,
                          const std::optional<std::filesystem::path>& pending_savestate,
                          bool strict_savestate) {
     if (QtCommon::emu_thread != nullptr)
         ShutdownGame();
 
-    if (!render_window->InitRenderTarget())
+    if (!render_window->InitRenderTarget()) {
+        last_load_failure_reason = "video_core";
         return false;
+    }
 
     QtCommon::system->SetFilesystem(QtCommon::vfs);
 
@@ -3181,8 +3266,10 @@ bool MainWindow::LoadROM(const QString& filename, Service::AM::FrontendAppletPar
     });
 
 
-    if (!QtCommon::Content::CheckGameFirmware(params.program_id))
+    if (!QtCommon::Content::CheckGameFirmware(params.program_id)) {
+        last_load_failure_reason = "system_files";
         return false;
+    }
 
     fresh_savestate_token.reset();
     fresh_savestate_fatal_pending = false;
@@ -3221,10 +3308,27 @@ bool MainWindow::LoadROM(const QString& filename, Service::AM::FrontendAppletPar
                 QtCommon::system->SetFreshBootCodeAslrOffset(std::nullopt);
             }
         };
-        return QtCommon::system->Load(*render_window, filename.toStdString(), params);
+        return LoadSystem(filename.toStdString(), params);
     }();
 
     if (result != Core::SystemResultStatus::Success) {
+        switch (result) {
+        case Core::SystemResultStatus::ErrorSystemFiles:
+            last_load_failure_reason = "system_files";
+            break;
+        case Core::SystemResultStatus::ErrorSharedFont:
+            last_load_failure_reason = "shared_font";
+            break;
+        case Core::SystemResultStatus::ErrorVideoCore:
+            last_load_failure_reason = "video_core";
+            break;
+        case Core::SystemResultStatus::ErrorNotInitialized:
+        case Core::SystemResultStatus::ErrorUnknown:
+            last_load_failure_reason = "unknown";
+            break;
+        default:
+            break;
+        }
         switch (result) {
         case Core::SystemResultStatus::ErrorGetLoader:
             LOG_CRITICAL(Frontend, "Failed to obtain loader for {}!", filename.toStdString());
@@ -3344,6 +3448,16 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
         params.program_id > static_cast<u64>(Service::AM::AppletProgramId::MaxProgramId)) {
         StoreRecentFile(filename);
     }
+
+#ifdef EGLANTINE_STREAMLINE
+    if (allow_recommended_settings_prompt) {
+        const bool rtx = std::ranges::any_of(vk_device_records, [](const auto& record) {
+            return record.name.find("NVIDIA") != std::string::npos &&
+                   record.name.find("RTX") != std::string::npos;
+        });
+        OfferNvidiaDlss(this, rtx);
+    }
+#endif
 
     UpdateUISettings();
     game_list->SaveInterfaceLayout();
@@ -3544,10 +3658,50 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
         }
     }
 
+    crash_facts = {};
+    crash_facts.in_game = true;
+    crash_facts.loading = true;
+    crash_facts.program_id = title_id;
+    crash_facts.game_title = Common::FS::PathToUTF8String(
+        std::filesystem::path{Common::U16StringFromBuffer(filename.utf16(), filename.size())}
+            .filename());
+    crash_facts.gpu_api =
+        std::string{Settings::CanonicalizeEnum(Settings::values.renderer_backend.GetValue())};
+    CrashReports::SetSessionContext(crash_facts);
+    last_load_failure_reason.clear();
+    if (Settings::values.crash_report_offer.GetValue()) {
+        Common::CrashRecord::Enable(CrashReports::Directory() / "pending");
+    } else {
+        Common::CrashRecord::Disable();
+    }
+    StartFreezeSession();
+
+    const bool single_window = ui->action_Single_Window_Mode->isChecked();
+    if (loader != nullptr) {
+        if (single_window) {
+            game_list->hide();
+            game_list_placeholder->hide();
+        }
+        loading_screen->Prepare(*loader);
+        loading_screen->show();
+    }
+
     QElapsedTimer load_timer;
     load_timer.start();
     if (!LoadROM(filename, params, pending_savestate, strict_savestate)) {
         LOG_ERROR(Frontend, "Core load failed: elapsed_ms={}", load_timer.elapsed());
+        if (!last_load_failure_reason.empty() &&
+            Settings::values.crash_report_offer.GetValue()) {
+            CrashReports::RecordLaunchFailure(crash_facts, last_load_failure_reason);
+            Common::CrashRecord::Disable();
+            QTimer::singleShot(200, this, &MainWindow::ProcessPendingCrashReports);
+        }
+        loading_screen->hide();
+        loading_screen->Clear();
+        if (single_window) {
+            game_list_placeholder->setVisible(game_list->IsEmpty());
+            game_list->setVisible(!game_list->IsEmpty());
+        }
         return;
     }
     LOG_INFO(Frontend, "Core load completed: elapsed_ms={}", load_timer.elapsed());
@@ -3634,6 +3788,7 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
             std::filesystem::path{Common::U16StringFromBuffer(filename.utf16(), filename.size())}
                 .filename());
     }
+    const std::string crash_title = title_name;
     const bool is_64bit = QtCommon::system->Kernel().ApplicationProcess()->Is64Bit();
     const auto instruction_set_suffix = is_64bit ? tr("(64-bit)") : tr("(32-bit)");
     title_name = tr("%1 %2", "%1 is the title name. %2 indicates if the title is 64-bit or 32-bit")
@@ -3641,6 +3796,15 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
                      .toStdString();
     LOG_INFO(Frontend, "Booting game: {:016X} | {} | {}", title_id, title_name, title_version);
     const auto gpu_vendor = QtCommon::system->GPU().Renderer().GetDeviceVendor();
+    crash_facts.loading = false;
+    crash_facts.program_id = title_id;
+    crash_facts.game_title = crash_title;
+    crash_facts.game_version = title_version;
+    crash_facts.gpu = QtCommon::system->GPU().Renderer().GetDeviceName();
+    crash_facts.gpu_driver = QtCommon::system->GPU().Renderer().GetDeviceDriverVersion();
+    crash_facts.gpu_api =
+        std::string{Settings::CanonicalizeEnum(Settings::values.renderer_backend.GetValue())};
+    CrashReports::SetSessionContext(crash_facts);
     UpdateWindowTitle(title_name, title_version, gpu_vendor);
 
     loading_screen->Prepare(QtCommon::system->GetAppLoader());
@@ -3650,6 +3814,7 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     session_timer.start();
     UpdateSessionTimer();
     status_bar_update_timer.start(500);
+    freeze_timer.start();
     if (Settings::values.fullscreen_on_launch.GetValue()) {
         ui->action_Fullscreen->setChecked(true);
     }
@@ -3698,6 +3863,7 @@ bool MainWindow::OnShutdownBegin() {
         return false;
     }
 
+    freeze_timer.stop();
     HideFullscreen();
 
     AllowOSSleep();
@@ -3863,6 +4029,11 @@ void MainWindow::OnEmulationStopped() {
     }
 
     emulation_running = false;
+    freeze_timer.stop();
+    crash_facts = {};
+    Common::CrashRecord::Disable();
+    freeze_recorded = false;
+    freeze_ever_presented = false;
     ErrorDisplayRequestExit();
     game_input_profile_players.clear();
 
@@ -6606,6 +6777,151 @@ void MainWindow::OnAbout() {
     aboutDialog.exec();
 }
 
+void MainWindow::OnReportBug() {
+    if (crash_prompt_active || manual_report_active) {
+        return;
+    }
+    manual_report_active = true;
+    CrashReports::SessionFacts facts = emulation_running ? crash_facts : CrashReports::SessionFacts{};
+    const bool capture_frames =
+        emulation_running && !boot_in_progress && QtCommon::emu_thread &&
+        QtCommon::emu_thread->IsRunning() && render_window != nullptr &&
+        render_window->isVisible() && !render_window->isMinimized();
+    CrashReports::ManualReport report;
+    report.body = CrashReports::BuildManualReport(facts);
+    report.title = facts.game_title;
+    report.log = CrashReports::RecentLog();
+    report.capture_frames = capture_frames;
+    CrashReportDialog dialog(report, this);
+    dialog.exec();
+    manual_report_active = false;
+}
+
+void MainWindow::OnSentCrashReports() {
+    SentReportsDialog dialog(this);
+    dialog.exec();
+}
+
+void MainWindow::ProcessPendingCrashReports() {
+    if (!Settings::values.crash_report_offer.GetValue()) {
+        for (const auto& report : CrashReports::ReadPendingReports()) {
+            CrashReports::DeletePendingReport(report.path);
+        }
+        return;
+    }
+    if (emulation_running || boot_in_progress) {
+        if (!crash_prompt_scheduled && !close_pending) {
+            crash_prompt_scheduled = true;
+            QTimer::singleShot(3000, this, [this] {
+                crash_prompt_scheduled = false;
+                ProcessPendingCrashReports();
+            });
+        }
+        return;
+    }
+    if (close_pending || crash_prompt_active || manual_report_active) {
+        return;
+    }
+    crash_prompt_active = true;
+    const auto reports = CrashReports::ReadPendingReports();
+    for (const auto& report : reports) {
+        CrashReportDialog dialog(report, this);
+        dialog.exec();
+        if (dialog.GetOutcome() == CrashReportDialog::Outcome::Deferred) {
+            break;
+        }
+        CrashReports::DeletePendingReport(report.path);
+    }
+    crash_prompt_active = false;
+}
+
+void MainWindow::StartFreezeSession() {
+    const s64 now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch())
+                        .count();
+    freeze_session_start_ns = now;
+    freeze_last_present_ns = 0;
+    freeze_last_count = Common::FrameStats::PresentCount();
+    freeze_ever_presented = false;
+    freeze_recorded = false;
+    freeze_build_active = false;
+    freeze_build_start_ns = 0;
+}
+
+void MainWindow::ResetFreezeWait() {
+    const s64 now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch())
+                        .count();
+    freeze_session_start_ns = now;
+    freeze_last_present_ns = 0;
+    freeze_last_count = Common::FrameStats::PresentCount();
+}
+
+void MainWindow::OnFreezeTick() {
+    if (!emulation_running || !Settings::values.crash_report_offer.GetValue()) {
+        return;
+    }
+    const s64 now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch())
+                        .count();
+    const bool watching = QtCommon::emu_thread && QtCommon::emu_thread->IsRunning() &&
+                          !boot_in_progress && !savestate_in_progress && render_window &&
+                          loading_screen && render_window->isVisible() &&
+                          !render_window->isMinimized() && !loading_screen->isVisible();
+    if (!watching) {
+        ResetFreezeWait();
+        return;
+    }
+    const u64 count = Common::FrameStats::PresentCount();
+    const int building = QtCommon::system->GPU().ShaderNotify().ShadersBuilding();
+    if (building > 0) {
+        if (!freeze_build_active) {
+            freeze_build_active = true;
+            freeze_build_start_ns = now;
+        }
+        if (now - freeze_build_start_ns < 300'000'000'000LL) {
+            freeze_last_count = count;
+            freeze_last_present_ns = now;
+            if (freeze_recorded) {
+                Common::CrashRecord::Clear();
+                freeze_recorded = false;
+                LOG_INFO(Frontend, "Freeze check: recovered while building shaders");
+            }
+            return;
+        }
+    } else {
+        freeze_build_active = false;
+    }
+    if (count != freeze_last_count) {
+        freeze_last_count = count;
+        freeze_ever_presented = true;
+        freeze_last_present_ns = now;
+        if (freeze_recorded) {
+            Common::CrashRecord::Clear();
+            freeze_recorded = false;
+            LOG_INFO(Frontend, "Freeze check: recovered after presenting frames again");
+        }
+        return;
+    }
+    if (freeze_recorded) {
+        return;
+    }
+    const s64 baseline =
+        freeze_last_present_ns != 0 ? freeze_last_present_ns : freeze_session_start_ns;
+    const s64 waited = now - baseline;
+    const s64 threshold = (freeze_ever_presented ? 30LL : 60LL) * 1'000'000'000LL;
+    if (waited >= threshold) {
+        const int seconds =
+            std::min(86400, static_cast<int>(waited / 1'000'000'000LL));
+        LOG_WARNING(Frontend,
+                    "Freeze check: recorded {} after {} s (presented before: {})",
+                    freeze_ever_presented ? "no_frames" : "no_first_frame", seconds,
+                    freeze_ever_presented ? "yes" : "no");
+        CrashReports::RecordFreeze(crash_facts, seconds, seconds, freeze_ever_presented);
+        freeze_recorded = true;
+    }
+}
+
 void MainWindow::OnEdenDependencies() {
     DepsDialog depsDialog(this);
     depsDialog.exec();
@@ -7443,6 +7759,7 @@ void MainWindow::OnApplicationChanged(u64 program_id) {
     if (title_name.empty()) {
         title_name = fmt::format("{:016X}", program_id);
     }
+    const std::string crash_title = title_name;
 
     if (const auto* process = QtCommon::system->Kernel().ApplicationProcess(); process != nullptr) {
         const auto instruction_set_suffix = process->Is64Bit() ? tr("(64-bit)") : tr("(32-bit)");
@@ -7453,6 +7770,12 @@ void MainWindow::OnApplicationChanged(u64 program_id) {
     }
 
     LOG_INFO(Frontend, "Now running: {:016X} | {} | {}", program_id, title_name, title_version);
+
+    crash_facts.program_id = program_id;
+    crash_facts.game_title = crash_title;
+    crash_facts.game_version = title_version;
+    crash_facts.loading = false;
+    CrashReports::SetSessionContext(crash_facts);
 
     UpdateWindowTitle(title_name, title_version,
                       QtCommon::system->GPU().Renderer().GetDeviceVendor());

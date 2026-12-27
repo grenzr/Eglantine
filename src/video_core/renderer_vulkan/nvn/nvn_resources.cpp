@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <unordered_set>
 
 #include <fmt/format.h>
@@ -67,6 +68,8 @@ bool IsLayered(TexTarget target) {
     }
 }
 
+constexpr u64 WARM_SLICE = u64{16} << 20;
+
 [[nodiscard]] bool DeferDirectPoolBacking(u32 flags, u64 size,
                                           bool host_import_available) noexcept {
     static const bool back_compressible = std::getenv("EDEN_NX2_TRY_BACK_COMPRESSIBLE") != nullptr;
@@ -99,6 +102,32 @@ vk::Buffer Context::Impl::CreateHostBuffer(VkDeviceSize size, VkBufferUsageFlags
             .pQueueFamilyIndices = nullptr,
         },
         usage_hint, kind);
+}
+
+vk::Buffer Context::Impl::CreatePoolMirrorBuffer(u64 address, u64 size) const {
+    if (LimitedVram() && size >= MemoryPolicy::LARGE_POOL) {
+        const auto memory = device.GetDeviceMemoryPressure(vma);
+        const MemoryFacts facts{.budget = memory.budget,
+                                .occupied = memory.occupied,
+                                .unified = device.IsIntegrated()};
+        if (MemoryPolicy::PoolInHostMemory(facts, size, true)) {
+            try {
+                auto buffer = CreateHostBuffer(size, pool_usage, MemoryUsage::Upload,
+                                               AllocationKind::PoolBuffer);
+                LOG_INFO(Render_Vulkan,
+                         "[nvn] pool {:#x} ({} MiB) uses system memory: {} of {} MiB of video "
+                         "memory in use",
+                         address, size >> 20, memory.occupied >> 20, memory.budget >> 20);
+                return buffer;
+            } catch (const vk::Exception& exception) {
+                LOG_WARNING(Render_Vulkan,
+                            "[nvn] pool {:#x} ({} MiB) does not fit in system memory: {}", address,
+                            size >> 20, exception.what());
+            }
+        }
+    }
+    return CreateHostBuffer(size, pool_usage, MemoryUsage::DeviceLocal,
+                            AllocationKind::PoolBuffer);
 }
 
 const u8* Context::Impl::GuestPointer(u64 address, u64 size) const {
@@ -390,6 +419,15 @@ bool Context::Impl::ResolveBuffer(u64 address, u64 size, Pool*& pool, u64& offse
     return true;
 }
 
+u64 Context::Impl::NextPoolAddress(Pool& pool, u64 generation) const {
+    if (pool.next_pool_generation != generation) {
+        const auto next = pools_by_address.upper_bound(pool.address);
+        pool.next_pool_address = next != pools_by_address.end() ? next->first : ~u64{0};
+        pool.next_pool_generation = generation;
+    }
+    return pool.next_pool_address;
+}
+
 void Context::Impl::CreatePoolNow(const VC::PoolDesc& desc) {
     auto pool = std::make_shared<Pool>();
     pool->serial = desc.serial;
@@ -414,11 +452,24 @@ void Context::Impl::CreatePoolNow(const VC::PoolDesc& desc) {
         stats.pools_device_local.fetch_add(1, std::memory_order_relaxed);
     }
     const bool host_import_available = HostImportEnabled();
-    if (options.background_backing &&
-        !DeferDirectPoolBacking(desc.flags, desc.size, host_import_available)) {
+    if (!options.background_backing) {
+        return;
+    }
+    if (!DeferDirectPoolBacking(desc.flags, desc.size, host_import_available)) {
         {
             std::scoped_lock lock{backing_queue_mutex};
             backing_queue.push_back(pool);
+        }
+        backing_cv.notify_one();
+        return;
+    }
+    constexpr u32 NotWarmed =
+        PoolFlag::CpuNoAccess | PoolFlag::GpuNoAccess | PoolFlag::Compressible;
+    if (host_import_available && !device.IsIntegrated() && desc.size >= WARM_SLICE &&
+        (desc.flags & NotWarmed) == 0) {
+        {
+            std::scoped_lock lock{backing_queue_mutex};
+            warm_queue.push_back(pool);
         }
         backing_cv.notify_one();
     }
@@ -597,8 +648,7 @@ void Context::Impl::EnsureBacking(Pool& pool) {
         std::scoped_lock lock{backing_mutex};
         if (!pool.buffer) {
             try {
-                pool.buffer = CreateHostBuffer(pool.size, pool_usage, MemoryUsage::DeviceLocal,
-                                               AllocationKind::PoolBuffer);
+                pool.buffer = CreatePoolMirrorBuffer(pool.address, pool.size);
                 pool.InitMirrorPages(
                     static_cast<size_t>((pool.size + Pool::MIRROR_PAGE - 1) / Pool::MIRROR_PAGE));
                 ++pool_generation;
@@ -637,17 +687,132 @@ void Context::Impl::EnsureBacking(Pool& pool) {
     }
 }
 
+bool Context::Impl::PrepareGuestVisibleBacking(Pool& pool) {
+    if ((pool.flags & PoolFlag::CpuNoAccess) != 0 || !HostImportEnabled() ||
+        !pool.pending.load(std::memory_order_acquire)) {
+        return false;
+    }
+    EnsureBacking(pool);
+    return true;
+}
+
+void Context::Impl::FreeWarmRuns(std::vector<Pool::SplitRun>& runs) {
+    for (Pool::SplitRun& run : runs) {
+        run.imported = {};
+        UnpinImportedHost(run.pin_memory, run.pin_host, run.pin_size);
+        warm_bytes.fetch_sub(run.size, std::memory_order_relaxed);
+    }
+    runs.clear();
+}
+
+void Context::Impl::RetireWarmRuns(Pool& pool) {
+    if (pool.warm_runs.empty()) {
+        return;
+    }
+    {
+        std::scoped_lock lock{backing_queue_mutex};
+        std::ranges::move(pool.warm_runs, std::back_inserter(warm_retired));
+    }
+    pool.warm_runs.clear();
+    backing_cv.notify_one();
+}
+
+bool Context::Impl::WarmPoolSlice(Pool& pool) {
+    constexpr u64 PAGE = 4096;
+    const auto wanted = [&pool] {
+        return pool.pending.load(std::memory_order_relaxed) &&
+               !pool.released.load(std::memory_order_relaxed);
+    };
+    VC::GuestMemory* const memory = guest.load(std::memory_order_acquire);
+    if (memory == nullptr || pool.warm_offset >= pool.size || !wanted() || !HostImportEnabled()) {
+        return false;
+    }
+    const u64 begin = pool.warm_offset;
+    u8* const host = const_cast<u8*>(memory->Pointer(pool.address + begin));
+    if (host == nullptr) {
+        return false;
+    }
+    if (begin == 0) {
+        const u8* const whole = GuestPointer(pool.address, pool.size);
+        std::scoped_lock lock{backing_mutex};
+        if (whole != nullptr && InImportedChunk(whole, pool.size)) {
+            return false;
+        }
+    }
+    const u64 limit = (std::min)(WARM_SLICE, pool.size - begin);
+    u64 size = 0;
+    while (size < limit && memory->Pointer(pool.address + begin + size) == host + size) {
+        size += (std::min)(PAGE, limit - size);
+    }
+    const auto physical = HostImporter::QueryPhysicalMemory();
+    if (physical.available < physical.total / 4 + size ||
+        warm_bytes.load(std::memory_order_relaxed) + size > physical.total / 8 ||
+        !importer->IsAligned(host, size)) {
+        return false;
+    }
+    Pool::SplitRun run{.offset = begin, .size = size};
+    PinImportedHost(run.pin_memory, run.pin_host, run.pin_size, host, size);
+    std::string error;
+    VkResult result = VK_ERROR_UNKNOWN;
+    try {
+        result = importer->Import(host, size, pool_usage, run.imported, error);
+    } catch (const vk::Exception& exception) {
+        error = exception.what();
+    }
+    if (result != VK_SUCCESS) {
+        UnpinImportedHost(run.pin_memory, run.pin_host, run.pin_size);
+        LOG_DEBUG(Render_Vulkan, "[nvn] warming pool {:#x} at +{:#x} failed: {}", pool.address,
+                  begin, error);
+        return false;
+    }
+    warm_bytes.fetch_add(size, std::memory_order_relaxed);
+    bool keep = false;
+    {
+        std::scoped_lock lock{backing_mutex};
+        pool.warm_offset = begin + size;
+        keep = wanted();
+        if (keep) {
+            pool.warm_runs.push_back(std::move(run));
+        }
+    }
+    if (!keep) {
+        std::vector<Pool::SplitRun> dropped;
+        dropped.push_back(std::move(run));
+        FreeWarmRuns(dropped);
+        return false;
+    }
+    if (pool.warm_offset >= pool.size) {
+        pools_warmed.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    return true;
+}
+
 void Context::Impl::BackingMain() {
     for (;;) {
         std::shared_ptr<Pool> pool;
+        std::vector<Pool::SplitRun> retired_runs;
+        bool warm = false;
         {
             std::unique_lock lock{backing_queue_mutex};
-            backing_cv.wait(lock, [this] { return backing_stop || !backing_queue.empty(); });
+            backing_cv.wait(lock, [this] {
+                return backing_stop || !backing_queue.empty() || !warm_queue.empty() ||
+                       !warm_retired.empty();
+            });
             if (backing_stop) {
                 return;
             }
-            pool = std::move(backing_queue.front());
-            backing_queue.pop_front();
+            if (!backing_queue.empty()) {
+                pool = std::move(backing_queue.front());
+                backing_queue.pop_front();
+            } else if (!warm_retired.empty()) {
+                retired_runs.push_back(std::move(warm_retired.back()));
+                warm_retired.pop_back();
+            } else {
+                pool = std::move(warm_queue.front());
+                warm_queue.pop_front();
+                warm = true;
+            }
             ++backing_active;
         }
         struct ActiveGuard {
@@ -659,6 +824,17 @@ void Context::Impl::BackingMain() {
                 --impl.backing_active;
             }
         } active_guard{*this, pool};
+        if (!pool) {
+            FreeWarmRuns(retired_runs);
+            continue;
+        }
+        if (warm) {
+            if (WarmPoolSlice(*pool)) {
+                std::scoped_lock lock{backing_queue_mutex};
+                warm_queue.push_front(pool);
+            }
+            continue;
+        }
         std::unique_lock lock{backing_mutex};
         const auto skip = [&] {
             if (!pool->pending.load(std::memory_order_relaxed) ||
@@ -713,6 +889,7 @@ void Context::Impl::BackPoolLocked(Pool& pool_ref) {
     const auto report = [&] {
         ++pool_generation;
         pool_ref.pending.store(false, std::memory_order_release);
+        RetireWarmRuns(pool_ref);
         const u64 total = since(pool_begin);
         pool_ns_pointer.fetch_add(ns_pointer, std::memory_order_relaxed);
         pool_ns_import.fetch_add(ns_import, std::memory_order_relaxed);
@@ -721,9 +898,9 @@ void Context::Impl::BackPoolLocked(Pool& pool_ref) {
         if (total > 20'000'000 && pool_slow_logged.fetch_add(1) < 16) {
             LOG_INFO(Render_Vulkan,
                      "[nvn] slow pool create: {:#x} bytes flags {:#x} path {} total {:.1f} ms "
-                     "(pointer {:.1f}, import {:.1f}, buffer {:.1f})",
+                     "(pointer {:.1f}, import {:.1f}, buffer {:.1f}), {} MiB prepared",
                      desc.size, desc.flags, path, total / 1e6, ns_pointer / 1e6, ns_import / 1e6,
-                     ns_buffer / 1e6);
+                     ns_buffer / 1e6, pool_ref.warm_offset >> 20);
         }
     };
     struct ScopeExit {
@@ -799,8 +976,7 @@ void Context::Impl::BackPoolLocked(Pool& pool_ref) {
                 }
             }
             t = Clock::now();
-            pool->buffer = CreateHostBuffer(desc.size, pool_usage, MemoryUsage::DeviceLocal,
-                                            AllocationKind::PoolBuffer);
+            pool->buffer = CreatePoolMirrorBuffer(desc.guest_address, desc.size);
             ns_buffer = since(t);
             path = "mirror";
             pool->backing = Pool::Backing::Mirror;
@@ -1478,10 +1654,14 @@ void Context::Impl::DestroyNow(u64 serial) {
                 static_cast<void>(owner_queue);
                 draw->ForgetGpuWrites(pool->address, pool->size);
             }
+            if (sparse_pages) {
+                sparse_pages->DropParked(pool->address, pool->size, GpuContentLoss::PoolGone);
+            }
         }
         {
             std::scoped_lock backing_lock{backing_mutex};
             pool->released.store(true, std::memory_order_relaxed);
+            RetireWarmRuns(*pool);
             UnpinImportedHost(pool->pin_memory, pool->pin_host, pool->pin_size);
             for (Pool::SplitRun& run : pool->split_runs) {
                 UnpinImportedHost(run.pin_memory, run.pin_host, run.pin_size);

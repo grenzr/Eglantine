@@ -70,19 +70,23 @@ void ListFiles(const FileSys::VirtualDir& dir, const std::string& prefix,
 }
 
 struct GameFiles {
+    FileSys::VirtualFilesystem filesystem;
     std::unique_ptr<FileSys::NupContainer> nup;
     std::unique_ptr<Loader::AppLoader> loader;
     std::vector<FileSys::VirtualDir> romfs;
 };
 
 std::optional<std::string> OpenGame(Core::System& system, const fs::path& game_path,
-                                    GameFiles& game, std::stop_token stop) {
-    FileSys::VirtualFilesystem filesystem = system.GetFilesystem();
-    if (filesystem == nullptr) {
-        filesystem = std::make_shared<FileSys::RealVfsFilesystem>();
+                                    GameFiles& game, std::stop_token stop,
+                                    std::optional<u64> merged_program = std::nullopt) {
+    if (game.filesystem == nullptr) {
+        game.filesystem = system.GetFilesystem();
     }
-    const auto file =
-        filesystem->OpenFile(Common::FS::PathToUTF8String(game_path), FileSys::OpenMode::Read);
+    if (game.filesystem == nullptr) {
+        game.filesystem = std::make_shared<FileSys::RealVfsFilesystem>();
+    }
+    const auto file = game.filesystem->OpenFile(Common::FS::PathToUTF8String(game_path),
+                                                FileSys::OpenMode::Read);
     if (file == nullptr) {
         return "Cannot open the game file";
     }
@@ -92,11 +96,17 @@ std::optional<std::string> OpenGame(Core::System& system, const fs::path& game_p
             return "The game file is not a valid package";
         }
         std::vector<size_t> packages;
-        if (const auto base = game.nup->FindBasePackage()) {
-            packages.push_back(*base);
-        }
-        if (const auto update = game.nup->FindBestUpdatePackage()) {
-            packages.push_back(*update);
+        if (merged_program) {
+            if (auto dir = game.nup->GetProgramRomFSDir(*merged_program)) {
+                game.romfs.push_back(std::move(dir));
+            }
+        } else {
+            if (const auto base = game.nup->FindBasePackage()) {
+                packages.push_back(*base);
+            }
+            if (const auto update = game.nup->FindBestUpdatePackage()) {
+                packages.push_back(*update);
+            }
         }
         std::sort(packages.begin(), packages.end());
         for (const size_t package : packages) {
@@ -127,6 +137,18 @@ std::optional<std::string> OpenGame(Core::System& system, const fs::path& game_p
         return "The game has no RomFS";
     }
     return std::nullopt;
+}
+
+fs::path CurrentGamePath(Core::System& system) {
+    const std::string file_path = system.GetCurrentApplicationFilePath();
+    if (file_path.empty()) {
+        return {};
+    }
+    fs::path game_path = Common::FS::ToU8String(file_path);
+    if (std::error_code ec; fs::is_directory(game_path, ec)) {
+        game_path /= "main";
+    }
+    return game_path;
 }
 
 struct PairHash {
@@ -403,16 +425,81 @@ bool RefreshWarmFiles(Core::System& system, u64 title_id, std::stop_token stop) 
     if (!reason) {
         return false;
     }
-    const std::string& file_path = system.GetCurrentApplicationFilePath();
-    if (file_path.empty()) {
+    const fs::path game_path = CurrentGamePath(system);
+    if (game_path.empty()) {
         return false;
-    }
-    fs::path game_path = Common::FS::ToU8String(file_path);
-    if (std::error_code ec; fs::is_directory(game_path, ec)) {
-        game_path /= "main";
     }
     LOG_INFO(Render_Vulkan, "Shader precache for {:016x}: {}, building it", title_id, *reason);
     return BuildWarmFiles(system, game_path, title_id, {}, std::move(stop)).ok;
+}
+
+LibraryPrograms ReadLibraryPrograms(Core::System& system, std::stop_token stop) {
+    using Clock = std::chrono::steady_clock;
+    const u64 title_id = system.GetApplicationProcessProgramID();
+    const fs::path game_path = CurrentGamePath(system);
+    if (title_id == 0 || game_path.empty() || !Settings::CurrentProgramIsSwitch2()) {
+        return {};
+    }
+    LibraryProgramSet programs;
+    try {
+        const auto begin = Clock::now();
+        GameFiles game;
+        game.filesystem = std::make_shared<FileSys::RealVfsFilesystem>();
+        if (const auto error = OpenGame(system, game_path, game, stop, title_id)) {
+            LOG_WARNING(Render_Vulkan, "Library programs: {}", *error);
+            return {};
+        }
+        std::vector<ArchiveFile> archives;
+        FileSys::VirtualFile dictionary_pack;
+        for (const auto& romfs : game.romfs) {
+            std::vector<ArchiveFile> files;
+            ListFiles(romfs, "", files);
+            for (auto& file : files) {
+                if (ClassifyGameFile(file.path) == GameFileKind::ZstdDictionaries) {
+                    dictionary_pack = file.file;
+                } else if (IsLibraryArchive(file.path) &&
+                           file.file->GetSize() <= MaxLibraryArchiveBytes) {
+                    archives.push_back(std::move(file));
+                }
+            }
+        }
+        ZstdDictionaries dictionaries;
+        if (dictionary_pack) {
+            dictionaries.Load(dictionary_pack->ReadAllBytes());
+        }
+        const auto opened = Clock::now();
+        u64 archive_bytes = 0;
+        for (const auto& archive : archives) {
+            if (stop.stop_requested()) {
+                return {};
+            }
+            const auto data = archive.file->ReadAllBytes();
+            archive_bytes += data.size();
+            try {
+                WalkArchive(
+                    data, archive.path.substr(archive.path.rfind('/') + 1), &dictionaries,
+                    [&](const ShaderRecord& record) { programs.Add(record); },
+                    [&](const std::string& error) {
+                        LOG_DEBUG(Render_Vulkan, "Library programs: {}: {}", archive.path, error);
+                    },
+                    stop);
+            } catch (const ArchiveError& e) {
+                LOG_DEBUG(Render_Vulkan, "Library programs: {}: {}", archive.path, e.what());
+            }
+        }
+        const auto milliseconds = [](Clock::duration time) {
+            return std::chrono::duration<double, std::milli>(time).count();
+        };
+        LOG_INFO(Render_Vulkan,
+                 "Library programs: {} compute programs, {} KiB, from {} archives of {} KiB; opened "
+                 "in {:.0f} ms, read in {:.0f} ms",
+                 programs.ComputeCount(), programs.Bytes() / 1024, archives.size(),
+                 archive_bytes / 1024, milliseconds(opened - begin),
+                 milliseconds(Clock::now() - opened));
+    } catch (const std::exception& e) {
+        LOG_WARNING(Render_Vulkan, "Library programs: {}", e.what());
+    }
+    return programs.TakeInOrder();
 }
 
 Result BuildWarmFiles(Core::System& system, const fs::path& game_path, u64 title_id,

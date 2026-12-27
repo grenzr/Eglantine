@@ -73,6 +73,13 @@ public:
 
     static void MakeResident(const u8* ptr, VkDeviceSize size);
 
+    struct PhysicalMemory {
+        u64 total{};
+        u64 available{};
+    };
+
+    [[nodiscard]] static PhysicalMemory QueryPhysicalMemory() noexcept;
+
     struct ImportTiming {
         u64 resident_ns{};
         u64 props_ns{};

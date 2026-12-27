@@ -47,15 +47,32 @@ void nvnSyncWait(Call& c) {
         c.ret.SetU32(SyncFailed);
         return;
     }
+    const u64 timeout_us = timeout / 1000;
     if (state->signaled) {
-        c.ret.SetU32(SyncAlreadySignaled);
+        u32 result = SyncAlreadySignaled;
+        if (!state->fenced) {
+            const std::chrono::nanoseconds wait =
+                timeout >= InfiniteTimeoutNs
+                    ? std::chrono::nanoseconds{-1}
+                    : std::chrono::microseconds{static_cast<s64>(timeout_us)};
+            switch (WaitWindowSync(c, sync, wait)) {
+            case WindowSyncWait::Ready:
+                break;
+            case WindowSyncWait::Released:
+                result = SyncConditionSatisfied;
+                break;
+            case WindowSyncWait::Expired:
+                result = SyncTimeoutExpired;
+                break;
+            }
+        }
+        c.ret.SetU32(result);
         return;
     }
     if (!state->fenced) {
         c.ret.SetU32(SyncFailed);
         return;
     }
-    const u64 timeout_us = timeout / 1000;
     if (timeout != ~u64{0} && timeout_us == 0) {
         c.ret.SetU32(SyncTimeoutExpired);
         return;

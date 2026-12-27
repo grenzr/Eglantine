@@ -176,4 +176,10 @@ bool ConcatenatedVfsFile::Rename(std::string_view new_name) {
     return false;
 }
 
+bool ConcatenatedVfsFile::SupportsConcurrentReads() const {
+    return std::ranges::all_of(concatenation_map, [](const ConcatenationEntry& entry) {
+        return entry.file->SupportsConcurrentReads();
+    });
+}
+
 }

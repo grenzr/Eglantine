@@ -1,12 +1,18 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <thread>
+#include <vector>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -54,6 +60,25 @@ struct Order {
         Check(cmd, deps->pImageMemoryBarriers[0].subresourceRange.layerCount);
     }
 };
+
+#ifdef _WIN32
+TEST_CASE("NVN command encoding runs above normal priority", "[nvn][nvn-encode]") {
+    int priority = THREAD_PRIORITY_NORMAL;
+    const int caller = GetThreadPriority(GetCurrentThread());
+    vk::DeviceDispatch direct{};
+    {
+        CommandStream stream{direct};
+        CommandStream::Defer(
+            [](void* out, void*) {
+                *static_cast<int*>(out) = GetThreadPriority(GetCurrentThread());
+            },
+            &priority, nullptr);
+        CommandStream::Kick();
+    }
+    REQUIRE(priority == THREAD_PRIORITY_HIGHEST);
+    REQUIRE(GetThreadPriority(GetCurrentThread()) == caller);
+}
+#endif
 
 TEST_CASE("NVN command stream packs mixed template sections before returning", "[nvn][nvn-encode]") {
     struct Payload {
@@ -156,6 +181,44 @@ TEST_CASE("NVN command stream owns payloads and drains before direct calls", "[n
     CHECK(order.seen.load() == next);
     CHECK_FALSE(order.mismatch.load());
     CHECK(&CommandStream::Dispatch(direct) == &direct);
+}
+
+TEST_CASE("NVN command stream splits long buffer copies without losing or reordering regions",
+          "[nvn][nvn-encode]") {
+    struct Regions {
+        std::vector<u64> seen;
+        std::thread::id thread;
+        bool other_thread{};
+        static void VKAPI_CALL Copy(VkCommandBuffer cmd, VkBuffer, VkBuffer, u32 count,
+                                    const VkBufferCopy* regions) {
+            auto& self = *reinterpret_cast<Regions*>(cmd);
+            self.other_thread |= std::this_thread::get_id() != self.thread;
+            for (u32 i = 0; i < count; ++i) {
+                self.seen.push_back(regions[i].srcOffset);
+            }
+        }
+    };
+    for (const u32 count : {1u, 340u, 341u, 342u, 512u, 682u, 683u, 4096u}) {
+        INFO("regions " << count);
+        Regions result{.thread = std::this_thread::get_id()};
+        const auto raw = reinterpret_cast<VkCommandBuffer>(&result);
+        vk::DeviceDispatch direct{};
+        direct.vkCmdCopyBuffer = Regions::Copy;
+        CommandStream stream{direct};
+        std::vector<VkBufferCopy> regions(count);
+        for (u32 i = 0; i < count; ++i) {
+            regions[i] = {.srcOffset = i + 1, .dstOffset = i, .size = 1};
+        }
+        CommandStream::Dispatch(direct).vkCmdCopyBuffer(raw, {}, {}, count, regions.data());
+        std::ranges::fill(regions, VkBufferCopy{});
+        CommandStream::Kick();
+        CommandStream::Drain();
+        REQUIRE(result.seen.size() == count);
+        for (u32 i = 0; i < count; ++i) {
+            REQUIRE(result.seen[i] == i + 1);
+        }
+        CHECK(result.other_thread);
+    }
 }
 
 TEST_CASE("NVN command stream runs deferred calls in recording order", "[nvn][nvn-encode]") {

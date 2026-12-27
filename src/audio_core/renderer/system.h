@@ -19,6 +19,7 @@
 #include "audio_core/renderer/splitter/splitter_context.h"
 #include "audio_core/renderer/upsampler/upsampler_manager.h"
 #include "audio_core/renderer/voice/voice_context.h"
+#include "audio_core/sink/sound_onset.h"
 #include "common/thread.h"
 #include "core/hle/service/audio/errors.h"
 
@@ -125,6 +126,7 @@ public:
     u64 GenerateCommand(std::span<u8> command_buffer, u64 command_buffer_size);
 
     u32 DropVoices(CommandBuffer& command_buffer, u32 estimated_process_time, u32 time_limit);
+    void ReportHeldVoices();
 
     f32 GetVoiceDropParameter() const;
 
@@ -183,6 +185,7 @@ private:
     std::atomic<u64> frames_elapsed{};
     bool adsp_behind{};
     u32 num_voices_dropped{};
+    Sink::HeldVoiceReport held_voice_report;
     u64 render_start_tick{};
     f32 drop_voice_param{1.0f};
     bool adopt_attached_pools{};

@@ -8,10 +8,15 @@
 - `nvn_pipeline_state.cpp`, `.h`
 - `nvn_pipeline_vk.cpp`
 - `nvn_pipeline_gpl.cpp`
+- `nvn_pipeline_warmup.cpp`
 - `nvn_pipeline_impl.h`
 - `nvn_pipeline_log.cpp`
 - `nvn_pipeline_discovery.h`
 - `nvn_program_warmup.cpp`, `.h`
+- `nvn_recipe_schedule.*`
+- `nvn_input_use.*`
+- `src/common/loading_signal.cpp`, `.h` (warm worker count while loading)
+- `src/video_core/shader_warm/library_programs.cpp`, `.h` (compute programs of shared libraries)
 - `nvn_descriptor_template.h`, `nvn_pass_state.h` (shared with draw replay)
 - `nvn_shader_refresh` integration in `nvn_context.cpp`, `nvn_draw_resources.cpp`
 - Disk cache naming and cleanup in `src/video_core/renderer_vulkan/vk_pipeline_cache.cpp`
@@ -43,6 +48,14 @@ up as wrong rendering or state bleeding, not a test crash.
   pipeline lookup/build, disk format and profile identity, vertex input
   static/dynamic modes, GPL parts and linking, preload order, shader refresh,
   portable discovery, cache transition and title cache cleanup.
+- `src/tests/nvn/compile_claims.cpp`: `[nvn][compile-claims]` one driver compile
+  per shader in flight, and the priority raise when another caller waits.
+- `src/tests/common/loading_signal.cpp`: when a run of simple frames counts as
+  loading, and that films and busy frames do not.
+- `src/tests/video_core/shader_precache.cpp`: `[video_core]` code length of archived programs and the
+  choice of shared library programs.
+- `src/tests/nvn/input_use.cpp`: `[nvn]` types that a program reads its vertex
+  inputs as, and corrections for missing inputs.
 - `src/tests/nvn/draw_debug.cpp`: `[nvn]` fallback reason names and debug dump
   behavior related to pipeline/resource fallback reporting.
 - `src/tests/nvn/pipeline_cache.cpp` contains GPU-backed sections that skip

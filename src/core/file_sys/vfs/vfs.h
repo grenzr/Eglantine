@@ -131,6 +131,10 @@ public:
     virtual bool Rename(std::string_view name) = 0;
 
     virtual std::string GetFullPath() const;
+
+    virtual bool SupportsConcurrentReads() const {
+        return false;
+    }
 };
 
 class VfsDirectory {

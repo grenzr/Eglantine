@@ -1,0 +1,243 @@
+---
+title: Crash Report Server
+sidebar_label: Crash Report Server
+---
+
+# Crash Report Server
+
+The opt-in crash reporter sends reports to the Eglantine report service at
+`https://reports.eglantine-emu.org`. Its server lives in
+`tools/crash-reports-server/` and uses only the Python standard library plus SQLite.
+
+## Runtime behaviour
+
+- `tools/crash-reports-server/server.py` serves the upload and privacy API on port 8770 by
+  default, bound to `127.0.0.1`.
+- A separate admin interface listens on `127.0.0.1:8780`. Externally, nginx exposes it under
+  `/admin/` and requires a GitHub account that is an active member of
+  `CRASH_REPORTS_GITHUB_ORGS` (default `Eglantine-Community`). Without GitHub credentials the
+  proxied admin path is disabled. The raw admin port still accepts HTTP Basic
+  (`admin:<token>`) or a Bearer admin token only on direct loopback access, such as an SSH
+  tunnel; an admin token sent through nginx is rejected.
+- The authenticated browser under `/admin/` lists and searches reports, shows descriptions,
+  logs, attachment previews and report metadata, and can delete reports. The token-authenticated
+  maintenance API under `/admin/api/` accepts either the browser session cookie or a GitHub
+  `Authorization: Bearer <token>` for an active member of an allowed organization. No report is
+  publicly readable: the public API only returns a report to its report ID plus deletion key.
+- Reports are stored in `reports.sqlite3` under `CRASH_REPORTS_DATA_DIR`. The server stores a
+  SHA-256 hash of each report's deletion key, never the key itself.
+- Reports are deleted automatically after `CRASH_REPORTS_RETENTION_DAYS` (default 90).
+- Request logs are disabled and the server does not log or store sender addresses. Per-IP rate
+  limits keep only a salted hash in memory, re-seeded on every restart. Behind nginx, set
+  `CRASH_REPORTS_TRUST_PROXY=1` so the limiter reads `X-Real-IP` without storing it.
+- No other upload endpoints exist. The upload handler only reads bounded JSON bodies (default
+  16 MiB) and validates every field against the fixed schema in `server.py`. The optional `log`
+  text field is capped by `CRASH_REPORTS_MAX_LOG_BYTES` (default 512 KiB).
+- Manual reports (`kind: manual`) may additionally contain `description` (at most 4,000
+  characters) and up to 64 `attachments` (`name`, `kind`, `mime`, `data_base64`). Attachment
+  kinds are `screenshot`, `color_attachment` and `present`; MIME types are `image/png` and
+  `image/jpeg`. Each attachment is capped by `CRASH_REPORTS_MAX_ATTACHMENT_BYTES` (default 2 MiB)
+  and the total decoded attachment size is capped at 8 MiB. Automatic report kinds reject
+  descriptions and attachments.
+
+## API
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/healthz` | Liveness check. |
+| `GET` | `/v1/status` | Whether reports are accepted, size limit, retention days and privacy URL. |
+| `POST` | `/v1/reports` | Upload a validated report. Returns `id` and `delete_key`. |
+| `GET` | `/v1/reports/<id>` | Retrieve a report copy with header `X-Delete-Key`. |
+| `DELETE` | `/v1/reports/<id>` | Delete a report with header `X-Delete-Key`. |
+| `GET` | `/privacy` | Public privacy notice. |
+| `GET` | `/` | Public information page. |
+
+## Maintenance frontend and agent API
+
+The maintenance frontend is served only through the authenticated `/admin/` path:
+
+- `GET /admin/` — report list and search (`?q=`).
+- `GET /admin/report/<id>` — report detail with description, log, attachments and metadata.
+- `POST /admin/delete/<id>` — delete a report from the browser.
+- `GET /admin/auth/github/login`, `GET /admin/auth/github/callback`, `GET /admin/auth/logout` —
+  GitHub OAuth sign-in for members of the configured organizations.
+
+Agents use the JSON API under `/admin/api/`, authenticated with a GitHub token whose account is
+an active member of an allowed organization:
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/admin/api/me` | Authenticated login and organizations. |
+| `GET` | `/admin/api/reports` | List report summaries. Supports `q`, `kind`, `limit`, `offset`. |
+| `GET` | `/admin/api/reports/<id>` | Full validated report, including log and attachment data. |
+| `GET` | `/admin/api/reports/<id>/attachments/<n>` | Raw PNG/JPEG attachment bytes. |
+| `DELETE` | `/admin/api/reports/<id>` | Delete a report and its attachments. |
+
+```sh
+curl -H "Authorization: Bearer $GITHUB_TOKEN" \
+  https://reports.eglantine-emu.org/admin/api/reports
+curl -H "Authorization: Bearer $GITHUB_TOKEN" \
+  https://reports.eglantine-emu.org/admin/api/reports/ER-ABCD-EFGH
+```
+
+### GitHub OAuth setup
+
+1. Create a GitHub OAuth App (organization-owned where possible).
+2. Set its authorization callback URL to
+   `https://reports.eglantine-emu.org/admin/auth/github/callback`.
+3. Put its credentials and the allowed organizations in `/etc/eglantine-reports.env`:
+
+```env
+CRASH_REPORTS_ADMIN_PATH=/admin
+CRASH_REPORTS_GITHUB_CLIENT_ID=<client id>
+CRASH_REPORTS_GITHUB_CLIENT_SECRET=<client secret>
+CRASH_REPORTS_GITHUB_ORGS=Eglantine-Community
+CRASH_REPORTS_SESSION_SECRET=<random long value>
+```
+
+4. Restart `eglantine-reports`. The OAuth flow requests the `read:org` scope, checks that the
+   signed-in GitHub account is an active member of one of `CRASH_REPORTS_GITHUB_ORGS`, and sets
+   a signed HttpOnly session cookie for `CRASH_REPORTS_ADMIN_PATH` (12 hours). The client secret
+   and GitHub tokens are never sent to the browser, logged, or stored in SQLite.
+
+Without the GitHub credentials, `/admin/` is disabled. The raw admin port on loopback still
+accepts the direct admin token over an SSH tunnel. The admin token is deliberately rejected when
+a request arrives through nginx, and the proxy adds `X-Eglantine-Admin-Proxy`,
+`X-Real-IP` and `X-Forwarded-For` so the server can tell the two paths apart.
+
+### Agent authentication
+
+Agents call the API with a GitHub OAuth token or personal access token that has `read:org` and
+belongs to an active member of an allowed organization:
+
+```sh
+export GITHUB_TOKEN=...
+curl -H "Authorization: Bearer $GITHUB_TOKEN" \
+  https://reports.eglantine-emu.org/admin/api/me
+curl -H "Authorization: Bearer $GITHUB_TOKEN" \
+  'https://reports.eglantine-emu.org/admin/api/reports?q=visual&limit=20'
+curl -H "Authorization: Bearer $GITHUB_TOKEN" \
+  https://reports.eglantine-emu.org/admin/api/reports/ER-ABCD-EFGH
+curl -H "Authorization: Bearer $GITHUB_TOKEN" \
+  https://reports.eglantine-emu.org/admin/api/reports/ER-ABCD-EFGH/attachments/0 \
+  --output screenshot.png
+curl -X DELETE -H "Authorization: Bearer $GITHUB_TOKEN" \
+  https://reports.eglantine-emu.org/admin/api/reports/ER-ABCD-EFGH
+```
+
+The server verifies the token with GitHub's `/user`, `/user/memberships/orgs/<org>` and
+`/user/orgs` endpoints and caches the result in memory for two minutes. It stores no token and
+logs no token or sender address. A missing token gives `401`; a valid token outside the allowed
+organizations gives `403` with code `github_forbidden`; a token passed to the proxy from the
+admin credential gives `403`. API responses are JSON, and list responses include
+`reports`, `total`, `limit` and `offset`.
+
+### Frontend
+
+The browser frontend is server-rendered with no third-party assets or scripts. `/admin/` shows
+all stored reports with ID, receipt time, kind, build, game ID, description, attachment count and
+outcome, plus a search box (`q`). `/admin/report/<id>` displays the description, log, attachment
+images and non-binary report fields. Deletion is a same-origin POST from the report detail page.
+All HTML is escaped, the CSP allows only inline styles and data URI images, and no report is
+publicly readable.
+
+### Example responses
+
+`GET /admin/api/me` (GitHub browser session or bearer token):
+
+```json
+{"login": "octocat", "via": "github", "orgs": ["Eglantine-Community"]}
+```
+
+`GET /admin/api/reports?limit=2`:
+
+```json
+{
+  "reports": [
+    {
+      "id": "ER-ABCD-EFGH",
+      "received_at": "2026-12-25T22:00:00+00:00",
+      "kind": "manual",
+      "build_tag": "v1.1.0",
+      "program_id": "0100000000010000",
+      "outcome": "",
+      "description": "The minimap is black after entering a city.",
+      "attachment_count": 2,
+      "size_bytes": 18234
+    }
+  ],
+  "total": 1,
+  "limit": 2,
+  "offset": 0
+}
+```
+
+### Security notes
+
+- Reports are never publicly listable. Public retrieval and deletion require both the report ID
+  and its random deletion key, and the server stores only the key hash.
+- Admin and API responses use `Cache-Control: no-store`, `X-Frame-Options: DENY`,
+  `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, a restrictive CSP with no
+  scripts and `frame-ancestors 'none'`. Report fields and attachment names are HTML-escaped;
+  attachment previews accept only validated PNG/JPEG data URIs.
+- Browser sessions are HMAC-signed, HttpOnly, Secure when the public URL is HTTPS, SameSite=Lax,
+  expire after 12 hours, and browser report deletion checks the request `Origin` against
+  `CRASH_REPORTS_PUBLIC_URL`.
+- The direct admin token is accepted only on loopback/direct connections. nginx marks proxied
+  requests and the server rejects the admin token through the public host.
+- GitHub client secrets, GitHub tokens and session secrets are never logged or stored in SQLite.
+  Tokens are verified against GitHub and cached in memory for two minutes. Membership is checked
+  when a token is verified or a browser signs in; a removed member keeps an existing browser
+  session until it expires.
+- `reports.eglantine-emu.org` is proxied through Cloudflare, so Cloudflare can observe request
+  metadata and Authorization headers at its edge. Use short-lived or fine-grained GitHub tokens
+  for agents and configure a Cloudflare rate limit for `/admin/` in addition to the server's
+  validation.
+
+The privacy notice is templated from `tools/crash-reports-server/privacy.html`. Update the policy
+version in both `server.py` and `src/yuzu/crash_report.h` if the collected fields or purpose
+change. The current version is 3 (manual bug reports with optional description, log and frame
+images).
+
+## Local development
+
+```sh
+cd tools/crash-reports-server
+CRASH_REPORTS_DATA_DIR=/tmp/eglantine-reports \
+  CRASH_REPORTS_LOCAL_LOGIN=1 \
+  CRASH_REPORTS_MIN_FREE_MIB=0 \
+  python3 -I server.py
+```
+
+Run the server tests from the repository root:
+
+```sh
+python3 -I -m unittest discover -s tools/crash-reports-server -p 'test_*.py'
+```
+
+Set `EGLANTINE_CRASH_REPORT_URL=http://127.0.0.1:8770` for an Eglantine build under test.
+
+## Server deployment
+
+The reference unit is `tools/crash-reports-server/eglantine-reports.service`. It runs as the
+unprivileged `eglantine-reports` user, reads `/etc/eglantine-reports.env`, and can only write
+`/var/lib/eglantine-reports`. Generate a random admin token for that file; do not commit it.
+
+The nginx virtual host for `reports.eglantine-emu.org` proxies `/` to `127.0.0.1:8770` and
+`/admin/` to `127.0.0.1:8780/` with `proxy_set_header X-Real-IP $http_cf_connecting_ip;` and must
+turn access logging off for this host. `tools/crash-reports-server/nginx-reports.conf` is the
+matching server block and allows 20 MiB request bodies for base64 attachments.
+
+Useful operator commands on the server:
+
+```sh
+systemctl status eglantine-reports
+journalctl -u eglantine-reports
+curl -fsS https://reports.eglantine-emu.org/healthz
+curl -fsS https://reports.eglantine-emu.org/v1/status
+sqlite3 /var/lib/eglantine-reports/reports.sqlite3 'select count(*) from reports'
+```
+
+To view reports without GitHub sign-in, open an SSH tunnel to `127.0.0.1:8780` and use the
+direct admin token. Back up `/var/lib/eglantine-reports` privately; the database contains the
+reports.

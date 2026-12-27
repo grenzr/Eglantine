@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <memory>
+#include <stop_token>
 
 #include "common/logging.h"
 #include "common/settings.h"
@@ -19,6 +20,7 @@
 #include "video_core/renderer_opengl/renderer_opengl.h"
 #endif
 #include "video_core/renderer_vulkan/renderer_vulkan.h"
+#include "video_core/shader_warm/shader_warm_builder.h"
 #include "video_core/video_core.h"
 
 namespace {
@@ -33,7 +35,10 @@ std::unique_ptr<VideoCore::RendererBase> CreateRenderer(Core::System& system, Co
         return std::make_unique<OpenGL::RendererOpenGL>(emu_window, device_memory, gpu, std::move(context));
 #endif
     case Settings::RendererBackend::Vulkan:
-        return std::make_unique<Vulkan::RendererVulkan>(emu_window, device_memory, gpu, std::move(context));
+        return std::make_unique<Vulkan::RendererVulkan>(
+            emu_window, device_memory, gpu, std::move(context), [&system](std::stop_token stop) {
+                return VideoCommon::ShaderWarm::ReadLibraryPrograms(system, std::move(stop));
+            });
     case Settings::RendererBackend::Null:
         return std::make_unique<Null::RendererNull>(emu_window, gpu, std::move(context));
     default:

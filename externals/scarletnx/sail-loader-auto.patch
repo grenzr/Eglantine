@@ -1,0 +1,27 @@
+--- a/src/common/cpu/recompiler/library.c
++++ b/src/common/cpu/recompiler/library.c
+@@ -108,6 +108,14 @@
+     r->inprocess_delta_loader = enabled != 0;
+ }
+ 
++int snx_recompiler_inprocess_loader_supported(void) {
++#ifdef SNX_FRESH_IMAGE_SUPPORTED
++    return snx_fresh_image_policy_safe();
++#else
++    return 0;
++#endif
++}
++
+ void snx_recompiler_set_prune_rtlib(struct snx_recompiler* r, int enabled) {
+     r->prune_rtlib = enabled != 0;
+ }
+--- a/src/common/cpu/recompiler/snx_recompiler.h
++++ b/src/common/cpu/recompiler/snx_recompiler.h
+@@ -111,6 +111,7 @@
+    With it enabled, incremental compilation requires a verified W^X policy, including cache
+    hits. Cache hits still use the default loader; rejected fresh images fail compilation. */
+ SNX_RECOMPILER_API void snx_recompiler_set_inprocess_delta_loader(struct snx_recompiler* r, int enabled);
++SNX_RECOMPILER_API int snx_recompiler_inprocess_loader_supported(void);
+ /* Keep only referenced helpers in newly linked Linux x86-64 in-process deltas. */
+ SNX_RECOMPILER_API void snx_recompiler_set_prune_rtlib(struct snx_recompiler* r, int enabled);
+ /* Cache relocatable native objects in memory. Independent of the linked-module disk cache. */

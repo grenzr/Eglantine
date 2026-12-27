@@ -93,6 +93,7 @@ constexpr u64 TbHasLayout = offsetof(GuestTextureBuilder, has_layout);
 constexpr u64 TbLayout = offsetof(GuestTextureBuilder, layout);
 constexpr u64 TbPkgData = offsetof(GuestTextureBuilder, pkg_data);
 constexpr u64 TbBits = offsetof(GuestTextureBuilder, bits);
+static_assert(TbBits == TextureBuilderBits);
 constexpr u64 TbSwizzle = offsetof(GuestTextureBuilder, swizzle);
 constexpr u64 TbGlName = offsetof(GuestTextureBuilder, gl_name);
 
@@ -1410,7 +1411,10 @@ void nvnTextureInitialize(Call& c) {
     desc.set_swizzle = (b.bits & BitSetSwizzle) ? 1 : 0;
     desc.stencil = (b.bits & BitStencil) ? 1 : 0;
     desc.maxwell_gob_layout =
-        UsesMaxwellGobLayout(desc.target, desc.flags, c.runtime.device.flags.load()) ? 1 : 0;
+        (b.bits & TextureBuilderSystemLayout) == 0 &&
+                UsesMaxwellGobLayout(desc.target, desc.flags, c.runtime.device.flags.load())
+            ? 1
+            : 0;
     desc.swizzle = b.swizzle;
     desc.pkg_data = 0;
 

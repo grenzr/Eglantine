@@ -5,6 +5,7 @@
 #include "audio_core/renderer/voice/voice_context.h"
 #include "audio_core/renderer/voice/voice_info.h"
 #include "audio_core/renderer/voice/voice_state.h"
+#include "audio_core/sink/sound_onset.h"
 
 namespace AudioCore::Renderer {
 
@@ -15,6 +16,7 @@ VoiceInfo::VoiceInfo() {
 void VoiceInfo::Initialize() {
     in_use = false;
     is_new = false;
+    start_noted = false;
     id = 0;
     node_id = 0;
     current_play_state = ServerPlayState::Stopped;
@@ -328,9 +330,14 @@ bool VoiceInfo::UpdateParametersForCommandGeneration(std::span<VoiceState*> voic
 
         for (u32 i = 0; i < MaxWaveBuffers; i++) {
             if (voice_states[0]->wave_buffer_valid[i]) {
+                if (!start_noted) {
+                    start_noted = true;
+                    Sink::VoiceStarts::Instance().Add(Sink::VoiceStarts::Clock::now());
+                }
                 return true;
             }
         }
+        start_noted = false;
         break;
 
     case ServerPlayState::Stopped:
@@ -372,6 +379,7 @@ bool VoiceInfo::UpdateParametersForCommandGeneration(std::span<VoiceState*> voic
         }
 
         current_play_state = ServerPlayState::Stopped;
+        start_noted = false;
         was_playing = last_play_state == ServerPlayState::Started;
         break;
     }

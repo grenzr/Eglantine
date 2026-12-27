@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -14,10 +15,12 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <openssl/evp.h>
+#include <zstd.h>
 
 #include "common/zstd_compression.h"
 #include "core/file_sys/nup_container.h"
 #include "core/file_sys/vfs/vfs_vector.h"
+#include "core/file_sys/zstd_seek.h"
 
 namespace {
 
@@ -75,6 +78,7 @@ struct Member {
     u64 size;
     u8 codec;
     std::string name{};
+    std::array<u8, 32> sha256{};
 };
 
 Member ZstdMember(const std::vector<u8>& content) {
@@ -126,6 +130,8 @@ std::vector<u8> BuildNup(const std::vector<Member>& members) {
         Put(bytes, record + 0x08, members[i].size, 8);
         Put(bytes, record + 0x10, extent_offsets[i], 8);
         Put(bytes, record + 0x18, members[i].extent.size(), 8);
+        std::copy(members[i].sha256.begin(), members[i].sha256.end(),
+                  bytes.begin() + static_cast<std::ptrdiff_t>(record + 0x20));
         bytes[record + 0x40] = members[i].codec;
         Put(bytes, toc + children_at + i * 4, 1 + i, 4);
     }
@@ -157,6 +163,321 @@ FileSys::VirtualFile Backing(std::vector<u8> bytes) {
     return total;
 }
 
+std::vector<u8> Stream(std::span<const u8> data, int level, int window_log, std::size_t piece) {
+    ZSTD_CCtx* const context = ZSTD_createCCtx();
+    ZSTD_CCtx_setParameter(context, ZSTD_c_compressionLevel, level);
+    if (window_log != 0) {
+        ZSTD_CCtx_setParameter(context, ZSTD_c_windowLog, window_log);
+    }
+    ZSTD_CCtx_setPledgedSrcSize(context, data.size());
+    std::vector<u8> out(ZSTD_compressBound(data.size()) + 1024 + data.size() / 64);
+    ZSTD_outBuffer output{out.data(), out.size(), 0};
+    std::size_t at = 0;
+    std::size_t left = 1;
+    while (left != 0) {
+        const std::size_t length = std::min(piece, data.size() - at);
+        ZSTD_inBuffer input{data.data() + at, length, 0};
+        const bool end = at + length == data.size();
+        left = ZSTD_compressStream2(context, &output, &input, end ? ZSTD_e_end : ZSTD_e_continue);
+        REQUIRE(!ZSTD_isError(left));
+        at += input.pos;
+        left = end ? left : 1;
+    }
+    ZSTD_freeCCtx(context);
+    out.resize(output.pos);
+    return out;
+}
+
+std::vector<u8> Mixed(std::size_t size, u64 seed) {
+    std::mt19937_64 rng{seed};
+    std::vector<u8> out;
+    while (out.size() < size) {
+        const std::size_t length = 1 + rng() % (300 * 1024);
+        switch (rng() % 5) {
+        case 0:
+            out.insert(out.end(), length, static_cast<u8>(rng()));
+            break;
+        case 1: {
+            const auto part = Content(length, rng());
+            out.insert(out.end(), part.begin(), part.end());
+            break;
+        }
+        case 2:
+            for (std::size_t i = 0; i < length / 8; ++i) {
+                const std::string text = std::to_string(rng() % 5000) + " entry\n";
+                out.insert(out.end(), text.begin(), text.end());
+            }
+            break;
+        default:
+            for (std::size_t i = 0; i < length; ++i) {
+                out.push_back(static_cast<u8>(rng() >> 24));
+            }
+        }
+    }
+    out.resize(size);
+    return out;
+}
+
+FileSys::ZstdSeekReader::ReadFn MemoryReader(const std::vector<u8>& data) {
+    return [&data](u64 position, std::span<u8> out) {
+        if (position + out.size() > data.size()) {
+            return false;
+        }
+        std::copy_n(data.begin() + static_cast<std::ptrdiff_t>(position), out.size(), out.begin());
+        return true;
+    };
+}
+
+bool SeekReadsMatch(FileSys::ZstdSeekReader& reader, const std::vector<u8>& content, u64 seed,
+                    int count) {
+    std::mt19937_64 rng{seed};
+    std::vector<u8> buffer;
+    for (int i = 0; i < count; ++i) {
+        const std::size_t offset = rng() % content.size();
+        const std::size_t length =
+            std::min<std::size_t>(1 + rng() % (i % 8 == 0 ? 700000 : 5000), content.size() - offset);
+        buffer.assign(length, 0);
+        const auto read = reader.Read(offset, buffer);
+        if (!read || *read != length ||
+            !std::equal(buffer.begin(), buffer.end(),
+                        content.begin() + static_cast<std::ptrdiff_t>(offset))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+}
+
+TEST_CASE("A zstd stream is read at random positions without unpacking it", "[nup][nup-read]") {
+    using FileSys::ZstdSeekReader;
+    const std::array levels{-5, 1, 3, 9, 19};
+    const std::array windows{0, 17, 21, 0, 18};
+    for (std::size_t round = 0; round < 20; ++round) {
+        const auto content = Mixed(1 + (round * 977777) % 5000000, round + 1);
+        const auto stored = Stream(content, levels[round % 5], windows[(round / 5 + round) % 5],
+                                   round % 2 == 0 ? content.size() : 100000 + round * 7919);
+        INFO("round " << round);
+        ZstdSeekReader reader{MemoryReader(stored), stored.size(), content.size(),
+                              round % 3 == 0 ? std::size_t{1} << 20 : std::size_t{64} << 20};
+        REQUIRE(reader.BuildIndex({}, 1 + round % 4, false) == ZstdSeekReader::State::Ready);
+        REQUIRE(reader.IndexedBytes() == content.size());
+        REQUIRE(SeekReadsMatch(reader, content, round, 60));
+        std::vector<u8> all(content.size() + 10);
+        REQUIRE(reader.Read(0, all) == content.size());
+        all.resize(content.size());
+        REQUIRE(all == content);
+
+        const auto index = reader.SaveIndex();
+        ZstdSeekReader loaded{MemoryReader(stored), stored.size(), content.size()};
+        REQUIRE(loaded.LoadIndex(index));
+        REQUIRE(SeekReadsMatch(loaded, content, round + 100, 30));
+        ZstdSeekReader other{MemoryReader(stored), stored.size(), content.size() + 1};
+        REQUIRE(!other.LoadIndex(index));
+        auto damaged = index;
+        damaged[damaged.size() / 2] ^= 0x10;
+        ZstdSeekReader refused{MemoryReader(stored), stored.size(), content.size()};
+        REQUIRE(!refused.LoadIndex(damaged));
+    }
+}
+
+TEST_CASE("Damaged zstd data is refused by random access", "[nup][nup-read]") {
+    using FileSys::ZstdSeekReader;
+    const auto content = Mixed(1500000, 77);
+    const auto stored = Stream(content, 3, 0, content.size());
+    std::mt19937_64 rng{5};
+    for (int round = 0; round < 200; ++round) {
+        auto damaged = stored;
+        for (int i = 0; i < 4; ++i) {
+            damaged[rng() % damaged.size()] = static_cast<u8>(rng());
+        }
+        if (round % 10 == 0) {
+            damaged.resize(rng() % damaged.size());
+        }
+        ZstdSeekReader reader{MemoryReader(damaged), damaged.size(), content.size()};
+        const auto state = reader.BuildIndex({}, 2, false);
+        std::vector<u8> all(content.size());
+        const auto read = reader.Read(0, all);
+        REQUIRE((state == ZstdSeekReader::State::Ready || !read));
+    }
+}
+
+TEST_CASE("Reads of a zstd stream wait for the index and end when cancelled", "[nup][nup-read]") {
+    using FileSys::ZstdSeekReader;
+    const auto content = Mixed(3000000, 9);
+    const auto stored = Stream(content, 3, 0, content.size());
+    ZstdSeekReader reader{MemoryReader(stored), stored.size(), content.size()};
+    std::vector<u8> tail(1000);
+    std::optional<std::size_t> read;
+    std::thread waiting{[&] { read = reader.Read(content.size() - 1000, tail); }};
+    std::this_thread::sleep_for(std::chrono::milliseconds{20});
+    REQUIRE(reader.BuildIndex({}, 2, false) == ZstdSeekReader::State::Ready);
+    waiting.join();
+    REQUIRE(read == std::size_t{1000});
+    REQUIRE(std::equal(tail.begin(), tail.end(), content.end() - 1000));
+
+    ZstdSeekReader stopped{MemoryReader(stored), stored.size(), content.size()};
+    std::optional<std::size_t> none{1};
+    std::thread cancelled{[&] { none = stopped.Read(0, tail); }};
+    std::this_thread::sleep_for(std::chrono::milliseconds{20});
+    stopped.Cancel();
+    cancelled.join();
+    REQUIRE(!none);
+}
+
+TEST_CASE("The end of a large zstd stream is found without visiting every block",
+          "[nup][nup-read]") {
+    using FileSys::ZstdSeekReader;
+    constexpr u64 HeaderBytes = 13;
+    constexpr u64 BlockBytes = 128 * 1024;
+    constexpr u64 Stride = BlockBytes + 3;
+    constexpr u64 Blocks = 8192;
+    constexpr u64 Size = Blocks * BlockBytes;
+    constexpr u64 Extent = HeaderBytes + Blocks * Stride;
+    const auto content = [](u64 offset) {
+        return static_cast<u8>((offset * 0x9E3779B97F4A7C15ULL) >> 56);
+    };
+    std::array<u8, HeaderBytes> header{0x28, 0xb5, 0x2f, 0xfd, 0xe0};
+    for (u32 i = 0; i < 8; ++i) {
+        header[5 + i] = static_cast<u8>(Size >> (8 * i));
+    }
+    std::atomic<u64> bytes_read{0};
+    const auto read = [&](u64 position, std::span<u8> out) {
+        if (position + out.size() > Extent) {
+            return false;
+        }
+        bytes_read += out.size();
+        for (auto& byte : out) {
+            const u64 at = position++;
+            if (at < HeaderBytes) {
+                byte = header[at];
+                continue;
+            }
+            const u64 block = (at - HeaderBytes) / Stride;
+            const u64 inside = (at - HeaderBytes) % Stride;
+            const u64 word = (BlockBytes << 3) | (block + 1 == Blocks ? 1 : 0);
+            byte = inside < 3 ? static_cast<u8>(word >> (8 * inside))
+                              : content(block * BlockBytes + inside - 3);
+        }
+        return true;
+    };
+    const auto matches = [&](ZstdSeekReader& reader, u64 offset, std::size_t length) {
+        std::vector<u8> out(length);
+        const auto count = reader.Read(offset, out);
+        if (count != length) {
+            return false;
+        }
+        for (std::size_t i = 0; i < length; ++i) {
+            if (out[i] != content(offset + i)) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    ZstdSeekReader reader{read, Extent, Size};
+    std::atomic<bool> tail_matches{false};
+    std::jthread waiting{[&] { tail_matches = matches(reader, Size - 5000, 5000); }};
+    std::this_thread::sleep_for(std::chrono::milliseconds{200});
+    REQUIRE(reader.BuildIndex({}, 2) == ZstdSeekReader::State::Ready);
+    waiting.join();
+    CHECK(tail_matches);
+    CHECK(reader.GetStats().blocks == Blocks);
+    CHECK(bytes_read < Blocks * 1024);
+    CHECK(matches(reader, 0, 100'000));
+    CHECK(matches(reader, Size / 2 - 1000, 2'000'000));
+
+    ZstdSeekReader loaded{read, Extent, Size};
+    REQUIRE(loaded.LoadIndex(reader.SaveIndex()));
+    CHECK(matches(loaded, Size / 3, 500'000));
+}
+
+TEST_CASE("NUP reads a large zstd member in place and keeps only its index", "[nup][nup-read]") {
+    std::vector<u8> content = Mixed(12000000, 21);
+    Member member{Stream(content, 3, 21, content.size()), content.size(), 1, "Model.bin"};
+    EVP_Digest(content.data(), content.size(), member.sha256.data(), nullptr, EVP_sha256(),
+               nullptr);
+    const auto bytes = BuildNup({member});
+    TempDir t;
+    const auto count = [&](std::string_view suffix) {
+        return std::ranges::count_if(fs::directory_iterator{t.path}, [&](const auto& entry) {
+            return entry.path().filename().string().ends_with(suffix);
+        });
+    };
+    for (int run = 0; run < 2; ++run) {
+        NupContainer nup{Backing(bytes), std::size_t{4} << 20, t.path};
+        nup.KeepUnpackedFiles();
+        REQUIRE(nup.GetStatus() == Loader::ResultStatus::Success);
+        const auto file = nup.GetRomFSDir(0)->GetFile("Model.bin");
+        REQUIRE(ReadMatches(file, content, 11000000, 700000));
+        REQUIRE(ReadMatches(file, content, 5, 100000));
+        REQUIRE(ReadMatches(file, content, content.size() - 10, 100));
+        REQUIRE(count(".unpacked") == 0);
+    }
+    REQUIRE(count(".index") == 1);
+    REQUIRE(count(".tmp") == 0);
+    REQUIRE(DirectoryBytes(t.path) < 100000);
+}
+
+TEST_CASE("NUP unpacks only the start of a member when only its start is read",
+          "[nup][nup-read]") {
+    const auto content = Content(6000000, 41);
+    const auto extent = Stream(content, 3, 0, content.size());
+    for (const std::size_t cap : {std::size_t{4} << 20, std::size_t{64} << 20}) {
+        auto damaged = extent;
+        std::fill(damaged.end() - static_cast<std::ptrdiff_t>(damaged.size() / 2), damaged.end(),
+                  u8{0xFF});
+        const std::vector<Member> members{{damaged, content.size(), 1, "Header.pak"},
+                                          {extent, content.size(), 1, "Whole.pak"}};
+        TempDir t;
+        NupContainer nup{Backing(BuildNup(members)), cap, t.path};
+        const auto header = nup.GetRomFSDir(0)->GetFile("Header.pak");
+        REQUIRE(ReadMatches(header, content, 0, 128 * 1024));
+        REQUIRE(ReadMatches(header, content, 1000, 200000));
+        REQUIRE(ReadMatches(header, content, 1024 * 1024 - 10, 10));
+        REQUIRE(ReadMatches(header, content, 3, 7));
+        REQUIRE(fs::is_empty(t.path));
+        const auto whole = nup.GetRomFSDir(0)->GetFile("Whole.pak");
+        for (const std::size_t offset : {0, 1024 * 1024 - 5, 5000000, 0, 131072, 5999990}) {
+            REQUIRE(ReadMatches(whole, content, offset, 131072));
+        }
+    }
+}
+
+TEST_CASE("NUP unpacks a densely compressed member while it is being read", "[nup][nup-read]") {
+    const auto content = Content(48 * 1024 * 1024, 31);
+    Member member{Stream(content, 1, 0, content.size()), content.size(), 1, "Model.bin"};
+    EVP_Digest(content.data(), content.size(), member.sha256.data(), nullptr, EVP_sha256(),
+               nullptr);
+    REQUIRE(member.extent.size() > (std::size_t{18} << 20));
+    const auto bytes = BuildNup({member});
+    TempDir t;
+    {
+        NupContainer nup{Backing(bytes), std::size_t{4} << 20, t.path};
+        nup.KeepUnpackedFiles();
+        const auto file = nup.GetRomFSDir(0)->GetFile("Model.bin");
+        REQUIRE(ReadMatches(file, content, 100, 5000));
+        std::vector<std::thread> readers;
+        std::atomic<int> good{0};
+        for (std::size_t i = 0; i < 4; ++i) {
+            readers.emplace_back([&, i] {
+                good += ReadMatches(file, content, content.size() - 100000 * (i + 1), 90000);
+            });
+        }
+        for (auto& reader : readers) {
+            reader.join();
+        }
+        REQUIRE(good == 4);
+    }
+    REQUIRE(fs::exists(t.path));
+    REQUIRE(DirectoryBytes(t.path) % content.size() == 0);
+    {
+        NupContainer nup{Backing(bytes), std::size_t{4} << 20, t.path};
+        const auto file = nup.GetRomFSDir(0)->GetFile("Model.bin");
+        nup.CancelReads();
+        std::vector<u8> buffer(100);
+        REQUIRE(file->Read(buffer.data(), buffer.size(), 40000000) == 0);
+    }
 }
 
 TEST_CASE("NUP serves a sound sibling in place of a .zs member with no zstd header",

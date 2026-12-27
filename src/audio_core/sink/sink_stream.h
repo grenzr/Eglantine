@@ -19,6 +19,7 @@
 
 #include "audio_core/common/common.h"
 #include "audio_core/sink/output_underrun.h"
+#include "audio_core/sink/sound_onset.h"
 #include "common/bounded_threadsafe_queue.h"
 #include "common/common_types.h"
 #include "common/polyfill_thread.h"
@@ -138,6 +139,7 @@ private:
     Common::SPSCQueue<SinkBuffer, BufferQueueCapacity> queue;
     SinkBuffer playing_buffer{};
     OutputUnderrun output_underrun;
+    SoundOnset sound_onset;
     std::atomic<bool> reset_output_history{};
     std::atomic<bool> output_muted{};
     s32 level_peak{};

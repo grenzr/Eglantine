@@ -8,13 +8,18 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <mutex>
+#include <string>
 #include <thread>
 #if defined(_M_X64) || defined(__x86_64__)
 #include <immintrin.h>
 #endif
+#include <fmt/format.h>
+
 #include "common/cpu_features.h"
+#include "common/frame_stats.h"
 #include "common/settings.h"
 #include "core/arm/dynarmic/arm_dynarmic.h"
 #include "core/arm/dynarmic/arm_dynarmic_64.h"
@@ -45,6 +50,51 @@ bool JitCompileDiagnostics() {
     const char* const value = std::getenv("EDEN_JIT_COMPILE_ORIGIN");
     return value != nullptr && value[0] != '\0' && value[0] != '0';
 }
+
+std::string DescribeGuestRegisters(const Core::Memory::Memory& memory,
+                                   const Kernel::Svc::ThreadContext& ctx, bool with_memory) {
+    std::array<u64, 32> registers{};
+    std::copy_n(ctx.r.begin(), 29, registers.begin());
+    registers[29] = ctx.fp;
+    registers[30] = ctx.lr;
+    registers[31] = ctx.sp;
+    std::string text = fmt::format("pc {:x} tls {:x} registers", ctx.pc, ctx.tpidr);
+    for (const u64 value : registers) {
+        text += fmt::format(" {:x}", value);
+    }
+    text += "\ncalls";
+    u64 frame = ctx.fp;
+    for (size_t depth = 0; depth < 32 && frame != 0 && frame % sizeof(u64) == 0; ++depth) {
+        std::array<u64, 2> link{};
+        if (!memory.TryReadNormalPage(frame, link.data(), sizeof(link))) {
+            break;
+        }
+        text += fmt::format(" {:x}", link[1]);
+        frame = link[0];
+    }
+    if (!with_memory) {
+        return text;
+    }
+    for (size_t i = 0; i < registers.size(); ++i) {
+        const u64 address = registers[i] & ~u64{7};
+        const auto first = registers.begin();
+        if (std::find(first, first + i, registers[i]) != first + i) {
+            continue;
+        }
+        std::array<u64, 32> words{};
+        const size_t size = static_cast<size_t>((std::min)(
+            u64{sizeof(words)}, Core::Memory::YUZU_PAGESIZE - (address & Core::Memory::YUZU_PAGEMASK)));
+        if (!memory.TryReadNormalPage(address, words.data(), size)) {
+            continue;
+        }
+        text += fmt::format("\nr{} {:x}:", i, address);
+        for (size_t word = 0; word < size / sizeof(u64); ++word) {
+            text += fmt::format(" {:x}", words[word]);
+        }
+    }
+    return text;
+}
+
 }
 
 using namespace Common::Literals;
@@ -68,9 +118,25 @@ u64 DynarmicCallbacks64::MemoryRead(u64 vaddr, size_t size) {
     if (auto& unmapped = Core::Memory::UnmappedReadFlag(); unmapped != 0) {
         unmapped = 0;
         static std::atomic<u32> logged{};
-        if (logged.fetch_add(1) < 32) {
+        if (const u32 count = logged.fetch_add(1); count < 32) {
             LOG_ERROR(Core_ARM, "Unmapped read {:#x} ({} bytes) at pc {:#x} lr {:#x} sp {:#x}", vaddr, size,
                       m_parent.m_jit->GetPC(), m_parent.m_jit->GetRegister(30), m_parent.m_jit->GetSP());
+            if (count < 2) {
+                Kernel::Svc::ThreadContext ctx{};
+                m_parent.GetContext(ctx);
+                LOG_ERROR(Core_ARM, "Guest state at the unmapped read, core {}: {}",
+                          m_parent.m_core_index, DescribeGuestRegisters(m_memory, ctx, true));
+            }
+            for (size_t core = 0; count == 0 && core < Core::Hardware::NUM_CPU_CORES; ++core) {
+                const auto* const other = m_process->GetArmInterface(core);
+                if (other == nullptr || other == &m_parent) {
+                    continue;
+                }
+                Kernel::Svc::ThreadContext ctx{};
+                other->GetContext(ctx);
+                LOG_ERROR(Core_ARM, "Guest state of core {} at that time, may lag: {}", core,
+                          DescribeGuestRegisters(m_memory, ctx, false));
+            }
         }
     }
     return value;
@@ -84,9 +150,11 @@ std::optional<u32> DynarmicCallbacks64::MemoryReadCode(u64 vaddr) {
     if (!m_memory.IsValidVirtualAddressRange(vaddr, sizeof(u32)))
         return std::nullopt;
     auto const aligned_vaddr = vaddr & ~Core::Memory::YUZU_PAGEMASK;
-    if (last_code_addr != aligned_vaddr) {
+    const u64 generation = code_generation.load(std::memory_order_acquire);
+    if (last_code_addr != aligned_vaddr || cached_code_generation != generation) {
         m_memory.ReadBlock(aligned_vaddr, &cached_code_page, sizeof(cached_code_page));
         last_code_addr = aligned_vaddr;
+        cached_code_generation = generation;
     }
     return cached_code_page.inst[(vaddr & Core::Memory::YUZU_PAGEMASK) / sizeof(u32)];
 }
@@ -211,7 +279,7 @@ void DynarmicCallbacks64::CallSVC(u32 svc) {
 
 #if defined(ARCHITECTURE_x86_64)
 bool ArmDynarmic64::TryScalarSvc(u32 svc) {
-    auto* const bridge = NvnHle::Bridge::ScalarCandidate(svc);
+    auto* const bridge = NvnHle::Bridge::FastCandidate(svc);
     if (!bridge) {
         return false;
     }
@@ -226,7 +294,17 @@ bool ArmDynarmic64::TryScalarSvc(u32 svc) {
         },
         [&](u64 pc, u64& cmd_va, const auto& values) {
             return bridge->TryHandleScalar(m_system, process, svc, pc, cmd_va, values);
-        });
+        },
+        [&](u64 pc) {
+            if (!bridge->DirectCallsOn()) {
+                return false;
+            }
+            return RunNvnDirectCall(*m_jit, pc, m_host_mxcsr, [&](Kernel::Svc::ThreadContext& ctx) {
+                ctx.tpidr = m_cb->m_tpidr_el0;
+                return bridge->TryHandleDirect(m_system, process, svc, ctx);
+            });
+        },
+        bridge->ReturnPredictionOn());
 }
 #endif
 
@@ -485,6 +563,7 @@ HaltReason ArmDynarmic64::RunThread(Kernel::KThread* thread) {
         const bool use_scalar_svc =
             m_uses_wall_clock && !m_cb->m_debugger_enabled && m_cb->m_process->IsSwitch2();
         m_scalar_thread = use_scalar_svc ? thread : nullptr;
+        m_host_mxcsr = _mm_getcsr();
         const auto reason = m_jit->Run();
         m_scalar_thread = nullptr;
         return reason;
@@ -496,10 +575,17 @@ HaltReason ArmDynarmic64::RunThread(Kernel::KThread* thread) {
         return TranslateHaltReason(run());
     }
     while (true) {
-        while (m_gate->stalls.load(std::memory_order_acquire) != 0) {
+        if (m_gate->IsClosed()) {
+            const Common::FrameStats::Scope stall{Common::FrameStats::Cause::JitWait};
+            if (m_journal != nullptr && m_gate->BeginHelp()) {
+                HelpWhileStalled();
+                m_gate->EndHelp();
+            }
+            while (m_gate->IsClosed()) {
 #if defined(__x86_64__) || defined(_M_X64)
-            _mm_pause();
+                _mm_pause();
 #endif
+            }
         }
         const Dynarmic::HaltReason hr = run();
         if (hr != StallHalt) {
@@ -509,11 +595,12 @@ HaltReason ArmDynarmic64::RunThread(Kernel::KThread* thread) {
 }
 
 void DynarmicCallbacks64::CompileBegin() {
+    m_parent.m_compile_start = std::chrono::steady_clock::now();
     StallGate* gate = m_parent.m_gate;
     if (gate == nullptr) {
         return;
     }
-    gate->stalls.fetch_add(1, std::memory_order_acq_rel);
+    gate->Close();
     for (std::size_t core = 0; core < Core::Hardware::NUM_CPU_CORES; ++core) {
         if (core != m_parent.m_core_index) {
             if (auto* arm = m_process->GetArmInterface(core)) {
@@ -524,8 +611,14 @@ void DynarmicCallbacks64::CompileBegin() {
 }
 
 void DynarmicCallbacks64::CompileEnd() {
+    Common::FrameStats::AddStall(
+        Common::FrameStats::Cause::JitCompile,
+        static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                             std::chrono::steady_clock::now() - m_parent.m_compile_start)
+                             .count()));
     if (StallGate* gate = m_parent.m_gate) {
-        gate->stalls.fetch_sub(1, std::memory_order_acq_rel);
+        const Common::FrameStats::Scope stall{Common::FrameStats::Cause::JitWait};
+        gate->Open();
     }
 }
 
@@ -534,6 +627,30 @@ void DynarmicCallbacks64::BlockCompiled(u64 descriptor) {
         const u64 pc = descriptor & ((u64{1} << 56) - 1);
         if (const auto word = MemoryReadCode(pc)) {
             journal->Note(descriptor, *word);
+        }
+    }
+}
+
+void ArmDynarmic64::HelpWhileStalled() {
+    const auto help = [this](const JitBlockJournal::Block& block) {
+        const u64 pc = block.descriptor & ((u64{1} << 56) - 1);
+        if (m_jit->HasBlock(block.descriptor) || m_cb->MemoryReadCode(pc) != block.first_word) {
+            return false;
+        }
+        if (m_jit->CompileAhead(block.descriptor)) {
+            g_stall_gate_stats.blocks_helped.fetch_add(1, std::memory_order_relaxed);
+        }
+        return true;
+    };
+    const auto latest = m_journal->Latest();
+    if (latest && help(*latest)) {
+        return;
+    }
+    constexpr u32 LongestSearch = 32;
+    for (u32 i = 0; i < LongestSearch; ++i) {
+        const auto block = m_journal->Next(m_journal_cursor);
+        if (!block || help(*block)) {
+            return;
         }
     }
 }
@@ -695,7 +812,7 @@ void ArmDynarmic64::ClearInstructionCache() {
     if (JitCompileDiagnostics() && logged_code_cache_drops.fetch_add(1) < 400) {
         LOG_INFO(Core_ARM, "JIT core {}: whole code cache cleared", m_core_index);
     }
-    m_cb->last_code_addr = u64(-1);
+    m_cb->code_generation.fetch_add(1);
     m_jit->ClearCache();
     VideoCommon::Nx2Spikes::Note(VideoCommon::Nx2Spikes::Event::JitClear);
 }
@@ -705,7 +822,7 @@ void ArmDynarmic64::InvalidateCacheRange(u64 addr, std::size_t size) {
         LOG_INFO(Core_ARM, "JIT core {}: code cache range invalidated [{:#x}, {:#x})", m_core_index,
                  addr, addr + size);
     }
-    m_cb->last_code_addr = u64(-1);
+    m_cb->code_generation.fetch_add(1);
     m_jit->InvalidateCacheRange(addr, size);
     VideoCommon::Nx2Spikes::Note(VideoCommon::Nx2Spikes::Event::JitInvalidate, {}, size);
 }

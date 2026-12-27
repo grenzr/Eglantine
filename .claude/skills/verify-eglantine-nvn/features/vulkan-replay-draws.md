@@ -8,15 +8,17 @@
 - Draws and pass state: `nvn_draw.cpp`, `nvn_draw.h`, `nvn_draw_clear.cpp`,
   `nvn_draw_descriptors.cpp`, `nvn_draw_indirect.cpp`,
   `nvn_draw_mesh.cpp`, `nvn_draw_resources.cpp`, `nvn_draw_shadow.cpp`,
-  `nvn_draw_plan.h`, `nvn_pass_state.h`, `nvn_vertex_stage.h`,
+  `nvn_draw_plan.h`, `nvn_target_history.h`, `nvn_absent_shapes.h`,
+  `nvn_pipeline_backlog.h`, `nvn_pass_state.h`, `nvn_vertex_stage.h`,
   `nvn_vertex_stage_gpu.*`, `nvn_mesh_indirect.*`, `nvn_quad_indirect.*`,
   `nvn_alias_gpu.*`, `nvn_bindless.*`
 - Sync and hazards: `nvn_barrier.h`, `nvn_barrier_track.h`, `nvn_gpu_writes.h`,
   `nvn_condition_prefetch.h`, `nvn_line_guard.*`, `nvn_counter*`
 - Present and scaling: `src/core/hle/nvn/present_pacing.h`,
   `src/video_core/renderer_vulkan/nvn/nvn_screenshot.*`,
-  `nvn_present_chain.*`, `nvn_rescale.*`, `nvn_upscale.cpp`, `nvn_fsr3_gpu.*`,
-  `nvn_game_dlss.*`, `nvn_viewport.h`, `nvn_draw_probe.cpp`
+  `nvn_present_chain.*`, `nvn_rescale.*`, `nvn_depth_resample.*`, `nvn_upscale.cpp`, `nvn_fsr3_gpu.*`,
+  `nvn_game_dlss.*`, `nvn_camera_motion.*`, `nvn_viewport.h`,
+  `nvn_draw_probe.cpp`
 - Debug, profile and discovery: `nvn_debug.*`, `nvn_debug_capture.*`,
   `nvn_debug_requests.cpp`, `nvn_draw_debug.cpp`, `nvn_draw_log.cpp`,
   `nvn_diag_textures.*`, `nvn_discovery_writer.*`, `nvn_gpu_profile.*`,
@@ -50,6 +52,8 @@ feature. Pure state/planning/layout tests run on CPU.
   switches, merged barriers, inline uniform updates, 3D slice targets, window
   origin viewport/winding, block views of compressed textures. GPU cases skip
   without a Vulkan device or native BC4 images.
+- `src/tests/nvn/binding_repeats.cpp`: `[nvn][binding-repeats]` CPU-only
+  comparison of the bindings of one draw in 64 with the draw before it.
 - `src/tests/nvn/barrier_track.cpp`: `[nvn][barrier]` CPU-only barrier tracker
   and pass-read tracker cases: read/write conflicts, disjoint and adjacent
   ranges, bucket collisions, barrier reset, write-back chains, copy-in
@@ -77,6 +81,8 @@ feature. Pure state/planning/layout tests run on CPU.
 - `src/tests/nvn/screenshot.cpp`: `[nvn][screenshot]` and `[nvn]` present
   rectangle and layout, resize/DPI/window fit, crop sampling, linear blit,
   pixel conversion, HDR tone mapping, readback failure and renderer claim.
+- `src/tests/nvn/depth_resample.cpp`: `[nvn][rescale][gpu]` depth resampling along the slope.
+- `src/tests/nvn/image_set_memo.cpp`: `[nvn]` reuse of the last texture sets.
 - `src/tests/nvn/rescale.cpp`: `[nvn][rescale]` and `[nvn]`, `[dlaa]`,
   nominal-scale tags; eligibility, pass scaling, copies, twin storage, shader
   words and recompiler behavior, plus CPU checks of `Fsr3Gpu` pyramid levels,
@@ -90,6 +96,14 @@ feature. Pure state/planning/layout tests run on CPU.
   empty rectangle rejection, NDSR sRGB decode against a CPU linearization
   reference and the movie tensor network upscale. GPU cases use the shared
   fixture and skip without a Vulkan device.
+- `src/tests/nvn/camera_motion.cpp`: `[nvn][camera_motion]` jitter, history
+  and previous positions of the camera motion used by replaced upscalers.
+- `src/tests/nvn/condition_lookahead.cpp`: `[nvn]` look-ahead for render
+  conditions: waits, large writes, record limits and malformed records.
+- `src/tests/nvn/handle_storage_memo.cpp`: `[nvn]` per-draw memo of resolved
+  handle tables and draw plan entries.
+- `src/tests/nvn/pending_write_index.cpp`: `[nvn]` pending GPU write index,
+  written words and small pending writes, compared with a plain list.
 - `src/tests/nvn/frame_gen.cpp`: `[nvn][frame-gen]` and `[nvn]`. Frame
   generation support gate, type names, warning dedup, storage gating and the
   `PresentFrameGen` attach/process/submit/no-op generation contract. The GPU

@@ -1,0 +1,49 @@
+---
+title: "ADR 0038: Report browsing and agent API require GitHub organization membership"
+sidebar_label: "0038 Private report browser and GitHub org auth"
+---
+
+# ADR 0038: Report browsing and agent API require GitHub organization membership
+
+- Status: Accepted
+- Date: 2026-12-25
+
+## Context
+
+Reports contain crash metadata, redacted logs, free-text descriptions and optional game frame
+images. They must not be publicly readable. Maintainers need a small browser to inspect all
+reports and attachments, while automated agents need a JSON API. Sharing a static admin token
+with every maintainer or agent would be hard to revoke and would expose the token if copied into
+a browser.
+
+## Decision
+
+- Reports remain non-public: the public API still only returns a report with its report ID and
+  delete key. The report list and full details are served only by the authenticated maintenance
+  interface on the loopback admin port.
+- The maintenance frontend is exposed through nginx at `/admin/` and requires GitHub OAuth
+  login. The server accepts only GitHub accounts that are active members of the configured
+  organizations (`CRASH_REPORTS_GITHUB_ORGS`, default `Eglantine-Community`). OAuth uses the
+  `read:org` scope and a signed, HttpOnly, SameSite=Lax session cookie.
+- The same authenticated interface exposes a JSON API under `/admin/api/` for agents. Agents
+  present a GitHub OAuth or personal access token as `Authorization: Bearer <token>`; the
+  server verifies the token and organization membership with GitHub and caches the result
+  briefly in memory. Tokens and report contents are never logged or sent to GitHub.
+- Browser endpoints list/search reports, show descriptions, logs, attachment previews and
+  metadata, and allow deletion. API endpoints list summaries, return a full report, return raw
+  attachment bytes and delete a report.
+- The direct-loopback admin token remains available through an SSH tunnel for operations when
+  GitHub OAuth is not configured. nginx marks proxied requests, and the admin token is rejected
+  when it arrives through the public proxy. Admin routes reject requests with no configured
+  authentication method instead of falling back to public access.
+
+## Consequences
+
+- Maintainers and agents use revocable GitHub identities instead of a shared secret. Removing
+  someone from the GitHub organization stops new logins and token checks.
+- Production needs a GitHub OAuth App callback URL
+  `https://reports.eglantine-emu.org/admin/auth/github/callback` and server-side client
+  credentials. Until they are configured, `/admin/` is disabled and the SSH-tunnel admin token
+  still works.
+- Adding report fields or changing what the frontend exposes must keep the privacy notice,
+  viewer access rules and API response shapes aligned.

@@ -431,10 +431,12 @@ bool DrawContext::ProbeDraw(const PipelineBase& pipe, u32 mode, u32 element_coun
     info.indexed = index != nullptr;
     info.mesh = mesh;
     info.indirect = element_count == 0 && !mesh;
-    const auto staged = [&](u64 address, u64 size, const Pool* pool) {
-        if (staged_vertex.empty() || pass_shader_writes || pool == nullptr ||
-            pool->backing != Pool::Backing::Imported) {
+    const auto staged = [&](u64 address, u64 size, Pool* pool, u64 pool_offset) {
+        if (pass_shader_writes || pool == nullptr || pool->backing != Pool::Backing::Imported) {
             return false;
+        }
+        if (VertexMirrorServes(*pool, pool_offset, size)) {
+            return true;
         }
         const auto it = staged_vertex.find(address);
         return it != staged_vertex.end() && it->second.size >= size;
@@ -452,15 +454,18 @@ bool DrawContext::ProbeDraw(const PipelineBase& pipe, u32 mode, u32 element_coun
             out.pool_offset = vertex[s].pool_offset;
             out.pool_address = range.address - vertex[s].pool_offset;
         }
-        out.staged = staged(range.address, range.size, vertex[s].pool);
+        out.staged = staged(range.address, range.size, vertex[s].pool,
+                            vertex[s].pool_offset);
     }
     if (index) {
         info.index_address = index->address;
         info.index_bytes = index->bytes;
         info.index_type = index->type;
-        info.index_staged = !staged_vertex.empty() && !pass_shader_writes &&
-                            staged_vertex.contains(index->address) &&
-                            staged_vertex.find(index->address)->second.size >= index->bytes;
+        Pool* pool = nullptr;
+        u64 pool_offset = 0;
+        info.index_staged =
+            impl.ResolveBuffer(index->address, index->bytes, pool, pool_offset) &&
+            staged(index->address, index->bytes, pool, pool_offset);
     }
     const bool skip = Probe::OnDraw(info);
     const auto ticket = Probe::DumpRequested(info);
@@ -524,7 +529,7 @@ bool DrawContext::ProbeDraw(const PipelineBase& pipe, u32 mode, u32 element_coun
     text += "Bytes are the CPU view of guest memory when the draw was recorded (the GPU may read a "
             "staged copy or a VRAM mirror instead, see staged= and each binding's placement; it "
             "runs later).\n";
-    for (u32 b = 0; b < vertex_input.binding_count && b < MAX_VERTEX_STREAMS; ++b) {
+    for (u32 b = 0; b < vertex_input.binding_count; ++b) {
         const auto& binding = vertex_input.bindings[b];
         text += fmt::format("binding {} stride {} rate {} divisor {}\n", binding.binding,
                             binding.stride, static_cast<u32>(binding.inputRate), binding.divisor);
@@ -539,7 +544,7 @@ bool DrawContext::ProbeDraw(const PipelineBase& pipe, u32 mode, u32 element_coun
     for (u32 i = 0; i < info.stream_count; ++i) {
         const Probe::Stream& stream = info.streams[i];
         u32 stride = 0;
-        for (u32 b = 0; b < vertex_input.binding_count && b < MAX_VERTEX_STREAMS; ++b) {
+        for (u32 b = 0; b < vertex_input.binding_count; ++b) {
             if (vertex_input.bindings[b].binding == stream.slot) {
                 stride = vertex_input.bindings[b].stride;
             }

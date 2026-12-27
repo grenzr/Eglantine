@@ -1,0 +1,11 @@
+--- a/src/common/cpu/recompiler/library.c
++++ b/src/common/cpu/recompiler/library.c
+@@ -1111,7 +1111,7 @@
+     }
+ #ifdef SNX_FRESH_IMAGE_SUPPORTED
+     const int fresh = incremental && r->inprocess_delta_loader;
+-    const int prune_rtlib = fresh && r->x64 && r->prune_rtlib;
++    const int prune_rtlib = incremental && r->x64 && r->prune_rtlib;
+     /* Cached images also map writable data, so check before trying the disk cache. */
+     if (fresh && !snx_fresh_image_policy_safe()) {
+         fail(r, "incremental image loading requires a verified W^X personality");

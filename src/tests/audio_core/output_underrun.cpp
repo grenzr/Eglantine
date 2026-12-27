@@ -2,12 +2,16 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <memory>
 #include <span>
+#include <thread>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "audio_core/renderer/voice/voice_info.h"
+#include "audio_core/renderer/voice/voice_state.h"
 #include "audio_core/sink/sink_stream.h"
 #include "core/core.h"
 
@@ -130,4 +134,124 @@ TEST_CASE("An oversized output buffer preserves the next buffer's channels and t
     CHECK(std::ranges::equal(std::span{output}.last(Channels), Expected));
     stream->ProcessAudioOutAndRender(next, TargetSampleCount);
     CHECK(stream->GetExpectedPlayedSampleCount() == TargetSampleCount * 6 + FirstFrames);
+}
+
+TEST_CASE("Audio output delay stays short after the device stalls", "[audio_core]") {
+    using namespace std::chrono_literals;
+    constexpr u32 RingSize = 4;
+    constexpr u32 MostQueued = RingSize + 4;
+    Core::System system;
+    auto stream = std::make_unique<TestOutputStream>(system);
+    stream->SetRingSize(RingSize);
+    std::jthread renderer([&stream](std::stop_token stop) {
+        std::array<s16, TargetSampleCount * 2> samples{};
+        while (!stop.stop_requested()) {
+            stream->WaitFreeSpace(stop);
+            SinkBuffer buffer{.frames = TargetSampleCount};
+            stream->AppendBuffer(buffer, samples);
+        }
+    });
+
+    std::this_thread::sleep_for(300ms);
+    CHECK(stream->GetQueueSize() >= RingSize);
+    CHECK(stream->GetQueueSize() <= MostQueued);
+
+    std::array<s16, TargetSampleCount * 2> output{};
+    const auto start = std::chrono::steady_clock::now();
+    u32 most = 0;
+    u32 least = MostQueued;
+    for (u32 played = 0; played < 100; ++played) {
+        std::this_thread::sleep_until(start + played * 5ms);
+        stream->ProcessAudioOutAndRender(output, TargetSampleCount);
+        most = (std::max)(most, stream->GetQueueSize());
+        least = (std::min)(least, stream->GetQueueSize());
+    }
+    CHECK(most <= MostQueued);
+    CHECK(least <= RingSize);
+}
+
+TEST_CASE("Sound onset reports only the first sound after a real silence", "[audio_core]") {
+    AudioCore::Sink::SoundOnset onset;
+    std::array<s16, TargetSampleCount * 2> silence{};
+    std::array<s16, TargetSampleCount * 2> sound{};
+    sound[7] = -2000;
+    CHECK_FALSE(onset.Add(sound, TargetSampleCount));
+    for (u32 i = 0; i < 99; ++i) {
+        CHECK_FALSE(onset.Add(silence, TargetSampleCount));
+    }
+    CHECK_FALSE(onset.Add(sound, TargetSampleCount));
+    for (u32 i = 0; i < 200; ++i) {
+        CHECK_FALSE(onset.Add(silence, TargetSampleCount));
+    }
+    CHECK(onset.Add(sound, TargetSampleCount) == 1000);
+    CHECK_FALSE(onset.Add(sound, TargetSampleCount));
+}
+
+TEST_CASE("Voice starts are listed by their age, with joint starts as one", "[audio_core]") {
+    using namespace std::chrono_literals;
+    using AudioCore::Sink::VoiceStarts;
+    VoiceStarts starts;
+    const VoiceStarts::Clock::time_point begin{1h};
+    CHECK(starts.Describe(begin) == "none");
+    starts.Add(begin);
+    starts.Add(begin + 20s);
+    starts.Add(begin + 20s + 1ms);
+    starts.Add(begin + 21s);
+    CHECK(starts.Describe(begin + 22s) == "2 at -2000 ms, 1 at -1000 ms");
+    for (u32 i = 0; i < 20; ++i) {
+        starts.Add(begin + 30s + i * 10ms);
+    }
+    CHECK(starts.Describe(begin + 31s).starts_with("1 at -880 ms, "));
+    CHECK(starts.Describe(begin + 60s) == "none");
+}
+
+TEST_CASE("Voices held silent are reported on a change, at most once a second", "[audio_core]") {
+    using namespace std::chrono_literals;
+    using AudioCore::Sink::HeldVoiceReport;
+    using AudioCore::Sink::HeldVoices;
+    HeldVoiceReport report;
+    const HeldVoiceReport::Clock::time_point begin{1h};
+    CHECK_FALSE(report.Add({}, begin));
+    const auto first = report.Add({2, 1}, begin + 5ms);
+    REQUIRE(first);
+    CHECK(first->voices == HeldVoices{2, 1});
+    CHECK(first->age == 0ms);
+    CHECK_FALSE(report.Add({2, 1}, begin + 10ms));
+    CHECK_FALSE(report.Add({5, 1}, begin + 105ms));
+    CHECK_FALSE(report.Add({}, begin + 110ms));
+    const auto second = report.Add({}, begin + 1005ms);
+    REQUIRE(second);
+    CHECK(second->voices == HeldVoices{5, 1});
+    CHECK(second->age == 900ms);
+    const auto last = report.Add({}, begin + 2005ms);
+    REQUIRE(last);
+    CHECK(last->voices == HeldVoices{});
+    CHECK_FALSE(report.Add({}, begin + 4s));
+}
+
+TEST_CASE("A started voice that ran empty plays a new buffer in the next list", "[audio_core]") {
+    using namespace AudioCore::Renderer;
+    const auto voice = std::make_unique<VoiceInfo>();
+    const auto left = std::make_unique<VoiceState>();
+    const auto right = std::make_unique<VoiceState>();
+    std::array<VoiceState*, 2> states{left.get(), right.get()};
+    voice->channel_count = 2;
+    voice->current_play_state = VoiceInfo::ServerPlayState::Started;
+    voice->last_play_state = VoiceInfo::ServerPlayState::Started;
+    for (auto& wave_buffer : voice->wavebuffers) {
+        wave_buffer.sent_to_DSP = true;
+    }
+    voice->wavebuffers[0].sent_to_DSP = false;
+    CHECK(voice->UpdateParametersForCommandGeneration(states));
+    for (auto* const state : states) {
+        state->wave_buffer_valid[0] = false;
+        state->wave_buffer_index = 1;
+    }
+    CHECK_FALSE(voice->UpdateParametersForCommandGeneration(states));
+    CHECK_FALSE(voice->start_noted);
+    voice->wavebuffers[1].sent_to_DSP = false;
+    CHECK(voice->UpdateParametersForCommandGeneration(states));
+    CHECK(voice->start_noted);
+    CHECK(left->wave_buffer_valid[1]);
+    CHECK(right->wave_buffer_valid[1]);
 }

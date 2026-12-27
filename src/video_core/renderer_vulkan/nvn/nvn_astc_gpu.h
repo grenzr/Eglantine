@@ -32,12 +32,15 @@ public:
         u32 tile_depth{};
         bool srgb{};
         bool native_tiling{true};
+        u32 pitch_columns{};
 
         [[nodiscard]] u32 TileRowTexels() const;
         [[nodiscard]] u64 TileRowBytes() const;
         [[nodiscard]] u64 InputBytes() const;
 
         [[nodiscard]] Level Slice(u32 first_layer, u32 count, u32 y, u32 height) const;
+        [[nodiscard]] u32 TileColumnTexels() const;
+        [[nodiscard]] Level Columns(u32 x, u32 width) const;
     };
 
     [[nodiscard]] static bool Supported(const Device& device);

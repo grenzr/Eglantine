@@ -991,6 +991,10 @@ u64 System::GenerateCommand(std::span<u8> in_command_buffer,
             DropVoices(command_buffer, static_cast<u32>(start_estimated_time), time_limit);
     }
 
+    if (!adopt_attached_pools) {
+        ReportHeldVoices();
+    }
+
     command_list_header->buffer_size = command_buffer.size;
     command_list_header->command_count = command_buffer.count;
 
@@ -1017,6 +1021,25 @@ f32 System::GetVoiceDropParameter() const {
 
 void System::SetVoiceDropParameter(f32 voice_drop_) {
     drop_voice_param = voice_drop_;
+}
+
+void System::ReportHeldVoices() {
+    Sink::HeldVoices held;
+    for (u32 i = 0; i < voice_context.GetCount(); ++i) {
+        const auto& voice = voice_context.GetInfo(i);
+        if (!voice.in_use || voice.wave_buffer_count == 0 ||
+            voice.current_play_state != VoiceInfo::ServerPlayState::Started) {
+            continue;
+        }
+        held.dropped += voice.voice_dropped;
+        held.unmapped += voice.data_unmapped || voice.buffer_unmapped;
+    }
+    if (const auto entry = held_voice_report.Add(held, Sink::HeldVoiceReport::Clock::now())) {
+        LOG_INFO(Service_Audio,
+                 "session {} started voices held silent: {} over the time limit, {} with an "
+                 "unmapped buffer, first {} ms ago",
+                 session_id, entry->voices.dropped, entry->voices.unmapped, entry->age.count());
+    }
 }
 
 u32 System::DropVoices(CommandBuffer& command_buffer, u32 estimated_process_time, u32 time_limit) {

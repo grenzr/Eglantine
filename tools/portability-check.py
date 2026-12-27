@@ -126,11 +126,11 @@ def git_bytes(*args):
 
 
 def default_base():
-    candidates = ["origin/nx2-experimental"]
+    candidates = []
     upstream = git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}", check=False)
     if upstream.returncode == 0 and upstream.stdout.strip():
         candidates.append(upstream.stdout.strip())
-    candidates.append("origin/HEAD")
+    candidates += ["origin/nx2-experimental", "origin/HEAD"]
     for ref in candidates:
         probe = git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", check=False)
         if probe.returncode == 0:

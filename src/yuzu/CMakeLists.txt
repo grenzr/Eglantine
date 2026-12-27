@@ -21,6 +21,10 @@ add_executable(yuzu
     about_dialog.cpp
     about_dialog.h
     aboutdialog.ui
+    crash_report.cpp
+    crash_report.h
+    crash_report_dialog.cpp
+    crash_report_dialog.h
     applets/qt_amiibo_settings.cpp
     applets/qt_amiibo_settings.h
     applets/qt_amiibo_settings.ui
@@ -103,6 +107,8 @@ add_executable(yuzu
     qml/ConfigureSystem.qml
     qml/ConfigureUi.qml
     qml/ConfigureWeb.qml
+    qml/CrashReportDialog.qml
+    qml/SentReportsDialog.qml
     qml/ConsoleInputBar.qml
     qml/TitleBar.qml
     qml/QuickStart.qml
@@ -294,6 +300,7 @@ add_executable(yuzu
     render/game_overlay_surface.h
     render/performance_overlay.h render/performance_overlay.cpp
     render/shader_status_overlay.h render/shader_status_overlay.cpp
+    render/perf_metrics.h
     render/perf_overlay_layout.h
     render/perf_sampler.h render/perf_sampler.cpp
     updater/download.h updater/download.cpp

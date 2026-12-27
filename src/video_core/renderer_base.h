@@ -99,6 +99,10 @@ public:
 
     [[nodiscard]] virtual std::string GetDeviceName() const = 0;
 
+    [[nodiscard]] virtual std::string GetDeviceDriverVersion() const {
+        return {};
+    }
+
     [[nodiscard]] virtual VideoCommon::Nvn::Sink* NvnSink() {
         return nullptr;
     }

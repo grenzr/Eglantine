@@ -16,6 +16,7 @@
 
 #include <openssl/evp.h>
 
+#include "common/frame_stats.h"
 #include "common/hex_util.h"
 #include "core/core.h"
 #include "core/det_mode.h"
@@ -27,8 +28,16 @@
 
 namespace Service::FileSystem {
 
+namespace {
+
+constexpr auto SlowReadThreshold = std::chrono::milliseconds{50};
+constexpr u32 SlowReadReports = 200;
+
+}
+
 IStorage::IStorage(Core::System& system_, FileSys::VirtualFile backend_)
-    : ServiceFramework{system_, "IStorage"}, backend(std::move(backend_)) {
+    : ServiceFramework{system_, "IStorage"}, backend(std::move(backend_)),
+      concurrent_reads{backend && backend->SupportsConcurrentReads()} {
     static const FunctionInfo functions[] = {
         {0, D<&IStorage::Read>, "Read"},
         {1, nullptr, "Write"},
@@ -48,6 +57,7 @@ Result IStorage::Read(
     R_UNLESS(length >= 0, FileSys::ResultInvalidSize);
     R_UNLESS(offset >= 0, FileSys::ResultInvalidOffset);
 
+    const Common::FrameStats::Scope read_stall{Common::FrameStats::Cause::FileRead};
     static const s64 override_mbps = [] {
         const char* value = std::getenv("EDEN_NX2_FS_READ_MBPS");
         return value ? static_cast<s64>(std::strtoll(value, nullptr, 10)) : s64{-1};
@@ -56,6 +66,7 @@ Result IStorage::Read(
     const auto timing = StorageReadTiming::For(process && process->IsSwitch2(),
                                                process ? process->GetProgramId() : 0, override_mbps);
     if (timing.megabytes_per_second > 0) {
+        std::scoped_lock pacing_lock{pacing_mutex};
         const s64 requested = (std::min)(length, static_cast<s64>(out_bytes.size()));
         const auto delay = timing.Delay(requested);
         if (!Core::Det::ModeActive() ||
@@ -68,7 +79,18 @@ Result IStorage::Read(
         }
     }
 
+    const auto read_start = std::chrono::steady_clock::now();
     const auto returned = backend->Read(out_bytes.data(), length, offset);
+    const auto read_time = std::chrono::steady_clock::now() - read_start;
+    if (read_time >= SlowReadThreshold) {
+        static std::atomic<u32> slow_reads{};
+        if (slow_reads.fetch_add(1, std::memory_order_relaxed) < SlowReadReports) {
+            LOG_INFO(Service_FS, "slow game file read: {} KiB in {} ms at offset {:#x}",
+                     returned >> 10,
+                     std::chrono::duration_cast<std::chrono::milliseconds>(read_time).count(),
+                     offset);
+        }
+    }
     static const s64 trace_size = [] {
         const char* value = std::getenv("EDEN_FS_TRACE_READ_SIZE");
         return value != nullptr ? std::strtoll(value, nullptr, 10) : s64{0};

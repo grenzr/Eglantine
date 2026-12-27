@@ -188,6 +188,7 @@ RegAlloc::RegAlloc(std::bitset<32> gpr_order, std::bitset<32> xmm_order) noexcep
 {}
 
 RegAlloc::ArgumentInfo RegAlloc::GetArgumentInfo(const IR::Inst* inst) noexcept {
+    inputs_released = false;
     ArgumentInfo ret{
         Argument{},
         Argument{},
@@ -348,8 +349,18 @@ void RegAlloc::HostCall(
             ScratchGpr(code, args_hostloc[i]);
         }
     }
+    std::bitset<32> occupied;
     for (size_t i = 0; i < other_caller_save.size(); ++i) {
         if (other_caller_save[i]) {
+            if (LocInfo(HostLoc(i)).IsEmpty()) {
+                LocInfo(HostLoc(i)).WriteLock();
+            } else {
+                occupied.set(i);
+            }
+        }
+    }
+    for (size_t i = 0; i < occupied.size(); ++i) {
+        if (occupied[i]) {
             MoveOutOfTheWay(code, HostLoc(i));
             LocInfo(HostLoc(i)).WriteLock();
         }
@@ -496,8 +507,21 @@ void RegAlloc::SpillRegister(BlockOfCode& code, HostLoc loc) {
     ASSERT(HostLocIsRegister(loc) && "Only registers can be spilled");
     ASSERT(!LocInfo(loc).IsEmpty() && "There is no need to spill unoccupied registers");
     ASSERT(!LocInfo(loc).IsLocked() && "Registers that have been allocated must not be spilt");
-    auto const new_loc = FindFreeSpill(HostLocIsXMM(loc));
+    auto const free_register =
+        inputs_released ? std::nullopt : FindFreeRegister(HostLocIsXMM(loc));
+    auto const new_loc = free_register ? *free_register : FindFreeSpill(HostLocIsXMM(loc));
     Move(code, new_loc, loc);
+}
+
+std::optional<HostLoc> RegAlloc::FindFreeRegister(bool is_xmm) const noexcept {
+    std::bitset<32> usable = is_xmm ? xmm_order : gpr_order;
+    for (auto const reserved : {HostLoc::RSP, HostLoc::RBP, HostLoc::R13, HostLoc::R14, HostLoc::R15})
+        usable.reset(size_t(reserved));
+    for (auto const candidates : {usable & ~ABI_ALL_CALLER_SAVE, usable & ABI_ALL_CALLER_SAVE})
+        for (size_t i = 0; i < candidates.size(); ++i)
+            if (candidates[i] && LocInfo(HostLoc(i)).IsEmpty())
+                return HostLoc(i);
+    return std::nullopt;
 }
 
 HostLoc RegAlloc::FindFreeSpill([[maybe_unused]] bool is_xmm) const noexcept {

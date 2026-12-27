@@ -32,6 +32,8 @@ struct CaptureRequest {
     std::filesystem::path directory;
     bool sampled{};
     bool buffers{};
+    bool previews_only{};
+    u32 preview_max{};
     u64 sampled_max_bytes{};
     std::vector<u32> sampled_tics;
 };

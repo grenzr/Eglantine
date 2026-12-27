@@ -38,9 +38,12 @@
 #include "common/logging.h"
 #include "common/string_util.h"
 #include "common/swap.h"
+#include "common/thread.h"
 #include "core/file_sys/vfs/vfs_offset.h"
 #include "core/file_sys/common_funcs.h"
+#include "core/file_sys/program_metadata.h"
 #include "core/file_sys/romfs.h"
+#include "core/file_sys/zstd_seek.h"
 
 namespace FileSys {
 
@@ -303,6 +306,107 @@ bool Sha256(const u8* data, std::size_t size, std::array<u8, 0x20>& out) {
     return length == out.size();
 }
 
+constexpr std::size_t UnpackChunk = 1024 * 1024;
+constexpr u64 ReportedUnpack = u64{256} << 20;
+constexpr std::size_t ExtentReadThreads = 16;
+constexpr std::size_t HeadLimit = 1024 * 1024;
+constexpr std::size_t HeadStep = 128 * 1024;
+constexpr std::size_t HeadInput = 64 * 1024;
+
+class BackgroundPriority {
+public:
+    BackgroundPriority() {
+        Common::SetCurrentThreadPriority(Common::ThreadPriority::Low);
+    }
+
+    ~BackgroundPriority() {
+        SetBackgroundMode(false);
+        Common::SetCurrentThreadPriority(Common::ThreadPriority::Normal);
+    }
+
+    BackgroundPriority(const BackgroundPriority&) = delete;
+    BackgroundPriority& operator=(const BackgroundPriority&) = delete;
+
+    void SetWanted(bool wanted_) {
+        if (wanted != wanted_) {
+            wanted = wanted_;
+            SetBackgroundMode(false);
+            Common::SetCurrentThreadPriority(wanted ? Common::ThreadPriority::High
+                                                    : Common::ThreadPriority::Low);
+        }
+        SetBackgroundMode(!wanted);
+    }
+
+private:
+    void SetBackgroundMode(bool background_) {
+        if (background == background_) {
+            return;
+        }
+        background = background_;
+#ifdef _WIN32
+        SetThreadPriority(GetCurrentThread(), background ? THREAD_MODE_BACKGROUND_BEGIN
+                                                         : THREAD_MODE_BACKGROUND_END);
+#endif
+    }
+
+    bool background{};
+    bool wanted{};
+};
+
+class ExtentReader {
+public:
+    ExtentReader(VirtualFile backing_, u64 offset_) : backing{std::move(backing_)}, offset{offset_} {
+        path = Common::FS::ToU8String(backing->GetFullPath());
+        auto file = std::make_unique<Common::FS::IOFile>();
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(path, ec)) {
+            file->Open(path, Common::FS::FileAccessMode::Read);
+        }
+        if (file->IsOpen() && file->GetSize() == backing->GetSize()) {
+            idle.push_back(std::move(file));
+            direct = true;
+        }
+    }
+
+    std::size_t Threads() const {
+        return direct ? ExtentReadThreads : 1;
+    }
+
+    bool Read(u64 position, std::span<u8> out) {
+        if (out.empty()) {
+            return true;
+        }
+        if (!direct) {
+            return backing->Read(out.data(), out.size(),
+                                 static_cast<std::size_t>(offset + position)) == out.size();
+        }
+        std::unique_ptr<Common::FS::IOFile> file;
+        {
+            std::scoped_lock lock{mutex};
+            if (!idle.empty()) {
+                file = std::move(idle.back());
+                idle.pop_back();
+            }
+        }
+        if (!file) {
+            file = std::make_unique<Common::FS::IOFile>(path, Common::FS::FileAccessMode::Read);
+        }
+        const bool read = file->IsOpen() && file->Seek(static_cast<s64>(offset + position)) &&
+                          file->ReadSpan(out) == out.size();
+        std::scoped_lock lock{mutex};
+        idle.push_back(std::move(file));
+        return read;
+    }
+
+private:
+    VirtualFile backing;
+    u64 offset;
+    std::filesystem::path path;
+    bool direct{};
+    std::mutex mutex;
+    std::vector<std::unique_ptr<Common::FS::IOFile>> idle;
+};
+
 class NupVfsFile final : public VfsFile {
 public:
     NupVfsFile(VirtualFile backing_, u64 extent_offset_, u64 extent_size_, u64 uncompressed_size_,
@@ -341,6 +445,10 @@ public:
             return 0;
         }
         length = std::min(length, static_cast<std::size_t>(uncompressed_size) - offset);
+        if (offset + length <= HeadLimit && uncompressed_size > 2 * HeadLimit && !IsLoaded() &&
+            ReadHead(data, length, offset)) {
+            return length;
+        }
 
         if (!cache_enabled) {
             return ReadSpilled(data, length, offset);
@@ -379,24 +487,184 @@ public:
         return true;
     }
 
+    bool SupportsConcurrentReads() const override {
+        return backing->SupportsConcurrentReads();
+    }
+
 private:
+    bool IsLoaded() const {
+        std::scoped_lock lock{cache->mutex};
+        if (cache_enabled) {
+            return cache->index.contains(cache_index);
+        }
+        const auto spill = cache->GetSpill(cache_index);
+        std::scoped_lock spill_lock{spill->mutex};
+        return spill->started || spill->cancelled;
+    }
+
+    bool ReadHead(u8* data, std::size_t length, std::size_t offset) const {
+        if (!cache->random_access) {
+            return false;
+        }
+        std::shared_ptr<const std::vector<u8>> head;
+        {
+            std::scoped_lock lock{cache->mutex};
+            head = cache->FindHead(cache_index);
+        }
+        if (!head || head->size() < offset + length) {
+            const std::size_t wanted = std::max(offset + length, head ? 2 * head->size() : 0);
+            const std::size_t rounded = (wanted + HeadStep - 1) / HeadStep * HeadStep;
+            head = DecompressHead(std::min(rounded, HeadLimit));
+            if (!head) {
+                return false;
+            }
+            std::scoped_lock lock{cache->mutex};
+            cache->InsertHead(cache_index, head);
+        }
+        std::memcpy(data, head->data() + offset, length);
+        return true;
+    }
+
+    std::shared_ptr<const std::vector<u8>> DecompressHead(std::size_t size) const {
+        if (extent_size > backing->GetSize() || extent_offset > backing->GetSize() - extent_size) {
+            return nullptr;
+        }
+        const std::unique_ptr<ZSTD_DCtx, decltype(&ZSTD_freeDCtx)> dctx{ZSTD_createDCtx(),
+                                                                        &ZSTD_freeDCtx};
+        auto head = std::make_shared<std::vector<u8>>(size);
+        std::vector<u8> stored(size + HeadInput);
+        ZSTD_outBuffer output{head->data(), head->size(), 0};
+        u64 position = 0;
+        while (output.pos < output.size && position < extent_size) {
+            const auto part =
+                static_cast<std::size_t>(std::min<u64>(stored.size(), extent_size - position));
+            if (backing->Read(stored.data(), part,
+                              static_cast<std::size_t>(extent_offset + position)) != part) {
+                return nullptr;
+            }
+            position += part;
+            ZSTD_inBuffer input{stored.data(), part, 0};
+            while (input.pos < input.size && output.pos < output.size) {
+                const std::size_t result = ZSTD_decompressStream(dctx.get(), &output, &input);
+                if (ZSTD_isError(result) || (result == 0 && output.pos < output.size)) {
+                    return nullptr;
+                }
+            }
+            stored.resize(HeadInput);
+        }
+        return output.pos == output.size ? head : nullptr;
+    }
+
     std::size_t ReadSpilled(u8* data, std::size_t length, std::size_t offset) const {
         std::shared_ptr<NupSpillFile> spill;
         {
             std::scoped_lock lock{cache->mutex};
             spill = cache->GetSpill(cache_index);
         }
-        std::scoped_lock lock{spill->mutex};
-        if (!spill->attempted) {
-            spill->attempted = true;
-            if (!OpenKept(*spill)) {
-                DecompressToFile(*spill);
-            }
+        std::unique_lock lock{spill->mutex};
+        if (!spill->started && !spill->cancelled) {
+            spill->started = true;
+            Start(*spill);
         }
-        if (!spill->file.IsOpen() || !spill->file.Seek(static_cast<s64>(offset))) {
+        if (const auto seek = spill->seek) {
+            lock.unlock();
+            if (const auto read = seek->Read(offset, std::span{data, length})) {
+                return *read;
+            }
+            if (seek->GetState() == ZstdSeekReader::State::Ready) {
+                LOG_ERROR(Loader, "NUP random access read of {} failed at {:#x}", name, offset);
+                return 0;
+            }
+            lock.lock();
+        }
+        ++spill->waiting;
+        spill->changed.wait(lock, [&] {
+            return spill->done || spill->failed || spill->cancelled ||
+                   spill->written >= offset + length;
+        });
+        --spill->waiting;
+        if (spill->failed || spill->cancelled || !spill->file.IsOpen() ||
+            !spill->file.Seek(static_cast<s64>(offset))) {
             return 0;
         }
         return spill->file.ReadSpan(std::span{data, length});
+    }
+
+    void Start(NupSpillFile& spill) const {
+        if (OpenKept(spill)) {
+            spill.done = true;
+            return;
+        }
+        if (extent_size > backing->GetSize() || extent_offset > backing->GetSize() - extent_size) {
+            LOG_ERROR(Loader, "NUP file {} is outside of its container", name);
+            spill.failed = true;
+            return;
+        }
+        auto source = std::make_shared<ExtentReader>(backing, extent_offset);
+        if (cache->random_access) {
+            spill.seek = std::make_shared<ZstdSeekReader>(
+                [source](u64 position, std::span<u8> out) { return source->Read(position, out); },
+                extent_size, uncompressed_size);
+            if (LoadIndex(*spill.seek)) {
+                LOG_INFO(Loader, "Reading {} ({} MiB) in place", name, uncompressed_size >> 20);
+                return;
+            }
+        }
+        auto owner = std::make_shared<const NupVfsFile>(backing, extent_offset, extent_size,
+                                                        uncompressed_size, name, sha256,
+                                                        WorkerCache(), cache_index);
+        spill.worker = std::jthread{
+            [owner = std::move(owner), source, &spill](std::stop_token stop) {
+                owner->RunWorker(*source, spill, stop);
+            }};
+    }
+
+    std::shared_ptr<NupDecompressCache> WorkerCache() const {
+        auto copy = std::make_shared<NupDecompressCache>();
+        copy->cap = cache->cap;
+        copy->spill_dir = cache->spill_dir;
+        copy->keep_limit = cache->keep_limit;
+        copy->random_access = cache->random_access;
+        return copy;
+    }
+
+    std::filesystem::path IndexPath() const {
+        return cache->spill_dir / fmt::format("{}.index", Common::HexToString(sha256, false));
+    }
+
+    bool LoadIndex(ZstdSeekReader& seek) const {
+        if (cache->keep_limit == 0) {
+            return false;
+        }
+        const Common::FS::IOFile file{IndexPath(), Common::FS::FileAccessMode::Read};
+        if (!file.IsOpen()) {
+            return false;
+        }
+        std::vector<u8> data(static_cast<std::size_t>(file.GetSize()));
+        return file.ReadSpan(std::span<u8>{data}) == data.size() && seek.LoadIndex(data);
+    }
+
+    void SaveIndex(const ZstdSeekReader& seek) const {
+        if (cache->keep_limit == 0) {
+            return;
+        }
+        const auto data = seek.SaveIndex();
+        std::error_code ec;
+        std::filesystem::create_directories(cache->spill_dir, ec);
+        std::random_device random;
+        const auto temporary = cache->spill_dir / fmt::format("{}-{:08x}{:08x}-{}.tmp",
+                                                              CurrentProcessId(), random(),
+                                                              random(), cache_index);
+        {
+            const Common::FS::IOFile file{temporary, Common::FS::FileAccessMode::Write};
+            if (!file.IsOpen() || file.WriteSpan(std::span<const u8>{data}) != data.size()) {
+                return;
+            }
+        }
+        std::filesystem::rename(temporary, IndexPath(), ec);
+        if (ec) {
+            std::filesystem::remove(temporary, ec);
+        }
     }
 
     std::filesystem::path KeptPath() const {
@@ -421,50 +689,83 @@ private:
         return true;
     }
 
-    void Keep(NupSpillFile& spill) const {
-        std::error_code ec;
-        spill.file.Close();
-        const auto kept = KeptPath();
-        std::filesystem::rename(spill.path, kept, ec);
-        spill.file.Open(ec ? spill.path : kept, Common::FS::FileAccessMode::Read);
-        if (!ec) {
-            spill.path.clear();
+    void RunWorker(ExtentReader& source, NupSpillFile& spill, std::stop_token stop) const {
+        Common::SetCurrentThreadName("NupUnpack");
+        if (spill.seek) {
+            using namespace std::chrono;
+            const auto seek = spill.seek;
+            const auto start = steady_clock::now();
+            const auto state = seek->BuildIndex(stop, source.Threads());
+            if (state == ZstdSeekReader::State::Ready) {
+                const auto stats = seek->GetStats();
+                LOG_INFO(Loader,
+                         "Reading {} ({} MiB) in place: {} blocks, {} compressed ({} MiB), "
+                         "indexed in {} ms",
+                         name, uncompressed_size >> 20, stats.blocks, stats.compressed_blocks,
+                         stats.compressed_bytes >> 20,
+                         duration_cast<milliseconds>(steady_clock::now() - start).count());
+                SaveIndex(*seek);
+                return;
+            }
+            if (state == ZstdSeekReader::State::Stopped) {
+                return;
+            }
+            std::scoped_lock lock{spill.mutex};
+            spill.seek.reset();
         }
-    }
-
-    void DecompressToFile(NupSpillFile& spill) const {
-        const auto fail = [&](const char* reason) {
-            LOG_ERROR(Loader, "NUP zstd decompression of {} to a temporary file failed: {}", name,
-                      reason);
+        const char* const reason = Unpack(source, spill, stop);
+        std::scoped_lock lock{spill.mutex};
+        if (reason != nullptr) {
             spill.file.Close();
             if (!spill.path.empty()) {
                 std::error_code ec;
                 std::filesystem::remove(spill.path, ec);
+                spill.path.clear();
             }
-        };
-        if (extent_size > backing->GetSize() || extent_offset > backing->GetSize() - extent_size) {
-            return fail("extent out of range");
+            if (!stop.stop_requested()) {
+                LOG_ERROR(Loader, "NUP zstd decompression of {} to a temporary file failed: {}",
+                          name, reason);
+            }
+            spill.failed = true;
         }
+        spill.changed.notify_all();
+    }
 
+    const char* Unpack(ExtentReader& source, NupSpillFile& spill, std::stop_token stop) const {
         std::random_device random;
         std::error_code ec;
         std::filesystem::create_directories(cache->spill_dir, ec);
-        spill.path = cache->spill_dir / fmt::format("{}-{:08x}{:08x}-{}.tmp", CurrentProcessId(),
-                                                    random(), random(), cache_index);
-        Common::FS::IOFile{spill.path, Common::FS::FileAccessMode::Write}.Close();
-        auto& out = spill.file;
-        out.Open(spill.path, Common::FS::FileAccessMode::ReadWrite);
-        if (!out.IsOpen()) {
-            return fail("cannot create the temporary file");
+        const auto space = std::filesystem::space(cache->spill_dir, ec);
+        if (!ec && space.available < uncompressed_size) {
+            LOG_ERROR(Loader, "Unpacking {} needs {} MiB, only {} MiB are free in {}", name,
+                      uncompressed_size >> 20, space.available >> 20,
+                      Common::FS::PathToUTF8String(cache->spill_dir));
+            return "not enough free disk space";
         }
+        const auto path = cache->spill_dir / fmt::format("{}-{:08x}{:08x}-{}.tmp",
+                                                         CurrentProcessId(), random(), random(),
+                                                         cache_index);
+        Common::FS::IOFile out{path, Common::FS::FileAccessMode::Write,
+                               Common::FS::FileType::BinaryFile,
+                               Common::FS::FileShareFlag::ShareReadWrite};
         bool keep = cache->keep_limit != 0 &&
                     MakeRoomForKept(cache->spill_dir, uncompressed_size, cache->keep_limit);
+        {
+            std::scoped_lock lock{spill.mutex};
+            spill.path = path;
+            spill.file.Open(path, Common::FS::FileAccessMode::Read,
+                            Common::FS::FileType::BinaryFile,
+                            Common::FS::FileShareFlag::ShareReadWrite);
+            if (!out.IsOpen() || !spill.file.IsOpen()) {
+                return "cannot create the temporary file";
+            }
 #ifndef _WIN32
-        if (!keep) {
-            std::filesystem::remove(spill.path, ec);
-            spill.path.clear();
-        }
+            if (!keep) {
+                std::filesystem::remove(spill.path, ec);
+                spill.path.clear();
+            }
 #endif
+        }
         LOG_INFO(Loader, "Unpacking {} ({} MiB) to {}", name, uncompressed_size >> 20,
                  Common::FS::PathToUTF8String(cache->spill_dir));
         std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> digest{EVP_MD_CTX_new(),
@@ -473,48 +774,90 @@ private:
 
         std::unique_ptr<ZSTD_DCtx, decltype(&ZSTD_freeDCtx)> dctx{ZSTD_createDCtx(),
                                                                   &ZSTD_freeDCtx};
-        Common::ScratchBuffer<u8> in_buffer(ZSTD_DStreamInSize());
-        Common::ScratchBuffer<u8> out_buffer(ZSTD_DStreamOutSize());
+        Common::ScratchBuffer<u8> in_buffer(UnpackChunk);
+        Common::ScratchBuffer<u8> out_buffer(UnpackChunk);
+        BackgroundPriority priority;
+        std::size_t filled = 0;
         u64 read = 0;
         u64 written = 0;
+        u32 reported = 0;
+        const auto publish = [&]() -> const char* {
+            if (out.WriteSpan(std::span<const u8>{out_buffer.data(), filled}) != filled ||
+                !out.Flush()) {
+                return "cannot write the temporary file";
+            }
+            keep = keep && EVP_DigestUpdate(digest.get(), out_buffer.data(), filled) == 1;
+            written += filled;
+            filled = 0;
+            bool wanted;
+            {
+                std::scoped_lock lock{spill.mutex};
+                spill.written = written;
+                wanted = spill.waiting != 0;
+            }
+            spill.changed.notify_all();
+            priority.SetWanted(wanted);
+            const u32 progress = static_cast<u32>(written * 10 / uncompressed_size);
+            if (progress != reported && uncompressed_size >= ReportedUnpack) {
+                reported = progress;
+                LOG_INFO(Loader, "Unpacking {}: {}%", name, progress * 10);
+            }
+            return nullptr;
+        };
         bool frame_done = false;
         while (!frame_done && read < extent_size) {
+            if (stop.stop_requested()) {
+                return "cancelled";
+            }
             const auto chunk =
                 static_cast<std::size_t>(std::min<u64>(in_buffer.size(), extent_size - read));
-            if (backing->Read(in_buffer.data(), chunk,
-                              static_cast<std::size_t>(extent_offset + read)) != chunk) {
-                return fail("short read of the compressed data");
+            if (!source.Read(read, std::span{in_buffer.data(), chunk})) {
+                return "short read of the compressed data";
             }
             read += chunk;
             ZSTD_inBuffer input{in_buffer.data(), chunk, 0};
-            ZSTD_outBuffer output{};
+            bool full = false;
             do {
-                output = {out_buffer.data(), out_buffer.size(), 0};
+                ZSTD_outBuffer output{out_buffer.data(), out_buffer.size(), filled};
                 const std::size_t result = ZSTD_decompressStream(dctx.get(), &output, &input);
                 if (ZSTD_isError(result) || output.pos > uncompressed_size - written) {
-                    return fail("corrupt or oversized data");
+                    return "corrupt or oversized data";
                 }
-                if (out.WriteSpan(std::span<const u8>{out_buffer.data(), output.pos}) !=
-                    output.pos) {
-                    return fail("cannot write the temporary file");
-                }
-                keep = keep &&
-                       EVP_DigestUpdate(digest.get(), out_buffer.data(), output.pos) == 1;
-                written += output.pos;
+                filled = output.pos;
+                full = output.pos == output.size;
                 frame_done = result == 0;
-            } while (!frame_done && (input.pos < input.size || output.pos == output.size));
+                if (full || frame_done) {
+                    if (const char* const reason = publish()) {
+                        return reason;
+                    }
+                }
+            } while (!frame_done && !stop.stop_requested() && (input.pos < input.size || full));
         }
         if (!frame_done || written != uncompressed_size) {
-            return fail("size mismatch");
-        }
-        if (!out.Flush()) {
-            return fail("cannot flush the temporary file");
+            return "size mismatch";
         }
         std::array<u8, 0x20> actual{};
-        if (keep && EVP_DigestFinal_ex(digest.get(), actual.data(), nullptr) == 1 &&
-            actual == sha256 && out.Commit()) {
-            Keep(spill);
+        keep = keep && EVP_DigestFinal_ex(digest.get(), actual.data(), nullptr) == 1 &&
+               actual == sha256 && out.Commit();
+        out.Close();
+        std::scoped_lock lock{spill.mutex};
+        spill.file.Close();
+        if (keep) {
+            const auto kept = KeptPath();
+            std::filesystem::rename(spill.path, kept, ec);
+            if (!ec) {
+                spill.path.clear();
+                spill.file.Open(kept, Common::FS::FileAccessMode::Read);
+            }
         }
+        if (!spill.file.IsOpen()) {
+            spill.file.Open(path, Common::FS::FileAccessMode::Read);
+        }
+        if (!spill.file.IsOpen()) {
+            return "cannot open the temporary file";
+        }
+        spill.done = true;
+        return nullptr;
     }
 
     NupDecompressCache::Buffer Decompress() const {
@@ -568,7 +911,25 @@ std::map<u64, std::size_t> NupContainer::SelectAddonPackages(u64 program_id,
     return selected;
 }
 
+void NupSpillFile::Cancel() {
+    std::shared_ptr<ZstdSeekReader> reader;
+    {
+        std::scoped_lock lock{mutex};
+        cancelled = true;
+        reader = seek;
+    }
+    worker.request_stop();
+    if (reader) {
+        reader->Cancel();
+    }
+    changed.notify_all();
+}
+
 NupSpillFile::~NupSpillFile() {
+    Cancel();
+    if (worker.joinable()) {
+        worker.join();
+    }
     file.Close();
     if (!path.empty()) {
         std::error_code ec;
@@ -582,6 +943,20 @@ void NupContainer::RemoveLeftoverSpills(const std::filesystem::path& dir) {
 
 void NupContainer::KeepUnpackedFiles(u64 limit) {
     cache->keep_limit = limit;
+}
+
+void NupContainer::CancelReads() {
+    std::vector<std::shared_ptr<NupSpillFile>> spills;
+    {
+        std::scoped_lock lock{cache->mutex};
+        cache->cancelled = true;
+        for (const auto& [index, spill] : cache->spills) {
+            spills.push_back(spill);
+        }
+    }
+    for (const auto& spill : spills) {
+        spill->Cancel();
+    }
 }
 
 u64 NupContainer::CurrentProcessIdForSpills() {
@@ -598,9 +973,10 @@ bool NupContainer::IsNupFile(const VirtualFile& file) {
 }
 
 NupContainer::NupContainer(VirtualFile file_, std::size_t memory_cache_cap,
-                           std::filesystem::path spill_dir_)
+                           std::filesystem::path spill_dir_, bool random_access)
     : file(std::move(file_)), cache(std::make_shared<NupDecompressCache>()) {
     cache->cap = memory_cache_cap;
+    cache->random_access = random_access;
     cache->spill_dir = spill_dir_.empty()
                            ? Common::FS::GetEdenPath(Common::FS::EdenPath::CacheDir) / "nup"
                            : std::move(spill_dir_);
@@ -611,6 +987,7 @@ NupContainer::NupContainer(VirtualFile file_, std::size_t memory_cache_cap,
     }
     if (Parse()) {
         status = Loader::ResultStatus::Success;
+        switch2_program = FindSwitch2Program();
     } else if (status == Loader::ResultStatus::ErrorNullFile) {
         status = Loader::ResultStatus::ErrorNUPBadFormat;
     }
@@ -979,6 +1356,28 @@ std::vector<u64> NupContainer::GetProgramIds() const {
     return ids;
 }
 
+std::optional<u64> NupContainer::FindSwitch2Program() {
+    const auto ids = GetProgramIds();
+    if (ids.size() <= 1 || std::ranges::any_of(packages, &PackageInfo::launch_program)) {
+        return std::nullopt;
+    }
+    for (const u64 id : ids) {
+        for (const auto package : {FindBestUpdatePackage(id), FindBasePackage(id)}) {
+            const auto exefs = package ? GetExeFSDir(*package) : nullptr;
+            const auto npdm = exefs != nullptr ? exefs->GetFile("main.npdm") : nullptr;
+            if (npdm == nullptr) {
+                continue;
+            }
+            ProgramMetadata metadata;
+            if (metadata.Load(npdm) == Loader::ResultStatus::Success && metadata.IsSwitch2()) {
+                return id;
+            }
+            break;
+        }
+    }
+    return std::nullopt;
+}
+
 std::optional<u64> NupContainer::FindLaunchProgram(std::size_t program_index) const {
     const auto ids = GetProgramIds();
     if (ids.empty()) {
@@ -995,6 +1394,9 @@ std::optional<u64> NupContainer::FindLaunchProgram(std::size_t program_index) co
             std::ranges::find(ids, package.title_id) != ids.end()) {
             return package.title_id;
         }
+    }
+    if (switch2_program) {
+        return switch2_program;
     }
     return ids.front();
 }
@@ -1329,6 +1731,7 @@ Loader::ResultStatus NupContainer::VerifyIntegrity(
     const auto archive_cache = std::make_shared<NupDecompressCache>();
     archive_cache->cap = cache->cap;
     archive_cache->spill_dir = cache->spill_dir;
+    archive_cache->random_access = cache->random_access;
     for (std::size_t i = 0; i < total; ++i) {
         const FileNode& node = files[i];
         std::vector<u8> content;

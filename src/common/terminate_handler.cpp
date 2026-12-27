@@ -8,6 +8,7 @@
 #include <thread>
 #include <utility>
 
+#include "common/crash_record.h"
 #include "common/exception_boundary.h"
 #include "common/logging.h"
 #include "common/terminate_handler.h"
@@ -32,6 +33,8 @@ namespace {
         LOG_CRITICAL(Debug, "std::terminate called without an active exception");
     }
     Log::Stop();
+    CrashRecord::WriteHere(CrashRecord::Kind::Crash, std::source_location::current(),
+                           "terminate");
     std::abort();
 }
 

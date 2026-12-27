@@ -261,6 +261,7 @@ public:
     bool in_use{};
     bool is_new{};
     bool was_playing{};
+    bool start_noted{};
     SampleFormat sample_format{};
     u32 sample_rate{};
     s8 channel_count{};

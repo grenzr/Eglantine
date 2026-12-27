@@ -134,6 +134,10 @@ struct Jit::Impl final {
         current_state.exclusive_state = false;
     }
 
+    bool DropPredictedReturn() {
+        return false;
+    }
+
     bool IsExecuting() const {
         return is_executing;
     }
@@ -294,8 +298,16 @@ void Jit::ClearExclusiveState() {
     impl->ClearExclusiveState();
 }
 
+bool Jit::DropPredictedReturn() {
+    return impl->DropPredictedReturn();
+}
+
 bool Jit::IsExecuting() const {
     return impl->IsExecuting();
+}
+
+bool Jit::HasBlock(std::uint64_t) const {
+    return false;
 }
 
 bool Jit::CompileAhead(std::uint64_t) {

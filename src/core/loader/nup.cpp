@@ -223,6 +223,10 @@ FileType AppLoader_NUP::IdentifyType(const FileSys::VirtualFile& nup_file) {
     return FileSys::NupContainer::IsNupFile(nup_file) ? FileType::NUP : FileType::Error;
 }
 
+void AppLoader_NUP::CancelReads() {
+    nup->CancelReads();
+}
+
 AppLoader::LoadResult AppLoader_NUP::Load(Kernel::KProcess& process, Core::System& system) {
     if (is_loaded) {
         return {ResultStatus::ErrorAlreadyLoaded, {}};

@@ -5,6 +5,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <bitset>
 #include <bit>
 #include <span>
@@ -12,6 +13,7 @@
 
 #include "common/common_types.h"
 #include "video_core/nvn/record.h"
+#include "video_core/renderer_vulkan/nvn/nvn_pass_segments.h"
 
 namespace Vulkan::Nvn {
 
@@ -25,7 +27,7 @@ struct VertexStageLimits {
 
 inline constexpr VertexStageLimits VERTEX_STAGE_LIMITS{
     .min_draws = 32,
-    .max_range_bytes = u64{1} << 20,
+    .max_range_bytes = MAX_VERTEX_RANGE_BYTES,
     .max_total_bytes = u64{64} << 20,
     .max_gap_bytes = u64{4} << 10,
     .max_span_bytes = u64{2} << 20,
@@ -80,6 +82,38 @@ private:
     std::bitset<COUNT> pages;
 };
 
+class ServedVertexRanges {
+public:
+    void NextScan() {
+        if (++scan == 0) {
+            slots.fill({});
+            scan = 1;
+        }
+    }
+
+    void Note(const VideoCommon::Nvn::BufferRange& range) {
+        slots[Slot(range.address)] = {range.address, range.size, scan};
+    }
+
+    [[nodiscard]] bool Contains(const VideoCommon::Nvn::BufferRange& range) const {
+        const Entry& entry = slots[Slot(range.address)];
+        return entry.scan == scan && entry.address == range.address && entry.size >= range.size;
+    }
+
+private:
+    struct Entry {
+        u64 address{};
+        u64 size{};
+        u32 scan{};
+    };
+    static constexpr u32 BITS = 10;
+    static constexpr size_t Slot(u64 address) {
+        return ((address >> 4) * 0x9E3779B97F4A7C15ull) >> (64 - BITS);
+    }
+    std::array<Entry, size_t{1} << BITS> slots{};
+    u32 scan{1};
+};
+
 struct VertexStageScan {
     struct IndexEntry {
         u64 address{};
@@ -92,6 +126,7 @@ struct VertexStageScan {
     u64 bytes{};
     bool capped{};
     const u64* end{};
+    std::vector<VertexRun> open_runs;
     std::vector<IndexEntry> index;
     u32 index_stamp{};
     u32 index_shift{56};
@@ -136,27 +171,24 @@ struct SpanWindow {
 template <typename Keeps>
 SpanWindow(Keeps) -> SpanWindow<Keeps>;
 
-struct IndexStageFilter {
-    bool enabled{};
-    bool uint8_indices{};
+struct ScanEveryRange {
+    [[nodiscard]] constexpr bool operator()(const VideoCommon::Nvn::BufferRange&) const noexcept {
+        return false;
+    }
 };
 
-[[nodiscard]] constexpr u32 VertexStageIndexSize(u32 type) noexcept {
-    return type <= 2 ? 1u << type : 0u;
-}
+struct ScanEveryRun {
+    [[nodiscard]] constexpr bool operator()(const VertexRun&) const noexcept {
+        return false;
+    }
+};
 
-[[nodiscard]] constexpr bool VertexStageBindsIndices(const VideoCommon::Nvn::DrawIndexedPayload& p,
-                                                     bool uint8_indices) noexcept {
-    return p.indirect == 0 && p.count_address == 0 && p.count != 0 && p.index_address != 0 &&
-           p.mode != 2 && p.mode != 7 && p.mode != 8 && VertexStageIndexSize(p.index_type) != 0 &&
-           (p.index_type != 0 || uint8_indices);
-}
-
-template <typename KeepsPass>
+template <typename KeepsPass, typename Served = ScanEveryRange, typename ServedRun = ScanEveryRun>
 void ScanPassVertexRanges(std::span<const u64> records,
                           std::span<const VideoCommon::Nvn::BufferRange> bound,
                           const VertexStageLimits& limits, const IndexStageFilter& indices,
-                          KeepsPass&& keeps_pass, VertexStageScan& out) {
+                          KeepsPass&& keeps_pass, VertexStageScan& out, Served&& served = {},
+                          PassSegmentCursor segments = {}, ServedRun&& served_run = {}) {
     namespace VC = VideoCommon::Nvn;
     out.Clear();
     const auto probe = [&](u64 address) {
@@ -182,7 +214,8 @@ void ScanPassVertexRanges(std::span<const u64> records,
         out.index = std::move(grown);
     };
     const auto add = [&](const VC::BufferRange& range) {
-        if (range.address == 0 || range.size == 0 || range.size > limits.max_range_bytes) {
+        if (range.address == 0 || range.size == 0 || range.size > limits.max_range_bytes ||
+            served(range)) {
             return;
         }
         const size_t mask = out.index.size() - 1;
@@ -224,8 +257,28 @@ void ScanPassVertexRanges(std::span<const u64> records,
     }
     VC::RecordReader reader{records.data(), records.size()};
     out.end = records.data();
+    const u64* const records_end = records.data() + records.size();
     while (true) {
         const u64* const before = reader.Cursor();
+        if (const PassSegment* const segment = segments.At(before)) {
+            out.open_runs.clear();
+            for (const VertexRun& run : segment->runs) {
+                if (!served_run(run)) {
+                    out.open_runs.push_back(run);
+                }
+            }
+            if (!out.open_runs.empty()) {
+                for (const VC::BufferRange& range : segment->ranges) {
+                    if (InVertexRuns(out.open_runs, range.address)) {
+                        add(range);
+                    }
+                }
+            }
+            out.draws += segment->draws;
+            reader = VC::RecordReader{segment->end,
+                                      static_cast<size_t>(records_end - segment->end)};
+            continue;
+        }
         const VC::RecordHeader* header = reader.Next();
         if (header == nullptr) {
             out.end = before;
@@ -236,30 +289,10 @@ void ScanPassVertexRanges(std::span<const u64> records,
             out.end = before;
             return;
         }
-        if (op == VC::Op::Draw) {
+        if (op == VC::Op::Draw || op == VC::Op::DrawIndexed) {
             ++out.draws;
-        } else if (op == VC::Op::DrawIndexed) {
-            ++out.draws;
-            if (indices.enabled &&
-                VC::RecordPayloadSize(header) >= sizeof(VC::DrawIndexedPayload)) {
-                const auto* draw = VC::RecordPayload<VC::DrawIndexedPayload>(header);
-                if (VertexStageBindsIndices(*draw, indices.uint8_indices)) {
-                    add({draw->index_address,
-                         u64{draw->count} * VertexStageIndexSize(draw->index_type)});
-                }
-            }
-        } else if (op == VC::Op::BindVertexBuffers &&
-                   VC::RecordPayloadSize(header) >= sizeof(VC::BindVertexBuffersPayload)) {
-            const auto* payload = VC::RecordPayload<VC::BindVertexBuffersPayload>(header);
-            const size_t available =
-                (VC::RecordPayloadSize(header) - sizeof(VC::BindVertexBuffersPayload)) /
-                sizeof(VC::BufferRange);
-            const size_t count = (std::min<size_t>)(payload->count, available);
-            const auto* ranges = VC::TrailingArray<VC::BufferRange>(payload);
-            for (size_t i = 0; i < count; ++i) {
-                add(ranges[i]);
-            }
         }
+        ForEachVertexRange(header, indices, add);
     }
 }
 

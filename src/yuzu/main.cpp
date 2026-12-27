@@ -25,6 +25,7 @@
 #include <QStandardPaths>
 #endif
 
+#include "common/crash_record.h"
 #include "common/driver_shader_cache.h"
 #include "common/fs/path_util.h"
 #include "common/settings.h"
@@ -334,6 +335,7 @@ int main(int argc, char* argv[]) {
         return 0;
     }
 
+    Common::CrashRecord::InstallHandlers();
 #ifdef YUZU_CRASH_DUMPS
     Breakpad::InstallCrashHandler();
 #endif

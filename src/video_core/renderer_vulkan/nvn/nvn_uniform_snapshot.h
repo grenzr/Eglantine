@@ -45,6 +45,9 @@ public:
     [[nodiscard]] u64 CompletedSeq() const noexcept {
         return snapshot != nullptr ? snapshot->completed_seq : 0;
     }
+    [[nodiscard]] u64 Epoch() const noexcept {
+        return epoch;
+    }
     [[nodiscard]] size_t Find(u64 address, u64 size) const;
     [[nodiscard]] const VC::UniformSnapshot::Range& RangeAt(size_t index) const {
         return snapshot->ranges[index];
@@ -123,6 +126,7 @@ private:
 
     VC::UniformSnapshot* snapshot{};
     u64 seq{};
+    u64 epoch{1};
     size_t live_ranges{};
     std::vector<u8> dropped;
     std::vector<Upload> uploads;
@@ -133,6 +137,7 @@ class UniformSnapshotTracker {
 public:
     void Arrive(u64 seq, u64 completed_seq);
     void Leave(u64 seq, u64 completed_seq);
+    void NoteCompleted(u64 completed_seq) noexcept;
     void Activate(UniformSnapshotView& view);
     void Deactivate(UniformSnapshotView& view);
     void NoteWrite(u64 begin, u64 end, u64 seq);
@@ -143,6 +148,9 @@ public:
     void NoteCpuEvent(u64 address);
     void OnEventWait(UniformSnapshotView& view, u64 address);
     void NoteRawWrite(u64 generation, std::span<const RawGlobalRange> ranges, u64 seq);
+    [[nodiscard]] size_t TrackedWrites() const noexcept {
+        return writes.size();
+    }
 
     u64 drops{};
     u64 layers{};
@@ -179,7 +187,9 @@ private:
     u64 cpu_clock{};
     std::map<u64, u64> cpu_events;
     std::map<u64, u64> arrival_clock;
-    std::pair<u64, u64> last_history{};
+    void NoteHistory(u64 begin, u64 end);
+    std::array<u64, 1024> history_pages{};
+    u64 history_epoch{};
     std::vector<std::pair<u64, u64>> raw_ranges;
     u64 raw_generation{~u64{0}};
     u64 raw_seq{};

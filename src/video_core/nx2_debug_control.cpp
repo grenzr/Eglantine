@@ -13,6 +13,7 @@
 #include <string>
 #include <unordered_map>
 
+#include "core/hle/nvn/hle_running.h"
 #include "video_core/nx2_debug_control.h"
 
 namespace VideoCore::Nx2Debug {
@@ -37,6 +38,7 @@ struct State {
     bool reject_pending{};
     bool unrejected{};
     bool open{};
+    u32 sessions{};
 };
 
 State state;
@@ -59,7 +61,9 @@ void UpdatePending() {
 }
 
 std::optional<Consumer> RouteLocked() {
-    const Consumer preferred = state.resolver ? state.resolver() : Consumer::EmulatedGpu;
+    const Consumer preferred =
+        state.resolver ? state.resolver()
+                       : Core::NvnHle::HleRunning() ? Consumer::Nvn : Consumer::EmulatedGpu;
     if (state.registered[Index(preferred)] != 0) {
         return preferred;
     }
@@ -97,17 +101,25 @@ void ClearRequestsLocked() {
 
 void BeginSession() {
     std::scoped_lock lock{state.mutex};
-    ClearRequestsLocked();
-    state.rejected.clear();
-    state.applied_generation = state.reject_generation;
+    if (state.sessions++ == 0) {
+        ClearRequestsLocked();
+        state.rejected.clear();
+        state.applied_generation = state.reject_generation;
+    }
     state.open = true;
-    any_rejected.store(false, std::memory_order_relaxed);
+    any_rejected.store(!state.rejected.empty(), std::memory_order_relaxed);
     UpdatePending();
 }
 
 void EndSession() {
     {
         std::scoped_lock lock{state.mutex};
+        if (state.sessions == 0) {
+            return;
+        }
+        if (--state.sessions != 0) {
+            return;
+        }
         state.open = false;
         ClearRequestsLocked();
         UpdatePending();

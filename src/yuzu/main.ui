@@ -273,6 +273,8 @@
     <addaction name="action_Version_Manager"/>
     <addaction name="separator"/>
     <addaction name="action_Quick_Start"/>
+    <addaction name="action_Report_a_Bug"/>
+    <addaction name="action_Sent_Crash_Reports"/>
     <addaction name="action_About"/>
     <addaction name="action_Eden_Dependencies"/>
     <addaction name="action_Restore_Previous_Version"/>
@@ -331,6 +333,16 @@
   <action name="action_Quick_Start">
    <property name="text">
     <string>&amp;Quick Start...</string>
+   </property>
+  </action>
+  <action name="action_Report_a_Bug">
+   <property name="text">
+    <string>&amp;Report a Bug...</string>
+   </property>
+  </action>
+  <action name="action_Sent_Crash_Reports">
+   <property name="text">
+    <string>Sent Crash &amp;Reports...</string>
    </property>
   </action>
   <action name="action_About">

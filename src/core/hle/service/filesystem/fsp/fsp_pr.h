@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include "core/hle/service/filesystem/fsp/fs_service_lock.h"
 #include "core/hle/service/service.h"
 
 namespace Core {
@@ -18,6 +19,11 @@ class FSP_PR final : public ServiceFramework<FSP_PR> {
 public:
     explicit FSP_PR(Core::System& system_);
     ~FSP_PR() override;
+
+protected:
+    std::unique_lock<std::mutex> LockService() noexcept override {
+        return LockFileServices();
+    }
 };
 
 }

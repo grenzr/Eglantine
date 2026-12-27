@@ -9,12 +9,44 @@ import sys
 import tempfile
 import contextlib
 import io
+import shutil
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import prove_fix
 
 MACHINE = {"gpu": "A", "driver": "1", "os": "L", "cpu": "C"}
+
+
+class ShaderCacheSeedTest(unittest.TestCase):
+    def test_sides_start_with_independent_copies(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            source.mkdir()
+            (source / "cache.bin").write_bytes(b"warm")
+            prove_fix.seed_shader_caches(root / "caches", source, shutil.copytree)
+            broken = root / "caches/broken/eglantine/shader/cache.bin"
+            fixed = root / "caches/fixed/eglantine/shader/cache.bin"
+            self.assertEqual(broken.read_bytes(), b"warm")
+            self.assertEqual(fixed.read_bytes(), b"warm")
+            broken.write_bytes(b"changed")
+            self.assertEqual(fixed.read_bytes(), b"warm")
+            self.assertEqual((source / "cache.bin").read_bytes(), b"warm")
+
+
+class ScarletNxProfileSeedTest(unittest.TestCase):
+    def test_trials_have_independent_profiles(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "profile.txt"
+            source.write_text("seed\n", encoding="utf-8")
+            for side in ("broken", "fixed"):
+                prove_fix.seed_scarletnx_profile(root / side, source, "0400486024DEC000")
+            relative = "eglantine/scarletnx-sail/aot-profile-v2-0400486024dec000.txt"
+            (root / "broken" / relative).write_text("changed\n", encoding="utf-8")
+            self.assertEqual((root / "fixed" / relative).read_text(encoding="utf-8"), "seed\n")
+            self.assertEqual(source.read_text(encoding="utf-8"), "seed\n")
 
 
 def runs(broken, fixed, /, **changes):

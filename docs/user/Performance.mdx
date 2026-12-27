@@ -22,7 +22,7 @@ During window or sidebar resizing, photo and carousel banner backgrounds reuse t
 
 In builds with ScarletNX enabled, select **ScarletNX (Experimental)** under **CPU > Backend** and turn off **Enable Reactive Flushing** in the graphics settings for that game. Restart the game. Look for `Using ScarletNX for process` in the log to confirm the selection.
 
-Enabling ScarletNX at build time preserves the platform?s default CPU backend. ScarletNX requires a 64-bit game, multicore emulation and fastmem. Debugging, reactive flushing or an unsupported memory configuration will cause a fallback to Dynarmic. The emulator compiles native code as it encounters new entry points and caches it under `scarletnx-sail` in the cache directory. A first boot may take longer.
+Enabling ScarletNX at build time preserves the platform?s default CPU backend. ScarletNX requires a 64-bit game, multicore emulation and fastmem. Debugging, reactive flushing or an unsupported memory configuration will cause a fallback to Dynarmic. The emulator compiles native code as it encounters new entry points. On Linux x86-64 it loads new modules in process by default when the host policy allows, and otherwise caches linked modules under `scarletnx-sail` in the cache directory. It records observed entry points in that cache and later uses matching code pages to batch JIT compilation; `EDEN_SCARLETNX_PROFILE_BATCH=0` disables batching. A first boot may take longer.
 
 When a game starts using NVN HLE, ScarletNX shares compiled entry points across emulated CPU cores.
 The lookup table covers up to 128 MiB of guest code and uses up to 256 MiB of host memory.
@@ -39,6 +39,11 @@ Switch 2 games normally read without an artificial delay. Hyrule Warriors: Age o
 uses a 100 MB/s delay on the full read for boot compatibility. Switch 1 keeps its 40 MB/s delay
 on up to 64 KiB per read. For testing, set `EDEN_NX2_FS_READ_MBPS` to a positive rate in MB/s
 to use the 64 KiB cap on either system, or to `0` to disable the delay.
+
+Reads from `.nup` games run in parallel, so a short sound read does not wait for a long movie or
+level read. The log names game
+file reads of 50 ms or more as `slow game file read`. Many of these lines mean that the drive is
+slow for the game. Move the game to an internal SSD or connect the external drive to a USB 3 port.
 
 ## First-run stutter and caches
 
@@ -147,6 +152,47 @@ Compressed sparse texture tiles with active host write tracking copy directly
 into staging memory. The renderer uses the tracked generation and offset to
 detect changes. Untracked tiles still use content hashes.
 
+The log records where slow frames spend their time without any setting. A `[frame] slow present`
+line appears for a frame over 1.4 times the median of the last 128 frames and over 8 ms, at most
+six per second; the next line gives the number that were left out. A `[frame] last 300 presents`
+line gives the frame-time percentiles and the mean time per frame for each cause. The causes run
+on several threads and can contain each other, so they do not add up to the frame time.
+`pipeline` includes the time that replay waited for a pipeline that another thread was compiling.
+
+`replay_draw`, `replay_dispatch`, `replay_copy`, `replay_sync` and `replay_submit` split
+`replay_exec` by the kind of command; what they leave over is state binding and list walking.
+`replay_cpu` is the CPU time inside `replay_exec`. When it is much lower than `replay_exec`, the
+thread was waiting or the system had paused it. `guest_idle0` to `guest_idle5` give the time each
+emulated CPU core had no thread to run, and `guest_present_cpu` gives the CPU time of the core
+that presents. A slow frame with little idle time on a core was held up by game code or by
+emulation on that core. A slow frame with mostly idle cores was waiting for something else.
+
+`jit_compile` is the time spent translating game code when a core first needs it, and `jit_wait` is
+the time the other cores stood still for it, added up over the cores. `file_read` is the time game
+file reads took. `vram_alloc` and `vram_free` are the driver calls that allocate and free video
+memory; a call of 4 ms or more also gets a `slow memory call` line. Frees normally run on their own
+thread, so `vram_free` normally stays 0.
+
+The last columns of the CSV are totals for the frame. `draws` counts the draws that the replay
+thread handled, and `draw_images` and `draw_ranges` count the images and buffer ranges it checked
+for them and for dispatches. `gpu_busy_us` is the time the GPU worked on NVN command buffers, with
+overlaps counted once, and `gpu_span_us` is the time from the first to the last GPU time report of a
+game frame. Both are added when the GPU has finished, so they appear a frame or more after the draws
+that caused them, and `gpu_busy_us` stays 0 until the game asks for GPU times. `page_arm_us` is the
+time the replay thread took to watch game memory pages for writes. `repeat_checked` counts the images
+and buffer ranges of one draw in 64 when the draw before it was in the same render pass, and
+`repeat_same` how many of those the draw before it also used.
+
+On Windows the last columns describe the GPU, measured every two seconds. `gpu_busy_pct` is the
+share of the time in which the GPU worked on the game, from Eglantine's own GPU time stamps on the
+NVN (VTX-HLE) path. `gpu_clock_mhz` is the GPU clock, and `gpu_overlay_pct` is the GPU value of the
+performance overlay. The `gpu_held_` columns are the figures that Task Manager uses, for the busiest
+GPU engine of each type, and the `gpu_other_held_` columns are the same for all other programs.
+Windows also counts time in which a program holds an engine and waits, so on some drivers these
+figures are far too high: a small off-screen test with 9% real work read about 60%. A `GPU busy`
+line in the log shows the same numbers every ten seconds. A GPU at a low clock shows a higher
+percentage for the same work.
+
 When you enable `EDEN_NX2_FRAME_STATS`, the CSV includes CPU timings in microseconds
 for graphics pipeline selection (`draw_pipeline`), descriptor building (`descriptors`),
 pass preparation (`prepare_pass`) and recording mirror write-back (`mirror_writeback`).
@@ -184,18 +230,56 @@ work to two pending recipes at a time. A draw or compute dispatch can take over 
 recipe. Observations sharing a key wait for pending variants before checking texture queries.
 
 With graphics pipeline libraries enabled, background workers can also warm reusable pipeline
-parts from the vertex and fragment interfaces the game has used. These hints only prepare
-translation and library parts; a real draw still validates the current state and texture queries.
+parts from the vertex and fragment interfaces the game has used. For programs with an interface
+that was not drawn yet, they use the most common render pass. The workers first take the programs
+whose shader inputs and outputs are most like those of the programs the game has drawn so far, and
+those created just before or after a drawn one. They start nothing new while a draw waits for its
+pipeline.
+More workers run during loading screens and while the game shows light frames, such as a title
+screen or a menu. These hints only prepare translation and library parts; a real draw still
+validates the current state and texture queries.
 When a draw reaches work already queued by lookahead, it can take over the compile immediately.
+The first draw in a submission whose pipeline is missing makes the lookahead read further into that
+submission, for about 1 ms at most, and queue the missing pipelines it finds at once, so the compile
+workers run in parallel while the draw waits.
+
+Some games draw a shape into the depth buffer first and colour it afterwards. While the colour
+pipeline of such a shape is being built, both draws are left out, so the object appears a few frames
+late instead of stopping the game. When the depth part was already drawn, the object can show as an
+uncoloured shape for up to three frames; after that, the depth draws with the same program are left
+out until its pipeline is ready, except those whose colour pipeline is known to be ready. If the
+emulator finds no separate depth draw for the shape, it can stay uncoloured until its pipeline is
+ready.
+
+At the start of a scene, after a loading screen, the emulator builds all missing pipelines together
+before it draws, for at most 8 seconds in total. At a cut without a loading screen the limit is
+0.1 seconds.
+
+A draw into a target that is cleared in the same frame may be left out once the target was drawn in
+two frames in a row (four if it is not wider than tall). It may be left out at once when the game has
+already redrawn the same images as a view for eight frames: wider than tall, with colour and a
+cleared depth buffer. Draws into images that are new to the game wait.
+
+Mario Kart World waits for every pipeline a draw needs.
+
+When all parts of a pipeline are ready, the draw links it at once instead of handing it to a worker.
+
+Fast-linked pipelines are compiled whole in the background: on up to four threads during loading
+screens, otherwise one at a time with a pause of at most 100 ms after each. A pipeline waits up to a
+minute for this while programs that the game created are still to be prepared, unless the GPU is busy
+for more than 60% of the time.
 
 On NVIDIA and AMD's proprietary Vulkan driver, Mario Kart World keeps fast-linked graphics
 pipelines during play to leave driver time for required builds. Set
 `EDEN_NX2_NVN_GPL_OPTIMIZE=1` before launch to enable optional whole-pipeline optimization
 during play.
 
-On NVIDIA devices with a main VRAM heap of up to 8 GiB, Mario Kart World skips optional
-graphics library warmup during play and caps the default NVN image cache at 3 GiB. It still
-loads saved pipeline recipes and builds pipelines as draws need them.
+On the NVN (VTX-HLE) path, every game follows the same rules on GPUs with up to 8 GiB of video
+memory. Eglantine keeps some memory free for render targets, sizes its image cache by what the
+game leaves, places large buffers and compressed textures in system memory when they no longer
+fit, and pauses optional shader preparation while memory is short. Larger cards are not affected,
+even when other programs use part of their memory. To try them on a larger card, set
+`EDEN_NX2_VRAM_LIMIT_MIB`, for example to `6144`.
 
 On AMD's proprietary Vulkan driver, Mario Kart World on the NVN (VTX-HLE) path keeps native
 mesh shaders in Auto mode and uses sparse residency for eligible terrain maps and texture
@@ -206,11 +290,6 @@ both tile switches.
 
 On the same driver, Mario Kart World looks ahead up to 96 draws for graphics pipelines
 and submits ready work sooner when only one or two batches are in flight.
-
-With up to 8 GiB of VRAM on that driver, Mario Kart World caps the default NVN image
-cache at 2816 MiB and retries transient allocation failures after the next present.
-On discrete GPUs in this range, the atlas switch also lets mipmapped BC textures use
-system memory under pressure.
 
 Vulkan sparse texture residency can keep replay recording while an accepted bind completes on
 the GPU. The next GPU work waits for that bind, and its image and released pages stay alive
@@ -240,6 +319,8 @@ target** setting applies to Vulkan VTX-HLE.
 ## Performance overlay
 
 **View > Show Performance Overlay** (default hotkey `Ctrl+V`) draws the **EGL PERF** panel over the running game. It shows emulation speed, FPS and frame-time statistics, a frame-time graph, host CPU and GPU load, RAM and VRAM use, busy emulator threads, and a limiter verdict.
+
+The GPU value is the share of the last second in which the GPU worked for Eglantine, with the current GPU clock beside it where the driver reports one. A high value at a low clock is not a heavy load. On the NVN (VTX-HLE) path it comes from Eglantine's own GPU time stamps; on the emulated GPU path it comes from the NVIDIA driver. `GPU*` means that other programs are included, because they use the GPU at the same time or because the driver only reports the whole GPU. A value with `≤` comes from the Windows counter behind Task Manager. That counter includes waiting time, so the real load can be much lower, and the limiter verdict ignores it. **GPU emulation** in the thread list is a CPU thread, not the graphics card.
 
 The **UI** configuration page has a **Performance Overlay** section. Its **Items** list controls which blocks the panel draws and in what order: check an item to show it, clear it to hide it, and drag the row to move it. Each row has a small grip on the left to show it can be dragged, and a highlight line shows where it will land. The available items are frame statistics, the frame-time graph, CPU and GPU names, host resources, CPU and GPU temperatures, host threads with their percentages, and the limiter verdict. The panel header stays at the top.
 

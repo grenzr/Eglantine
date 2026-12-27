@@ -15,7 +15,9 @@
 #include <QDesktopServices>
 #include <QUrl>
 
+#include "common/crash_record.h"
 #include "common/fs/path_util.h"
+#include "yuzu/crash_report.h"
 #include "common/logging.h"
 #include "common/settings.h"
 #include "core/core.h"
@@ -164,6 +166,22 @@ ConfigureDebugTab::ConfigureDebugTab(const Core::System& system_, QWidget* paren
     AddToggle(debugging_rows_, tr("Enable Verbose Reporting Services**"), QString(),
               Settings::values.reporting_services.GetValue(), true,
               [](bool value) { Settings::values.reporting_services = value; });
+    AddToggle(debugging_rows_, tr("Offer to send crash reports"),
+              tr("When a game crashes or stops presenting frames, Eglantine shows what it would "
+                 "send and asks before sending an anonymous diagnostic report. Nothing is sent "
+                 "unless you choose Send. Turning this off deletes pending reports."),
+              Settings::values.crash_report_offer.GetValue(), true,
+              [](bool value) {
+                  const bool was_on = Settings::values.crash_report_offer.GetValue();
+                  Settings::values.crash_report_offer = value;
+                  if (was_on && !value) {
+                      for (const auto& report : CrashReports::ReadPendingReports()) {
+                          CrashReports::DeletePendingReport(report.path);
+                      }
+                      Common::CrashRecord::Clear();
+                      Common::CrashRecord::Disable();
+                  }
+              });
     AddToggle(debugging_rows_, tr("Censor username in logs"), QString(),
               Settings::values.censor_username.GetValue(), true,
               [](bool value) { Settings::values.censor_username = value; });

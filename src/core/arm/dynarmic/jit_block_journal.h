@@ -3,16 +3,17 @@
 
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstddef>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <thread>
 #include <unordered_set>
-#include <vector>
 
 #include "common/common_types.h"
 
@@ -39,6 +40,8 @@ public:
 
     [[nodiscard]] std::optional<Block> Next(std::size_t& cursor) const;
 
+    [[nodiscard]] std::optional<Block> Latest() const;
+
     [[nodiscard]] std::size_t Size() const {
         return m_size.load(std::memory_order_acquire);
     }
@@ -50,6 +53,11 @@ public:
     void Flush();
 
 private:
+    static constexpr std::size_t PartBlocks = 4096;
+
+    [[nodiscard]] const Block& At(std::size_t index) const {
+        return m_parts[index / PartBlocks][index % PartBlocks];
+    }
     void Open();
     void Load();
     void WriterLoop(std::stop_token token);
@@ -62,8 +70,8 @@ private:
     std::once_flag m_open_once;
     std::filesystem::path m_path;
 
-    mutable std::mutex m_mutex;
-    std::vector<Block> m_blocks;
+    std::mutex m_mutex;
+    std::array<std::unique_ptr<Block[]>, MaxBlocks / PartBlocks> m_parts;
     std::unordered_set<u64> m_known;
     std::atomic<std::size_t> m_size{};
     std::atomic<std::size_t> m_loaded{};

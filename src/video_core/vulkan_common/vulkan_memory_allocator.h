@@ -132,6 +132,10 @@ namespace Vulkan {
             device_strict = device_strict_;
         }
 
+        void SetLimitedMemory(bool enabled) noexcept {
+            limited_memory.store(enabled, std::memory_order_relaxed);
+        }
+
         vk::Image CreateImage(const VkImageCreateInfo &ci, bool dedicated = false,
                               bool transient = false,
                               AllocationKind kind = AllocationKind::Other) const;
@@ -193,6 +197,7 @@ namespace Vulkan {
         mutable std::atomic<u32> pressure_events{0};
         AllocationSpills* spills{};
         bool device_strict{};
+        std::atomic<bool> limited_memory{};
         mutable std::array<VmaPool, VK_MAX_MEMORY_TYPES> transient_image_pools{};
         mutable std::mutex image_pool_mutex;
         mutable std::mutex buffer_type_mutex;

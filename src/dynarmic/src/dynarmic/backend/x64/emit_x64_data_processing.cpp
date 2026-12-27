@@ -135,7 +135,7 @@ static void EmitConditionalSelect(BlockOfCode& code, EmitContext& ctx, IR::Inst*
     const Xbyak::Reg then_ = ctx.reg_alloc.UseGpr(code, args[1]).changeBit(bitsize);
     const Xbyak::Reg else_ = ctx.reg_alloc.UseScratchGpr(code, args[2]).changeBit(bitsize);
 
-    code.mov(nzcv, dword[code.ABI_JIT_PTR + code.GetJitStateInfo().offsetof_cpsr_nzcv]);
+    code.mov(nzcv, dword[code.JIT_STATE + code.GetJitStateInfo().offsetof_cpsr_nzcv]);
 
     code.LoadRequiredFlagsForCondFromRax(args[0].GetImmediateCond());
 
@@ -897,13 +897,15 @@ static void EmitAdd(BlockOfCode& code, EmitContext& ctx, IR::Inst* inst, size_t 
 
     if (!carry_inst && !overflow_inst && !nzcv_inst && carry_in.IsImmediate() && !carry_in.GetImmediateU1()) {
         if (args[1].IsImmediate() && args[1].FitsInImmediateS32()) {
-            Xbyak::Reg const result = ctx.reg_alloc.UseScratchGpr(code, args[0]).changeBit(bitsize);
-            code.lea(result, code.ptr[result + args[1].GetImmediateS32()]);
+            Xbyak::Reg const op1 = ctx.reg_alloc.UseGpr(code, args[0]).changeBit(bitsize);
+            Xbyak::Reg const result = ctx.reg_alloc.ScratchGpr(code).changeBit(bitsize);
+            code.lea(result, code.ptr[op1 + args[1].GetImmediateS32()]);
             ctx.reg_alloc.DefineValue(code, inst, result);
         } else {
-            Xbyak::Reg const result = ctx.reg_alloc.UseScratchGpr(code, args[0]).changeBit(bitsize);
+            Xbyak::Reg const op1 = ctx.reg_alloc.UseGpr(code, args[0]).changeBit(bitsize);
             Xbyak::Reg const op2 = ctx.reg_alloc.UseGpr(code, args[1]).changeBit(bitsize);
-            code.lea(result, code.ptr[result + op2]);
+            Xbyak::Reg const result = ctx.reg_alloc.ScratchGpr(code).changeBit(bitsize);
+            code.lea(result, code.ptr[op1 + op2]);
             ctx.reg_alloc.DefineValue(code, inst, result);
         }
         return;
@@ -966,10 +968,16 @@ static void EmitAdd(BlockOfCode& code, EmitContext& ctx, IR::Inst* inst, size_t 
 
 void EmitX64::EmitAdd32(EmitContext& ctx, IR::Inst* inst) {
     EmitAdd(code, ctx, inst, 32);
+    if (const auto nzcv_inst = inst->GetAssociatedPseudoOperation(IR::Opcode::GetNZCVFromOp)) {
+        HoldHostFlags(nzcv_inst);
+    }
 }
 
 void EmitX64::EmitAdd64(EmitContext& ctx, IR::Inst* inst) {
     EmitAdd(code, ctx, inst, 64);
+    if (const auto nzcv_inst = inst->GetAssociatedPseudoOperation(IR::Opcode::GetNZCVFromOp)) {
+        HoldHostFlags(nzcv_inst);
+    }
 }
 
 static void EmitSub(BlockOfCode& code, EmitContext& ctx, IR::Inst* inst, int bitsize) {
@@ -1066,10 +1074,16 @@ static void EmitSub(BlockOfCode& code, EmitContext& ctx, IR::Inst* inst, int bit
 
 void EmitX64::EmitSub32(EmitContext& ctx, IR::Inst* inst) {
     EmitSub(code, ctx, inst, 32);
+    if (const auto nzcv_inst = inst->GetAssociatedPseudoOperation(IR::Opcode::GetNZCVFromOp)) {
+        HoldHostFlags(nzcv_inst);
+    }
 }
 
 void EmitX64::EmitSub64(EmitContext& ctx, IR::Inst* inst) {
     EmitSub(code, ctx, inst, 64);
+    if (const auto nzcv_inst = inst->GetAssociatedPseudoOperation(IR::Opcode::GetNZCVFromOp)) {
+        HoldHostFlags(nzcv_inst);
+    }
 }
 
 void EmitX64::EmitMul32(EmitContext& ctx, IR::Inst* inst) {
@@ -1477,6 +1491,20 @@ void EmitX64::EmitZeroExtendWordToLong(EmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
     const Xbyak::Reg64 result = ctx.reg_alloc.UseScratchGpr(code, args[0]);
     code.mov(result.cvt32(), result.cvt32());
+    ctx.reg_alloc.DefineValue(code, inst, result);
+}
+
+void EmitX64::EmitZeroExtendWordToQuad(EmitContext& ctx, IR::Inst* inst) {
+    auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+    if (args[0].IsImmediate() || args[0].IsInGpr(ctx.reg_alloc) || !code.HasHostFeature(HostFeature::SSE41)) {
+        const Xbyak::Reg32 source = ctx.reg_alloc.UseGpr(code, args[0]).cvt32();
+        const Xbyak::Xmm result = ctx.reg_alloc.ScratchXmm(code);
+        code.movd(result, source);
+        ctx.reg_alloc.DefineValue(code, inst, result);
+        return;
+    }
+    const Xbyak::Xmm result = ctx.reg_alloc.UseScratchXmm(code, args[0]);
+    code.insertps(result, result, 0b00001110);
     ctx.reg_alloc.DefineValue(code, inst, result);
 }
 

@@ -169,6 +169,7 @@ A variable applies to one launch and is read at start. [Basics](./user/Basics.md
 | `EDEN_TEST_REQUIRE_GPU` | [nvn-verification.mdx](./developer/nvn-verification.mdx) |
 | `EDEN_TEST_VK_DEVICE` | [nvn-verification.mdx](./developer/nvn-verification.mdx) |
 | `EDEN_TEST_VK_REPORT` | [nvn-verification.mdx](./developer/nvn-verification.mdx) |
+| `EGLANTINE_CRASH_REPORT_URL` | [Crash Reports](./user/CrashReports.mdx) |
 | `EGLANTINE_AMD_ATLAS_TILES` | [Performance](./user/Performance.mdx) |
 | `EGLANTINE_AMD_NATIVE_MESH` | [Performance](./user/Performance.mdx) |
 | `EGLANTINE_AMD_TERRAIN_TILES` | [Performance](./user/Performance.mdx) |
@@ -226,14 +227,15 @@ These have no other page. Names, accepted values and defaults come from the sour
 | `EGLANTINE_EXPERIMENTAL_STATIC_VERTEX_REPACK` | `1` forces on, `0` forces off | Static vertex repacking. When unset, the device's stride alignment decides. |
 | `EDEN_VK_COMPUTE_BIND_CACHE` | On; `0` disables | Skips repeated compute pipeline binds. |
 | `EDEN_NX2_NO_DESCRIPTOR_BUFFER` | Presence | Disables `VK_EXT_descriptor_buffer`. |
-| `EDEN_NX2_VRAM_LIMIT_MIB` | MiB | Limits the device-local memory the renderer sees. |
+| `EDEN_NX2_NV_GEOMETRY_PASSTHROUGH` | On; `0` disables | Uses `VK_NV_geometry_shader_passthrough` and `VK_NV_viewport_array2`. `0` lowers those shaders to plain geometry stages, as on other vendors. |
+| `EDEN_NX2_VRAM_LIMIT_MIB` | MiB | Limits the device-local memory the renderer sees. For example, `6144` makes a larger card behave like a 6 GB one. |
 
 ### CPU, threads and timing
 
 | Variable | Values | Effect |
 | --- | --- | --- |
 | `EDEN_HYBRID_CORES` | `0` disables | Thread placement on hybrid processors (Windows). |
-| `EDEN_NX2_REPLAY_CORE` | On; `0` disables | In Mario Kart World on hybrid processors with at least six performance cores (Windows), reserves one performance core for the VTX-HLE replay thread and runs command encoding on the efficiency cores. |
+| `EDEN_NX2_REPLAY_CORE` | On; `0` disables | On hybrid processors with at least six performance cores (Windows), reserves one performance core for the VTX-HLE replay thread, keeps every thread without a placement of its own off it, and runs command encoding on the efficiency cores. |
 | `EDEN_NX2_CNTFRQ` | Hz | Forces the guest counter frequency. |
 | `EDEN_NX2_CNTPCT_PAUSE` | `1` on, `0` off | Pauses the host in guest counter spin loops. On by default with SMT. |
 | `EDEN_NX2_INLINE_CNTPCT` | On; `0` disables | Reads the guest counter inline in JIT code. |
@@ -245,10 +247,11 @@ These have no other page. Names, accepted values and defaults come from the sour
 | `EDEN_NX2_PERF_SAFE` | Presence | Uses only the safe set of GPU performance options. |
 | `EDEN_NX2_PERF_VERIFY` | Off; `1` enables | Checks optimized paths against the plain ones. |
 | `EDEN_NX2_TRANSCODE_THREADS` | Number | Texture transcoding threads; defaults to a quarter of the cores, at least 2. |
-| `EDEN_SCARLETNX_DISPATCH_CACHE` | `1` on, `0` off | ScarletNX dispatch cache. On by default on Windows only. |
-| `EDEN_SCARLETNX_INPROCESS_LOADER` | Off; `1` enables | Loads ScarletNX code in the emulator process (Linux x86-64). |
+| `EDEN_SCARLETNX_PROFILE_BATCH` | On; `0` disables | Batches previously observed entries on matching code pages during ScarletNX JIT compilation. |
+| `EDEN_SCARLETNX_DISPATCH_CACHE` | `1` on, `0` off | ScarletNX dispatch cache. On by default on Linux and Windows. |
+| `EDEN_SCARLETNX_INPROCESS_LOADER` | On when the host allows; `0` disables, `1` forces | Loads ScarletNX code in the emulator process (Linux x86-64). Forcing it on a host without a safe W^X personality rejects compilation. |
 | `EDEN_SCARLETNX_FILE_RX` | Off; `1` enables | Maps ScarletNX code from its file; needs the in-process loader. |
-| `EDEN_SCARLETNX_PRUNE_HELPERS` | On; `0` disables | Drops unused helpers with the in-process loader. |
+| `EDEN_SCARLETNX_PRUNE_HELPERS` | On; `0` disables | Drops unused helpers from incremental modules on Linux x86-64. |
 | `EDEN_SCARLETNX_JIT_BUDGET` | Number | ScarletNX instruction budget. |
 | `EDEN_SCARLETNX_PROFILE` | Off; `1` enables | ScarletNX profiling. |
 | `EDEN_SCARLETNX_UNIT_CACHE` | Off; `1` enables | ScarletNX translation unit cache. |
@@ -426,11 +429,11 @@ VTX-HLE runs the graphics API of a game directly. Some of these defaults depend 
 | `EDEN_NX2_NVN_ASYNC_SUBMIT` | On; `0` disables | Submits command buffers to the driver from a helper thread. |
 | `EDEN_NX2_NVN_ASYNC_RELEASE` | On; `0` disables | Releases finished resources on a helper thread. |
 | `EDEN_NX2_NVN_EXPAND_HELPERS` | `0` to `8` | Helper threads that expand command lists with the submitting thread. By default a quarter of the hardware threads, at most three. |
-| `EDEN_NX2_NVN_EARLY_IDLE_US` | Microseconds, `2000` by default; `0` disables | In Mario Kart World, how much recording time passes before work is submitted early when the GPU has finished everything handed to it. |
+| `EDEN_NX2_NVN_EARLY_IDLE_US` | Microseconds, `500` by default; `0` disables | How much recording time passes before work is submitted early when the GPU has finished everything handed to it. |
 | `EDEN_NX2_NVN_SPARSE_SHARE` | `1` on, `0` off | Shares sparse memory. On by default for Mario Kart World. |
 | `EDEN_NX2_NVN_UBO_SNAPSHOT` | `0` off, `2` CPU writes only, anything else strict | Copies uniform data at record time. Strict by default for Ocarina of Time and Mario Kart World, off elsewhere. |
 | `EDEN_NX2_NVN_BC7_QUALITY` | One digit | Quality of GPU BC7 encoding; an invalid value uses the default. |
-| `EDEN_NX2_NVN_SMART_BC1`, `EDEN_NX2_NVN_SMART_BC45` | On; `0` disables | Parts of `EDEN_NX2_NVN_SMART_BC`: BC1 for opaque textures, BC4 and BC5 for one and two channels. |
+| `EDEN_NX2_NVN_SMART_BC1`, `EDEN_NX2_NVN_SMART_BC45`, `EDEN_NX2_NVN_SMART_BC7` | On; `0` disables | Parts of `EDEN_NX2_NVN_SMART_BC`: BC1 for opaque textures, BC4 and BC5 for one and two channels, BC7 for fine single-level textures and for background upgrades. |
 | `EDEN_NX2_NVN_BC_REFINE` | Off; any value except `0` enables | Refines smart BC encoding. |
 | `EDEN_NX2_NVN_BINDLESS_PRIME_MB` | MB, default `128` | Textures prepared ahead for bindless use. |
 | `EDEN_NX2_NVN_NO_ASTC_GPU`, `EDEN_NX2_NVN_NO_UNTILE_GPU`, `EDEN_NX2_NVN_NO_HOST_IMPORT` | Off; any value except `0` enables | Turns off GPU ASTC decoding, GPU untiling, or host memory import. |
@@ -506,11 +509,13 @@ Only the test programs and test scripts read these.
 | `EDEN_MUSIC_TEST_NUP`, `EDEN_MUSIC_TEST_OUT`, `EDEN_MUSIC_TEST_WAV`, `EDEN_MUSIC_TEST_COVER` | Path | Files for the music test. |
 | `EDEN_NVN_CENSUS_SKIP`, `EDEN_NVN_CENSUS_SUFFIX` | Text | API census filter and report suffix. |
 | `EDEN_NVN_COVERAGE_COOP`, `EDEN_NVN_COVERAGE_DEFAULT_HOST`, `EDEN_NVN_COVERAGE_JOBS`, `EDEN_NVN_COVERAGE_LIMIT`, `EDEN_NVN_COVERAGE_PREBUILT`, `EDEN_NVN_COVERAGE_WORKDIR` | Text or number; `6` jobs by default | Shader coverage run. |
+| `EDEN_NVN_GEOMETRY_PROGRAM_DIR` | Directory | Shader programs for the hidden geometry stage test. |
 | `EDEN_NVN_KEEP_SPV`, `EDEN_NVN_NAMES`, `EDEN_NVN_RAW_GLOBAL`, `EDEN_NVN_REPORT_SUFFIX`, `EDEN_NVN_RESULTS_DIR`, `EDEN_NVN_SHADER_DATA` | Text or path | NVN shader test options. |
 | `EDEN_NVN_SPIRV_VAL` | Path, or `none` to skip | SPIR-V validator. |
 | `EDEN_NVN_SPIRV_VAL_RESOLVED`, `EDEN_NVN_WORKER`, `EDEN_NVN_WORKERS` | Internal | Set by the test itself. |
 | `EDEN_NX2_TEST_FILTER_INPUT_RGBA`, `EDEN_NX2_TEST_FILTER_OUTPUT` | Path | Window filter test files. |
 | `EDEN_SCARLETNX_TEST_DISK_PARENT` | Directory | Where the ScarletNX test keeps files. |
 | `EDEN_TEST_BC_ENCODER_BASE_SPV` | Path | Baseline shader for the BC encoder test. |
+| `EDEN_TEST_ASTC_DIR`, `EDEN_TEST_ASTC_DUMP` | Directory; switch | ASTC textures for the hidden BC encoder benchmark, and whether it writes the decoded pictures. |
 | `EGLANTINE_SHADER_BENCH`, `EGLANTINE_SHADER_BENCH_OUT` | Path | Shader benchmark input and output. |
 | `EGLANTINE_WARM_IDENTITY`, `EGLANTINE_WARM_IDENTITY_OUT` | Path | Warm cache identity test input and output. |

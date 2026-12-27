@@ -11,6 +11,8 @@
 
 namespace Vulkan::Nvn {
 
+void RaiseReplayPriority();
+
 class CommandStream {
 public:
     explicit CommandStream(const vk::DeviceDispatch& direct);

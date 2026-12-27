@@ -7,6 +7,7 @@
 #pragma once
 
 #include <array>
+#include <condition_variable>
 #include <filesystem>
 #include <functional>
 #include <list>
@@ -16,6 +17,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -28,17 +30,30 @@
 
 namespace FileSys {
 
+class ZstdSeekReader;
+
 struct NupSpillFile {
     ~NupSpillFile();
 
+    void Cancel();
+
     std::mutex mutex;
+    std::condition_variable changed;
     std::filesystem::path path;
     Common::FS::IOFile file;
-    bool attempted{};
+    std::shared_ptr<ZstdSeekReader> seek;
+    u64 written{};
+    u32 waiting{};
+    bool started{};
+    bool done{};
+    bool failed{};
+    bool cancelled{};
+    std::jthread worker;
 };
 
 struct NupDecompressCache {
     static constexpr std::size_t DefaultCap = 128 * 1024 * 1024;
+    static constexpr std::size_t HeadCap = 16 * 1024 * 1024;
 
     using Buffer = Common::ScratchBuffer<u8>;
     using Entry = std::pair<std::size_t, Buffer>;
@@ -50,7 +65,26 @@ struct NupDecompressCache {
     std::size_t cap{DefaultCap};
     std::filesystem::path spill_dir;
     u64 keep_limit{};
+    bool random_access{true};
+    bool cancelled{};
     std::unordered_map<std::size_t, std::shared_ptr<NupSpillFile>> spills;
+    std::unordered_map<std::size_t, std::shared_ptr<const std::vector<u8>>> heads;
+    std::size_t head_bytes{};
+
+    std::shared_ptr<const std::vector<u8>> FindHead(std::size_t file_index) const {
+        const auto it = heads.find(file_index);
+        return it == heads.end() ? nullptr : it->second;
+    }
+
+    void InsertHead(std::size_t file_index, std::shared_ptr<const std::vector<u8>> head) {
+        if (head_bytes + head->size() > HeadCap) {
+            heads.clear();
+            head_bytes = 0;
+        }
+        auto& entry = heads[file_index];
+        head_bytes += head->size() - (entry ? entry->size() : 0);
+        entry = std::move(head);
+    }
 
     Buffer* Find(std::size_t file_index) {
         const auto it = index.find(file_index);
@@ -82,6 +116,7 @@ struct NupDecompressCache {
         auto& spill = spills[file_index];
         if (!spill) {
             spill = std::make_shared<NupSpillFile>();
+            spill->cancelled = cancelled;
         }
         return spill;
     }
@@ -128,12 +163,13 @@ public:
 
     static constexpr u64 DefaultKeepLimit = u64{32} << 30;
     void KeepUnpackedFiles(u64 limit = DefaultKeepLimit);
+    void CancelReads();
 
     static VirtualDir MergeShadowDirs(const VirtualDir& base, const VirtualDir& overlay);
 
     explicit NupContainer(VirtualFile file_,
                           std::size_t memory_cache_cap = NupDecompressCache::DefaultCap,
-                          std::filesystem::path spill_dir_ = {});
+                          std::filesystem::path spill_dir_ = {}, bool random_access = true);
     ~NupContainer();
 
     Loader::ResultStatus GetStatus() const {
@@ -202,6 +238,7 @@ private:
     };
 
     bool Parse();
+    std::optional<u64> FindSwitch2Program();
     bool ParseMeta(PackageInfo& package);
     bool ValidateDirTree() const;
     void ResolveSiblingRomFS();
@@ -228,6 +265,7 @@ private:
     std::vector<FileNode> files;
     std::vector<u32> children;
     std::vector<PackageInfo> packages;
+    std::optional<u64> switch2_program;
 
     std::vector<VirtualDir> exefs_dir_cache;
     std::vector<VirtualDir> romfs_dir_cache;

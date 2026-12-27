@@ -33,6 +33,26 @@ def make_splat(root):
 
 
 class CommandTest(unittest.TestCase):
+    def test_default_base_prefers_upstream_branch(self):
+        class Result:
+            def __init__(self, returncode, stdout=""):
+                self.returncode = returncode
+                self.stdout = stdout
+
+        probed = []
+
+        def fake_git(*args, check=True):
+            if args[:2] == ("rev-parse", "--abbrev-ref"):
+                return Result(0, "origin/topic\n")
+            if args[:3] == ("rev-parse", "--verify", "--quiet"):
+                probed.append(args[3])
+                return Result(0, "abc\n")
+            return Result(1, "")
+
+        with mock.patch.object(MODULE, "git", side_effect=fake_git):
+            self.assertEqual(MODULE.default_base(), "origin/topic")
+        self.assertEqual(probed, ["origin/topic^{commit}"])
+
     def test_strip_launchers(self):
         self.assertEqual(
             MODULE.strip_launchers(["ccache", "/usr/bin/clang++", "-c", "a.cpp"]),

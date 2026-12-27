@@ -34,9 +34,10 @@ struct A64JitState {
     static constexpr size_t RSB_PTR_MASK = RSB_SIZE - 1;
 
     std::array<u64, 31> reg{};
+    volatile u32 halt_reason = 0;
+    u32 cpsr_nzcv = 0;
     u64 sp = 0;
     u64 pc = 0;
-    u32 cpsr_nzcv = 0;
     u32 fpsr_exc = 0;
     u32 fpsr_qc = 0;
     u32 fpcr = 0;
@@ -45,7 +46,6 @@ struct A64JitState {
 
     u32 guest_MXCSR = 0x00001f80;
     u32 asimd_MXCSR = 0x00009fc0;
-    volatile u32 halt_reason = 0;
 
     u8 exclusive_state = 0;
     u32 rsb_ptr = 0;

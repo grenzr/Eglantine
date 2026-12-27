@@ -1,0 +1,39 @@
+---
+title: "ADR 0036: Crash reports can include an optional redacted log tail"
+sidebar_label: "0036 Optional redacted crash logs"
+---
+
+# ADR 0036: Crash reports can include an optional redacted log tail
+
+- Status: Accepted; amended by [ADR 0037](./0037-manual-bug-reports-and-attachments.mdx)
+- Date: 2026-12-25
+
+## Context
+
+The small automatic report from ADR 0035 carries the failure, build, game ID, settings and
+hardware summary, but maintainers also need recent log lines to understand what a game was doing
+before a crash, freeze or device loss. Full logs can contain home paths, user names, IP addresses,
+mod names and other text written by the game or user.
+
+## Decision
+
+- A pending report may carry a snapshot of the last 256 KiB of `eglantine_log.txt` from the failed
+  session. It is captured next to the pending record when the failure is recorded or recovered
+  from the previous session's rotated log before another startup can replace it.
+- Before the log is stored in the pending snapshot or shown in the dialog, Eglantine redacts the
+  current home directory (both slash styles), `/home/<name>` and `/Users/<name>` paths, the
+  environment user name, and IPv4 addresses. The log is still shown in **Show report details**
+  and the dialog has an **Include recent log** checkbox, enabled by default only when a log is
+  available; the player can uncheck it before choosing **Send report**.
+- The server accepts an optional `log` string in the fixed report schema, capped at 512 KiB,
+  with the same consent, retention and erasure rules as the rest of the report. The privacy notice
+  and policy version (now 2) describe the log possibility and redaction limits.
+- Redaction is best effort; the preview is the source of truth for the player before consent.
+
+## Consequences
+
+- Maintainers get enough log context to diagnose crashes, freezes and launch failures without
+  asking players to upload full logs manually.
+- Logs are somewhat larger than the metadata-only report: the upload limit grows to 1 MiB and
+  nginx allows 2 MiB request bodies. Adding fields or changing redaction requires updating the
+  privacy notice and policy version.

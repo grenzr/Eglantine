@@ -486,6 +486,9 @@ public:
     }
 
     U128 ZeroExtendToQuad(const UAny& a) {
+        if (a.GetType() == Type::U32) {
+            return Inst<U128>(Opcode::ZeroExtendWordToQuad, a);
+        }
         return Inst<U128>(Opcode::ZeroExtendLongToQuad, ZeroExtendToLong(a));
     }
 

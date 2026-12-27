@@ -97,7 +97,7 @@ const RtAPI* ArmScarletNx64::Runtime() {
 ArmScarletNx64::ArmScarletNx64(std::shared_ptr<ScarletNxProcess> process)
     : ArmInterface{true}, m_process{std::move(process)} {
     const char* value = std::getenv("EDEN_SCARLETNX_DISPATCH_CACHE");
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__linux__)
     const bool use_cache = !value || std::string_view{value} != "0";
 #else
     const bool use_cache = value && std::string_view{value} == "1";

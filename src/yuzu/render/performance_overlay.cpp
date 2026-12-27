@@ -3,7 +3,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <numeric>
 #include <utility>
 
 #include <QCoreApplication>
@@ -73,26 +72,18 @@ double Percentile(const std::vector<double>& sorted_ms, double fraction) {
     return sorted_ms[std::clamp<long>(index, 0, static_cast<long>(sorted_ms.size()) - 1)];
 }
 
-std::vector<double> Tail(const std::vector<double>& frames, double span_ms) {
-    double sum = 0.0;
-    size_t first = frames.size();
-    while (first > 0 && sum + frames[first - 1] <= span_ms) {
-        sum += frames[--first];
-    }
-    return {frames.begin() + static_cast<std::ptrdiff_t>(first), frames.end()};
-}
-
 bool IsKeyThread(const std::string& name) {
     return name == "GPU" || name == "GPUBack" || name == "CPUThread" || name == "VulkanWorker" ||
-           name == "VulkanPresent" || name.starts_with("CPUCore_");
+           name == "VulkanPresent" || name == "NvnReplay" || name == "NvnEncode" ||
+           name.starts_with("CPUCore_");
 }
 
 QString DescribeThread(const std::string& name) {
     if (name == "GPU") {
-        return QObject::tr("GPU thread: emulated GPU command processing");
+        return QObject::tr("CPU thread for emulated GPU commands");
     }
     if (name == "GPUBack") {
-        return QObject::tr("GPU back thread: emulated GPU methods");
+        return QObject::tr("CPU thread for emulated GPU methods");
     }
     if (name.starts_with("CPUCore_")) {
         return QObject::tr("Guest CPU core %1 (includes guest spin-waits)")
@@ -104,7 +95,23 @@ QString DescribeThread(const std::string& name) {
     if (name == "VulkanWorker") {
         return QObject::tr("Vulkan submit worker");
     }
+    if (name == "NvnReplay") {
+        return QObject::tr("NVN replay thread (CPU)");
+    }
+    if (name == "NvnEncode") {
+        return QObject::tr("NVN Vulkan recording thread (CPU)");
+    }
     return QObject::tr("Vulkan present thread");
+}
+
+QString ThreadLabel(const std::string& name) {
+    if (name == "GPU") {
+        return QObject::tr("GPU emulation");
+    }
+    if (name == "GPUBack") {
+        return QObject::tr("GPU emu. back");
+    }
+    return QString::fromStdString(name);
 }
 
 struct Span {
@@ -396,18 +403,19 @@ void PerformanceOverlay::Tick() {
                       recent.end());
 
     m_frames = {};
-    const std::vector<double> second = Tail(recent, 1000.0);
-    if (!second.empty()) {
-        std::vector<double> ten = Tail(recent, 10000.0);
+    const std::vector<double> second = PerfFrameTail(recent, 1000.0);
+    const bool presenting =
+        !m_system.GetPerfStats().GetRecentFrameTimes(std::chrono::seconds{1}).empty();
+    if (presenting && !second.empty()) {
+        std::vector<double> ten = PerfFrameTail(recent, 10000.0);
         std::sort(ten.begin(), ten.end());
         std::vector<double> sorted_second = second;
         std::sort(sorted_second.begin(), sorted_second.end());
 
-        const double sum = std::accumulate(second.begin(), second.end(), 0.0);
         const double median_ten = Percentile(ten, 0.5);
         m_frames.valid = true;
-        m_frames.avg_ms = sum / second.size();
-        m_frames.fps = sum > 0 ? 1000.0 * second.size() / sum : 0.0;
+        m_frames.fps = PerfFrameRate(recent, 1000.0);
+        m_frames.avg_ms = m_frames.fps > 0 ? 1000.0 / m_frames.fps : 0.0;
         m_frames.max_ms = sorted_second.back();
         m_frames.median_ms = Percentile(sorted_second, 0.5);
         m_frames.low1_fps = 1000.0 / std::max(0.001, Percentile(ten, 0.99));
@@ -456,21 +464,22 @@ QString PerformanceOverlay::Limiter() const {
         limit -= BusyHysteresis;
     }
     const bool saturated = busiest && busiest->busy_max >= limit;
-    const double gpu = m_host.gpu_busy.value_or(0.0);
-
-    if (m_frames.valid && m_frames.median_ms > 0 && !saturated && gpu < 90) {
-        const double periods = std::round(m_frames.median_ms / VsyncMs);
-        if (periods >= 1 && periods <= 4 &&
-            std::abs(m_frames.median_ms - periods * VsyncMs) < 0.05 * periods * VsyncMs &&
-            m_frames.fps >= 0.95 * 1000.0 / (periods * VsyncMs)) {
-            return tr("Steady cap (speed limit or vsync; Ctrl+U uncaps)");
-        }
-    }
-    if (m_host.gpu_busy && gpu >= 90) {
-        return m_host.gpu_busy_device_wide ? tr("Host GPU (device-wide load)") : tr("Host GPU");
-    }
-    if (saturated) {
+    const PerfLimit found =
+        FindPerfLimit({.median_ms = m_frames.valid ? m_frames.median_ms : 0.0,
+                       .fps = m_frames.fps,
+                       .thread_saturated = saturated,
+                       .gpu = m_host.gpu});
+    switch (found) {
+    case PerfLimit::SteadyCap:
+        return tr("Steady cap (speed limit or vsync; Ctrl+U uncaps)");
+    case PerfLimit::Gpu:
+        return tr("Host GPU");
+    case PerfLimit::SharedGpu:
+        return tr("Host GPU (shared with other programs)");
+    case PerfLimit::Thread:
         return DescribeThread(busiest->name);
+    case PerfLimit::Waiting:
+        break;
     }
     return tr("No thread saturated: sync/latency bound");
 }
@@ -661,16 +670,24 @@ void PerformanceOverlay::Paint(QPainter& p, const QSize& size) {
                   {{tr("CPU "), Dim},
                    {percent(m_host.process_cpu), White},
                    {QStringLiteral("  "), Dim},
-                   {m_host.gpu_busy_device_wide ? tr("GPU* ") : tr("GPU "), Dim},
-                   {percent(m_host.gpu_busy),
-                    m_host.gpu_busy ? BusyColour(*m_host.gpu_busy * 0.95) : White},
+                   {m_host.gpu.IncludesOthers() ? tr("GPU* ") : tr("GPU "), Dim},
+                   {(m_host.gpu.UpperBound() && m_host.gpu.percent ? QStringLiteral("\u2264")
+                                                                   : QString{}) +
+                        percent(m_host.gpu.percent),
+                    m_host.gpu.percent && !m_host.gpu.UpperBound()
+                        ? BusyColour(*m_host.gpu.percent * 0.95)
+                        : White},
+                   {m_host.gpu_clock_mhz
+                        ? QStringLiteral(" %1GHz").arg(*m_host.gpu_clock_mhz / 1000.0, 0, 'f', 1)
+                        : QString{},
+                    Dim},
                    {QStringLiteral("  "), Dim}});
         const u64 ram_total = Common::GetMemInfo().TotalPhysicalMemory;
         if (m_host.ram_used && ram_total) {
             x = spans(x, y,
                       {{tr("RAM "), Dim},
                        {gib(*m_host.ram_used), fill_colour(*m_host.ram_used, ram_total)},
-                       {QStringLiteral("/%1 GiB  ").arg(gib(ram_total)), Dim}});
+                       {QStringLiteral("/%1  ").arg(gib(ram_total)), Dim}});
         }
         if (m_vram_used && m_vram_total) {
             spans(x, y,
@@ -716,7 +733,7 @@ void PerformanceOverlay::Paint(QPainter& p, const QSize& size) {
             const int cx = Pad + column * (column_width + ColumnGap);
             const int cy = y + row * LineHeight;
 
-            QString name = QString::fromStdString(group.name);
+            QString name = ThreadLabel(group.name);
             if (group.count > 1) {
                 name += QStringLiteral(" x%1").arg(group.count);
             }

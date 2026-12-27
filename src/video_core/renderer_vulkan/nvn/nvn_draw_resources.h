@@ -6,6 +6,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <chrono>
@@ -229,70 +230,98 @@ enum class BreakCause : u32 {
     }
 }
 
+class ReplayCounter {
+public:
+    void operator++() noexcept {
+        *this += 1;
+    }
+    void operator++(int) noexcept {
+        *this += 1;
+    }
+    void operator+=(u64 amount) noexcept {
+        value.store(value.load(std::memory_order_relaxed) + amount, std::memory_order_relaxed);
+    }
+    [[nodiscard]] u64 load(std::memory_order order = std::memory_order_relaxed) const noexcept {
+        return value.load(order);
+    }
+    [[nodiscard]] operator u64() const noexcept {
+        return load();
+    }
+
+private:
+    std::atomic<u64> value{};
+};
+
 struct DrawCounters {
-    std::atomic<u64> draws{};
-    std::atomic<u64> draws_skipped{};
-    std::atomic<u64> draws_skipped_async{};
-    std::atomic<u64> pass_begins{};
-    std::atomic<u64> sampled_in_general{};
-    std::atomic<u64> feedback_overlapping{};
-    std::atomic<u64> feedback_disjoint{};
-    std::atomic<u64> feedback_skipped{};
-    std::atomic<u64> elided_push_constants{};
-    std::atomic<u64> elided_descriptors{};
-    std::atomic<u64> elided_vertex_binds{};
-    std::atomic<u64> elided_index_binds{};
-    std::atomic<u64> driver_bank_uploads{};
-    std::atomic<u64> handle_bank_uploads{};
-    std::atomic<u64> pipeline_state_reuses{};
-    std::atomic<u64> vertex_stage_passes{};
-    std::atomic<u64> vertex_stage_ranges{};
-    std::atomic<u64> vertex_stage_regions{};
-    std::atomic<u64> vertex_stage_bytes{};
-    std::atomic<u64> vertex_stage_reused_ranges{};
-    std::atomic<u64> vertex_stage_reused_bytes{};
-    std::atomic<u64> vertex_stage_binds{};
-    std::atomic<u64> index_stage_binds{};
+    ReplayCounter draws{};
+    ReplayCounter draws_skipped{};
+    ReplayCounter draws_skipped_async{};
+    ReplayCounter shapes_absent{};
+    ReplayCounter shapes_left_open{};
+    ReplayCounter depth_passes_left_out{};
+    ReplayCounter pass_begins{};
+    ReplayCounter sampled_in_general{};
+    ReplayCounter image_set_hits{};
+    ReplayCounter image_set_misses{};
+    ReplayCounter table_entries_empty{};
+    ReplayCounter feedback_overlapping{};
+    ReplayCounter feedback_disjoint{};
+    ReplayCounter feedback_skipped{};
+    ReplayCounter elided_push_constants{};
+    ReplayCounter elided_descriptors{};
+    ReplayCounter elided_vertex_binds{};
+    ReplayCounter elided_index_binds{};
+    ReplayCounter driver_bank_uploads{};
+    ReplayCounter handle_bank_uploads{};
+    ReplayCounter pipeline_state_reuses{};
+    ReplayCounter vertex_stage_passes{};
+    ReplayCounter vertex_stage_ranges{};
+    ReplayCounter vertex_stage_regions{};
+    ReplayCounter vertex_stage_bytes{};
+    ReplayCounter vertex_stage_reused_ranges{};
+    ReplayCounter vertex_stage_reused_bytes{};
+    ReplayCounter vertex_stage_binds{};
+    ReplayCounter index_stage_binds{};
     std::atomic<u64> shadow_chunks_created{};
     std::atomic<u64> shadow_chunks_destroyed{};
-    std::atomic<u64> pass_breaks{};
-    std::atomic<u64> descriptors_unsupported{};
-    std::array<std::atomic<u64>, static_cast<size_t>(BreakCause::Count)> break_causes{};
-    std::atomic<u64> inline_updates{};
-    std::atomic<u64> inline_updates_superseded{};
-    std::atomic<u64> inline_update_barriers{};
-    std::atomic<u64> inline_flushes_without_copy{};
-    std::atomic<u64> uniform_snapshot_binds{};
-    std::atomic<u64> uniform_snapshot_upload_bytes{};
-    std::atomic<u64> uniform_snapshot_layers{};
-    std::atomic<u64> feedback_copies{};
-    std::atomic<u64> feedback_unsupported{};
-    std::atomic<u64> placeholder_copies{};
-    std::atomic<u64> feedback_depth{};
-    std::atomic<u64> feedback_color{};
-    std::atomic<u64> barriers_kept{};
-    std::atomic<u64> barriers_without_wait{};
-    std::atomic<u64> flip_transitions{};
-    std::atomic<u64> flip_targets_replaced{};
-    std::atomic<u64> feedback_repeat{};
-    std::atomic<u64> render_targets_ops{};
-    std::atomic<u64> render_targets_same{};
-    std::array<std::array<std::atomic<u64>, 16>, 2> fallbacks{};
-    std::atomic<u64> dispatches{};
-    std::atomic<u64> dispatches_indirect{};
-    std::atomic<u64> dispatches_skipped{};
-    std::atomic<u64> frames_with_async_skips{};
-    std::atomic<u64> dispatch_groups{};
-    std::atomic<u64> shadow_creates{};
-    std::atomic<u64> shadow_redirects{};
-    std::atomic<u64> shadow_flush_segment{};
-    std::atomic<u64> shadow_flush_conflict{};
-    std::atomic<u64> shadow_flush_raw{};
-    std::atomic<u64> shadow_bytes_in{};
-    std::atomic<u64> shadow_bytes_out{};
-    std::atomic<u64> shadow_skipped_alias{};
-    std::atomic<u64> shadow_skipped_open_pass{};
-    std::atomic<u64> shadow_skipped_no_room{};
+    ReplayCounter pass_breaks{};
+    ReplayCounter descriptors_unsupported{};
+    std::array<ReplayCounter, static_cast<size_t>(BreakCause::Count)> break_causes{};
+    ReplayCounter inline_updates{};
+    ReplayCounter inline_updates_superseded{};
+    ReplayCounter inline_update_barriers{};
+    ReplayCounter inline_flushes_without_copy{};
+    ReplayCounter uniform_snapshot_binds{};
+    ReplayCounter uniform_snapshot_upload_bytes{};
+    ReplayCounter uniform_snapshot_layers{};
+    ReplayCounter feedback_copies{};
+    ReplayCounter feedback_unsupported{};
+    ReplayCounter placeholder_copies{};
+    ReplayCounter feedback_depth{};
+    ReplayCounter feedback_color{};
+    ReplayCounter barriers_kept{};
+    ReplayCounter barriers_without_wait{};
+    ReplayCounter flip_transitions{};
+    ReplayCounter flip_targets_replaced{};
+    ReplayCounter feedback_repeat{};
+    ReplayCounter render_targets_ops{};
+    ReplayCounter render_targets_same{};
+    std::array<std::array<ReplayCounter, 16>, 2> fallbacks{};
+    ReplayCounter dispatches{};
+    ReplayCounter dispatches_indirect{};
+    ReplayCounter dispatches_skipped{};
+    ReplayCounter frames_with_async_skips{};
+    ReplayCounter dispatch_groups{};
+    ReplayCounter shadow_creates{};
+    ReplayCounter shadow_redirects{};
+    ReplayCounter shadow_flush_segment{};
+    ReplayCounter shadow_flush_conflict{};
+    ReplayCounter shadow_flush_raw{};
+    ReplayCounter shadow_bytes_in{};
+    ReplayCounter shadow_bytes_out{};
+    ReplayCounter shadow_skipped_alias{};
+    ReplayCounter shadow_skipped_open_pass{};
+    ReplayCounter shadow_skipped_no_room{};
 };
 
 struct DrawResources {
@@ -314,6 +343,9 @@ struct DrawResources {
     DrawCounters counters;
     void NoteAsyncSkips(u64 present);
     u64 noted_draw_skips{};
+    u64 noted_shapes_absent{};
+    u64 noted_shapes_left_open{};
+    u64 noted_depth_passes{};
     u64 async_skip_lines{};
 
     struct FrameTrace {
@@ -331,6 +363,8 @@ struct DrawResources {
     std::unordered_set<u64> unsubmitted_programs;
     u32 mkw_ground_id{};
     u64 mkw_ground_serial{};
+    std::array<u8, 3> mkw_grass_source{};
+    u32 mkw_grass_source_lines{};
     struct ParsedComputeControl {
         bool clear_grass_counter{};
         std::optional<VC::NvnControl> control;
@@ -391,9 +425,13 @@ struct DrawResources {
 
 
     vk::Buffer dummy_buffer;
+    vk::Buffer missing_input_buffer;
     std::array<DummyImage, 7> dummy_images;
     VkImageView DummyView(VkImageViewType type);
     VkBuffer DummyBuffer();
+    [[nodiscard]] VkBuffer MissingInputBuffer() const {
+        return *missing_input_buffer;
+    }
 
     vk::Buffer sink_buffer;
     [[nodiscard]] u64 SinkSlice(u64 program_hash, u32 stage, u32 slot);
