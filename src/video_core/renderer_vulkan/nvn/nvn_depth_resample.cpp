@@ -4,6 +4,7 @@
 #include <array>
 #include <span>
 
+#include "common/common_types.h"
 #include "video_core/host_shaders/full_screen_triangle_vert_spv.h"
 #include "video_core/host_shaders/nvn_depth_resample_frag_spv.h"
 #include "video_core/renderer_vulkan/nvn/nvn_depth_resample.h"
