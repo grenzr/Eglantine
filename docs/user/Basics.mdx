@@ -18,6 +18,10 @@ See [the requirements page](https://archive.is/sv83h) for recommended and minimu
 
 The GPU needs to support OpenGL 4.6 ([compatibility list](https://opengl.gpuinfo.org/)) or Vulkan 1.1 ([compatibility list](https://vulkan.gpuinfo.org/)). The CPU must support FMA for an optimal gameplay experience.
 
+Eglantine targets the Nintendo Switch 2, which uses a custom Nvidia T239 with an 8-core ARM Cortex-A78C CPU (6 cores available to games), an Ampere GPU with 1,536 CUDA cores (about 3.07 TFLOPS docked and 1.71 TFLOPS handheld), and 12 GB of LPDDR5X memory (9 GB available to games and 3 GB reserved for the OS, at 102 GB/s docked and 68 GB/s handheld). Eglantine's provisional recommendation for running games is 16 GB of system RAM and 8 GB of VRAM on a dedicated GPU.
+
+When a game launches, Eglantine checks total system memory and the selected Vulkan device's video memory. If the system has less than 16 GB of RAM, less than 8 GB of VRAM, integrated graphics, or software rendering, a hardware target card shows the detected GPU and RAM against the provisional target, with **Continue** to start the game, **Cancel** to stop it, and **Don't show this warning again** to save the skip as `skip_hardware_warning` in the UI section of `qt-config.ini`. The card notes that the minimum requirements for emulating games with Eglantine are being updated constantly.
+
 If your GPU doesn't support or is just behind by a minor version, see Mesa environment variables below (*nix only*).
 
 ## Releases and versions

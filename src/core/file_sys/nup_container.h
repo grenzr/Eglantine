@@ -51,6 +51,18 @@ struct NupSpillFile {
     std::jthread worker;
 };
 
+struct NupLoadingFile {
+    ~NupLoadingFile();
+
+    std::mutex mutex;
+    std::condition_variable changed;
+    Common::ScratchBuffer<u8> data;
+    std::size_t written{};
+    bool done{};
+    bool failed{};
+    std::jthread worker;
+};
+
 struct NupDecompressCache {
     static constexpr std::size_t DefaultCap = 128 * 1024 * 1024;
     static constexpr std::size_t HeadCap = 16 * 1024 * 1024;
@@ -70,6 +82,7 @@ struct NupDecompressCache {
     std::unordered_map<std::size_t, std::shared_ptr<NupSpillFile>> spills;
     std::unordered_map<std::size_t, std::shared_ptr<const std::vector<u8>>> heads;
     std::size_t head_bytes{};
+    std::unordered_map<std::size_t, std::shared_ptr<NupLoadingFile>> loading;
 
     std::shared_ptr<const std::vector<u8>> FindHead(std::size_t file_index) const {
         const auto it = heads.find(file_index);
@@ -110,6 +123,23 @@ struct NupDecompressCache {
         bytes += data.size();
         lru.emplace_front(file_index, std::move(data));
         index.emplace(file_index, lru.begin());
+    }
+
+    std::vector<std::shared_ptr<NupLoadingFile>> TakeLoaded() {
+        std::vector<std::shared_ptr<NupLoadingFile>> ended;
+        for (auto it = loading.begin(); it != loading.end();) {
+            std::scoped_lock lock{it->second->mutex};
+            if (!it->second->done && !it->second->failed) {
+                ++it;
+                continue;
+            }
+            if (it->second->done) {
+                Insert(it->first, it->second->data);
+            }
+            ended.push_back(it->second);
+            it = loading.erase(it);
+        }
+        return ended;
     }
 
     std::shared_ptr<NupSpillFile> GetSpill(std::size_t file_index) {

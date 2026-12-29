@@ -89,6 +89,8 @@ public:
 
     bool IsCommandProcessingTimeEstimatorVersion5Supported() const;
 
+    bool IsProcessingTimeEstimateKnown() const;
+
     bool IsAudioRendererProcessingTimeLimit70PercentSupported() const;
 
     bool IsAudioRendererProcessingTimeLimit75PercentSupported() const;

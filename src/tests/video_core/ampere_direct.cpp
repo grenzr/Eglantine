@@ -735,6 +735,43 @@ TEST_CASE("Direct Ampere BRX finds a jump table loaded before an if/else",
     }
 }
 
+TEST_CASE("Direct Ampere BRX keeps its table next to a narrow surface load",
+          "[ampere_direct][video_core]") {
+    const auto code_with_load = [](u32 rd, u32 mask) {
+        const auto brx_rel = Rel50(-6 * 16);
+        const auto self_rel = Rel50(-16);
+        return std::vector<Instruction>{
+            NOP,
+            {{0x04047817U, 1U, 0x03800000U, Sched}},
+            {{0x04047819U, 2U, 0x000006ffU, Sched}},
+            {{0x04047b82U, (1U << 22), 0x00000800U, Sched}},
+            {{0x08007b97U | (rd << 16), 0x60804800U, 0x001f4000U | (mask << 8), Sched}},
+            {{0x04007949U, brx_rel[0], 0x03800000U | brx_rel[1], Sched}},
+            {{0x00057802U, 11U, 0xf00U, Sched}},
+            EXIT,
+            {{0x00057802U, 22U, 0xf00U, Sched}},
+            EXIT,
+            {{0x00007947U, self_rel[0], 0x03800000U | self_rel[1], Sched}},
+        };
+    };
+    for (const u32 mask : {0x1U, 0x3U}) {
+        CAPTURE(mask);
+        IrPools pools;
+        CHECK_NOTHROW(TranslateDirect(pools, code_with_load(2U, mask), {6U * 16U, 8U * 16U}));
+    }
+    for (const u32 mask : {0x7U, 0xfU}) {
+        CAPTURE(mask);
+        IrPools pools;
+        CHECK_THROWS_AS(TranslateDirect(pools, code_with_load(2U, mask), {6U * 16U, 8U * 16U}),
+                        Shader::NotImplementedException);
+    }
+    for (const u32 mask : {0x1U, 0xfU}) {
+        CAPTURE(mask);
+        IrPools pools;
+        CHECK_NOTHROW(TranslateDirect(pools, code_with_load(8U, mask), {6U * 16U, 8U * 16U}));
+    }
+}
+
 TEST_CASE("Direct Ampere SULD keeps strong memory order", "[ampere_direct][video_core]") {
     for (const auto& [word, barriers] : {std::pair{0x001f4100U, 2U}, std::pair{0x001e8100U, 0U}}) {
         CAPTURE(word);
@@ -747,6 +784,104 @@ TEST_CASE("Direct Ampere SULD keeps strong memory order", "[ampere_direct][video
         const auto program = TranslateDirect(pools, code);
         CHECK(CountOpcode(program, Shader::IR::Opcode::ImageRead) == 1U);
         CHECK(CountOpcode(program, Shader::IR::Opcode::DeviceMemoryBarrier) == barriers);
+    }
+}
+
+TEST_CASE("Direct Ampere reads and reduces surfaces through a register handle",
+          "[ampere_direct][video_core]") {
+    SECTION("load") {
+        const std::array<Instruction, 4> code{{
+            {{0x00037a02U, 0x00c00000U, 0x00000f00U, Sched}},
+            {{0x06007998U, 0x20000000U, 0x001e0103U, Sched}},
+            {{0x02007386U, 0U, 0x0010a900U, Sched}},
+            EXIT,
+        }};
+        IrPools pools;
+        const auto program = TranslateDirect(pools, code);
+        CHECK(CountOpcode(program, Shader::IR::Opcode::ImageRead) == 1U);
+    }
+    SECTION("reduction") {
+        const std::array<Instruction, 3> code{{
+            {{0x000a7a02U, 0x00c00000U, 0x00000f00U, Sched}},
+            {{0x070073a0U, 0x20000004U, 0x0010e00aU, Sched}},
+            EXIT,
+        }};
+        IrPools pools;
+        const auto program = TranslateDirect(pools, code);
+        CHECK(CountOpcode(program, Shader::IR::Opcode::ImageAtomicIAdd32) == 1U);
+    }
+    SECTION("uniform handle") {
+        const std::array<Instruction, 5> code{{
+            {{0x00067882U, 0x21U, 0U, Sched}},
+            {{0x06007f97U, 0x20000600U, 0x081e0100U, Sched}},
+            {{0x02007f9bU, 0x20000600U, 0x08100f00U, Sched}},
+            {{0x07007f9fU, 0x20000604U, 0x0810e000U, Sched}},
+            EXIT,
+        }};
+        IrPools pools;
+        const auto program = TranslateDirect(pools, code);
+        CHECK(CountOpcode(program, Shader::IR::Opcode::ImageRead) == 1U);
+        CHECK(CountOpcode(program, Shader::IR::Opcode::ImageWrite) == 1U);
+        CHECK(CountOpcode(program, Shader::IR::Opcode::ImageAtomicIAdd32) == 1U);
+    }
+    SECTION("store order through a uniform handle") {
+        for (const auto& [word, barriers] :
+             {std::pair{0x0810af00U, 2U}, std::pair{0x08100f00U, 0U}}) {
+            CAPTURE(word);
+            const std::array<Instruction, 3> code{{
+                {{0x00067882U, 0x21U, 0U, Sched}},
+                {{0x02007f9bU, 0x20000600U, word, Sched}},
+                EXIT,
+            }};
+            IrPools pools;
+            const auto program = TranslateDirect(pools, code);
+            CHECK(CountOpcode(program, Shader::IR::Opcode::DeviceMemoryBarrier) == barriers);
+        }
+    }
+    SECTION("loads that end at the last register") {
+        for (const Instruction& load :
+             {Instruction{{0x06fb7998U, 0x20000000U, 0x001e0f03U, Sched}},
+              Instruction{{0x06fb7f97U, 0x20000600U, 0x081e0f00U, Sched}},
+              Instruction{{0x06fb7b97U, 0x60804800U, 0x001e8f00U, Sched}}}) {
+            CAPTURE(load.words[0]);
+            const std::array<Instruction, 2> code{{load, EXIT}};
+            CHECK(static_cast<bool>(AnalyzeProgram(code)));
+        }
+    }
+    for (const Instruction& rejected :
+         {Instruction{{0x02007f9bU, 0x2000065cU, 0x00100f00U, Sched}},
+          Instruction{{0x02007f9bU, 0x20003f5cU, 0x08100f00U, Sched}},
+          Instruction{{0x06007998U, 0x20000000U, 0x001e0003U, Sched}},
+          Instruction{{0x06007998U, 0x20000000U, 0x001e01ffU, Sched}},
+          Instruction{{0x06ff7998U, 0x20000000U, 0x001e0103U, Sched}},
+          Instruction{{0x06fc7998U, 0x20000000U, 0x001e0f03U, Sched}},
+          Instruction{{0x06fe7f97U, 0x20000600U, 0x081e0f00U, Sched}},
+          Instruction{{0x06fc7b97U, 0x60804800U, 0x001e8f00U, Sched}},
+          Instruction{{0x070073a0U, 0x20000004U, 0x0190e00aU, Sched}},
+          Instruction{{0x070073a0U, 0x20000004U, 0x0010e0ffU, Sched}}}) {
+        CAPTURE(rejected.words[0], rejected.words[2]);
+        const std::array<Instruction, 2> code{{rejected, EXIT}};
+        CHECK_FALSE(static_cast<bool>(AnalyzeProgram(code)));
+    }
+}
+
+TEST_CASE("Per-tap gather offsets see every register a surface load writes",
+          "[ampere_direct][video_core]") {
+    for (const Instruction& load :
+         {Instruction{{0x060c7998U, 0x20000000U, 0x001e0f03U, Sched}},
+          Instruction{{0x060c7f97U, 0x20000600U, 0x081e0f00U, Sched}},
+          Instruction{{0x060c7b97U, 0x60804800U, 0x001e8f00U, Sched}}}) {
+        CAPTURE(load.words[0]);
+        const std::array<Instruction, 4> code{{
+            {{0x000f7802U, 0x01020304U, 0x00000f00U, Sched}},
+            {{0x00107802U, 0x01020304U, 0x00000f00U, Sched}},
+            load,
+            EXIT,
+        }};
+        std::string_view error;
+        CHECK_FALSE(FindGatherPtpOffsetImmediate(code, 3U, 15U, 7U, nullptr, error));
+        CHECK(error == "native per-tap gather nonconstant offsets");
+        CHECK(FindGatherPtpOffsetImmediate(code, 3U, 16U, 7U, nullptr, error) == 0x01020304U);
     }
 }
 

@@ -400,7 +400,7 @@ std::vector<std::string> ListCubebSinkDevices(bool capture) {
     return device_list;
 }
 
-u32 GetCubebLatency() {
+std::optional<u32> GetCubebLatency() {
     cubeb* ctx;
 
 #ifdef _WIN32
@@ -409,7 +409,7 @@ u32 GetCubebLatency() {
 
     if (cubeb_init(&ctx, "yuzu Latency Getter", nullptr) != CUBEB_OK) {
         LOG_CRITICAL(Audio_Sink, "cubeb_init failed");
-        return 10000u;
+        return std::nullopt;
     }
 
 #ifdef _WIN32

@@ -209,7 +209,7 @@ void TranslateBlock(Environment& env, IR::Block* block, std::span<const Instruct
         case 0x326: case 0x526:
             visitor.IPA(insn);
             break;
-        case 0x208: case 0x808: case 0xa08:
+        case 0x208: case 0x808: case 0xa08: case 0xc08:
             visitor.FSEL(insn);
             break;
         case 0x20a: case 0x80a: case 0xa0a: case 0xc0a:
@@ -336,6 +336,9 @@ void TranslateBlock(Environment& env, IR::Block* block, std::span<const Instruct
         case 0xb1d:
             visitor.BAR_SYNC();
             break;
+        case 0x920:
+            visitor.AL2P(insn);
+            break;
         case 0x321: case 0x322:
             visitor.ALD_AST(insn);
             break;
@@ -428,26 +431,26 @@ void TranslateBlock(Environment& env, IR::Block* block, std::span<const Instruct
         case 0xb69: case 0xf69: case 0x36a:
             visitor.TMML(insn);
             break;
-        case 0xb6c: case 0xf6c:
+        case 0xb6c: case 0xf6c: case 0x36d:
             visitor.TXD(insn);
             break;
-        case 0xb6f: case 0x370:
+        case 0xb6f: case 0xf6f: case 0x370:
             visitor.TXQ(insn);
             break;
 
-        case 0xb97:
+        case 0x998: case 0xb97: case 0xf97:
             visitor.SULD(insn);
             break;
         case 0xb9d:
             visitor.SUST_D(insn);
             break;
-        case 0x99c: case 0xb9b:
+        case 0x99c: case 0xb9b: case 0xf9b:
             visitor.SUST(insn);
             break;
         case 0x394: case 0x593:
             visitor.SUATOM(insn);
             break;
-        case 0x59f:
+        case 0x3a0: case 0x59f: case 0xf9f:
             visitor.SURED(insn);
             break;
         case 0x589: case 0x989: case 0xf89:

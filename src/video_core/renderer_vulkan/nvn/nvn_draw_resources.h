@@ -163,6 +163,10 @@ enum class BreakCause : u32 {
     Count,
 };
 
+[[nodiscard]] constexpr bool SplitsPassForDraw(BreakCause cause) {
+    return cause >= BreakCause::FeedbackCopy && cause <= BreakCause::InlineUpdate;
+}
+
 [[nodiscard]] constexpr const char* BreakCauseName(BreakCause cause) {
     switch (cause) {
     case BreakCause::SetRenderTargets:
@@ -261,6 +265,7 @@ struct DrawCounters {
     ReplayCounter depth_passes_left_out{};
     ReplayCounter pass_begins{};
     ReplayCounter sampled_in_general{};
+    ReplayCounter repeated_descriptors{};
     ReplayCounter image_set_hits{};
     ReplayCounter image_set_misses{};
     ReplayCounter table_entries_empty{};

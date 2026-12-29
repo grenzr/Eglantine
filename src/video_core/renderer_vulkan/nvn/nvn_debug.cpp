@@ -305,6 +305,8 @@ bool Decode(VkFormat format, VkImageAspectFlags aspect, const u8* p, Rgba& out) 
     case VK_FORMAT_R8G8B8A8_SRGB:
     case VK_FORMAT_A8B8G8R8_UNORM_PACK32:
     case VK_FORMAT_A8B8G8R8_SRGB_PACK32:
+    case VK_FORMAT_R8G8B8A8_UINT:
+    case VK_FORMAT_A8B8G8R8_UINT_PACK32:
         out = {p[0] * k8, p[1] * k8, p[2] * k8, p[3] * k8};
         return true;
     case VK_FORMAT_B8G8R8A8_UNORM:
@@ -532,6 +534,8 @@ u32 PixelBytes(VkFormat format, VkImageAspectFlags aspect) {
     case VK_FORMAT_A8B8G8R8_SRGB_PACK32:
     case VK_FORMAT_B8G8R8A8_UNORM:
     case VK_FORMAT_B8G8R8A8_SRGB:
+    case VK_FORMAT_R8G8B8A8_UINT:
+    case VK_FORMAT_A8B8G8R8_UINT_PACK32:
     case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
     case VK_FORMAT_B10G11R11_UFLOAT_PACK32:
     case VK_FORMAT_R16G16_SFLOAT:

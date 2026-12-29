@@ -1812,6 +1812,8 @@ void TexelAccess(Call& c, bool write, u64 texture, u64 view_va, u64 region_va, u
     u32 tile_h = 0;
     u32 tile_d = 0;
     Layout::TextureLevelTiles(layout_desc, level, tile_h, tile_d);
+    const u32 stride_alignment = Layout::TextureLevelStrideAlignment(layout_desc, level);
+    const u32 row_cols = Common::AlignUpLog2(cols, stride_alignment);
     const u64 image_pitch = image > 0 ? static_cast<u64>(image) : pitch * rows;
     const u32 level_count = std::max<u32>(desc->levels, 1);
     const auto level_bytes = [&](u32 which, u64& begin, u64& end) {
@@ -1819,7 +1821,7 @@ void TexelAccess(Call& c, bool write, u64 texture, u64 view_va, u64 region_va, u
         end = level + 1 < level_count
                   ? u64{which} * layout.layer_size +
                         Layout::TextureLevelOffset(layout_desc, level + 1)
-                  : u64{which + 1} * layout.layer_size;
+                  : std::min(u64{which + 1} * layout.layer_size, layout.size);
         return end > begin;
     };
 
@@ -1832,8 +1834,8 @@ void TexelAccess(Call& c, bool write, u64 texture, u64 view_va, u64 region_va, u
             bad("empty level");
             return;
         }
-        const u64 needed = Tegra::Texture::CalculateSize(true, block.bytes, cols, level_rows, depth,
-                                                         tile_h, tile_d);
+        const u64 needed = Tegra::Texture::CalculateSize(true, block.bytes, row_cols, level_rows,
+                                                         depth, tile_h, tile_d);
         std::vector<u8> bytes(static_cast<size_t>(std::max<u64>(end - begin, needed)), 0);
         if (!c.mem.Read(binding->address + begin, bytes.data(), static_cast<size_t>(end - begin))) {
             bad("storage is not guest memory (virtual pool?)");
@@ -1842,7 +1844,7 @@ void TexelAccess(Call& c, bool write, u64 texture, u64 view_va, u64 region_va, u
         const u64 level_row_bytes = u64{cols} * block.bytes;
         std::vector<u8> volume_bytes(static_cast<size_t>(level_row_bytes * level_rows * depth));
         Tegra::Texture::UnswizzleTexture(volume_bytes, bytes, block.bytes, cols, level_rows, depth,
-                                         tile_h, tile_d, 0, native_tiling);
+                                         tile_h, tile_d, stride_alignment, native_tiling);
         for (u32 slice = 0; slice < slice_count; ++slice) {
             for (u64 y = 0; y < rows; ++y) {
                 u8* const texel_row =
@@ -1863,7 +1865,7 @@ void TexelAccess(Call& c, bool write, u64 texture, u64 view_va, u64 region_va, u
         }
         if (write) {
             Tegra::Texture::SwizzleTexture(bytes, volume_bytes, block.bytes, cols, level_rows,
-                                           depth, tile_h, tile_d, 0, native_tiling);
+                                           depth, tile_h, tile_d, stride_alignment, native_tiling);
             writes.Storage(binding->address + begin, end - begin);
             if (!c.mem.Write(binding->address + begin, bytes.data(),
                              static_cast<size_t>(end - begin))) {
@@ -1876,7 +1878,7 @@ void TexelAccess(Call& c, bool write, u64 texture, u64 view_va, u64 region_va, u
     }
 
     const u64 stride =
-        Common::AlignUpLog2(u64{cols} * block.bytes, Tegra::Texture::GOB_SIZE_X_SHIFT);
+        Common::AlignUpLog2(u64{row_cols} * block.bytes, Tegra::Texture::GOB_SIZE_X_SHIFT);
     const u64 gobs_in_x = stride >> Tegra::Texture::GOB_SIZE_X_SHIFT;
     const u32 x_shift = Tegra::Texture::GOB_SIZE_SHIFT + tile_h + tile_d;
     const u64 block_size = gobs_in_x << x_shift;
@@ -1939,8 +1941,8 @@ void TexelAccess(Call& c, bool write, u64 texture, u64 view_va, u64 region_va, u
                     return;
                 }
             }
-            Tegra::Texture::SwizzleSubrect(tiled_span, linear_bytes, block.bytes, cols, level_rows,
-                                           1, static_cast<u32>(first_column_blocks),
+            Tegra::Texture::SwizzleSubrect(tiled_span, linear_bytes, block.bytes, row_cols,
+                                           level_rows, 1, static_cast<u32>(first_column_blocks),
                                            static_cast<u32>(first_row), region_cols,
                                            static_cast<u32>(rows), tile_h, tile_d,
                                            static_cast<u32>(row_bytes), native_tiling, base_offset);
@@ -1952,8 +1954,8 @@ void TexelAccess(Call& c, bool write, u64 texture, u64 view_va, u64 region_va, u
             }
             continue;
         }
-        Tegra::Texture::UnswizzleSubrect(linear_bytes, tiled_span, block.bytes, cols, level_rows, 1,
-                                         static_cast<u32>(first_column_blocks),
+        Tegra::Texture::UnswizzleSubrect(linear_bytes, tiled_span, block.bytes, row_cols,
+                                         level_rows, 1, static_cast<u32>(first_column_blocks),
                                          static_cast<u32>(first_row), region_cols,
                                          static_cast<u32>(rows), tile_h, tile_d,
                                          static_cast<u32>(row_bytes), native_tiling, base_offset);

@@ -183,13 +183,15 @@ bool StartsWith(std::string_view text, std::string_view prefix) {
 }
 
 bool IsHookedSymbol(std::string_view name) {
-    static constexpr std::array<std::string_view, 8> exact{
+    static constexpr std::array<std::string_view, 10> exact{
         "nvnBootstrapLoader",          "nvnDeviceGetProcAddress",
         "_ZN2nv9InitCheckEv",          "_ZN2nv16FinalizeGraphicsEv",
         "_ZN2nv22DumpGraphicsMemoryInfoEv",
         "_Z24nvnNativeImageInitializeP14NVNnativeImagePK21NVNnativeImageBuilder",
         "_Z22nvnNativeImageFinalizeP14NVNnativeImage",
         "_Z35nvnTextureInitializeFromNativeImageP10NVNtextureP14NVNnativeImage",
+        "_ZN2nn2vi28SetLayerExtendedSwapIntervalEPNS0_5LayerEii",
+        "_ZN2nn2vi30ClearLayerExtendedSwapIntervalEPNS0_5LayerE",
     };
     static constexpr std::array<std::string_view, 4> prefixes{
         "_ZN2nv18InitializeGraphics",

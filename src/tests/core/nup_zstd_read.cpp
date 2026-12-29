@@ -144,6 +144,42 @@ FileSys::VirtualFile Backing(std::vector<u8> bytes) {
     return std::make_shared<FileSys::VectorVfsFile>(std::move(bytes));
 }
 
+class FailingFile final : public FileSys::VectorVfsFile {
+public:
+    using VectorVfsFile::VectorVfsFile;
+
+    std::size_t Read(u8* data, std::size_t length, std::size_t offset) const override {
+        if (failures != 0) {
+            --failures;
+            return 0;
+        }
+        return VectorVfsFile::Read(data, length, offset);
+    }
+
+    mutable std::atomic<int> failures{0};
+};
+
+class GatedFile final : public FileSys::VectorVfsFile {
+public:
+    using VectorVfsFile::VectorVfsFile;
+
+    std::size_t Read(u8* data, std::size_t length, std::size_t offset) const override {
+        for (u64 end = limit; offset + length > end; end = limit) {
+            limit.wait(end);
+        }
+        total += length;
+        return VectorVfsFile::Read(data, length, offset);
+    }
+
+    void Open(u64 end) {
+        limit = end;
+        limit.notify_all();
+    }
+
+    std::atomic<u64> limit{~u64{}};
+    mutable std::atomic<u64> total{};
+};
+
 [[maybe_unused]] bool ReadMatches(const FileSys::VirtualFile& file, const std::vector<u8>& content,
                  std::size_t offset, std::size_t length) {
     std::vector<u8> buffer(length);
@@ -390,6 +426,187 @@ TEST_CASE("The end of a large zstd stream is found without visiting every block"
     ZstdSeekReader loaded{read, Extent, Size};
     REQUIRE(loaded.LoadIndex(reader.SaveIndex()));
     CHECK(matches(loaded, Size / 3, 500'000));
+}
+
+TEST_CASE("Blocks that cross the usual borders of a large zstd stream are read correctly",
+          "[nup][nup-read]") {
+    using FileSys::ZstdSeekReader;
+    constexpr u64 HeaderBytes = 13;
+    constexpr u64 BlockBytes = 128 * 1024;
+    constexpr u32 Chunks = 8192;
+    constexpr u64 Size = Chunks * BlockBytes;
+    struct Part {
+        u64 position;
+        u64 output;
+        u32 size;
+    };
+    std::vector<Part> parts;
+    std::vector<u32> crossed;
+    u64 extent = HeaderBytes;
+    u64 output = 0;
+    const auto add = [&](std::initializer_list<u32> sizes) {
+        for (const u32 size : sizes) {
+            parts.push_back({extent, output, size});
+            extent += 3 + size;
+            output += size;
+        }
+    };
+    for (u32 chunk = 0; chunk < Chunks;) {
+        const u32 pairs = chunk % 97 != 50 ? 0 : chunk % 2 == 0 ? 1 : 2;
+        for (u32 i = 0; i < pairs; ++i) {
+            crossed.push_back(chunk);
+            add({122880, 16384, 114688, 8192});
+            chunk += 2;
+        }
+        add({122880, 8192});
+        ++chunk;
+    }
+    REQUIRE(output == Size);
+    std::array<u8, HeaderBytes> header{0x28, 0xb5, 0x2f, 0xfd, 0xe0};
+    for (u32 i = 0; i < 8; ++i) {
+        header[5 + i] = static_cast<u8>(Size >> (8 * i));
+    }
+    const auto content = [](u64 offset) {
+        return static_cast<u8>((offset * 0x9E3779B97F4A7C15ULL) >> 56);
+    };
+    const auto read = [&](u64 position, std::span<u8> out) {
+        if (position + out.size() > extent) {
+            return false;
+        }
+        auto part = std::ranges::upper_bound(parts, position, {}, &Part::position);
+        part -= part != parts.begin() ? 1 : 0;
+        for (auto& byte : out) {
+            const u64 at = position++;
+            if (at < HeaderBytes) {
+                byte = header[at];
+                continue;
+            }
+            while (at >= part->position + 3 + part->size) {
+                ++part;
+            }
+            const u64 inside = at - part->position;
+            const u64 word = (part->size << 3) | (part + 1 == parts.end() ? 1 : 0);
+            byte = inside < 3 ? static_cast<u8>(word >> (8 * inside))
+                              : content(part->output + inside - 3);
+        }
+        return true;
+    };
+    const auto matches = [&](ZstdSeekReader& reader, u64 offset, std::size_t length) {
+        std::vector<u8> out(length);
+        if (reader.Read(offset, out) != length) {
+            return false;
+        }
+        for (std::size_t i = 0; i < length; ++i) {
+            if (out[i] != content(offset + i)) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    ZstdSeekReader reader{read, extent, Size};
+    std::atomic<bool> tail_matches{false};
+    std::jthread waiting{[&] { tail_matches = matches(reader, Size - 5000, 5000); }};
+    std::this_thread::sleep_for(std::chrono::milliseconds{200});
+    REQUIRE(reader.BuildIndex({}, 2) == ZstdSeekReader::State::Ready);
+    waiting.join();
+    CHECK(tail_matches);
+    REQUIRE(reader.GetStats().blocks < Chunks + Chunks / 2);
+
+    const auto index = reader.SaveIndex();
+    ZstdSeekReader forward{read, extent, Size};
+    ZstdSeekReader backward{read, extent, Size};
+    ZstdSeekReader merged{read, extent, Size};
+    REQUIRE(forward.LoadIndex(index));
+    REQUIRE(backward.LoadIndex(index));
+    REQUIRE(merged.LoadIndex(index));
+    bool all_match = true;
+    for (const u32 chunk : crossed) {
+        for (u32 i = 0; i < 3; ++i) {
+            all_match &= matches(forward, (chunk + i) * BlockBytes + 100, 3000);
+        }
+        all_match &= matches(merged, (chunk - 1) * BlockBytes + 500, 4 * BlockBytes);
+    }
+    for (auto chunk = crossed.rbegin(); chunk != crossed.rend(); ++chunk) {
+        for (u32 i = 3; i-- > 0;) {
+            all_match &= matches(backward, (*chunk + i) * BlockBytes + 121000, 3000);
+        }
+    }
+    CHECK(all_match);
+}
+
+TEST_CASE("NUP unpacks a zstd member when reading it in place fails", "[nup][nup-read]") {
+    const std::vector<u8> content = Mixed(12000000, 22);
+    const Member member{Stream(content, 3, 21, content.size()), content.size(), 1, "Model.bin"};
+    const auto backing = std::make_shared<FailingFile>(BuildNup({member}));
+    TempDir t;
+    NupContainer nup{backing, std::size_t{4} << 20, t.path};
+    nup.KeepUnpackedFiles();
+    REQUIRE(nup.GetStatus() == Loader::ResultStatus::Success);
+    const auto file = nup.GetRomFSDir(0)->GetFile("Model.bin");
+    REQUIRE(ReadMatches(file, content, 11000000, 1000));
+    const auto has_index = [&] {
+        return std::ranges::any_of(fs::directory_iterator{t.path}, [](const auto& entry) {
+            return entry.path().extension() == ".index";
+        });
+    };
+    for (u32 i = 0; i < 500 && !has_index(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{10});
+    }
+    REQUIRE(has_index());
+    backing->failures = 1;
+    REQUIRE(ReadMatches(file, content, 7000000, 500000));
+    REQUIRE(backing->failures == 0);
+    backing->failures = 2;
+    REQUIRE(ReadMatches(file, content, 3000000, 500000));
+    REQUIRE(backing->failures == 0);
+    REQUIRE(ReadMatches(file, content, 11000000, 700000));
+    REQUIRE_FALSE(has_index());
+}
+
+TEST_CASE("NUP serves the start of a cached member while the rest is still being read",
+          "[nup][nup-read]") {
+    const std::vector<u8> content = Mixed(24000000, 23);
+    const Member member{Stream(content, 3, 21, content.size()), content.size(), 1, "Model.bin"};
+    const auto backing = std::make_shared<GatedFile>(BuildNup({member}));
+    TempDir t;
+    NupContainer nup{backing, std::size_t{64} << 20, t.path};
+    REQUIRE(nup.GetStatus() == Loader::ResultStatus::Success);
+    const auto file = nup.GetRomFSDir(0)->GetFile("Model.bin");
+    backing->total = 0;
+    backing->Open(member.extent.size() / 2);
+    CHECK(ReadMatches(file, content, 3000000, 20000));
+    std::atomic<u32> matched{};
+    {
+        std::vector<std::jthread> readers;
+        for (std::size_t i = 0; i < 4; ++i) {
+            readers.emplace_back([&, i] {
+                matched += ReadMatches(file, content, content.size() - 100000 * (i + 1), 5000);
+            });
+        }
+        CHECK(ReadMatches(file, content, 2500000, 700000));
+        CHECK(matched == 0);
+        backing->Open(~u64{});
+    }
+    CHECK(matched == 4);
+    CHECK(ReadMatches(file, content, 0, content.size()));
+    CHECK(backing->total == member.extent.size());
+    CHECK(fs::is_empty(t.path));
+}
+
+TEST_CASE("NUP reads a cached member again after a failed read", "[nup][nup-read]") {
+    const std::vector<u8> content = Mixed(8000000, 24);
+    const Member member{Stream(content, 3, 21, content.size()), content.size(), 1, "Model.bin"};
+    const auto backing = std::make_shared<FailingFile>(BuildNup({member}));
+    TempDir t;
+    NupContainer nup{backing, std::size_t{64} << 20, t.path};
+    REQUIRE(nup.GetStatus() == Loader::ResultStatus::Success);
+    const auto file = nup.GetRomFSDir(0)->GetFile("Model.bin");
+    backing->failures = 1;
+    std::vector<u8> out(1000);
+    CHECK(file->Read(out.data(), out.size(), 7000000) == 0);
+    CHECK(ReadMatches(file, content, 7000000, 1000));
+    CHECK(ReadMatches(file, content, 0, content.size()));
 }
 
 TEST_CASE("NUP reads a large zstd member in place and keeps only its index", "[nup][nup-read]") {

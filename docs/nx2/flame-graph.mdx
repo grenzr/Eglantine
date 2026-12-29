@@ -1,0 +1,154 @@
+---
+title: NX2 Flame Graph
+---
+
+# NX2 Flame Graph
+
+`tools/nx2/flame.py` records a running emulator on Linux with `perf` and attributes CPU time to the modules in `tools/modules.json`, plus special buckets for guest code, spin waiting, kernel time, GPU drivers, video decode, system libraries, third-party code, root helper code and unknown frames. Use it to see which project module costs the most CPU while playing. It records CPU time only; it does not measure the GPU.
+
+## Build a profiling binary
+
+The normal Release build has no frame pointers, so stack samples mostly stop after one or two frames. Keep a second build folder for profiling:
+
+```sh
+cmake -S . -B build-profile -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+  -DCMAKE_C_FLAGS="-fno-omit-frame-pointer -gline-tables-only" \
+  -DCMAKE_CXX_FLAGS="-fno-omit-frame-pointer -gline-tables-only" \
+  -DYUZU_TESTS=OFF
+ninja -C build-profile -j$(nproc) yuzu eden-cli
+```
+
+The Qt target is `yuzu`; its output is `build-profile/bin/eglantine`. The command-line target `eden-cli` produces `build-profile/bin/eden-cli`. Run one of those for the game you want to record. The normal `build` folder stays unchanged. `flame.py build-help` prints the same commands, including the next option when it applies.
+
+If Miniconda or another toolchain is on `PATH`, add `-DCMAKE_IGNORE_PREFIX_PATH=<its prefix>` (for example `-DCMAKE_IGNORE_PREFIX_PATH=/opt/miniconda3`). CMake otherwise takes that toolchain's `fmt` library and the link fails with undefined `pcre2` symbols. `build-help` fills in the detected conda prefix automatically.
+
+Recording refuses a binary without line tables (`.debug_line`), because it cannot map frames back to source files. `record --any-build` proceeds anyway and adds a warning to the report; module attribution will be poor.
+
+## Record while playing
+
+Start the game with the profiling binary, then run:
+
+```sh
+python3 -I tools/nx2/flame.py record --seconds 30
+python3 -I tools/nx2/flame.py record --pid 12345 --seconds 30 --rate 199 --out /tmp/rec
+```
+
+With no `--pid`, it looks for exactly one running `eglantine` or `eden-cli` process. If none or several are running it stops and asks for `--pid`. It only attaches to the target; it never starts, stops or signals the emulator. Press Ctrl+C to stop early; the samples recorded so far are kept.
+
+`perf_event_paranoid=2` is enough: the tool uses `perf record --user-callchains -g -F 199 -e cycles:u`. No sudo is needed. It records frame-pointer stacks only, with no DWARF unwinding or inline resolution while recording, and caps `perf.data` at 256 MB by default (`--max-size` changes the cap; the report says if it was hit).
+
+The default output folder is `$XDG_STATE_HOME/eglantine/flame/<timestamp>` (or `~/.local/state/eglantine/flame/<timestamp>`). It contains `perf.data` and `meta.json`:
+
+- binary path, build id and git commit, wall seconds, sample rate and `perf`'s own CPU use;
+- monotonic timestamps taken at each `/proc` snapshot and at each debug-server status answer, with the snapshot and status intervals;
+- per-thread CPU time before and after recording from `/proc/<pid>/task/*/stat` (`utime+stime`, including kernel time);
+- the process CPU time before and after, including its `utime+stime`;
+- lost sample count and whether the size cap was hit;
+- `presents` before and after, plus the graphics path, when the debug server answers within a short timeout. The status call asks for `fps_window_ms: 0` so it does not wait for a frame window. Start the emulator with `EDEN_NX2_DEBUG_SERVER=127.0.0.1:6545` or the Qt debug-server setting for frame counts; see [NX2 Debug Server](./debug-mcp). When it does not answer, `meta.json` says so and the report uses CPU ms per second instead of ms per frame.
+
+The `after` CPU snapshot is taken when the recording time ends, before `perf` is stopped and flushed. Busy percent and CPU rate use the snapshot interval; frame rate uses the status interval. An older `meta.json` without the timing fields still reports by falling back to `wall_seconds`. The report checks the sample timestamps against the snapshot and status intervals: if they do not cover the same window (within 0.5 s or 5% of the window, whichever is larger), it warns instead of printing a mismatched value, and omits FPS and ms per frame when the frame interval cannot be matched.
+
+## Record from the debug server
+
+The `nx2-debug` adapter's `flame_graph` MCP tool calls the same recording and report functions without a shell command, using the adapter's debug server setting (`EDEN_NX2_DEBUG_SERVER` or `--server`) to find the emulator process that owns that port; if the port owner cannot be found it falls back to the single-running-process rule. It attaches only, never pauses or changes the game, and is not a ledger change. `record` takes `seconds` 1 to 60 (default 10); `start` keeps a rolling recording of roughly the last `keep_seconds` (default 30, at most 120) in the background with `perf record --switch-output=signal --switch-max-files=<n>`, bounded disk, and automatic end when the game exits, the adapter exits, or `max_minutes` (default 30) passes. `grab` rotates and reports the last kept window while leaving the rolling recording running; `stop` ends it and removes its temporary files; `state` reports running, start time and disk use.
+
+The tool returns compact JSON instead of the full summary: recording `directory`, absolute `flame_html` and `summary_json` paths, `fps`, `frame_ms` and `cpu_ms_per_frame` (CPU time of all threads together) when the debug server answered, `waiting_pct`, the top 8 modules, the busiest threads, the top 15 functions by own and by total time (with thread/std plumbing hidden) and `warnings` for few samples, lost samples, a wrong or stale build, a silent debug server, or a timing-window mismatch. Optional `thread` and `module` filters reuse `select_functions`. A recording refuses a binary without line tables and includes the `flame.py build-help` commands in the error; rolling grabs filter samples to the snapshot/status window so CPU and frame figures cover the same interval, and a second recording while one is active is refused.
+
+## Read a report
+
+```sh
+python3 -I tools/nx2/flame.py report /tmp/rec
+python3 -I tools/nx2/flame.py report /tmp/rec --all
+python3 -I tools/nx2/flame.py report /tmp/rec --json
+```
+
+`report` prints a table and writes `summary.json` and `flame.html` into the recording folder. By default it prints modules at 0.05% or more (charged or self) and threads at 1% busy or more, then `N more, --all shows them`; `--all` shows every row. `summary.json` always keeps all rows. Below the module tables it prints the top 10 functions by own time.
+
+### How time is assigned
+
+Each thread's user time (`utime`) is split over that thread's own samples by sample cycle weight; its kernel time (`stime`) goes to the special `kernel` bucket in both charged and self, and is shown per thread. This is done per thread, not by spreading the whole process CPU across global cycle shares.
+
+Threads that existed only between the two snapshots have no `/proc` numbers. They receive the remainder (process CPU minus the known threads) in proportion to their cycle weights. If there is a remainder with no samples to carry it, it appears as its own `(remainder)` thread line. A thread with CPU time but no samples has its user time charged to `unknown`. All module rows add up to the process CPU, and percentages and HTML bar widths use the same time-based weights.
+
+For every sample:
+
+- **self** is the module of the innermost frame.
+- **charged** walks outward from the innermost frame to the first project module, passing over `system`, `gpu driver`, `video decode`, `third-party`, `unknown` and `root` (project code under `src/` that belongs to no module, such as `src/common`). Guest JIT code stops the walk and is its own bucket. If no project module is found, `video decode` is used when any frame in the sample is from a video-decode library, otherwise the innermost special bucket is kept.
+- **waiting (spin)** overrides charged: while walking outward, including the first project module's frame, a frame that is a known wait function charges the sample to `waiting (spin)`. If a project module's work frame comes first (for example `CompileAhead` called from `Idle`), the sample stays work for that module. The wait list matches both source file and function: `PhysicalCore::Idle`, the idle loop around it (`CpuManager::MultiCoreRunIdleThread`), `KSpinLock::Lock`, `SpinPause`, `CpuRelax`, `ProgressCounter::WaitFor`, `WaitForFlag`, `Event::SpinFor`, the `gpu_split.cpp` `Pause` and `GpuSplit::Backoff`, `Context::SetGuestMemory`, `SpinRecursiveMutex::LockContended`, and Dynarmic `SpinLock::Lock`. `summary.json` records how much waiting time would have been charged to each module, and the report prints that as one line under the module tables.
+
+Both charged and self columns sum to 100%. Project modules come first, sorted by charged time; the special buckets follow in a separate block in this order: `guest code`, `waiting (spin)`, `kernel`, `gpu driver`, `video decode`, `system`, `third-party`, `root`, `unknown`. The HTML uses the same order.
+
+Files under `/usr` (libstdc++ headers, clang headers) are `system`, not `third-party`. `video decode` covers `libdav1d`, `libavcodec`, `libavutil`, `libavformat`, `libswscale` and `libswresample`. `perf-vdso.so-*` is `system`. `_init` and `_fini` in our binary with no source are PLT stubs: `system`, passed over when charging.
+
+Frames are symbolised once in a batch through `llvm-symbolizer` with inlining, and each inlined frame uses its own source file path to pick a module. Every frame except the innermost is a return address, so it is looked up at `vaddr-1`; the innermost is looked up at its exact `vaddr`. The report needs the recorded binary path to still exist and `llvm-symbolizer` installed.
+
+Threads are grouped by name, with numeric suffixes such as `worker 1` and `worker 2` collapsed to `worker` with a count. Names are kept to the 15-character kernel comm limit. The report and flame graph use the same grouping. Rows are ordered by busy CPU percent and marked `*` when an individual thread's busy percent minus waiting percent is above about 85%; that thread looks busy enough to limit the frame. **The busiest module is not automatically the one that limits FPS**: a frame waits for its slowest thread or the GPU, and waiting does not appear in this CPU recording.
+
+### Metric
+
+When both a present count and the timing fields are available, CPU ms per frame is `CPU rate / frame rate`, where CPU rate uses the snapshot interval and frame rate uses the status interval, and both are expressed per second. Otherwise the report uses CPU ms per second of the snapshot interval. Per-module numbers are the module's share of process CPU time times that metric.
+
+### Functions
+
+```sh
+python3 -I tools/nx2/flame.py functions /tmp/rec
+python3 -I tools/nx2/flame.py functions /tmp/rec --module emulated-gpu --thread GPUBack --sort total --limit 10
+python3 -I tools/nx2/flame.py functions /tmp/rec --json
+```
+
+The function view uses the same per-thread time weights as the module table. Each function key is `(module, function name, source file, start line)`; project frames use the inline-resolved function. The start line comes from `llvm-symbolizer`'s `StartLine`/`StartFileName` when present, from a function's start address or lambda location when known, and otherwise falls back to the nearest sampled line. It separates different lambdas in the same file. It reports:
+
+- **own**: time of samples whose first real-module frame, walking outward, is this function. Samples charged to `waiting (spin)` are excluded from the main function list and kept in a separate `waiting` list under their wait function; `own` totals by module therefore match module charged time except the `kernel` bucket, which comes from `stime` and has no function. A thread with user time but no samples contributes to an `(no samples)` unknown row.
+- **total**: time of samples with the function anywhere on the stack, counted once per sample even with recursion.
+- top thread groups with their share, top callers and top callees with time, the sample count, source file:line and an uncertainty flag.
+
+`summary.json` stores this under `functions` with a cap of 2000 functions sorted by own time. `observed_functions`, `listed_functions`, `omitted_functions`, `omitted_own_seconds`, `omitted_own_pct`, `omitted_total_seconds`, `omitted_total_pct`, `omitted_by_module` and `module_own_seconds` state the cap and how much time it leaves out. `functions.waiting` is the separate waiting list, and `functions.list` holds the regular functions.
+
+Names are shown with source file:line, using the function's start line when known and marking a sampled-line fallback with `~` (`foo.cpp:~1002`). `display` shortens template arguments and removes parameter lists; `function` keeps the full demangled name for `summary.json` and tooltips. Lambdas and bare inline names such as `operator()`, `__invoke`, `Unlock` and `Call64` get the nearest named enclosing caller, for example `lambda in BackLoop (gpu_split.cpp:123)`; when no enclosing function is known, no caller name is guessed. `std::` invoke/thread plumbing is stripped from caller and callee lists. Video decoder and GPU driver frames have no usable binary symbols and are shown as `<library> (no symbols)` instead of `[unknown]`; guest JIT code stays one `guest code` row, and game functions are not named.
+
+Each row shows own and total sample counts (`samples own/total`). A value with fewer than 25 samples has relative error `1/sqrt(n)` above 20% and is marked `uncertain` (`?` in tables); own and total time are judged separately, so a function with no own samples but many total samples is uncertain for own time only. Sampling gives time only: the tool never shows a call count or time per call.
+
+In `functions --sort total` and when the page is sorted by total time, thread and `std` plumbing is hidden by default (`std_thread.h`, `invoke.h`, `variant`/`__do_visit`, `_M_invoke`/`_M_run`, libstdc++ standard headers and thread entry, and the common fiber/context trampoline). Pass `--show-plumbing` or tick **Show thread/std plumbing** to see it.
+
+`flame.html` is one self-contained file with no external requests, readable in light and dark themes. It shows the module bars in project/special order, a **Functions** section, then a full-width flame graph with a thread selector (all threads by default, with threads as the first level), click-to-zoom, a reset button, a search box, and a hover tooltip with full function name, module, percent and time. The Functions table is sortable, has a text filter, thread selector and plumbing checkbox, and can be filtered by clicking a module bar; clicking a thread bar in the flame graph also filters to that thread's functions. Clicking a function row shows its callers, callees, threads and full name and highlights every place of that function in the flame graph with its summed total. `Clear selection`, `Clear filters` and Escape provide a way back. Rows and controls work from the keyboard. A block's children are drawn to scale inside it; the part of a block with nothing below it is that function's own time. Frames below about 0.1% width are merged into `(other)` to keep the file small.
+
+## Compare two recordings
+
+```sh
+python3 -I tools/nx2/flame.py compare /tmp/before /tmp/after
+python3 -I tools/nx2/flame.py compare /tmp/before /tmp/after --json
+```
+
+`compare` prints before, after and difference for each module, thread and function. Both recordings use **ms per frame** when both have frame counts from the debug server, otherwise **CPU ms per second**. It warns when visible conditions differ: binary path, build id, git commit, line-table/`--any-build` mode, sample rate, or graphics path.
+
+Function rows are shown only when their own time is at least 0.05% of CPU in either run. Each recording is split into 10 equal time blocks. The noise column is the larger of the block-to-block standard error of the row's share and the Poisson sample-count estimate, combined for both sides and multiplied by 3. A difference inside that `3σ noise` band is marked `within noise`; only a difference beyond 3 sigma is marked `change`. A thread row without samples on either side, such as `(remainder)`, gets no verdict. **One pair of runs is weak evidence; scenes must match.** When many functions are compared at once, about 0.27% of unchanged function rows can pass 3 sigma by chance; treat isolated function changes as hints and confirm them with more runs.
+
+## What recording costs
+
+Measured on the Ocarina of Time title scene on an NVIDIA Linux PC with 16 threads, 199 Hz sampling, 112 emulator threads, with sampling switched on and off in 14 pairs of about 2 seconds:
+
+- FPS change: -0.3% ± 1.1% (standard error), so no measurable cost and below about 2-3%.
+- `perf` CPU: 0.07 s per 12 s recording.
+- Memory: `perf` about 15 MB resident, plus 8 MB ring buffers and about 4 MB kernel memory; the recorder script about 25 MB.
+- File size: 2.6 MB per 12 s, about 13 MB per minute.
+- Lost samples: 0.
+
+These are numbers for that machine and scene, not a guarantee for every system or game.
+
+## Limits
+
+- Linux only, CPU only. The GPU is not measured; GPU work appears only as CPU time spent in the graphics path or driver.
+- Samples use user-space cycles (`cycles:u`). Kernel time from `/proc` is attributed to the `kernel` bucket, not sampled per function, so kernel functions are not named. Sampled user time is split by cycle weight within each thread.
+- Time a thread sleeps or is blocked is not recorded; only CPU time spent running is sampled.
+- Sampling cannot measure call counts or time per call. The tool never reports either; a function's time is total sampled time, not per-call cost.
+- Game functions are not named. Guest JIT code is one `guest code` row; video decoder and GPU driver libraries have no usable symbols and appear as `<library> (no symbols)`.
+- Function names depend on debug info and inline tables: project frames use the inline-resolved function, source file and start line; a sampled-line fallback is marked `~`. A function with fewer than 25 samples is marked uncertain (relative error `1/sqrt(n)` above 20%), separately for own and total time.
+- Spin waiting is detected only for the listed wait functions. A wait loop inside a large function such as the short idle spin in `gpu_thread.cpp` or the pause loops in `arm_dynarmic_64.cpp` is deliberately not marked, because marking the whole function would also mark its work; those stay charged to their module. Sleep-based waits (`BackgroundWriter::Drain`, `Context::FlushTextureToGuest`, `Context::WaitsForGuest`, `Runtime::WaitUntil`, condition variables) are not spin loops and are not listed.
+- A stack is limited by frame pointers. A leaf library function without a frame pointer, such as `glibc` `memcpy`, can drop its immediate caller from the walked stack; charged attribution still walks outward to the next project frame.
+- The frame limit marker is a heuristic, not proof that a thread limits FPS. The report does not observe GPU waits, frame timing or present timing.
+- The debug server is optional. Without it, `presents` is absent and comparisons use CPU ms per second.
+- Inlined frames and `flame.html` require `llvm-symbolizer` and the recorded binary. `summary.json` keeps at most 2000 functions by own time and records what the cap omits.
+
+The unit tests use synthetic data only (no perf, compiler or emulator):
+`python3 -I tools/nx2/test_flame.py`.

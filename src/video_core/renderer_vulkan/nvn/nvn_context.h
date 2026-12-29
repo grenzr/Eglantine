@@ -190,6 +190,7 @@ struct ContextStats {
     u64 driver_bank_uploads{};
     u64 handle_bank_uploads{};
     u64 pipeline_state_reuses{};
+    u64 repeated_descriptors{};
     u64 texels_flushed{};
     u64 ops_unsupported{};
     u64 ops_failed{};
@@ -242,6 +243,7 @@ struct ContextStats {
     u64 counter_occlusion_folds{};
     u64 device_lost{};
     u64 dropped_after_device_loss{};
+    u64 device_fault_lookups{};
 };
 
 class Context final : public VideoCommon::Nvn::Sink {

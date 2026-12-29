@@ -1,0 +1,57 @@
+---
+title: "ADR 0041: Launch warning for hardware below the provisional target"
+sidebar_label: "0041 Hardware target warning"
+---
+
+# ADR 0041: Launch warning for hardware below the provisional target
+
+- Status: Accepted
+- Date: 2026-12-28
+
+## Context
+
+Eglantine emulates Switch 2 software, so the host needs enough system memory and
+video memory to hold the guest and GPU working sets. Players can still launch a
+game on hardware far below the reference machine, then encounter crashes,
+freezes, out-of-memory errors, or launch failures. The opt-in crash reports
+reviewed on 2026-12-28 showed host backing-memory allocation failures
+concentrated on 8 GB and 12 GB systems (6 of 9 and 2 of 4 reports respectively),
+while 16 GB systems were much less affected; device-loss reports were common on
+graphics cards with 3 GB to 6 GB of VRAM.
+
+The frontend needs to warn about those limits without treating provisional
+thresholds as official minimum requirements or promising whether a particular
+hardware configuration will ever be supported.
+
+## Decision
+
+- On game launch, `MainWindow::BootGame` evaluates total physical memory from
+  `Common::GetMemInfo()` and the selected Vulkan device's device-local memory
+  and type collected by `VkDeviceInfo::PopulateRecords`.
+- The warning triggers when rounded system RAM is below 16 GiB, rounded
+  device-local VRAM is below 8 GiB, the selected device is integrated graphics,
+  or software rendering is in use. The thresholds live in
+  `src/yuzu/hardware_warning.h`.
+- `HardwareWarningDialog` presents the result as a hardware target card: a
+  percentage ring, GPU and RAM rows with target markers, detected component
+  details, and the provisional target note. **Continue** is the default button,
+  **Cancel** stops the launch, and **Don't show this warning again** persists
+  `skip_hardware_warning` in the UI section of `qt-config.ini`.
+- The limits are intentionally described as provisional. The card says the
+  minimum requirements for emulating games with Eglantine are being updated
+  constantly rather than declaring permanent support or non-support.
+- The user-facing behaviour is documented in `docs/user/Basics.mdx`; the Qt UI
+  test coverage is documented in `docs/developer/qt-ui-verification.mdx` and
+  implemented in `src/yuzu/tests/hardware_warning_ui.cpp`.
+
+## Consequences
+
+- Players with less than the target RAM or VRAM, integrated graphics, or
+  software rendering see the warning before a game starts and can continue or
+  cancel. The skip choice is remembered per installation.
+- The heuristic is conservative and based on observed crash patterns rather
+  than benchmarks: it may warn configurations that work, and it cannot detect
+  every unstable driver or GPU combination above the target.
+- Changing the thresholds or trigger conditions requires updating
+  `src/yuzu/hardware_warning.h`, the hardware warning UI tests, this record,
+  and the user documentation together.

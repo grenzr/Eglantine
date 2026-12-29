@@ -9,6 +9,7 @@
 
 import argparse
 from dataclasses import dataclass
+import functools
 import json
 from pathlib import Path
 import posixpath
@@ -23,6 +24,21 @@ ENV_DOC = "docs/EnvFlags.mdx"
 NVN_DIR = ".claude/skills/verify-eglantine-nvn"
 NVN_FEATURES = f"{NVN_DIR}/features"
 NVN_SKILL = f"{NVN_DIR}/SKILL.md"
+EMU_MAP = f"{NVN_FEATURES}/emulated-gpu.md"
+EMU_FIELDS = ("Symptoms", "Emulated", "NVN", "Contract", "References", "Debug", "Tests")
+EMU_FIELD_LINE = re.compile(r"^- (" + "|".join(EMU_FIELDS) + r"):\s*(.*)$")
+EMU_SECTION_LINE = re.compile(r"^##\s+(\S.*?)\s*$")
+EMU_SOURCE_DIRS = (
+    "src/video_core/texture_cache/",
+    "src/video_core/buffer_cache/",
+    "src/video_core/engines/",
+)
+EMU_SOURCE_GLOB = "src/video_core/nx2*.cpp"
+EMU_SOURCE_EXACT = "src/video_core/memory_manager.cpp"
+EMU_RENDERER_NVN = "src/video_core/renderer_vulkan/nvn/"
+SYMBOL = re.compile(r"[A-Za-z_][A-Za-z0-9_]{3,}")
+FILE_SUFFIXES = (".cpp", ".h", ".hpp", ".inc", ".md", ".mdx", ".py", ".comp", ".frag", ".vert",
+                 ".glsl", ".json", ".txt")
 TOP_LEVEL_DOCS = {"AGENTS.md", "CONTRIBUTING.md", "README.md", "ROADMAP.md"}
 PATH_PREFIXES = (
     "src/",
@@ -54,11 +70,11 @@ FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
 ENV_NAME = re.compile(r"(?:EDEN|EGLANTINE)_[A-Z0-9_]+")
 QUOTED_ENV_NAME = re.compile(r"([\"'])((?:EDEN|EGLANTINE)_[A-Z0-9_]+)\1")
 TRY_SWITCH_CALL = re.compile(r"TrySwitchEnabled\s*\(\s*\"(TRY_[A-Z0-9_]+)\"")
-TAG_BODY = r"\[(?:\.[A-Za-z0-9_][A-Za-z0-9_.\-]*|[A-Za-z][A-Za-z0-9_.\-]*)\]"
+TAG_BODY = r"\[!?(?:\.[A-Za-z0-9_][A-Za-z0-9_.\-]*|[A-Za-z][A-Za-z0-9_.\-]*)\]"
 TAG_EXPRESSION = re.compile(
     rf"^\s*(?:~?\s*{TAG_BODY})(?:\s*(?:,|~~|\|)?\s*~?{TAG_BODY})*\s*$")
 TAG_TOKEN = re.compile(
-    r"\[(?:\.[A-Za-z0-9_][A-Za-z0-9_.\-]*|[A-Za-z][A-Za-z0-9_.\-]*)\]")
+    r"\[!?(?:\.[A-Za-z0-9_][A-Za-z0-9_.\-]*|[A-Za-z][A-Za-z0-9_.\-]*)\]")
 TEST_CASE = re.compile(r"\bTEST_CASE(?:_METHOD|_TEMPLATE)?\s*\(")
 FILE_TOKEN = re.compile(r"(?<![\w./-])([A-Za-z0-9_./*-]+\.(?:cpp|h|hpp|inc))")
 
@@ -119,6 +135,7 @@ def expand_braces(token):
     return result
 
 
+@functools.lru_cache(maxsize=None)
 def glob_regex(pattern):
     out = []
     index = 0
@@ -355,6 +372,202 @@ def check_nvn_map(feature_texts, files):
     return problems
 
 
+def looks_like_emu_path(token):
+    if not token or token == "none" or any(character.isspace() for character in token):
+        return False
+    if "/" in token or any(character in token for character in "*?{"):
+        return True
+    return token.endswith(FILE_SUFFIXES)
+
+
+def emu_path_tokens(value):
+    return [
+        match.group(1).strip() for match in INLINE_CODE.finditer(value)
+        if looks_like_emu_path(match.group(1).strip())]
+
+
+def emu_test_tags(value):
+    tags = []
+    for match in INLINE_CODE.finditer(value):
+        content = match.group(1).strip()
+        if TAG_EXPRESSION.match(content):
+            tags.extend(tag.group(0) for tag in TAG_TOKEN.finditer(content))
+    return tags
+
+
+def emu_token_exists(token, files, directories):
+    for alternative in expand_braces(token):
+        if alternative.endswith("/"):
+            if alternative[:-1] not in directories:
+                return False
+            continue
+        if any(character in alternative for character in "*?"):
+            if not any(pattern_matches(alternative, path) for path in files):
+                return False
+        elif alternative in files or alternative in directories:
+            continue
+        elif "/" not in alternative and any(
+                posixpath.basename(path) == alternative for path in files):
+            continue
+        else:
+            return False
+    return True
+
+
+def parse_emu_sections(text):
+    sections = []
+    current = None
+    for number, raw in enumerate(text.splitlines(), 1):
+        line = raw.rstrip()
+        if not line.strip():
+            continue
+        section = EMU_SECTION_LINE.match(line)
+        if section:
+            current = {
+                "name": section.group(1),
+                "line": number,
+                "fields": {},
+                "field_lines": {},
+                "counts": {},
+                "malformed": [],
+            }
+            sections.append(current)
+            continue
+        if current is None:
+            continue
+        field = EMU_FIELD_LINE.match(line)
+        if field is None:
+            current["malformed"].append((number, line.strip()))
+            continue
+        name, value = field.group(1), field.group(2).strip()
+        current["counts"][name] = current["counts"].get(name, 0) + 1
+        current["field_lines"].setdefault(name, []).append(number)
+        current["fields"].setdefault(name, value)
+    return sections
+
+
+def check_emu_map(text, files, test_texts):
+    if text is None:
+        return [Problem(
+            "emu-map", EMU_MAP, 1, EMU_MAP,
+            f"{EMU_MAP} is missing; add the emulated GPU feature map")]
+    file_set = set(files)
+    directories = directories_of(file_set)
+    sections = parse_emu_sections(text)
+    problems = []
+    if not sections:
+        problems.append(Problem(
+            "emu-map", EMU_MAP, 1, EMU_MAP, f"{EMU_MAP} has no ## feature sections"))
+    defined = set()
+    for test_text in test_texts.values():
+        defined |= test_case_tags(test_text)
+    emu_patterns = []
+    for section in sections:
+        name = section["name"]
+        for number, line in section["malformed"]:
+            problems.append(Problem(
+                "emu-map", EMU_MAP, number, line,
+                f'section "{name}" has a line that is not one of the seven single-line '
+                '"- Field: value" bullets'))
+        for field in EMU_FIELDS:
+            count = section["counts"].get(field, 0)
+            if count == 0:
+                problems.append(Problem(
+                    "emu-map", EMU_MAP, section["line"], field,
+                    f'section "{name}" is missing the {field} field'))
+            elif count > 1:
+                problems.append(Problem(
+                    "emu-map", EMU_MAP, section["field_lines"][field][1], field,
+                    f'section "{name}" repeats the {field} field; keep it once'))
+            elif not section["fields"].get(field, ""):
+                problems.append(Problem(
+                    "emu-map", EMU_MAP, section["field_lines"][field][0], field,
+                    f'section "{name}" has an empty {field} field'))
+        emulated = section["fields"].get("Emulated", "")
+        if section["counts"].get("Emulated") == 1 and emulated:
+            number = section["field_lines"]["Emulated"][0]
+            paths = emu_path_tokens(emulated)
+            if not paths:
+                problems.append(Problem(
+                    "emu-map", EMU_MAP, number, name,
+                    f'section "{name}" Emulated names no source path or glob'))
+            outside = False
+            for token in paths:
+                if not emu_token_exists(token, file_set, directories):
+                    problems.append(Problem(
+                        "emu-map", EMU_MAP, number, token,
+                        f'section "{name}" Emulated names `{token}` but no file matches it'))
+                for alternative in expand_braces(token):
+                    emu_patterns.append(alternative)
+                    if any(not path.startswith(EMU_RENDERER_NVN)
+                           and pattern_matches(alternative, path) for path in file_set):
+                        outside = True
+            if paths and not outside:
+                problems.append(Problem(
+                    "emu-map", EMU_MAP, number, name,
+                    f'section "{name}" Emulated names no file outside {EMU_RENDERER_NVN}'))
+        nvn = section["fields"].get("NVN", "")
+        if section["counts"].get("NVN") == 1 and nvn and not nvn.startswith("none"):
+            number = section["field_lines"]["NVN"][0]
+            paths = emu_path_tokens(nvn)
+            if not paths:
+                problems.append(Problem(
+                    "emu-map", EMU_MAP, number, name,
+                    f'section "{name}" NVN names no source path or glob'))
+            for token in paths:
+                if not emu_token_exists(token, file_set, directories):
+                    problems.append(Problem(
+                        "emu-map", EMU_MAP, number, token,
+                        f'section "{name}" NVN names `{token}` but no file matches it'))
+        tests = section["fields"].get("Tests", "")
+        if section["counts"].get("Tests") == 1 and tests and not tests.startswith("none"):
+            number = section["field_lines"]["Tests"][0]
+            for token in emu_path_tokens(tests):
+                if not emu_token_exists(token, file_set, directories):
+                    problems.append(Problem(
+                        "emu-map", EMU_MAP, number, token,
+                        f'section "{name}" Tests names `{token}` but no file matches it'))
+            for tag in emu_test_tags(tests):
+                if tag not in defined:
+                    problems.append(Problem(
+                        "emu-map", EMU_MAP, number, tag,
+                        f'tag `{tag}` in section "{name}" is not used by any TEST_CASE in '
+                        "src/tests; fix the tag or the test"))
+    required = sorted(
+        path for path in file_set
+        if path.endswith(".cpp") and (
+            path.startswith(EMU_SOURCE_DIRS)
+            or path == EMU_SOURCE_EXACT
+            or pattern_matches(EMU_SOURCE_GLOB, path)))
+    for path in required:
+        if not any(pattern_matches(pattern, path) for pattern in emu_patterns):
+            problems.append(Problem(
+                "emu-map", path, 1, path,
+                f"{path} is not covered by an Emulated path or glob in {EMU_MAP}; name it or "
+                "add a matching glob"))
+    return problems
+
+
+def check_emu_symbols(text, source_texts):
+    wanted = []
+    for number, line in enumerate(text.splitlines(), 1):
+        for match in INLINE_CODE.finditer(line):
+            token = match.group(1).strip()
+            if looks_like_emu_path(token) or TAG_EXPRESSION.match(token):
+                continue
+            wanted.extend((number, name) for name in SYMBOL.findall(token))
+    missing = {name for _, name in wanted}
+    for source in source_texts:
+        if not missing:
+            break
+        missing -= {name for name in missing
+                    if name in source and re.search(rf"\b{name}\b", source)}
+    return [
+        Problem("emu-map", EMU_MAP, number, name,
+                f"`{name}` does not appear in src/ or tools/; correct the name")
+        for number, name in wanted if name in missing]
+
+
 def documented_env(text):
     result = {}
     for number, line in enumerate(text.splitlines(), 1):
@@ -475,7 +688,8 @@ def load_text(path):
 
 def tracked_files():
     listed = subprocess.run(
-        ["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True).stdout
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+        cwd=ROOT, capture_output=True, check=True).stdout
     return sorted(raw.decode("utf-8", "surrogateescape") for raw in listed.split(b"\0") if raw)
 
 
@@ -504,6 +718,14 @@ def check():
         {path: texts[path] for path in test_paths if path in texts}))
     problems.extend(check_nvn_map(
         {path: texts[path] for path in feature_paths if path in texts}, file_set))
+    problems.extend(check_emu_map(
+        texts.get(EMU_MAP), file_set,
+        {path: texts[path] for path in test_paths if path in texts}))
+    problems.extend(check_emu_symbols(texts.get(EMU_MAP, ""), (
+        text for path, text in sorted(
+            texts.items(), key=lambda item: not item[0].startswith("src/video_core/"))
+        if path.startswith(("src/", "tools/")) and not is_documentation(path)
+        and path not in EXCLUDED_ENV_FILES)))
     if ENV_DOC in texts:
         source_texts = {
             path: text for path, text in texts.items()

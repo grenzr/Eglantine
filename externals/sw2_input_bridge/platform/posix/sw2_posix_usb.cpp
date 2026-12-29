@@ -26,6 +26,7 @@
 namespace Sw2Bridge::Posix {
 namespace {
 
+#ifdef SW2_ENABLE_LIBUSB
 uint64_t SteadyNowUs() noexcept {
     return static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::microseconds>(
@@ -33,7 +34,6 @@ uint64_t SteadyNowUs() noexcept {
             .count());
 }
 
-#ifdef SW2_ENABLE_LIBUSB
 bool IsSupportedUsbPid(uint16_t pid) noexcept {
     return pid == SW2_PID_PRO_CONTROLLER2 || pid == SW2_PID_NSO_GAMECUBE ||
            pid == SW2_PID_JOYCON2_LEFT || pid == SW2_PID_JOYCON2_RIGHT;

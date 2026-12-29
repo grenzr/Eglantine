@@ -104,6 +104,10 @@ public:
 
     void Reset();
 
+    [[nodiscard]] bool HoldsFirstPicture() const;
+
+    void ContinueOnOneThread(std::vector<Nx2Picture>& pictures);
+
     void Render(const Nx2Picture& picture, Nx2PictureFormat format, u32 width, u32 height,
                 u64 pitch, u64 chroma_offset, std::span<u8> out);
 

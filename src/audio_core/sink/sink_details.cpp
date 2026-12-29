@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -25,7 +26,7 @@ namespace {
 struct SinkDetails {
     using FactoryFn = std::unique_ptr<Sink> (*)(std::string_view);
     using ListDevicesFn = std::vector<std::string> (*)(bool);
-    using LatencyFn = u32 (*)();
+    using LatencyFn = std::optional<u32> (*)();
 
     Settings::AudioEngine id;
     FactoryFn factory;
@@ -51,7 +52,7 @@ constexpr SinkDetails sink_details[] = {
             return std::make_unique<SDLSink>(device_id);
         },
         &ListSDLSinkDevices,
-        &GetSDLLatency,
+        []() -> std::optional<u32> { return GetSDLLatency(); },
     },
 #endif
     SinkDetails{
@@ -60,7 +61,7 @@ constexpr SinkDetails sink_details[] = {
             return std::make_unique<NullSink>(device_id);
         },
         [](bool capture) { return std::vector<std::string>{"null"}; },
-        []() { return 0u; },
+        []() -> std::optional<u32> { return 0u; },
     },
 };
 
@@ -76,8 +77,9 @@ const SinkDetails& GetOutputSinkDetails(Settings::AudioEngine sink_id) {
 
 #if defined(HAVE_CUBEB) && defined(HAVE_SDL3)
         iter = find_backend(Settings::AudioEngine::Cubeb);
-        if (iter->latency() > TargetSampleCount * 3) {
-        iter = find_backend(Settings::AudioEngine::Sdl3);
+        const auto cubeb_latency{iter->latency()};
+        if (!cubeb_latency || *cubeb_latency > TargetSampleCount * 3) {
+            iter = find_backend(Settings::AudioEngine::Sdl3);
         }
 #else
         iter = std::begin(sink_details);

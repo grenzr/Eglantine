@@ -11,6 +11,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cstring>
+#include <utility>
 
 #include "common/host_memory.h"
 #include "common/literals.h"
@@ -103,6 +104,29 @@ TEST_CASE("HostMemory: Nieche allocation", "[common]") {
     mem.Map(0x1000, 0, 0x2000, PERMS, HEAP);
     mem.Map(0x3000, 0, 0x1000, PERMS, HEAP);
     mem.Map(0, 0, 0x1000, PERMS, HEAP);
+}
+
+TEST_CASE("HostMemory: the used span stops at unused memory and at the block", "[common]") {
+    constexpr size_t GRANULE = 64_KiB;
+    constexpr size_t BLOCK = 1_MiB;
+    HostMemory mem(16_MiB, 64_MiB);
+    u8* const base = mem.BackingBasePointer();
+    REQUIRE(base != nullptr);
+    const auto span = [&](size_t offset, size_t length) {
+        const auto found = mem.UsedSpanAround(base + offset, length, BLOCK);
+        return std::pair{static_cast<size_t>(found.data() - base), found.size()};
+    };
+    CHECK(span(3 * GRANULE + 4096, 4096) == std::pair{3 * GRANULE, GRANULE});
+    mem.MarkUsed(GRANULE, 4 * GRANULE);
+    CHECK(span(3 * GRANULE + 4096, 4096) == std::pair{GRANULE, 4 * GRANULE});
+    mem.MarkUsed(0, 3 * BLOCK);
+    CHECK(span(BLOCK + 4096, 4096) == std::pair{BLOCK, BLOCK});
+    CHECK(span(BLOCK - 4096, 8192) == std::pair{size_t{0}, 2 * BLOCK});
+    mem.MarkUsed(15 * BLOCK, BLOCK);
+    CHECK(span(16_MiB - 4096, 4096) == std::pair{15 * BLOCK, BLOCK});
+    CHECK(mem.UsedSpanAround(base + 16_MiB, 4096, BLOCK).empty());
+    CHECK(mem.UsedSpanAround(base + 16_MiB - 4096, 8192, BLOCK).empty());
+    CHECK(mem.UsedSpanAround(nullptr, 4096, BLOCK).empty());
 }
 
 TEST_CASE("HostMemory: Full unmap", "[common]") {

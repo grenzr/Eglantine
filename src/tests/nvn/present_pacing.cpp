@@ -79,6 +79,14 @@ TEST_CASE("NVN present pacing: a cap above 60 raises the emulated display rate",
         REQUIRE(EmulatedDisplayHz(30, 1, false, false) == 60);
         REQUIRE(EmulatedDisplayHz(60, 1, false, false) == 60);
     }
+    SECTION("a game's own 120 Hz mode holds without a cap, and its slower rates are kept") {
+        REQUIRE(EmulatedDisplayHz(0, 1, false, false, 120) == 120);
+        REQUIRE(EmulatedDisplayHz(60, 1, false, false, 120) == 120);
+        REQUIRE(EmulatedDisplayHz(0, 1, false, true, 120) == 120);
+        REQUIRE(EmulatedDisplayHz(120, 1, false, false, 20) == 20);
+        REQUIRE(PlanPresentPacing({.display_hz = 120, .frame_rate_cap = 60}).interval ==
+                nanoseconds{FRAME_60});
+    }
     SECTION("the slot period and the present interval follow it") {
         REQUIRE(DisplayPeriodNs(60) == 16'666'667);
         REQUIRE(DisplayPeriodNs(120) == 8'333'333);

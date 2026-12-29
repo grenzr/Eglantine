@@ -107,6 +107,20 @@ TEST_CASE("bridge", "[bridge]") {}
         }
         self.assertEqual(MODULE.check_tags(docs, tests), [])
 
+    def test_checks_negated_catch2_tags_like_other_tags(self):
+        docs = {
+            ".claude/skills/verify-eglantine-nvn/features/a.md":
+                "No `[!shouldfail]` tests are recorded.\n",
+        }
+        tests = {
+            "src/tests/nvn/a.cpp": 'TEST_CASE("a", "[nvn]") {}\n',
+        }
+        problems = MODULE.check_tags(docs, tests)
+        self.assertEqual([problem.value for problem in problems], ["[!shouldfail]"])
+        tests["src/tests/nvn/a.cpp"] = 'TEST_CASE("a", "[!shouldfail]") {}\n'
+        self.assertEqual(MODULE.check_tags(docs, tests), [])
+
+
 
 class NvnMapTest(unittest.TestCase):
     def test_reports_known_unmapped_test_file(self):
@@ -162,6 +176,67 @@ class NvnMapTest(unittest.TestCase):
             "src/video_core/renderer_vulkan/nvn/nvn_context.cpp",
         }
         self.assertEqual(MODULE.check_nvn_map(features, files), [])
+
+
+class EmuMapTest(unittest.TestCase):
+    def section(self, name="Feature", **overrides):
+        fields = {
+            "Symptoms": "wrong colour, black frame",
+            "Emulated": "`src/video_core/memory_manager.cpp`",
+            "NVN": "`src/video_core/renderer_vulkan/nvn/nvn_context.cpp`",
+            "Contract": "Both sides follow the same rule.",
+            "References": "`docs/adr/0002-guest-memory-write-paths.mdx`",
+            "Debug": "debug server `status`",
+            "Tests": "none",
+        }
+        fields.update(overrides)
+        body = "\n".join(
+            f"- {field}: {fields[field]}" for field in MODULE.EMU_FIELDS if field in fields)
+        return f"## {name}\n{body}\n"
+
+    def base_files(self):
+        return {
+            MODULE.EMU_MAP,
+            "src/video_core/memory_manager.cpp",
+            "src/video_core/renderer_vulkan/nvn/nvn_context.cpp",
+            "src/tests/nvn/a.cpp",
+        }
+
+    def test_reports_missing_map_file(self):
+        problems = MODULE.check_emu_map(None, self.base_files(), {})
+        self.assertEqual(len(problems), 1)
+        self.assertEqual(problems[0].value, MODULE.EMU_MAP)
+
+    def test_reports_missing_field(self):
+        text = self.section()
+        text = "\n".join(
+            line for line in text.splitlines() if not line.startswith("- Contract:")) + "\n"
+        problems = MODULE.check_emu_map(text, self.base_files(), {})
+        self.assertEqual([problem.value for problem in problems], ["Contract"])
+
+    def test_reports_uncovered_source_file(self):
+        files = self.base_files() | {"src/video_core/texture_cache/sparse_image.cpp"}
+        problems = MODULE.check_emu_map(self.section(), files, {})
+        self.assertEqual(
+            [problem.value for problem in problems],
+            ["src/video_core/texture_cache/sparse_image.cpp"])
+
+    def test_reports_unknown_test_tag(self):
+        tests = {"src/tests/nvn/a.cpp": 'TEST_CASE("a", "[nvn]") {}\n'}
+        problems = MODULE.check_emu_map(
+            self.section(Tests="`[nvn]`, `[missing-tag]`, `src/tests/nvn/a.cpp`"),
+            self.base_files(), tests)
+        self.assertEqual([problem.value for problem in problems], ["[missing-tag]"])
+
+    def test_accepts_complete_section(self):
+        tests = {"src/tests/nvn/a.cpp": 'TEST_CASE("a", "[nvn]") {}\n'}
+        text = self.section(Tests="`[nvn]`, `src/tests/nvn/a.cpp`")
+        self.assertEqual(MODULE.check_emu_map(text, self.base_files(), tests), [])
+
+    def test_emu_symbols_must_exist_in_source(self):
+        text = "- Contract: `Real::Thing` and `GoneThing` near `src/a.cpp` and `[tag]` `x=1`\n"
+        problems = MODULE.check_emu_symbols(text, ["namespace Real { class Thing; }"])
+        self.assertEqual([problem.value for problem in problems], ["GoneThing"])
 
 
 class EnvTest(unittest.TestCase):

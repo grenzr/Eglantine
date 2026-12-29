@@ -1,6 +1,6 @@
 ---
 name: nx2-vram-triage
-description: Diagnose VRAM exhaustion, texture-cache threshold and VMA fragmentation problems on this fork (AMD and NVIDIA). Use when a log shows "over the memory budget", "does not fit; using an unbacked sparse image", "placed in host memory", "Out of device memory: keeping", VMA heap lines at their budget, a flood of image failures before a crash, or when asked about VMA slack, block size, dedicated allocations or collector thresholds.
+description: Diagnose VRAM exhaustion, texture-cache threshold and VMA fragmentation problems on this fork (AMD and NVIDIA), on both the emulated Vulkan GPU and VTX-HLE. Use when a log shows "over the memory budget", "does not fit; using an unbacked sparse image", "placed in host memory", "Out of device memory: keeping", VMA heap lines at their budget, a flood of image failures before a crash, or when asked about VMA slack, block size, dedicated allocations or collector thresholds.
 version: 1.0.0
 author: Eglantine contributors
 license: MIT

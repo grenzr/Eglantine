@@ -342,7 +342,7 @@ std::string DrawContext::DescribeInputs(const PipelineBase* logged_pipeline, boo
                                                                                        : "combined");
                 for (u32 i = 0; i < binding.count; ++i) {
                     const VC::HandleRef texture_ref = VC::HandleElement(binding.texture, i);
-                    const VC::HandleRef sampler_ref = VC::HandleElement(binding.sampler, i);
+                    const VC::HandleRef sampler_ref = VC::SeparateSamplerElement(binding, i);
                     describe_texture(stage, kind, binding.binding, i, texture_ref, sampler_ref,
                                      is_image ? VC::HandleWordKind::Image
                                               : VC::HandleWordKind::Texture,

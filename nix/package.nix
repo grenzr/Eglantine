@@ -42,6 +42,8 @@ let
   profile = lib.optionalString pgo (toString [
     "-fprofile-use=${pgoProfile}"
     "-Wno-backend-plugin"
+    "-mllvm"
+    "-static-func-full-module-prefix=false"
     "-Wno-profile-instr-unprofiled"
     "-Wno-profile-instr-out-of-date"
   ]);

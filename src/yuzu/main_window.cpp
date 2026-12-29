@@ -15,7 +15,9 @@
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
+#include <exception>
 #include <future>
+#include <new>
 
 #include <boost/algorithm/string/split.hpp>
 #include "common/crash_record.h"
@@ -53,6 +55,8 @@
 
 #include "bootmanager.h"
 #include "loading_screen.h"
+#include "hardware_warning.h"
+#include "hardware_warning_dialog.h"
 #include "qt_common/util/vk.h"
 #include "recommended_settings_dialog.h"
 #include "set_play_time_dialog.h"
@@ -65,14 +69,14 @@
 #include "yuzu/user_data_migration.h"
 #include <QScopedValueRollback>
 #include <QStyleHints>
-#ifdef YUZU_ENABLE_MCP
-#include <atomic>
-#include <thread>
-#include <utility>
 #ifdef Q_OS_LINUX
 #include <QDBusReply>
 #include <QDBusVariant>
 #endif
+#ifdef YUZU_ENABLE_MCP
+#include <atomic>
+#include <thread>
+#include <utility>
 #include <QClipboard>
 #include <QCoreApplication>
 #include <QGuiApplication>
@@ -700,6 +704,7 @@ MainWindow::MainWindow(bool has_broken_vulkan)
     }
 
     QTimer::singleShot(900, this, &MainWindow::ProcessPendingCrashReports);
+    QTimer::singleShot(1600, this, [this] { CheckCrashMessages(true); });
 }
 
 void MainWindow::OnQuickStart() {
@@ -2237,6 +2242,23 @@ void MainWindow::InitializeWidgets() {
 
     statusBar()->insertPermanentWidget(0, refresh_button);
 
+    crash_message_badge = new QPushButton(this);
+    crash_message_badge->setObjectName(QStringLiteral("CrashMessageBadge"));
+    crash_message_badge->setFocusPolicy(Qt::NoFocus);
+    crash_message_badge->hide();
+    connect(crash_message_badge, &QPushButton::clicked, this, &MainWindow::OnSentCrashReports);
+    statusBar()->insertPermanentWidget(0, crash_message_badge);
+
+    crash_message_notice = new QPushButton(centralWidget());
+    crash_message_notice->setObjectName(QStringLiteral("CrashMessageNotice"));
+    crash_message_notice->setFocusPolicy(Qt::NoFocus);
+    crash_message_notice->setCursor(Qt::PointingHandCursor);
+    crash_message_notice->hide();
+    connect(crash_message_notice, &QPushButton::clicked, this, [this] {
+        crash_message_notice->hide();
+        OnSentCrashReports();
+    });
+
     for (auto* layout : statusBar()->findChildren<QHBoxLayout*>()) {
         if (layout->indexOf(refresh_button) != -1) {
             layout->setSpacing(4);
@@ -3211,7 +3233,17 @@ void MainWindow::AllowOSSleep() {
 Core::SystemResultStatus MainWindow::LoadSystem(const std::string& path,
                                                 Service::AM::FrontendAppletParameters& params) {
     const auto load = [this, &path, &params] {
-        return QtCommon::system->Load(*render_window, path, params);
+        try {
+            return QtCommon::system->Load(*render_window, path, params);
+        } catch (const std::bad_alloc&) {
+            LOG_CRITICAL(Frontend, "Out of memory while loading the program");
+            QtCommon::system->ShutdownMainProcess();
+            return Core::SystemResultStatus::ErrorNotInitialized;
+        } catch (const std::exception& e) {
+            LOG_CRITICAL(Frontend, "Exception while loading the program: {}", e.what());
+            QtCommon::system->ShutdownMainProcess();
+            return Core::SystemResultStatus::ErrorUnknown;
+        }
     };
     const bool may_leave_gui_thread =
         QtCommon::GetWindowSystemType() == Core::Frontend::WindowSystemType::Windows &&
@@ -3323,6 +3355,8 @@ bool MainWindow::LoadROM(const QString& filename, Service::AM::FrontendAppletPar
             last_load_failure_reason = "video_core";
             break;
         case Core::SystemResultStatus::ErrorNotInitialized:
+            last_load_failure_reason = "memory";
+            break;
         case Core::SystemResultStatus::ErrorUnknown:
             last_load_failure_reason = "unknown";
             break;
@@ -3343,6 +3377,12 @@ bool MainWindow::LoadROM(const QString& filename, Service::AM::FrontendAppletPar
                                      "href='https://docs.eglantine-emu.org/user/"
                                      "HowToAccessLogs'>"
                                      "How to access log files</a>."));
+            break;
+        case Core::SystemResultStatus::ErrorNotInitialized:
+            QMessageBox::critical(
+                this, tr("Not enough memory"),
+                tr("The memory of the emulated console could not be allocated. Close other "
+                   "programs, or enlarge the paging file of the system, and try again."));
             break;
         default:
             if (result > Core::SystemResultStatus::ErrorLoader) {
@@ -3494,6 +3534,45 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
             }
         }
         Settings::values.players.SetGlobal(players_global);
+    }
+
+    if (!UISettings::values.skip_hardware_warning) {
+        HardwareWarning::HardwareInfo hardware;
+        hardware.system_memory = Common::GetMemInfo().TotalPhysicalMemory;
+        const u32 device_index = Settings::values.vulkan_device.GetValue();
+        const VkDeviceInfo::Record* device = nullptr;
+        if (device_index < vk_device_records.size()) {
+            device = &vk_device_records[device_index];
+        } else if (!vk_device_records.empty()) {
+            device = &vk_device_records.front();
+        }
+        if (device != nullptr) {
+            hardware.gpu_name = device->name;
+            hardware.video_memory = device->device_local_memory;
+            hardware.video_memory_known = device->device_local_memory != 0;
+            hardware.integrated_graphics = device->integrated;
+            hardware.software_rendering = device->software;
+        }
+        const auto hardware_result = HardwareWarning::Evaluate(hardware);
+        if (hardware_result.Triggered()) {
+            LOG_INFO(Frontend,
+                     "Hardware warning shown: system_memory_mib={} video_memory_mib={} "
+                     "video_memory_known={} integrated={} software={}",
+                     hardware.system_memory >> 20, hardware.video_memory >> 20,
+                     hardware.video_memory_known, hardware.integrated_graphics,
+                     hardware.software_rendering);
+            HardwareWarningDialog dialog(hardware, hardware_result, this);
+            if (dialog.exec() == QDialog::Rejected) {
+                LOG_INFO(Frontend, "Hardware warning closed; boot cancelled");
+                Settings::RestoreGlobalState(QtCommon::system->IsPoweredOn());
+                QtCommon::system->HIDCore().ReloadInputDevices();
+                return;
+            }
+            if (dialog.SkipWarning()) {
+                UISettings::values.skip_hardware_warning = true;
+                config->SaveAllValues();
+            }
+        }
     }
 
     const auto* preset = Settings::FindGamePreset(title_id);
@@ -6798,8 +6877,77 @@ void MainWindow::OnReportBug() {
 }
 
 void MainWindow::OnSentCrashReports() {
+    if (crash_message_notice != nullptr) {
+        crash_message_notice->hide();
+    }
     SentReportsDialog dialog(this);
     dialog.exec();
+    CheckCrashMessages(false);
+}
+
+void MainWindow::CheckCrashMessages(bool notify) {
+    const u64 request = ++crash_message_check_request_;
+    if (CrashReports::SentReports().empty()) {
+        UpdateCrashMessageBadge(0, 0);
+        return;
+    }
+    auto* watcher = new QFutureWatcher<CrashReports::UnreadSummary>(this);
+    connect(watcher, &QFutureWatcher<CrashReports::UnreadSummary>::finished, this,
+            [this, watcher, notify, request] {
+                const CrashReports::UnreadSummary summary = watcher->result();
+                watcher->deleteLater();
+                if (request != crash_message_check_request_) {
+                    return;
+                }
+                UpdateCrashMessageBadge(summary.unread_reports, summary.unread_messages);
+                if (notify && summary.unread_messages > 0) {
+                    ShowCrashMessageNotice(summary.unread_messages);
+                }
+            });
+    watcher->setFuture(QtConcurrent::run([] { return CrashReports::CheckUnreadMessages(); }));
+}
+
+void MainWindow::UpdateCrashMessageBadge(int unread_reports, int unread_messages) {
+    const bool has_unread = unread_messages > 0;
+    const QString tooltip =
+        tr("%1 unread message(s) across %2 sent report(s)")
+            .arg(unread_messages)
+            .arg(unread_reports);
+    if (crash_message_badge != nullptr) {
+        crash_message_badge->setText(tr("%1 unread").arg(unread_messages));
+        crash_message_badge->setToolTip(tooltip);
+        crash_message_badge->setVisible(has_unread);
+    }
+    if (ui != nullptr && ui->action_Sent_Crash_Reports != nullptr) {
+        ui->action_Sent_Crash_Reports->setText(
+            has_unread ? tr("Sent Crash &Reports (%1)...").arg(unread_messages)
+                       : tr("Sent Crash &Reports..."));
+        ui->action_Sent_Crash_Reports->setToolTip(has_unread ? tooltip : QString{});
+    }
+}
+
+void MainWindow::ShowCrashMessageNotice(int unread_messages) {
+    if (crash_message_notice == nullptr) {
+        return;
+    }
+    crash_message_notice->setText(
+        unread_messages == 1
+            ? tr("1 new message about your crash report — click to read")
+            : tr("%1 new messages about your crash reports — click to read").arg(unread_messages));
+    crash_message_notice->adjustSize();
+    PositionCrashMessageNotice();
+    crash_message_notice->show();
+    crash_message_notice->raise();
+    QTimer::singleShot(15000, crash_message_notice, &QWidget::hide);
+}
+
+void MainWindow::PositionCrashMessageNotice() {
+    if (crash_message_notice == nullptr || centralWidget() == nullptr) {
+        return;
+    }
+    const int x = std::max(16, centralWidget()->width() - crash_message_notice->width() - 16);
+    const int y = std::max(16, centralWidget()->height() - crash_message_notice->height() - 16);
+    crash_message_notice->move(x, y);
 }
 
 void MainWindow::ProcessPendingCrashReports() {
@@ -8341,6 +8489,7 @@ void MainWindow::resizeEvent(QResizeEvent* event) {
     if (custom_window_decoration) {
         WindowChrome::ApplyRoundedCorners(this);
     }
+    PositionCrashMessageNotice();
     emit sizeChanged(event->size());
 }
 

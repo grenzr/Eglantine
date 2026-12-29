@@ -1,0 +1,105 @@
+---
+title: Todo guard
+sidebar_label: Todo guard
+---
+
+# Todo guard
+
+`tools/todo-guard.py` keeps the local [todo files](./todo-files) in step with what a coding agent
+reports. When an agent ends its turn, the guard looks at its final answer for gaps and at the files
+it edited for finished work. If either finds something, the agent does not stop until it has added or
+updated the to-do entries, or explained why it left them.
+
+It is a Claude Code hook and a CLI, and it never edits a file or a `todo.txt` itself.
+
+## What it checks
+
+- **Reported gaps.** Sentences and table rows in the final answer that name something missing,
+  untested, deferred, not done yet, still open, left for later or needing a follow-up. It reminds
+  only when no to-do item was added or edited since the snapshot. The snapshot is the to-do state at
+  the start of the turn, or from the previous `Stop` when that is more recent, so entries written
+  just before the turn still count.
+- **Finished work.** Files the session edited through `Edit`, `Write` or `NotebookEdit`, plus files
+  in local commits made since the snapshot. Each is passed to `items_touching` in `tools/todo.py`,
+  which returns open items whose `at:<path>` covers the file or whose text names it. For each match
+  the reminder asks to close it with `done`, narrow it with `edit`, or leave it if the change was
+  unrelated.
+
+One combined reminder goes back to the agent in the `Stop` hook result. It holds at most 12
+sentences or items, cuts each line to 240 characters, and tells the agent:
+
+- the commands `python3 -I tools/todo.py add --module <path> --priority <A|B|C> "..."`,
+  `done <id>` and `edit <id> "..."`;
+- to name an existing item's id when it already covers the gap;
+- not to invent items just to satisfy the check;
+- to name the gap in its report instead of writing it when the task forbids editing files;
+- not to repeat its answer, which the user already has, and to reply only with what it recorded.
+
+A sentence is reminded at most once per session, and an item is listed at most once per session.
+An item added or edited that turn is not listed at all. When `stop_hook_active` is true the hook updates its
+state and exits without blocking, so it never blocks twice in a row. Malformed input, a missing todo
+tool and internal errors exit 0, so the guard cannot trap a session.
+
+## Set it up
+
+The local `settings.json` in `.claude/` is untracked. Add these entries to its `hooks` object and
+keep the entries that are already there:
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "COMMAND" }] }],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|NotebookEdit",
+        "hooks": [{ "type": "command", "timeout": 30, "command": "COMMAND" }]
+      }
+    ],
+    "Stop": [{ "hooks": [{ "type": "command", "timeout": 60, "command": "COMMAND" }] }]
+  }
+}
+```
+
+Replace each `COMMAND` with:
+
+```text
+guard="$CLAUDE_PROJECT_DIR/tools/todo-guard.py"; [ ! -f "$guard" ] || python3 -I "$guard" hook
+```
+
+`UserPromptSubmit` takes the snapshot, `PostToolUse` records the files the session edited, and
+`Stop` builds the combined reminder. `tools/todo.py` is imported by file path; older versions
+without `items_touching` simply skip the finished-work half.
+
+## What it leaves alone
+
+- Questions, quoted code in fenced blocks, blockquotes and quoted phrases.
+- Negations such as "nothing is missing", no gaps, and descriptions of something fixed
+  ("was missing, now added").
+- Work that is not committed, pushed or merged yet, because that is the user's decision.
+- Things waiting for the user's own answer or approval, and a sentence that names `todo.txt` or an
+  existing item id.
+- Work the answer says is still running in a helper or delegate.
+- Descriptive uses of "missing" for a game symptom or a transient state, a performance gap, a
+  spacing gap, and a bare heading.
+- Any change that did not touch to-do items; a gap reminder is skipped when an item changed since the
+  snapshot, even if the mention is not new.
+- Any error while reading git, todo files or the todo module.
+
+The guard keeps one state file per session in `.git/eglantine-todo-guard/` and removes files older
+than 14 days.
+
+## Command line
+
+Print the gap sentences the detector would report, for tuning:
+
+```sh
+python3 -I tools/todo-guard.py text answer.md
+python3 -I tools/todo-guard.py text -
+```
+
+`hooks/pre-commit` calls the staged check after its other checks. It never blocks the commit and is
+skipped when the tool is absent. It prints open items that touch the staged files:
+
+```sh
+python3 -I tools/todo-guard.py staged
+```

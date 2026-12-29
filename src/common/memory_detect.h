@@ -9,6 +9,7 @@ namespace Common {
 
 struct MemoryInfo {
     u64 TotalPhysicalMemory{};
+    u64 AvailablePhysicalMemory{};
     u64 TotalSwapMemory{};
 };
 

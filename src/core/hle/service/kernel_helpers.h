@@ -24,6 +24,8 @@ class KReadableEvent;
 
 namespace Service::KernelHelpers {
 
+Kernel::KEvent* CreateOwnedEvent(Kernel::KernelCore& kernel, Kernel::KProcess& owner);
+
 class ServiceContext {
 public:
     ServiceContext(Core::System& system_, std::string name_);

@@ -1,0 +1,129 @@
+---
+title: Local todo files
+sidebar_label: Local todo files
+---
+
+# Local todo files
+
+Small to-dos live in a `todo.txt` file in a module's home folder. The repository root
+`todo.txt` is the overview: it keeps its own lines and a mirrored copy of every module item.
+Both files use the [todo.txt](http://todotxt.org) format, so a person or a todo.txt app can edit
+either one.
+
+## Modules and where items live
+
+`tools/modules.json` defines the ordered modules in one place. Each entry has a `name`, `title`,
+`home` folder and `paths` prefixes. `tools/modules.py` matches a file against the longest prefix;
+a trailing `*` matches file-name prefixes. Paths outside every module belong to root.
+
+| Module | Home |
+| --- | --- |
+| `emulated-gpu` | `src/video_core` |
+| `vulkan` | `src/video_core/renderer_vulkan` |
+| `shaders` | `src/shader_recompiler` |
+| `nvn` | `src/video_core/nvn` |
+| `cpu` | `src/dynarmic` |
+| `kernel-services` | `src/core/hle` |
+| `loader-files` | `src/core/loader` |
+| `audio-input` | `src/audio_core` |
+| `frontend` | `src/yuzu` |
+| `tooling` | `tools` |
+
+- A module item lives in the home folder's `todo.txt`, for example under `src/video_core`.
+- Its mirror in the root `todo.txt` is the same line with ` mod:<home>` appended, for example
+  `mod:src/video_core`.
+- Module and root-only items carry `id:<short>`. Module ids use the home folder name; new
+  root-only items use `root-<n>`. Ids are never reused.
+- An item names its code location with `at:<repo-relative path>` tags, for example
+  `at:src/video_core/texture_cache/texture_cache.cpp`. The tags are ordinary todo tokens, one
+  or more per item.
+- Tags a todo.txt app appends after `mod:`, such as `pri:A`, are part of the item and reach the
+  module file.
+- Existing root lines without ids stay byte for byte as they are.
+
+Run `python3 -I tools/modules.py check` to verify the module table: homes and prefixes exist,
+names, homes and prefixes are unique, and each home belongs to its own module. `modules.py list`
+prints the table and `modules.py for <path>` prints the module name or `root`.
+
+## Add and finish items
+
+Use `tools/todo.py`; it updates both the module file and the root mirror.
+
+```sh
+python3 -I tools/todo.py add --module vulkan --priority A "Check swapchain reset" --project NX2 --context vulkan
+python3 -I tools/todo.py add --module src/video_core/renderer_vulkan/vk_rasterizer.cpp "Follow up here"
+python3 -I tools/todo.py add --module nvn --at src/video_core/texture_cache/texture_cache.cpp "Shared item"
+python3 -I tools/todo.py add --module root "An overview-only item"
+python3 -I tools/todo.py done vulkan-1
+python3 -I tools/todo.py reopen vulkan-1
+python3 -I tools/todo.py edit vulkan-1 "New wording"
+python3 -I tools/todo.py at vulkan-1 src/video_core/renderer_vulkan/vk_rasterizer.cpp
+python3 -I tools/todo.py move vulkan-1 --module src/video_core
+python3 -I tools/todo.py assign --line "An existing root line" --module nvn
+python3 -I tools/todo.py remove vulkan-1
+```
+
+`add`, `move` and `assign` accept a module name or any path. A path resolves to its module's
+home. `add --module <path>` also adds `at:<path>` unless the path is the home itself. `--at` is
+repeatable. A path in no module goes to a root-only item with its `at:` tag. `at` replaces an
+item's `at:` tags and fails if a path does not exist. `edit` keeps existing `at:` tags unless
+the new text already has some. `done` moves an open priority into `pri:` on the completed line
+and adds the completion date; `reopen` restores the priority and removes the completion date.
+`remove` is the only command that deletes an item from both files.
+
+Query items with `list`, `for` and `overview`:
+
+```sh
+python3 -I tools/todo.py list --module vulkan --priority A
+python3 -I tools/todo.py for src/video_core/texture_cache/texture_cache.cpp
+python3 -I tools/todo.py list --json
+python3 -I tools/todo.py overview
+```
+
+`for` returns the open items of the path's module (or root-only items for a root path), ranked:
+items whose `at:` equals, contains or is below the path first (most specific first), then items
+whose text names the path, then by priority A, B, C. `overview` prints one line per module with
+its title, `home/todo.txt` path and open counts for A, B and C, then a root line.
+
+Repositories without `tools/modules.json` keep the earlier directory-per-module behaviour.
+
+In Claude Code the [GPU map hook](./map-hook) shows a module's open items when an agent opens or
+edits a file in the module or root.
+
+## Keep the mirror in sync
+
+People edit both files by hand or with a todo.txt app, so run `sync` after hand edits:
+
+```sh
+python3 -I tools/todo.py sync
+python3 -I tools/todo.py check
+```
+
+`sync` is three-way: it remembers the last synced text per id in the git directory under
+`eglantine-todo/state.json`. A change on one side is copied to the other; the same change on both
+sides is fine. If both sides changed differently, `sync` reports both versions, leaves that item
+alone and exits 1. On the first sync with no state, equal items are adopted and differing items
+are conflicts.
+
+A line missing on one side is reported and kept on the other side; sync never deletes it. Use
+`remove <id>` to delete an item from both files. New hand-written module lines without an id get
+one and a mirror; new root lines with `mod:` but no id get an id and are written to that module
+file if the directory exists. Before writing, `sync` backs up each file it is about to change in
+`eglantine-todo/backup/` in the git directory, keeping the newest 30 per file. `check` is
+read-only and exits 1 when it finds unsynced items, conflicts, duplicate ids, a `mod:` naming a
+missing directory, an `at:` naming a missing path, or a `todo.txt` outside every module home
+(when `tools/modules.json` exists).
+
+Mutating commands run a sync for the files they touch first, and refuse when the item they target
+has a conflict. Each command updates the root mirror too.
+
+## Private and separate from issues
+
+`todo.txt` files are private to each checkout and are git-ignored, including the root `todo.txt`
+and every module `todo.txt`, by using `todo.txt` in `.gitignore`. They are not shared through git
+or pull requests. For now GitHub issues remain separate: use issues for tracked work shared with
+others, and local todo files for your own notes next to the code.
+
+`tools/todo.py` can also be imported: `find_for(root, path)` returns the open item lines for a
+hook without starting a process, and `items_touching(root, paths)` returns open items whose
+`at:` tags or text cover changed files as dicts with `id`, `text`, `module` and `matched`.

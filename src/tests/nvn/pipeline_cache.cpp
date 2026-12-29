@@ -104,6 +104,10 @@ VC::DescriptorLayout MakeLayout() {
     layout.raw_stores_written_through = true;
     layout.requires_guest_warp = true;
     layout.unsupported_count = 1;
+    layout.raw_pointers = {
+        {VC::ShaderStage::Vertex, {.cbuf_index = 16, .cbuf_offset = 0x40}},
+        {VC::ShaderStage::Compute, {.cbuf_index = 0, .cbuf_offset = 0xe0, .load_offset = -0x20}},
+    };
 
     VC::DescriptorBinding a;
     a.binding = 2;
@@ -152,6 +156,9 @@ VC::DescriptorLayout MakeLayout() {
     a.texture = {VC::HandleSource::Program, 0, 0, 0};
     a.handle_program = {5u, 4u, 0x88u, 1u};
 
+    b.texture.element_stride = 16;
+    b.sampler.per_element = false;
+
     layout.bindings = {a, b};
     return layout;
 }
@@ -161,6 +168,8 @@ void RequireSameHandle(const VC::HandleRef& x, const VC::HandleRef& y) {
     REQUIRE(x.slot == y.slot);
     REQUIRE(x.bank == y.bank);
     REQUIRE(x.byte_offset == y.byte_offset);
+    REQUIRE(x.element_stride == y.element_stride);
+    REQUIRE(x.per_element == y.per_element);
 }
 
 void RequireSameLayout(const VC::DescriptorLayout& x, const VC::DescriptorLayout& y) {
@@ -171,6 +180,7 @@ void RequireSameLayout(const VC::DescriptorLayout& x, const VC::DescriptorLayout
     REQUIRE(x.stores_raw_global_memory == y.stores_raw_global_memory);
     REQUIRE(x.raw_stores_written_through == y.raw_stores_written_through);
     REQUIRE(x.requires_guest_warp == y.requires_guest_warp);
+    REQUIRE(x.raw_pointers == y.raw_pointers);
     REQUIRE(x.uses_bindless_table == y.uses_bindless_table);
     REQUIRE(x.bindless_types_mask == y.bindless_types_mask);
     REQUIRE(x.unsupported_count == y.unsupported_count);
@@ -458,6 +468,23 @@ TEST_CASE("HashProgramStage depends on code and the hashed control bytes only", 
         REQUIRE(HashOf(PatternBytes(0x30, 1), code) != 0);
         REQUIRE(HashOf(PatternBytes(0x33, 1), code) != HashOf(PatternBytes(0x30, 1), code));
     }
+}
+
+TEST_CASE("NVN early fragment tests follow fragment control and distinguish cached programs",
+          "[nvn][shaders][shader-refresh]") {
+    using namespace Vulkan::Nvn;
+    std::vector<u8> control(VC::MinimumControlBytes, 0);
+    const auto code = PatternBytes(0x100, 9);
+    control[0x56] = STAGE_FRAGMENT;
+    const u64 late = HashOf(control, code);
+    CHECK_FALSE(ForceEarlyFragmentTests(STAGE_FRAGMENT, control));
+    control[0x5b] = 1;
+    CHECK(ForceEarlyFragmentTests(STAGE_FRAGMENT, control));
+    CHECK(HashOf(control, code) != late);
+    CHECK_FALSE(ForceEarlyFragmentTests(STAGE_VERTEX, control));
+    CHECK_FALSE(ForceEarlyFragmentTests(STAGE_COMPUTE, control));
+    control.resize(0x5b);
+    CHECK_FALSE(ForceEarlyFragmentTests(STAGE_FRAGMENT, control));
 }
 
 TEST_CASE("Shader cache identity includes the compute driver bank layout",
@@ -2122,7 +2149,6 @@ TEST_CASE("Translation switches: the hash covers what the recompiler reads and n
     REQUIRE(changes([](TranslationSwitches& s) { s.tensor_lowering = 1; }));
     REQUIRE(changes([](TranslationSwitches& s) { s.tensor_lowering = 2; }));
     REQUIRE(changes([](TranslationSwitches& s) { s.raw_coverage = true; }));
-    REQUIRE(changes([](TranslationSwitches& s) { s.raw_global_fast = true; }));
     REQUIRE(changes([](TranslationSwitches& s) { s.lean_global_memory = !s.lean_global_memory; }));
     REQUIRE(changes([](TranslationSwitches& s) { s.ro_mirror_exact = true; }));
     REQUIRE(changes([](TranslationSwitches& s) { s.strong_global_fence = true; }));
@@ -2238,15 +2264,15 @@ TEST_CASE("Runtime TRY switch changes the translation cache key", "[nvn]") {
     namespace D = Common::DiagRequest;
     using Vulkan::Nvn::CurrentTranslationSwitches;
     using Vulkan::Nvn::HashTranslationSwitches;
-    const bool initial = D::TrySwitchEnabled("TRY_RAWGLOBAL_FAST");
+    const bool initial = D::TrySwitchEnabled("TRY_DIRECT_UNUSED_ATOMICS");
     SCOPE_EXIT {
-        (void)D::SetTrySwitch("TRY_RAWGLOBAL_FAST", initial);
+        (void)D::SetTrySwitch("TRY_DIRECT_UNUSED_ATOMICS", initial);
     };
     const u64 base = HashTranslationSwitches(CurrentTranslationSwitches());
-    REQUIRE(D::SetTrySwitch("TRY_RAWGLOBAL_FAST", !initial));
+    REQUIRE(D::SetTrySwitch("TRY_DIRECT_UNUSED_ATOMICS", !initial));
     const u64 changed = HashTranslationSwitches(CurrentTranslationSwitches());
     REQUIRE(changed != base);
-    REQUIRE(D::SetTrySwitch("TRY_RAWGLOBAL_FAST", initial));
+    REQUIRE(D::SetTrySwitch("TRY_DIRECT_UNUSED_ATOMICS", initial));
     REQUIRE(HashTranslationSwitches(CurrentTranslationSwitches()) == base);
 }
 

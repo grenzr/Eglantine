@@ -85,8 +85,8 @@ void nvnSyncWait(Call& c) {
     const bool profile = Runtime::GpuProfileEnabled();
     const bool stats = Common::FrameStats::Enabled();
     const auto begin = std::chrono::steady_clock::now();
-    const u64 last = (profile || stats) ? rec.LastSeq() : 0;
-    const u64 completed = (profile || stats) ? rec.CompletedSeq() : 0;
+    const u64 last = rec.LastSeq();
+    const u64 completed = rec.CompletedSeq();
     bool signaled;
     const bool timeline = Runtime::TimelineEnabled();
     if (timeline) {
@@ -131,18 +131,16 @@ void nvnSyncWait(Call& c) {
     if (timeline) {
         Runtime::TimelineNote("guest_wait_end", fence);
     }
-    if (stats) {
-        static Common::BootCounter logged;
-        const auto waited_us = std::chrono::duration_cast<std::chrono::microseconds>(
-                                   std::chrono::steady_clock::now() - begin)
-                                   .count();
-        if (waited_us > 2000 && logged.Next() < 400) {
-            LOG_INFO(Core,
-                     "[framestats] nvnSyncWait fence {} (last submitted {}, completed {}) waited {} us, "
-                     "present {}",
-                     fence, last, completed, waited_us,
-                     Core::g_nx2_present_count.load(std::memory_order_relaxed));
-        }
+    static Common::BootCounter logged;
+    const auto waited_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                               std::chrono::steady_clock::now() - begin)
+                               .count();
+    if (waited_us > 100'000 || (stats && waited_us > 2000 && logged.Next() < 400)) {
+        LOG_INFO(Core,
+                 "[framestats] nvnSyncWait fence {} (last submitted {}, completed {}) waited {} us, "
+                 "completed now {}, present {}",
+                 fence, last, completed, waited_us, rec.CompletedSeq(),
+                 Core::g_nx2_present_count.load(std::memory_order_relaxed));
     }
     if (profile) {
         c.runtime.NoteSyncWait(fence, last, completed, std::chrono::steady_clock::now() - begin);

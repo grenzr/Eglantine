@@ -445,6 +445,7 @@ void VisitUsages(Info& info, IR::Inst& inst) {
         info.used_constant_buffer_types |= IR::Type::U32 | IR::Type::U32x2;
         info.used_storage_buffer_types |= IR::Type::U32 | IR::Type::U32x2 | IR::Type::U32x4;
         if (info.nvn_raw_global_memory) {
+            info.raw_global_last_hit |= info.uses_raw_global_memory;
             info.uses_raw_global_memory = true;
             if (!info.raw_global_table_ssbo) {
                 AddConstantBufferDescriptor(info, 0, 1);

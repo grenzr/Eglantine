@@ -7,15 +7,16 @@
 #include "core/core.h"
 #include "core/hle/kernel/k_event.h"
 #include "core/hle/kernel/k_synchronization_object.h"
+#include "core/hle/kernel/k_thread.h"
+#include "core/hle/service/kernel_helpers.h"
 #include "core/hle/service/os/mutex.h"
 
 namespace Service {
 
 Mutex::Mutex(Core::System& system) : m_system(system) {
-    m_event = Kernel::KEvent::Create(system.Kernel());
-    m_event->Initialize(system.Kernel(), nullptr);
-
-    Kernel::KEvent::Register(system.Kernel(), m_event);
+    m_event = KernelHelpers::CreateOwnedEvent(system.Kernel(),
+                                              Kernel::GetCurrentProcess(system.Kernel()));
+    ASSERT(m_event != nullptr);
 
     ASSERT(R_SUCCEEDED(m_event->Signal(system.Kernel())));
 }

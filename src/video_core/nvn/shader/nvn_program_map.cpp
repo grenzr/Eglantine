@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <functional>
 #include <utility>
 
 #include <fmt/format.h>
@@ -35,6 +36,7 @@ u32 ReadU16(std::span<const u8> bytes, size_t offset) {
 }
 
 constexpr u32 UnknownHandleKey = 0xFFF;
+constexpr u32 HandlePairBase = 0x80000;
 
 Shader::Ampere::LoweringOptions MakeLoweringOptions(ShaderStage stage,
                                                     NativeTensorLowering tensor) {
@@ -48,6 +50,20 @@ Shader::Ampere::LoweringOptions MakeLoweringOptions(ShaderStage stage,
                               : stage == ShaderStage::TessEval ? TessellationStage::Evaluation
                                                                : TessellationStage::None,
     };
+}
+
+u32 DeclaredGenericInputs(const LoweredNvnProgram& program) noexcept {
+    Shader::ProgramHeader sph;
+    static_assert(sizeof(sph) == SphBytes);
+    std::memcpy(&sph, program.sph.data(), sizeof(sph));
+    u32 mask = 0;
+    for (u32 location = 0; location < 32; ++location) {
+        const auto components = sph.vtg.InputGeneric(location);
+        if (std::ranges::any_of(components, std::identity{})) {
+            mask |= 1U << location;
+        }
+    }
+    return mask;
 }
 
 std::shared_ptr<LoweredNvnProgram> CaptureNvnProgram(const NvnProgramBinary& binary,
@@ -407,6 +423,9 @@ std::shared_ptr<const LoweredNvnProgram> PrepareNvnProgram(const NvnProgramBinar
     result->source_size = header_bytes + analysis.source_size;
     result->instruction_count = analysis.instruction_count;
     result->attributes_read_mask = analysis.generic_attributes_read;
+    if (analysis.indexed_attributes_read) {
+        result->attributes_read_mask |= DeclaredGenericInputs(*result);
+    }
     result->uses_async_copy = analysis.uses_async_copy;
     result->branch_targets = std::move(analysis.branch_targets);
     return result;
@@ -519,6 +538,24 @@ u32 NvnEnvironment::ReadCbufValue(u32 cbuf_index, u32 cbuf_offset) {
     return key;
 }
 
+std::optional<u32> NvnEnvironment::ProgramConstant(u32 cbuf_index, u32 cbuf_offset) {
+    return cbuf_index == ProgramBank ? std::optional<u32>{ReadCbufValue(cbuf_index, cbuf_offset)}
+                                     : std::nullopt;
+}
+
+u32 NvnEnvironment::CombineHandleWords(u32 lhs, u32 rhs) {
+    if (lhs == rhs || RecordOf(lhs) == nullptr || RecordOf(rhs) == nullptr) {
+        return lhs | rhs;
+    }
+    const std::pair pair{lhs, rhs};
+    const auto it = std::ranges::find(handle_pairs, pair);
+    const auto index = static_cast<u32>(it - handle_pairs.begin());
+    if (it == handle_pairs.end()) {
+        handle_pairs.push_back(pair);
+    }
+    return HandlePairBase + index;
+}
+
 u32 NvnEnvironment::RecordHandle(NvnHandleRecord record) {
     const u64 word_key =
         (u64{record.storage_image} << 63) | (u64{record.bank} << 32) | record.offset;
@@ -560,6 +597,18 @@ NvnTextureInfo VisibleTextureInfo(const NvnTextureInfo& info, u8 reads) noexcept
 }
 
 NvnTextureInfo NvnEnvironment::InfoOf(u32 raw_handle, u8 read) {
+    if (const u32 key = TextureIdOf(raw_handle);
+        key >= HandlePairBase && key - HandlePairBase < handle_pairs.size()) {
+        const auto [lhs, rhs] = handle_pairs[key - HandlePairBase];
+        const NvnTextureInfo first = InfoOf(lhs, read);
+        const NvnTextureInfo second = InfoOf(rhs, read);
+        constexpr NvnTextureInfo none{};
+        return {
+            .type = first.type == none.type ? second.type : first.type,
+            .format = first.format == none.format ? second.format : first.format,
+            .is_integer = first.is_integer || second.is_integer,
+        };
+    }
     if (options.texture_info) {
         if (const NvnHandleRecord* record = RecordOf(raw_handle)) {
             reads[static_cast<size_t>(record - records.data())] |= read;

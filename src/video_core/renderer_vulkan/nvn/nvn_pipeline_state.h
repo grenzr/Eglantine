@@ -45,7 +45,6 @@ struct TranslationSwitches {
     u8 tensor_lowering{};
     bool raw_coverage{};
     bool lean_global_memory{false};
-    bool raw_global_fast{};
     bool direct_unused_atomics{};
     bool native_f32_atomics{};
     bool atomic_reserve{};
@@ -86,6 +85,12 @@ void BuildVertexInput(const Device& device, const GraphicsFixedState& layout,
 [[nodiscard]] std::optional<Shader::CompareFunction> ToAlphaTestFunction(u32 nvn_alpha_func);
 [[nodiscard]] Shader::AttributeType ColorOutputType(VkFormat format);
 [[nodiscard]] bool UsesDualSourceBlend(const GraphicsFixedState& state);
+
+[[nodiscard]] constexpr bool ForceEarlyFragmentTests(u32 stage, std::span<const u8> control) {
+    constexpr size_t EARLY_FRAGMENT_TESTS = 0x5b;
+    return stage == STAGE_FRAGMENT && control.size() > EARLY_FRAGMENT_TESTS &&
+           control[EARLY_FRAGMENT_TESTS] != 0;
+}
 
 struct TranslationState {
     u32 input_topology;

@@ -8,12 +8,15 @@ import base64
 import io
 import json
 import os
+from pathlib import Path
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -24,10 +27,44 @@ PNG_BYTES = b"\x89PNG fake"
 PNG = base64.b64encode(PNG_BYTES).decode()
 
 
+SWITCH_NAMES = [
+    "vtx_mirror", "vtxcov", "vertex_stage", "index_stage", "mirror_hash_always",
+    "tex_hash_always", "condition_prefetch", "relax_depth_equal", "ubo_mirror",
+    "ubo_snapshot_all", "mkw_lazy_raw", "storage_snapshot", "submit_hashes", "sync_replay",
+    "storage_mirror", "state_cache", "sync_gpu",
+]
+
+
+def setUpModule():
+    state = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(state.cleanup)
+    patch = mock.patch.dict(os.environ, {"XDG_STATE_HOME": state.name})
+    patch.start()
+    unittest.addModuleCleanup(patch.stop)
+
+
+class FakeClock:
+    def __init__(self):
+        self.now = 0.0
+
+    def time(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+def canon_hash(value):
+    text = str(value).lower()
+    return text[2:] if text.startswith("0x") else text
+
+
 class FakeEmulator:
     """The debug server's wire protocol: one JSON request line, one JSON response line."""
 
-    def __init__(self, capture_dir):
+    def __init__(self, capture_dir, clock=None):
+        self.clock = clock or FakeClock()
+        self.clock_origin = self.clock.time()
         self.listener = socket.socket()
         self.listener.bind(("127.0.0.1", 0))
         self.listener.listen()
@@ -36,38 +73,178 @@ class FakeEmulator:
         self.capture_extra = {}
         self.requests = []
         self.drop_next = 0
+        self.drop_when = None
+        self.fail_restore = None
+        self.status_fields = {"title": "Test", "program_id": "0100000000000000",
+                              "build": "test", "scm_rev": "abc"}
+        self.present_base = 3
+        self.present_rate = 0.0
+        self.boot = 100.0
+        self.frozen = False
+        self.frozen_presents = None
+        self.freeze_on = None
+        self.freeze_delay = 0
+        self.thaw_on = None
+        self.stay_frozen = False
+        self.rejected = set()
+        self.skip = {"mode": "skip", "hashes": [], "first": 0, "count": None}
+        self.switch_overrides = {name: None for name in SWITCH_NAMES}
+        self.switch_defaults = {name: name in ("vtx_mirror", "vtxcov", "vertex_stage",
+                                               "index_stage") for name in SWITCH_NAMES}
+        self.astc_enabled = True
+        self.filter = "*:Info"
+        self.write_enabled = False
+        self.memory = {}
+        self.lock = threading.RLock()
         threading.Thread(target=self.serve, daemon=True).start()
+
+    def raw_presents(self):
+        return self.present_base + int((self.clock.time() - self.clock_origin) *
+                                       self.present_rate)
+
+    def presents(self):
+        if self.frozen and self.frozen_presents is not None:
+            return min(self.raw_presents(), self.frozen_presents)
+        return self.raw_presents()
+
+    def after_change(self, method, params):
+        if self.freeze_on and self.freeze_on(method, params):
+            if not self.frozen:
+                self.frozen_presents = self.raw_presents() + self.freeze_delay
+                self.frozen = True
+        elif self.thaw_on and self.thaw_on(method, params):
+            if not self.stay_frozen:
+                self.frozen = False
+                self.frozen_presents = None
+
+    def key(self, address):
+        return str(address)
+
+    def memory_hex(self, address, size):
+        value = self.memory.get(self.key(address))
+        if value is None:
+            value = "0000803f" if size == 4 else "00" * size
+        return value[:size * 2]
 
     def answer(self, request):
         method = request["method"]
+        params = request.get("params") or {}
         if method == "status":
-            return {"result": {"title": "Test", "presents": 3}}
+            result = {"title": "Test", "presents": self.presents(),
+                      "fps": 0.0 if self.frozen else self.present_rate,
+                      "uptime_s": self.boot + (self.clock.time() - self.clock_origin),
+                      "log_filter": self.filter, "write_memory": self.write_enabled}
+            result.update(self.status_fields)
+            return {"result": result}
         if method == "screenshot":
             return {"result": {"width": 1280, "height": 720, "png_base64": PNG}}
         if method == "capture_frame":
             return {"result": {"directory": self.capture_dir, "entries_total": 1,
                                **self.capture_extra}}
+        if method == "log_filter":
+            previous = self.filter
+            self.filter = params["filter"]
+            return {"result": {"previous": previous, "filter": self.filter}}
+        if method == "reject_shaders":
+            hashes = params.get("hashes", [])
+            if hashes:
+                reject = params.get("reject", True)
+                for value in hashes:
+                    if reject:
+                        self.rejected.add(canon_hash(value))
+                    else:
+                        self.rejected.discard(canon_hash(value))
+            return {"result": {"rejected": sorted(self.rejected), "applied": True}}
         if method == "astc_fusion":
-            return {"result": {"supported": True, "enabled": request["params"].get("enable", True),
-                               "applied": True, "marked_for_refresh": 0}}
+            enable = params.get("enable")
+            if enable is not None:
+                if not isinstance(enable, bool):
+                    return {"error": "enable must be true or false (omit it to query)"}
+                self.astc_enabled = enable
+            return {"result": {"supported": True, "enabled": self.astc_enabled,
+                               "requested": enable, "applied": enable is not None,
+                               "queued": False, "marked_for_refresh": 0,
+                               "graphics_path": "emulated"}}
         if method == "read_memory":
-            return {"result": {"address": request["params"]["address"], "hex": "0000803f"}}
+            size = params.get("size", 4)
+            return {"result": {"address": params["address"],
+                               "hex": self.memory_hex(params["address"], size)}}
         if method == "read_gpu_memory":
             return {"error": "GPU address 0x5000 is not mapped"}
+        if method == "write_memory":
+            if not self.write_enabled:
+                return {"error": "write_memory is off: start the emulator with "
+                                 "EDEN_NX2_DEBUG_WRITE=1 to allow it"}
+            address = params["address"]
+            if "f32" in params:
+                data = b"".join(struct.pack("<f", float(value))
+                                for value in params.get("f32") or [])
+            else:
+                try:
+                    data = bytes.fromhex(params.get("hex", ""))
+                except ValueError:
+                    return {"error": "bad hex"}
+            if len(data) < 1 or len(data) > 4096:
+                return {"error": "write 1 to 4096 bytes"}
+            size = len(data)
+            before = self.memory_hex(address, size)
+            self.memory[self.key(address)] = data.hex()
+            return {"result": {"address": address, "size": size, "before": before}}
         if method == "nvn_draw_skip":
-            return {"result": {"mode": request["params"].get("mode", "skip"),
-                               "hashes": request["params"].get("hashes", [])}}
+            action = params.get("action", "get")
+            if action == "clear":
+                self.skip = {"mode": "skip", "hashes": [], "first": 0, "count": None}
+            elif action == "get":
+                pass
+            elif action in ("set", "add", "remove"):
+                given = [canon_hash(value) for value in params.get("hashes", [])]
+                if action == "set":
+                    self.skip["hashes"] = sorted(set(given))
+                    self.skip["mode"] = "skip"
+                elif action == "add":
+                    self.skip["hashes"] = sorted(set(self.skip["hashes"]) | set(given))
+                else:
+                    self.skip["hashes"] = [value for value in self.skip["hashes"]
+                                           if value not in set(given)]
+                if params.get("mode"):
+                    self.skip["mode"] = params["mode"]
+                if action in ("set", "add"):
+                    self.skip["first"] = params.get("first", 0)
+                    self.skip["count"] = params.get("count")
+            else:
+                return {"error": f"action \"{action}\": want get, set, add, remove or clear"}
+            return {"result": {**self.skip, "hashes": list(self.skip["hashes"])}}
+        if method == "nvn_switches":
+            action = params.get("action", "get")
+            if action == "clear":
+                self.switch_overrides = {name: None for name in SWITCH_NAMES}
+            elif action == "set":
+                for name, value in params.get("switches", {}).items():
+                    if name not in self.switch_overrides:
+                        return {"error": f"unknown switch \"{name}\""}
+                    if value is None:
+                        self.switch_overrides[name] = None
+                    elif isinstance(value, bool):
+                        self.switch_overrides[name] = value
+                    else:
+                        return {"error": f"switch \"{name}\": want true, false or null"}
+            elif action != "get":
+                return {"error": f"action \"{action}\": want get, set or clear"}
+            return {"result": {
+                "switches": {
+                    name: {"override": self.switch_overrides[name],
+                           "value": (self.switch_overrides[name]
+                                     if self.switch_overrides[name] is not None
+                                     else self.switch_defaults[name])}
+                    for name in SWITCH_NAMES},
+                "applied": True}}
         if method == "nvn_draw_dump":
-            params = request["params"]
             return {"result": {"hash": params["hash"], "kind": "dispatch",
                                "count": params.get("count", 1),
                                "written": params.get("count", 1),
                                "path": "dumps/nvn-dispatch-dump-fd1176a6c7fe62ce-p7.txt"}}
         if method in ("input", "input_sequence"):
             return {"result": {"controller": "player1", "frames": 3}}
-        if method == "write_memory":
-            return {"error": "write_memory is off: start the emulator with "
-                             "EDEN_NX2_DEBUG_WRITE=1 to allow it"}
         return {"error": f"unknown method \"{method}\""}
 
     def serve(self):
@@ -76,20 +253,32 @@ class FakeEmulator:
                 connection, _ = self.listener.accept()
             except OSError:
                 return
-            with connection, connection.makefile("rwb") as stream:
-                for line in stream:
-                    request = json.loads(line)
+            threading.Thread(target=self.handle_connection, args=(connection,),
+                             daemon=True).start()
+
+    def handle_connection(self, connection):
+        with connection, connection.makefile("rwb") as stream:
+            for line in stream:
+                request = json.loads(line)
+                with self.lock:
                     self.requests.append(request)
                     if self.drop_next > 0:
                         self.drop_next -= 1
                         break
-                    response = {"id": request["id"], **self.answer(request)}
+                    if self.drop_when and self.drop_when(request):
+                        break
+                    if self.fail_restore and self.fail_restore(request["method"],
+                                                              request.get("params") or {}):
+                        response = {"id": request["id"], "error": "restore failed"}
+                    else:
+                        response = {"id": request["id"], **self.answer(request)}
+                        if "result" in response:
+                            self.after_change(request["method"], request.get("params") or {})
                     stream.write(json.dumps(response).encode() + b"\n")
                     stream.flush()
 
     def close(self):
         self.listener.close()
-
 
 INDEX_SCRIPT = os.path.join(HERE, "frame_dump_index.py")
 
@@ -240,6 +429,85 @@ class FrameDumpIndexTest(unittest.TestCase):
         self.assertIn("no summary line", page)
 
 
+class FakeFlameRecorder:
+    def __init__(self):
+        self.running = True
+        self.closed = False
+        self.stopped = False
+        self.grabs = []
+        self.state_calls = 0
+
+    def state(self):
+        self.state_calls += 1
+        if self.running:
+            return {"running": True, "since": "2026-01-01T00:00:00",
+                    "since_seconds": 12.5, "disk_bytes": 2048, "disk_mb": 0.002,
+                    "game_pid": 1234, "keep_seconds": 30, "max_minutes": 30,
+                    "directory": "/tmp/rolling"}
+        return {"running": False, "since": None, "disk_bytes": 0, "disk_mb": 0.0}
+
+    def stop(self):
+        self.stopped = True
+        was_running = self.running
+        self.running = False
+        result = self.state()
+        result["stopped"] = was_running
+        return result
+
+    def grab(self, thread=None, module=None):
+        self.grabs.append((thread, module))
+        return {"directory": "/tmp/grab", "thread": thread, "module": module,
+                "flame_html": "/tmp/grab/flame.html",
+                "summary_json": "/tmp/grab/summary.json"}
+
+    def close(self):
+        self.closed = True
+        self.running = False
+
+
+class FakeFlameApi:
+    DEFAULT_KEEP_SECONDS = 30
+    MAX_KEEP_SECONDS = 120
+    DEFAULT_MAX_MINUTES = 30
+
+    def __init__(self):
+        self.recorders = []
+        self.start_calls = []
+        self.record_calls = []
+        self.report_calls = []
+        self.compact_calls = []
+        self.start_error = None
+        self.record_error = None
+
+    @property
+    def recorder(self):
+        return self.recorders[-1] if self.recorders else None
+
+    def start_rolling_recording(self, **kwargs):
+        if self.start_error is not None:
+            raise self.start_error
+        self.start_calls.append(kwargs)
+        recorder = FakeFlameRecorder()
+        self.recorders.append(recorder)
+        return recorder
+
+    def record_flame(self, seconds, **kwargs):
+        if self.record_error is not None:
+            raise self.record_error
+        self.record_calls.append((seconds, kwargs))
+        return {"directory": "/tmp/fake-recording"}
+
+    def report_recording(self, directory):
+        self.report_calls.append(directory)
+        summary = {"directory": directory, "marker": "summary"}
+        return type("FakeAnalysis", (), {"summary": summary})()
+
+    def compact_report(self, summary, thread=None, module=None):
+        self.compact_calls.append((summary, thread, module))
+        return {"ok": True, "directory": summary["directory"],
+                "thread": thread, "module": module}
+
+
 class AdapterTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -247,13 +515,25 @@ class AdapterTest(unittest.TestCase):
         os.mkdir(self.capture_dir)
         with open(os.path.join(self.capture_dir, "0001_present.png"), "wb") as file:
             file.write(b"\x89PNG present")
-        self.fake = FakeEmulator(self.capture_dir)
-        self.adapter = debug_mcp.Adapter(debug_mcp.Emulator(f"127.0.0.1:{self.fake.port}"))
+        self.ledger_dir = os.path.join(self.temp.name, "ledger")
+        self.clock = FakeClock()
+        self.fake = FakeEmulator(self.capture_dir, self.clock)
+        self.adapter = debug_mcp.Adapter(debug_mcp.Emulator(f"127.0.0.1:{self.fake.port}"),
+                                         ledger_dir=self.ledger_dir, clock=self.clock.time,
+                                         sleep=self.clock.sleep, wall_clock=self.clock.time)
 
     def tearDown(self):
         self.adapter.emulator.close()
         self.fake.close()
         self.temp.cleanup()
+
+    def env(self):
+        return {**os.environ, debug_mcp.LEDGER_ENV: self.ledger_dir}
+
+    def result(self, reply):
+        self.assertFalse(reply["isError"], reply["content"][0]["text"])
+        return json.loads(reply["content"][0]["text"])
+
 
     def call(self, name, arguments=None):
         reply = self.adapter.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
@@ -272,10 +552,11 @@ class AdapterTest(unittest.TestCase):
         names = [tool["name"] for tool in self.adapter.handle({"id": 2, "method": "tools/list"})
                  ["result"]["tools"]]
         self.assertEqual(names, ["status", "screenshot", "log_tail", "log_filter", "capture_frame",
-                                 "capture_image", "reject_shaders", "astc_fusion", "sample", "read_memory",
-                                 "search_memory", "write_memory", "read_gpu_memory", "input",
-                                 "input_sequence", "nvn_draws", "nvn_draw_skip", "nvn_switches",
-                                 "nvn_draw_dump", "nvn_stats"])
+                                 "capture_image", "reject_shaders", "astc_fusion",
+                                 "sample", "read_memory", "search_memory", "write_memory",
+                                 "read_gpu_memory", "input", "input_sequence", "nvn_draws",
+                                 "nvn_draw_skip", "nvn_switches", "nvn_draw_dump", "nvn_stats",
+                                 "flame_graph", "changes", "restore_all"])
         draws = next(tool for tool in debug_mcp.TOOLS if tool["name"] == "nvn_draws")
         self.assertEqual(draws["inputSchema"]["properties"]["limit"]["maximum"], 2000)
         self.assertEqual(self.adapter.handle({"id": 3, "method": "bogus"})["error"]["code"], -32601)
@@ -291,7 +572,9 @@ class AdapterTest(unittest.TestCase):
             result = self.call("astc_fusion", params)
             self.assertFalse(result["isError"])
             self.assertEqual(json.loads(result["content"][0]["text"])["enabled"], enabled)
-            self.assertEqual(self.fake.requests[-1]["params"], params)
+            sent = [request for request in self.fake.requests
+                    if request["method"] == "astc_fusion" and request["params"] == params]
+            self.assertTrue(sent, params)
 
     def test_memory_reads_are_forwarded(self):
         arguments = {"address": "0x8000001000", "size": 4, "as": "hex"}
@@ -325,7 +608,8 @@ class AdapterTest(unittest.TestCase):
         result = self.call("nvn_draw_skip", arguments)
         self.assertFalse(result["isError"])
         self.assertEqual(json.loads(result["content"][0]["text"])["mode"], "only")
-        self.assertEqual(self.fake.requests[-1]["params"], arguments)
+        self.assertIn(arguments, [request["params"] for request in self.fake.requests
+                                  if request["method"] == "nvn_draw_skip"])
 
     def test_nvn_draw_dump_of_dispatches_is_forwarded(self):
         tool = next(tool for tool in debug_mcp.TOOLS if tool["name"] == "nvn_draw_dump")
@@ -345,7 +629,7 @@ class AdapterTest(unittest.TestCase):
         self.assertNotIn("png_base64", result["content"][1]["text"])
 
     def test_emulator_errors_are_tool_errors(self):
-        result = self.call("log_filter", {"filter": "*:Debug"})
+        result = self.call("log_tail")
         self.assertTrue(result["isError"])
         self.assertIn("unknown method", result["content"][0]["text"])
 
@@ -394,12 +678,18 @@ class AdapterTest(unittest.TestCase):
         self.assertFalse(self.call("status")["isError"])
         self.assertEqual(len(self.fake.requests) - before, 2)
 
-        self.fake.drop_next = 1
+        self.fake.drop_when = lambda request: (
+            request["method"] == "nvn_draw_skip"
+            and request["params"].get("action") == "set")
         before = len(self.fake.requests)
         result = self.call("nvn_draw_skip", {"action": "set", "hashes": ["a1"]})
         self.assertTrue(result["isError"])
         self.assertIn("not sent again", result["content"][0]["text"])
-        self.assertEqual(len(self.fake.requests) - before, 1)
+        sent = [request for request in self.fake.requests[before:]
+                if request["method"] == "nvn_draw_skip"
+                and request["params"].get("action") == "set"]
+        self.assertEqual(len(sent), 1)
+        self.fake.drop_when = None
         self.assertFalse(self.call("nvn_draw_skip", {"action": "set", "hashes": ["a1"]})
                          ["isError"])
 
@@ -438,6 +728,22 @@ class AdapterTest(unittest.TestCase):
         for field in ("requested", "queued", "graphics_path"):
             self.assertIn(field, tools["astc_fusion"]["description"])
         self.assertIn("presents", tools["nvn_stats"]["description"])
+        flame_tool = tools["flame_graph"]
+        flame_schema = flame_tool["inputSchema"]
+        self.assertEqual(flame_schema["required"], ["action"])
+        props = flame_schema["properties"]
+        self.assertEqual(props["action"]["enum"],
+                         ["record", "start", "grab", "stop", "state"])
+        self.assertEqual((props["seconds"]["minimum"], props["seconds"]["maximum"],
+                          props["seconds"]["default"]), (1, 60, 10))
+        self.assertEqual((props["keep_seconds"]["minimum"], props["keep_seconds"]["maximum"],
+                          props["keep_seconds"]["default"]), (1, 120, 30))
+        self.assertEqual(props["max_minutes"]["default"], 30)
+        self.assertEqual(props["thread"]["type"], "string")
+        self.assertEqual(props["module"]["type"], "string")
+        for field in ("flame_html", "summary_json", "waiting_pct", "plumbing hidden",
+                      "bounded disk", "adapter exits", "own and by total"):
+            self.assertIn(field, flame_tool["description"])
 
     def test_missing_emulator_explains_how_to_start_it(self):
         self.fake.close()
@@ -445,7 +751,8 @@ class AdapterTest(unittest.TestCase):
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
         probe.close()
-        adapter = debug_mcp.Adapter(debug_mcp.Emulator(f"127.0.0.1:{port}"))
+        adapter = debug_mcp.Adapter(debug_mcp.Emulator(f"127.0.0.1:{port}"),
+                                    ledger_dir=self.ledger_dir)
         reply = adapter.handle({"id": 1, "method": "tools/call",
                                 "params": {"name": "status", "arguments": {}}})
         self.assertTrue(reply["result"]["isError"])
@@ -464,7 +771,7 @@ class AdapterTest(unittest.TestCase):
                                "--server", f"127.0.0.1:{self.fake.port}"],
                               input='{"jsonrpc":"2.0","id":5,"method":"tools/call","params":'
                                     '{"name":"status","arguments":{}}}\n',
-                              capture_output=True, text=True, timeout=30)
+                              capture_output=True, text=True, timeout=30, env=self.env())
         self.assertEqual(done.returncode, 0, done.stderr)
         reply = json.loads(done.stdout)
         self.assertEqual(reply["id"], 5)
@@ -491,7 +798,7 @@ class AdapterTest(unittest.TestCase):
         self.assertIn("--out", json.loads(stdout.getvalue())["png"])
 
     def test_call_once_reports_errors_as_json(self):
-        for request in ('{"method":"log_filter","params":{"filter":"*:Debug"}}', '{"params":{}}',
+        for request in ('{"method":"log_tail"}', '{"params":{}}',
                         'not json', '{"method":"bogus"}', '[1]'):
             stdout = io.StringIO()
             self.assertEqual(debug_mcp.call_once(self.adapter, request, None, stdout), 1, request)
@@ -503,15 +810,443 @@ class AdapterTest(unittest.TestCase):
         server = f"127.0.0.1:{self.fake.port}"
         done = subprocess.run([sys.executable, "-I", script, "--server", server, "--call",
                                '{"method":"screenshot"}', "--out", out],
-                              capture_output=True, text=True, timeout=30)
+                              capture_output=True, text=True, timeout=30, env=self.env())
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(json.loads(done.stdout)["height"], 720)
         self.assertTrue(os.path.isfile(out))
         failed = subprocess.run([sys.executable, "-I", script, "--server", server, "--call",
-                                 '{"method":"log_filter","params":{"filter":"x"}}'],
-                                capture_output=True, text=True, timeout=30)
+                                 '{"method":"sample"}'],
+                                capture_output=True, text=True, timeout=30, env=self.env())
         self.assertEqual(failed.returncode, 1)
         self.assertIn("unknown method", json.loads(failed.stdout)["error"])
+
+
+
+    def test_flame_graph_record_start_grab_stop_state_and_filters(self):
+        api = FakeFlameApi()
+        self.adapter.flame_api = api
+        state = self.result(self.call("flame_graph", {"action": "state"}))
+        self.assertFalse(state["running"])
+        started = self.result(self.call("flame_graph", {
+            "action": "start", "keep_seconds": 45, "max_minutes": 2}))
+        self.assertTrue(started["running"])
+        recorder = api.recorder
+        kwargs = api.start_calls[0]
+        self.assertEqual(kwargs["keep_seconds"], 45)
+        self.assertEqual(kwargs["max_minutes"], 2.0)
+        self.assertEqual(kwargs["debug_address"], f"127.0.0.1:{self.fake.port}")
+        self.assertTrue(callable(kwargs["status_provider"]))
+        debug_status = kwargs["status_provider"]()
+        self.assertTrue(debug_status["available"])
+        self.assertEqual(debug_status["presents"], 3)
+        self.assertIsInstance(debug_status["monotonic"], float)
+        self.assertTrue(self.result(self.call("flame_graph", {"action": "state"}))["running"])
+        self.assertFalse(self.call("status")["isError"])
+        grabbed = self.result(self.call("flame_graph", {
+            "action": "grab", "thread": "NvnReplay", "module": "nvn"}))
+        self.assertEqual(grabbed["thread"], "NvnReplay")
+        self.assertEqual(grabbed["module"], "nvn")
+        self.assertEqual(recorder.grabs, [("NvnReplay", "nvn")])
+        self.assertTrue(self.result(self.call("flame_graph", {"action": "state"}))["running"])
+        conflict = self.call("flame_graph", {"action": "start"})
+        self.assertTrue(conflict["isError"])
+        self.assertIn("two recordings at once", conflict["content"][0]["text"])
+        conflict = self.call("flame_graph", {"action": "record"})
+        self.assertTrue(conflict["isError"])
+        self.assertIn("two recordings at once", conflict["content"][0]["text"])
+        stopped = self.result(self.call("flame_graph", {"action": "stop"}))
+        self.assertTrue(recorder.stopped)
+        self.assertFalse(stopped["running"])
+        self.assertTrue(stopped["stopped"])
+        self.assertFalse(self.result(self.call("flame_graph", {"action": "state"}))["running"])
+        stopped_again = self.result(self.call("flame_graph", {"action": "stop"}))
+        self.assertFalse(stopped_again["stopped"])
+        recorded = self.result(self.call("flame_graph", {
+            "action": "record", "seconds": 5, "thread": "NvnEncode", "module": "cpu"}))
+        self.assertTrue(recorded["ok"])
+        self.assertEqual(recorded["thread"], "NvnEncode")
+        self.assertEqual(recorded["module"], "cpu")
+        seconds, record_kwargs = api.record_calls[0]
+        self.assertEqual(seconds, 5.0)
+        self.assertEqual(record_kwargs["debug_address"],
+                         f"127.0.0.1:{self.fake.port}")
+        self.assertTrue(callable(record_kwargs["status_provider"]))
+        self.assertEqual(api.report_calls, ["/tmp/fake-recording"])
+        self.assertEqual(api.compact_calls[0][1:], ("NvnEncode", "cpu"))
+        default_record = self.result(self.call("flame_graph", {"action": "record"}))
+        self.assertTrue(default_record["ok"])
+        self.assertEqual(api.record_calls[1][0], 10.0)
+
+    def test_flame_graph_errors_validation_and_no_ledger_or_freeze(self):
+        api = FakeFlameApi()
+        self.adapter.flame_api = api
+        self.assertNotIn("flame_graph", debug_mcp.FREEZE_TOOLS)
+        api.start_error = debug_mcp.flame.FlameError("perf not found on PATH")
+        started = self.call("flame_graph", {"action": "start"})
+        self.assertTrue(started["isError"])
+        self.assertIn("perf not found", started["content"][0]["text"])
+        api.start_error = None
+        api.record_error = debug_mcp.flame.FlameError(
+            "/build/eglantine has no line tables (.debug_line)")
+        recorded = self.call("flame_graph", {"action": "record"})
+        self.assertTrue(recorded["isError"])
+        self.assertIn("no line tables", recorded["content"][0]["text"])
+        api.record_error = None
+        for arguments in (
+            {}, {"action": "bogus"}, {"action": "record", "seconds": 0},
+            {"action": "record", "seconds": 61}, {"action": "start", "keep_seconds": 0},
+            {"action": "start", "keep_seconds": 121},
+            {"action": "start", "keep_seconds": 10.5},
+            {"action": "start", "max_minutes": 0}, {"action": "grab", "thread": 3},
+            {"action": "state", "module": []},
+        ):
+            reply = self.call("flame_graph", arguments)
+            self.assertTrue(reply["isError"], arguments)
+        self.assertFalse(api.start_calls)
+        self.assertFalse(api.record_calls)
+        self.assertTrue(self.result(self.call("changes"))["entries"] == [])
+        no_rolling = self.call("flame_graph", {"action": "grab"})
+        self.assertTrue(no_rolling["isError"])
+        self.assertIn("no rolling recording", no_rolling["content"][0]["text"])
+        sent = [request["method"] for request in self.fake.requests]
+        self.assertNotIn("flame_graph", sent)
+
+    def test_flame_graph_auto_stop_and_adapter_exit_cleanup_and_stdio_framing(self):
+        api = FakeFlameApi()
+        self.adapter.flame_api = api
+        self.result(self.call("flame_graph", {"action": "start"}))
+        recorder = api.recorder
+        recorder.running = False
+        state = self.result(self.call("flame_graph", {"action": "state"}))
+        self.assertFalse(state["running"])
+        self.assertIsNone(self.adapter.flame_rolling)
+        self.result(self.call("flame_graph", {"action": "start"}))
+        recorder = api.recorder
+        self.adapter.close()
+        self.assertTrue(recorder.closed)
+        self.assertIsNone(self.adapter.flame_rolling)
+        request = {"jsonrpc": "2.0", "id": 9, "method": "tools/call",
+                   "params": {"name": "flame_graph",
+                              "arguments": {"action": "record", "seconds": 2}}}
+        stdin = io.StringIO(json.dumps(request) + "\n")
+        stdout = io.StringIO()
+        debug_mcp.serve(self.adapter, stdin, stdout)
+        lines = stdout.getvalue().splitlines()
+        self.assertEqual(len(lines), 1)
+        reply = json.loads(lines[0])
+        self.assertEqual(reply["id"], 9)
+        self.assertFalse(reply["result"]["isError"])
+        result = json.loads(reply["result"]["content"][0]["text"])
+        self.assertTrue(result["ok"])
+        self.assertEqual(api.record_calls[0][0], 2.0)
+        self.result(self.call("flame_graph", {"action": "start"}))
+        eof_recorder = api.recorder
+        debug_mcp.serve(self.adapter, io.StringIO(""), io.StringIO())
+        self.assertTrue(eof_recorder.closed)
+
+    def test_flame_graph_record_active_conflict(self):
+        api = FakeFlameApi()
+        self.adapter.flame_api = api
+        self.adapter._flame_record_active = True
+        start = self.call("flame_graph", {"action": "start"})
+        self.assertTrue(start["isError"])
+        self.assertIn("two recordings at once", start["content"][0]["text"])
+        record = self.call("flame_graph", {"action": "record"})
+        self.assertTrue(record["isError"])
+        self.assertIn("two recordings at once", record["content"][0]["text"])
+        self.adapter._flame_record_active = False
+
+
+class LedgerAdapterTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.capture_dir = os.path.join(self.temp.name, "capture-1")
+        os.mkdir(self.capture_dir)
+        self.ledger_dir = os.path.join(self.temp.name, "ledger")
+        self.clock = FakeClock()
+        self.fake = FakeEmulator(self.capture_dir, self.clock)
+        self.adapter = self.new_adapter()
+
+    def new_adapter(self):
+        adapter = debug_mcp.Adapter(debug_mcp.Emulator(f"127.0.0.1:{self.fake.port}"),
+                                    ledger_dir=self.ledger_dir, clock=self.clock.time,
+                                    sleep=self.clock.sleep, wall_clock=self.clock.time)
+        self.addCleanup(adapter.emulator.close)
+        return adapter
+
+    def tearDown(self):
+        self.adapter.emulator.close()
+        self.fake.close()
+        self.temp.cleanup()
+
+    def call_on(self, adapter, name, arguments=None):
+        reply = adapter.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                "params": {"name": name, "arguments": arguments or {}}})
+        self.assertFalse(reply["result"]["isError"], reply["result"]["content"][0]["text"])
+        return json.loads(reply["result"]["content"][0]["text"])
+
+    def call(self, name, arguments=None):
+        return self.call_on(self.adapter, name, arguments)
+
+    def test_healthy_change_watches_presents_and_records_the_ledger(self):
+        self.fake.present_rate = 60.0
+        result = self.call("nvn_draw_skip", {"action": "set", "hashes": ["a1"]})
+        watch = result["watch"]
+        self.assertFalse(watch["frozen"])
+        self.assertFalse(watch["undone"])
+        self.assertGreaterEqual(watch["presents_after"] - watch["presents_before"], 2)
+        self.assertLess(self.clock.time(), 1.0)
+        self.assertFalse(any("watch" in (request.get("params") or {})
+                             for request in self.fake.requests))
+        entries = self.call("changes")["entries"]
+        self.assertEqual(len(entries), 1)
+        entry = entries[0]
+        self.assertEqual(entry["tool"], "nvn_draw_skip")
+        self.assertEqual(entry["changed"], {"action": "set", "hashes": ["a1"]})
+        self.assertEqual(entry["original"]["hashes"], [])
+        self.assertFalse(entry["uncertain"])
+        self.assertIn("time", entry)
+        self.assertEqual(entry["restore"][0]["method"], "nvn_draw_skip")
+        status = self.call("status", {"fps_window_ms": 0})
+        self.assertEqual(status["unrestored"][0]["id"], entry["id"])
+
+    def test_freeze_is_undone_and_reports_recovery(self):
+        self.fake.present_rate = 60.0
+        self.fake.freeze_on = lambda method, params: (
+            method == "nvn_draw_skip" and params.get("action") == "set"
+            and bool(params.get("hashes")))
+        self.fake.thaw_on = lambda method, params: (
+            method == "nvn_draw_skip" and params.get("action") == "set"
+            and not params.get("hashes"))
+        result = self.call("nvn_draw_skip", {"action": "set", "hashes": ["a1"]})
+        watch = result["watch"]
+        self.assertTrue(watch["frozen"])
+        self.assertTrue(watch["undone"])
+        self.assertTrue(watch["recovered"])
+        self.assertLess(watch["presents_after"] - watch["presents_before"], 2)
+        self.assertGreater(watch["presents_recovered"], watch["presents_after"])
+        self.assertEqual(self.fake.skip["hashes"], [])
+        self.assertEqual(self.call("changes")["entries"], [])
+
+    def test_freeze_after_frames_already_in_flight_is_noticed(self):
+        self.fake.present_rate = 60.0
+        self.fake.freeze_delay = 12
+        self.fake.freeze_on = lambda method, params: (
+            method == "reject_shaders" and params.get("reject", True)
+            and bool(params.get("hashes")))
+        self.fake.thaw_on = lambda method, params: params.get("reject") is False
+        watch = self.call("reject_shaders", {"hashes": ["00000000000000aa"]})["watch"]
+        self.assertTrue(watch["frozen"])
+        self.assertTrue(watch["recovered"])
+        self.assertEqual(self.fake.rejected, set())
+
+    def test_equal_bytes_at_another_address_keep_the_first_write(self):
+        self.fake.write_enabled = True
+        self.call("write_memory", {"address": "0x1000", "hex": "01000000"})
+        self.fake.memory["0x2000"] = "05000000"
+        original = self.call("changes")["entries"][0]["original"]
+        self.call("write_memory", {"address": "0x2000", "hex": original})
+        entries = self.call("changes")["entries"]
+        self.assertEqual([entry["changed"]["address"] for entry in entries],
+                         ["0x1000", "0x2000"])
+        self.call("write_memory", {"address": "0x1000", "hex": original})
+        entries = self.call("changes")["entries"]
+        self.assertEqual([entry["changed"]["address"] for entry in entries], ["0x2000"])
+
+    def test_reply_lost_after_reconnecting_is_uncertain(self):
+        emulator = debug_mcp.Emulator("127.0.0.1:1")
+
+        class Socket:
+            def settimeout(self, value):
+                pass
+
+            def sendall(self, data):
+                raise ConnectionResetError("gone")
+
+            def close(self):
+                pass
+
+        attempts = []
+
+        def connect(address, timeout):
+            attempts.append(address)
+            if len(attempts) == 1:
+                raise ConnectionAbortedError("early")
+            return Socket()
+
+        with mock.patch.object(debug_mcp.socket, "create_connection", connect):
+            with self.assertRaises(debug_mcp.MaybeApplied):
+                emulator.call("write_memory", {"address": "0x1000", "hex": "00"}, 1)
+
+    def test_freeze_not_recovering_is_still_undone(self):
+        self.fake.present_rate = 60.0
+        self.fake.stay_frozen = True
+        self.fake.freeze_on = lambda method, params: (
+            method == "nvn_draw_skip" and params.get("action") == "set"
+            and bool(params.get("hashes")))
+        self.fake.thaw_on = lambda method, params: (
+            method == "nvn_draw_skip" and params.get("action") == "set"
+            and not params.get("hashes"))
+        result = self.call("nvn_draw_skip", {"action": "set", "hashes": ["a1"]})
+        watch = result["watch"]
+        self.assertTrue(watch["frozen"])
+        self.assertTrue(watch["undone"])
+        self.assertFalse(watch["recovered"])
+        self.assertEqual(self.fake.skip["hashes"], [])
+        self.assertEqual(self.call("changes")["entries"], [])
+
+    def test_a_stalled_game_before_the_change_is_not_blamed_or_undone(self):
+        self.fake.present_rate = 0.0
+        self.fake.freeze_on = lambda method, params: (
+            method == "nvn_draw_skip" and params.get("action") == "set"
+            and bool(params.get("hashes")))
+        result = self.call("nvn_draw_skip", {"action": "set", "hashes": ["a1"]})
+        watch = result["watch"]
+        self.assertFalse(watch["frozen"])
+        self.assertFalse(watch["undone"])
+        self.assertEqual(self.fake.skip["hashes"], ["a1"])
+        self.assertEqual(len(self.call("changes")["entries"]), 1)
+
+    def test_watch_false_skips_the_freeze_check(self):
+        self.fake.present_rate = 60.0
+        self.fake.freeze_on = lambda method, params: (
+            method == "nvn_draw_skip" and bool(params.get("hashes")))
+        result = self.call("nvn_draw_skip",
+                           {"action": "set", "hashes": ["a1"], "watch": False})
+        self.assertNotIn("watch", result)
+        self.assertEqual(self.fake.skip["hashes"], ["a1"])
+        self.assertEqual(len(self.call("changes")["entries"]), 1)
+
+    def test_restoring_the_original_removes_the_entry(self):
+        self.call("log_filter", {"filter": "*:Debug"})
+        self.assertEqual(len(self.call("changes")["entries"]), 1)
+        self.call("log_filter", {"filter": "*:Info"})
+        self.assertEqual(self.call("changes")["entries"], [])
+        self.assertEqual(self.call("status", {"fps_window_ms": 0})["unrestored"], [])
+        self.assertEqual(self.fake.filter, "*:Info")
+
+    def test_a_new_game_run_empties_the_ledger(self):
+        self.call("log_filter", {"filter": "*:Debug"})
+        self.assertEqual(len(self.call("changes")["entries"]), 1)
+        self.fake.present_base = 1
+        status = self.call("status", {"fps_window_ms": 0})
+        self.assertEqual(status["unrestored"], [])
+        self.assertEqual(self.call("changes")["entries"], [])
+
+    def test_two_adapters_share_the_ledger_file(self):
+        self.call("log_filter", {"filter": "*:Debug"})
+        second = self.new_adapter()
+        status = self.call_on(second, "status", {"fps_window_ms": 0})
+        self.assertEqual(len(status["unrestored"]), 1)
+        self.assertEqual(status["unrestored"][0]["tool"], "log_filter")
+        entries = self.call_on(second, "changes")["entries"]
+        self.assertEqual(entries[0]["original"], "*:Info")
+        restored = self.call_on(second, "restore_all")
+        self.assertEqual(restored["restored"], 1)
+        self.assertEqual(self.fake.filter, "*:Info")
+        self.assertEqual(self.call("changes")["entries"], [])
+
+    def test_one_shot_call_process_shares_the_ledger_file(self):
+        self.fake.status_fields["uptime_s"] = None
+        script = os.path.join(HERE, "debug_mcp.py")
+        done = subprocess.run(
+            [sys.executable, "-I", script, "--server", f"127.0.0.1:{self.fake.port}", "--call",
+             '{"method":"log_filter","params":{"filter":"*:Debug"}}'],
+            capture_output=True, text=True, timeout=30,
+            env={**os.environ, debug_mcp.LEDGER_ENV: self.ledger_dir})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.fake.filter, "*:Debug")
+        entries = self.call("changes")["entries"]
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["tool"], "log_filter")
+        self.assertEqual(entries[0]["original"], "*:Info")
+        self.assertEqual(self.call("status", {"fps_window_ms": 0})["unrestored"][0]["tool"],
+                         "log_filter")
+
+    def test_lost_reply_records_an_uncertain_entry(self):
+        self.fake.drop_when = lambda request: (
+            request["method"] == "nvn_draw_skip"
+            and request["params"].get("action") == "set")
+        reply = self.adapter.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                     "params": {"name": "nvn_draw_skip",
+                                                "arguments": {"action": "set",
+                                                              "hashes": ["a1"]}}})
+        self.assertTrue(reply["result"]["isError"])
+        self.assertIn("not sent again", reply["result"]["content"][0]["text"])
+        entries = self.call("changes")["entries"]
+        self.assertEqual(len(entries), 1)
+        self.assertTrue(entries[0]["uncertain"])
+        self.assertEqual(entries[0]["tool"], "nvn_draw_skip")
+        self.assertEqual(entries[0]["original"]["hashes"], [])
+        self.assertEqual(self.call("status", {"fps_window_ms": 0})["unrestored"][0]["uncertain"],
+                         True)
+        self.fake.drop_when = None
+        restored = self.call("restore_all")
+        self.assertEqual((restored["restored"], restored["failed"], restored["count"]),
+                         (1, 0, 0))
+        self.assertEqual(self.call("changes")["entries"], [])
+
+    def test_restore_all_runs_newest_first_and_keeps_failures(self):
+        self.call("nvn_switches", {"action": "set", "switches": {"state_cache": True}})
+        self.call("nvn_switches", {"action": "set", "switches": {"state_cache": False}})
+        entries = self.call("changes")["entries"]
+        self.assertEqual(len(entries), 2)
+        before = len(self.fake.requests)
+        self.fake.fail_restore = lambda method, params: (
+            method == "nvn_switches" and params.get("action") == "clear")
+        restored = self.call("restore_all")
+        self.assertEqual(restored["restored"], 1)
+        self.assertEqual(restored["failed"], 1)
+        self.assertEqual(restored["count"], 1)
+        self.assertEqual([item["restored"] for item in restored["results"]], [True, False])
+        self.assertIn("restore failed", restored["results"][1]["error"])
+        self.assertEqual(restored["remaining"][0]["id"], entries[0]["id"])
+        calls = [request["params"] for request in self.fake.requests[before:]
+                 if request["method"] == "nvn_switches"
+                 and request["params"].get("action") in ("set", "clear")]
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0]["action"], "set")
+        self.assertTrue(calls[0]["switches"]["state_cache"])
+        self.assertEqual(calls[1]["action"], "clear")
+        self.assertTrue(self.fake.switch_overrides["state_cache"])
+
+    def test_all_state_changing_tools_are_restored_including_write_memory(self):
+        self.fake.write_enabled = True
+        self.call("reject_shaders", {"hashes": ["00000000000000aa"]})
+        self.call("nvn_draw_skip", {"action": "set", "hashes": ["a1"]})
+        self.call("nvn_switches", {"action": "set", "switches": {"state_cache": False}})
+        self.call("astc_fusion", {"enable": False})
+        self.call("log_filter", {"filter": "*:Debug"})
+        self.call("write_memory", {"address": "0x8000001000", "f32": [2.0]})
+        entries = self.call("changes")["entries"]
+        self.assertEqual({entry["tool"] for entry in entries},
+                         {"reject_shaders", "nvn_draw_skip", "nvn_switches", "astc_fusion",
+                          "log_filter", "write_memory"})
+        write_entry = next(entry for entry in entries if entry["tool"] == "write_memory")
+        self.assertEqual(write_entry["original"], "0000803f")
+        self.assertNotEqual(self.fake.memory["0x8000001000"], "0000803f")
+        restored = self.call("restore_all")
+        self.assertEqual((restored["restored"], restored["failed"], restored["count"]),
+                         (6, 0, 0))
+        self.assertEqual(self.fake.rejected, set())
+        self.assertEqual(self.fake.skip["hashes"], [])
+        self.assertTrue(all(value is None for value in self.fake.switch_overrides.values()))
+        self.assertTrue(self.fake.astc_enabled)
+        self.assertEqual(self.fake.filter, "*:Info")
+        self.assertEqual(self.fake.memory["0x8000001000"], "0000803f")
+        self.assertEqual(self.call("changes")["entries"], [])
+
+
+class DocsTest(unittest.TestCase):
+    def test_every_tool_name_is_in_the_skill_and_the_docs(self):
+        root = Path(HERE).resolve().parents[1]
+        skill = (root / ".claude" / "skills" / "nx2-debug-server" / "SKILL.md").read_text(
+            encoding="utf-8")
+        docs = (root / "docs" / "nx2" / "debug-mcp.mdx").read_text(encoding="utf-8")
+        for tool in debug_mcp.TOOLS:
+            name = tool["name"]
+            self.assertIn(f"`{name}`", skill, name)
+            self.assertIn(f"`{name}`", docs, name)
 
 
 if __name__ == "__main__":

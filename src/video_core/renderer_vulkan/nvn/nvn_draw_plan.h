@@ -52,6 +52,10 @@ struct ShortPipelineKey {
 static_assert(std::is_trivially_copyable_v<ShortPipelineKey>);
 static_assert(std::has_unique_object_representations_v<RenderPassKey>);
 
+[[nodiscard]] constexpr bool RangeContains(u64 begin, u64 size, u64 at, u64 bytes) noexcept {
+    return at >= begin && bytes <= size && at - begin <= size - bytes;
+}
+
 struct DrawPlan {
     struct ImageUse {
         Storage* storage;

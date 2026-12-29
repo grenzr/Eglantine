@@ -857,8 +857,14 @@ void PresentManager::SubmitToSwapchain(Frame* frame) {
 
     VkResult submit_result;
     {
+        const auto start = std::chrono::steady_clock::now();
         std::scoped_lock submit_lock{scheduler.submit_mutex};
         submit_result = device.GetGraphicsQueue().Submit(submit_info, *frame->present_done);
+        if (const auto time = std::chrono::steady_clock::now() - start;
+            time >= std::chrono::milliseconds{50}) {
+            LOG_INFO(Render_Vulkan, "slow presentation call: copy submission took {} ms",
+                     std::chrono::duration_cast<std::chrono::milliseconds>(time).count());
+        }
     }
     CheckPresentationResult(submit_result, "submit swapchain copy", *frame);
 

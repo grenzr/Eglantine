@@ -1891,7 +1891,7 @@ Result ApplySnapshot(Core::System& system, const ServiceInventorySnapshot& snaps
         if (event == nullptr) {
             return Result::LayoutMismatch;
         }
-        event->Initialize(kernel, process);
+        event->Initialize(kernel, *process);
         event_reservation.Commit();
         SCOPE_EXIT {
             event->GetReadableEvent().Close(kernel);

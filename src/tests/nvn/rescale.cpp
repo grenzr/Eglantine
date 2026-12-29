@@ -737,6 +737,25 @@ TEST_CASE("Upscaler: FSR 3.1 needs images with a full mip pyramid", "[nvn][upsca
     CHECK(Fsr3Gpu::SupportsSize({32, 32}, {64, 64}));
     CHECK_FALSE(Fsr3Gpu::SupportsSize({32, 32}, {48, 48}));
     CHECK_FALSE(Fsr3Gpu::SupportsSize({1, 720}, {1920, 1080}));
+
+    const auto tiles = [](VkExtent2D capacity) {
+        const VkExtent2D extent = Fsr3Gpu::PyramidExtent(capacity);
+        return std::array{extent.width >> (Fsr3Gpu::PYRAMID_MIPS - 1),
+                          extent.height >> (Fsr3Gpu::PYRAMID_MIPS - 1)};
+    };
+    CHECK(tiles({1920, 1080}) == std::array{30u, 17u});
+    CHECK(tiles({1920, 1088}) == std::array{30u, 17u});
+    CHECK(tiles({2560, 1440}) == std::array{40u, 23u});
+
+    CHECK(Fsr3Gpu::JitterPhaseCount(960, 1920) == 32);
+    CHECK(Fsr3Gpu::JitterPhaseCount(1920, 1920) == 8);
+    CHECK(Fsr3Gpu::JitterPhaseCount(1920, 640) == 1);
+
+    using enum Fsr3Gpu::MotionSize;
+    CHECK(Fsr3Gpu::ClassifyMotion({768, 432}, {768, 432}, {1536, 864}) == Input);
+    CHECK(Fsr3Gpu::ClassifyMotion({1536, 864}, {768, 432}, {1536, 864}) == Output);
+    CHECK(Fsr3Gpu::ClassifyMotion({1536, 864}, {1536, 864}, {1536, 864}) == Input);
+    CHECK(Fsr3Gpu::ClassifyMotion({1536, 432}, {768, 432}, {1536, 864}) == Unsupported);
 }
 
 TEST_CASE("Upscaler: FSR 3.1 ignores an unusable pre-exposure", "[nvn][upscale]") {

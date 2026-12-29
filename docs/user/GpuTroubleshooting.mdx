@@ -115,6 +115,8 @@ Check [Platform Caveats](../Caveats.mdx). Note whether the problem is limited to
 
 ## VRAM pressure or out-of-memory errors
 
+When a game launches, Eglantine shows a [hardware target card](./Basics.mdx#requirements) if system RAM, video memory, integrated graphics, or software rendering fall below its provisional target. The card shows the detected hardware and lets you continue, cancel, or skip future warnings.
+
 Close other GPU-heavy applications and lower the game's resolution or graphics load if available. Restarting may temporarily release allocations, but does not establish the cause. After changing renderer or shader behavior, clear the shader/pipeline cache (see [Cache clearing](#cache-clearing)).
 
 On the NVN (VTX-HLE) path, GPUs with up to 8 GiB of video memory use [memory rules](./Performance.mdx) that apply to every game. The log line `[nvn] low video memory policy on` shows that they are active.

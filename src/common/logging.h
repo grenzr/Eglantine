@@ -124,4 +124,12 @@ void SetColorConsoleBackendEnabled(bool enabled);
 using ExternalSink = void (*)(const char* class_name, Level level, std::string_view message);
 void SetExternalSink(ExternalSink sink);
 
+#ifndef __OPENORBIS__
+#ifdef _WIN32
+void SaveCrashLog(const wchar_t* path);
+#else
+void SaveCrashLog(const char* path);
+#endif
+#endif
+
 }

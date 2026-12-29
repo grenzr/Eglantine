@@ -162,7 +162,7 @@ Vulkan device required.
 Getter/setter pairs are round-trip tested with defaults and distinct values.
 Recording and lifetime handlers check the recorded command, sink call, tag or
 state change; debug-label, no-op and NVX query handlers check the return value
-and that observable state is unchanged. No `[!shouldfail]` tests are recorded
+and that observable state is unchanged. No shouldfail tests are recorded
 for these handlers.
 
 ## Known gaps

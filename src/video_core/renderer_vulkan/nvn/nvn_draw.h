@@ -29,6 +29,7 @@
 #include "video_core/renderer_vulkan/nvn/nvn_camera_motion.h"
 #include "video_core/renderer_vulkan/nvn/nvn_barrier_track.h"
 #include "video_core/renderer_vulkan/nvn/nvn_binding_repeats.h"
+#include "video_core/renderer_vulkan/nvn/nvn_image_check_repeats.h"
 #include "video_core/renderer_vulkan/nvn/nvn_debug.h"
 #include "video_core/nvn/record.h"
 #include "video_core/nvn/shader/nvn_driver_layout.h"
@@ -442,6 +443,10 @@ public:
     [[nodiscard]] const u8* UniformBlockBytes(u32 stage, u32 slot) const;
     [[nodiscard]] std::optional<u32> ReadBlockWord(UniformBlock& block, u32 stage,
                                                    const VC::HandleRef& ref) const;
+    [[nodiscard]] bool UsesPushConstantBank(u32 stage, u32 slot) const;
+    [[nodiscard]] std::optional<u32> ReadGuestWord(u64 address) const;
+    [[nodiscard]] u64 ReadRawPointer(const PipelineBase& pipe,
+                                     const VC::RawPointerSource& source) const;
 
     [[nodiscard]] Context::Impl& GetImpl() {
         return impl;
@@ -467,6 +472,10 @@ private:
         const u8* data{};
         VkBuffer buffer{};
         u64 buffer_offset{};
+
+        [[nodiscard]] const u8* Find(u64 at, u64 bytes) const noexcept {
+            return RangeContains(address, size, at, bytes) ? data + (at - address) : nullptr;
+        }
     };
     struct InlineUniformCopy {
         u64 address{};
@@ -738,6 +747,39 @@ private:
 
     bool BuildDescriptors(PipelineBase& pipeline, DrawPlan& plan, bool graphics);
     bool PrepareOutsidePass(DrawPlan& plan);
+    struct DescriptorStamp {
+        const GraphicsPipeline* pipeline{};
+        u64 submission_seq{};
+        u64 flight_seq{};
+        u64 uniform_gen{};
+        std::array<u64, BIND_STAGES> storage_gen{};
+        std::array<u64, BIND_STAGES> handle_gen{};
+        u64 push_gen{};
+        u32 texture_pool_base{};
+        u32 sampler_pool_base{};
+        u32 alpha_ref_bits{};
+        u64 textures{};
+        u64 samplers{};
+        u64 pool_gen{};
+        u64 mapping_gen{};
+        u64 alias_gen{};
+        u64 snapshot_epoch{};
+        size_t snapshot_ranges{};
+        u64 shadow_revision{};
+        size_t inline_updates{};
+        bool operator==(const DescriptorStamp&) const = default;
+    };
+    [[nodiscard]] DescriptorStamp CurrentDescriptorStamp(const GraphicsPipeline& pipeline) const;
+    [[nodiscard]] bool MayRepeatDescriptors(const GraphicsPipeline& pipeline) const;
+    [[nodiscard]] bool RepeatsDescriptors(const GraphicsPipeline& pipeline, const DrawPlan& plan);
+    void KeepDescriptors(const GraphicsPipeline& pipeline, const DrawPlan& plan,
+                         size_t descriptor_ranges);
+    [[nodiscard]] bool RepeatedDrawStaysInPass(DrawPlan& plan);
+    [[nodiscard]] static u64 ViewEpochsOf(const DrawPlan& plan);
+    DescriptorStamp kept_descriptors;
+    u64 kept_view_epochs{};
+    size_t kept_ranges{};
+    bool descriptors_kept{false};
     struct BindlessState {
         bool failed{false};
         vk::DescriptorSetLayout layout;
@@ -1152,8 +1194,12 @@ private:
     bool pass_buffer_writes{false};
     PassReadTracker pass_reads;
     [[nodiscard]] bool WritesOrderedPassReads(const DrawPlan& plan);
-    void NotePassReads(const DrawPlan& plan);
+    void NotePassReads(const DrawPlan& plan, size_t first_range = 0);
     BindingRepeats binding_repeats;
+    ImageCheckRepeats image_check_repeats;
+    [[nodiscard]] u64 ImageCheckState(const Storage& storage) const;
+    void CompareImageChecks(const DrawPlan& plan);
+    void KeepImageChecks(const DrawPlan& plan);
     void NoteIndirectReads(const BufferRef* args, u64 args_size, const BufferRef* count);
     bool targets_dirty{true};
     bool pipeline_dirty{true};
@@ -1333,6 +1379,7 @@ private:
     std::array<ComputeMemo, 16> compute_memo;
     u64 bank_clock{0};
     u64 compute_uniform_gen{0};
+    u64 graphics_uniform_gen{0};
     std::array<u64, BIND_STAGES> storage_gen{};
     std::array<u64, BIND_STAGES> uniform_gen{};
     std::array<u64, BIND_STAGES> handle_gen{};
@@ -1522,6 +1569,7 @@ private:
     [[nodiscard]] bool GpuWrittenRuns(const Texture& texture, u64 guest,
                                                u64 bytes) const;
     void NoteGpuWrite(u64 guest, u64 bytes);
+    [[nodiscard]] VkBufferView EmptyStorageTexelView(VkFormat format);
     DrawPlan draw_plan;
     std::array<u32, 2> fallback_logged{};
 

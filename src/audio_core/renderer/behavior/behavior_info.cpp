@@ -117,6 +117,10 @@ bool BehaviorInfo::IsCommandProcessingTimeEstimatorVersion5Supported() const {
                                  user_revision);
 }
 
+bool BehaviorInfo::IsProcessingTimeEstimateKnown() const {
+    return !native_platform;
+}
+
 bool BehaviorInfo::IsAudioRendererProcessingTimeLimit70PercentSupported() const {
     return CheckFeatureSupported(SupportTags::AudioRendererProcessingTimeLimit70Percent,
                                  user_revision);

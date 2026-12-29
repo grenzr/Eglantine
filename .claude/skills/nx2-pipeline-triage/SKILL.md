@@ -1,6 +1,6 @@
 ---
 name: nx2-pipeline-triage
-description: Triage graphics pipeline failures and skipped draws on this fork (mostly AMD). Use when a log shows "Graphics pipeline build failed", "VK_ERROR_INITIALIZATION_FAILED", "Draw skipped (no pipeline)", "Draw skipped (no VK_EXT_mesh_shader)", "Skipping tessellation pipeline", "Patch topology not used with tessellation", or when a PR/issue reports pipeline failures per hour.
+description: Triage graphics pipeline failures and skipped draws on this fork (mostly AMD), on both the emulated Vulkan GPU and VTX-HLE. Use when a log shows "Graphics pipeline build failed", "VK_ERROR_INITIALIZATION_FAILED", "Draw skipped (no pipeline)", "Draw skipped (no VK_EXT_mesh_shader)", "Skipping tessellation pipeline", "Patch topology not used with tessellation", or when a PR/issue reports pipeline failures per hour.
 version: 1.0.0
 author: Eglantine contributors
 license: MIT
@@ -60,7 +60,8 @@ after such a change is not explained by the null entry; check the module/offset 
 - A fault before `Report: Device` (before GPU init) cannot come from pipeline code.
 - Compare against mainline on the same MSVC build before attributing it to the PR; CI ships Clang builds.
 - `EDEN_NX2_VEH` does not exist in this tree. Do not suggest it.
-- Device loss (`ReportLoss: Device loss occurred!`) is a separate problem: check the VRAM and long
+- Device loss (`ReportLoss: Device loss occurred!`) is a separate problem: start from the device-loss
+  row in `.claude/skills/verify-eglantine-nvn/features/emulated-gpu.md`, then check the VRAM and long
   compute submissions (`nx2-vram-triage`, ASTC decode batches in `vk_compute_pass.cpp`).
 
 ## Reporting back

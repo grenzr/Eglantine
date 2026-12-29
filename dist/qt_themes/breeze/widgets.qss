@@ -535,6 +535,21 @@ QStatusBar QPushButton:enabled:hover {
     border-color: palette(highlight);
 }
 
+QPushButton#CrashMessageNotice {
+    background: palette(highlight);
+    color: palette(highlighted-text);
+    border: 1px solid palette(mid);
+    border-radius: 8px;
+    padding: 10px 14px;
+    font-weight: 600;
+}
+
+QPushButton#CrashMessageNotice:enabled:hover,
+QPushButton#CrashMessageNotice:enabled:pressed {
+    border-color: palette(highlight);
+    background: palette(highlight);
+}
+
 HomeCustomizePanel QToolButton,
 QFrame#gameDetailsActions QToolButton, QToolButton#gameTechnicalDetails {
     background: palette(button);

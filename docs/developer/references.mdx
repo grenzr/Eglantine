@@ -1,0 +1,78 @@
+---
+sidebar_label: Reference checkouts
+---
+
+# Reference checkouts
+
+Facts about Mesa, the Vulkan specification, ScarletNX, xspe, ucas and
+Amberlith come from local read-only checkouts, not vendored copies.
+`tools/references.json` lists each reference: its name, directory names,
+upstream URL, what it answers, key paths, the licence found in the checkout,
+whether code may be copied, and the commit our facts were last checked at.
+`tools/references.py` finds them and answers questions without guessing.
+
+## Where it looks
+
+For each reference the first working checkout wins. A checkout whose git remote
+matches the recorded upstream is preferred over one with a foreign remote, and
+a matching directory name with a foreign remote is reported. Search order:
+
+1. `EGLANTINE_REFERENCE_DIRS`, a list separated by the platform path separator
+2. `EGLANTINE_DRIVER_REFERENCE_DIR`, the old variable, still accepted
+3. git config `eglantine.referenceDir` (multi-valued, local or global)
+4. `../driver-reference` beside this repository
+5. the parent directory of this repository
+
+Store directories in the repository's local git config:
+
+```sh
+python3 -I tools/references.py configure "/path/to/documentation" "../clones"
+```
+
+When the same reference exists in two places, the first is used and the other
+is named with its commit. Reference directories are read-only: do not modify,
+fetch or pull inside them except by running `update` for that reference.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `python3 -I tools/references.py status` | Table of found path, commit, date, age and state (`ok`, `missing`, `drive not mounted`, `dirty`, `foreign remote`, older or newer than the checked commit, checked commit unknown here). `--strict` exits 1 when a reference is missing; `--json` prints the same data as JSON |
+| `python3 -I tools/references.py path <name>` | Prints only the directory, for `cd "$( ... )"`; exits 1 with a one-line reason when missing |
+| `python3 -I tools/references.py grep <name> <pattern> [subpath]` | Runs `git grep -n` in the checkout, or a recursive text search in notes, and prefixes hits with `name@commit:path:line:`; stops at 200 lines and says how many were cut |
+| `python3 -I tools/references.py cite <name> <path>[:line]` | Prints a permanent GitHub or GitLab URL at the local commit, or says that file or line does not exist there |
+| `python3 -I tools/references.py mark-checked <name>` | Records the current commit and date in `tools/references.json` after facts are re-verified |
+| `python3 -I tools/references.py outdated` | Explicit network check with `git ls-remote` against each upstream HEAD; never runs automatically |
+| `python3 -I tools/references.py update <name>` | Runs `git pull --ff-only` in that checkout, only when it is clean and on its default branch; refuses otherwise |
+
+`newer than the checked commit` means the checkout moved on since our facts were
+verified: re-check the facts you rely on, then run `mark-checked`. `status` also
+names checkouts in the searched directories that come from the same owner as a
+tracked reference but are not in `tools/references.json` yet, such as another
+ScarletNX repository.
+
+`status` never uses the network. Dirty checks use `git status
+--untracked-files=no` with a five second limit and say `not checked` when it
+times out.
+
+If a reference is missing, tell the user. Do not answer from memory as if the
+source had been verified.
+
+## Adding a reference and the licence rule
+
+Add an entry to `tools/references.json` with its name, directory names,
+upstream URL, kind (`git` or `notes`), what it answers, key paths, the SPDX
+licence found in the checkout (`not checked` when not seen), whether code may
+be copied into this GPL-3.0-or-later project, and `checked` (or `null`). Set
+`copy` to allowed only when the licence clearly permits copying into
+GPL-3.0-or-later; otherwise write `reference only`. Do not add personal paths
+or user names to the JSON. Then run `python3 -I tools/test_references.py` and
+`python3 -I tools/references.py status`.
+
+## Citing
+
+Use `cite` to get a link pinned to the commit, and name the reference file and
+commit in prose. After re-checking facts, run `mark-checked <name>` so the next
+`status` shows whether the checkout moved past what was verified. The lookup
+workflow is in `.claude/skills/nx2-driver-reference/SKILL.md`; HLE behaviour
+taken from Switchbrew and libnx is in [Switchbrew references](./switchbrew).

@@ -54,6 +54,7 @@ struct ProgramAnalysis {
     u32 instruction_count{};
     u32 required_texture_buffer{~0U};
     u32 generic_attributes_read{};
+    bool indexed_attributes_read{};
     bool uses_async_copy{};
     std::vector<u8> branch_targets;
     u32 error_offset{};

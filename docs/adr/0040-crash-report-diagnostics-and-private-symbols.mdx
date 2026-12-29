@@ -1,0 +1,61 @@
+---
+title: "ADR 0040: Crash reports carry bounded diagnostics and private symbolization"
+sidebar_label: "0040 Crash report diagnostics and symbols"
+---
+
+# ADR 0040: Crash reports carry bounded diagnostics and private symbolization
+
+- Status: Accepted; amends [ADR 0035](./0035-opt-in-crash-reports.mdx),
+  [ADR 0036](./0036-optional-redacted-crash-logs.mdx) and
+  [ADR 0037](./0037-manual-bug-reports-and-attachments.mdx)
+- Date: 2026-12-28
+
+## Context
+
+Maintainers triaging crash and freeze reports need to distinguish memory faults from instruction
+faults, know how much memory was available, see which emulator threads were stuck during a freeze,
+and classify Vulkan device-loss faults without receiving raw addresses or vendor binaries.
+Players also need to describe what they were doing when an automatic failure happened, not only
+when filing a manual bug report. Finally, module-offset stack frames are only actionable when they
+can be resolved to functions and source lines, without publishing private debug symbols.
+
+Saving a log tail from the failure itself is more useful than attaching whichever log happens to
+be present when a pending report is opened later. The shared-memory log ring provides a
+crash-safe snapshot beside the failure record.
+
+## Decision
+
+- Any report kind may include an optional `description` of up to 4,000 characters, shown with a
+  warning that free text is not redacted and can identify the sender. Automatic reports still
+  reject attachments; manual reports keep their optional frame images.
+- Crash failures include fixed access (`read`, `write`, `execute`, `unknown`) and error
+  (`access_violation`, `bus_error`, `illegal_instruction`, `arithmetic`, `stack_overflow`,
+  `breakpoint`, `abort`, `other`) categories derived from platform signals or exceptions, never
+  raw fault addresses. Device-loss reports include a fixed `gpu_fault` category derived from
+  Vulkan device-fault information when available, never addresses, driver descriptions or vendor
+  binaries.
+- Hardware data includes rounded available memory and pagefile/swap size beside total memory.
+- Freeze reports capture up to 16 other emulator thread stacks, each with a fixed thread category
+  and up to 32 module-offset frames.
+- Automatic reports attach the saved log snapshot from the failing session only. Pending snapshots
+  are redacted when read; a later or rotated log is not substituted when no failure snapshot
+  exists.
+- Private CI symbol artifacts are kept out of public release assets. Windows builds upload PDBs
+  with matching executables as a separate private artifact; Linux builds upload separate
+  `eglantine.debug`/`eden-cli.debug` files. The server optionally resolves `eglantine` frames in
+  admin detail and agent API responses to `function`, basename-only `file` and `line` using
+  `CRASH_REPORTS_SYMBOL_DIR` and `CRASH_REPORTS_SYMBOLIZER`; unresolved frames stay unchanged and
+  symbolization never blocks report acceptance.
+- The report policy version becomes 6. Schema validation, the privacy notice, server docs, tests
+  and the client/server allowlist parity check change together with these fields.
+
+## Consequences
+
+- Reports carry enough fixed diagnostic categories and thread context for triage without adding
+  raw addresses, filenames, vendor binaries or other high-risk data.
+- Optional descriptions on automatic reports are personal data when entered; the dialog warns,
+  the privacy notice explains them and the server accepts them only as bounded text.
+- Symbol directories and artifacts must remain private and deployed separately from public
+  releases. Missing or mismatched symbols leave frames unresolved rather than rejecting a report.
+- Adding further diagnostic categories, thread data or symbol formats requires updating the
+  client/server schema, privacy version, tests and this record family.

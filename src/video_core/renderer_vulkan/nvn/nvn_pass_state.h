@@ -162,6 +162,10 @@ public:
         descriptors_ = false;
         return false;
     }
+    [[nodiscard]] bool HoldsTemplateDescriptors(VkPipelineLayout layout,
+                                                bool uses_push_constants) const noexcept {
+        return template_descriptors_ && layout == layout_ && (!uses_push_constants || constants_);
+    }
     void ForgetDescriptors() noexcept {
         descriptors_ = false;
         template_descriptors_ = false;

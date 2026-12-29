@@ -168,7 +168,7 @@ Result SendAsyncRequestWithUserBuffer(Core::System& system, Handle* out_event_ha
     KEvent* event = KEvent::Create(system.Kernel());
     R_UNLESS(event != nullptr, ResultOutOfResource);
 
-    event->Initialize(system.Kernel(), std::addressof(process));
+    event->Initialize(system.Kernel(), process);
 
     event_reservation.Commit();
 

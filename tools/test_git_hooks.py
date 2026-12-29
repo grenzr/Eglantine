@@ -132,10 +132,99 @@ class GitHooksTest(unittest.TestCase):
                                    env=env, check=False)
         self.assertNotEqual(refused.returncode, 0)
 
+    def stub_checks(self):
+        for name in ("comment-lint.py", "stack-lint.py", "formal-coverage.py", "knowledge.py"):
+            (self.repo / "tools" / name).write_text("import sys\nsys.exit(0)\n")
+
+    def prepare_local_catalogue(self):
+        tool = self.repo / "tools" / "nx2" / "catalog.py"
+        tool.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / "tools" / "nx2" / "catalog.py", tool)
+        env = {**self.env, "EDEN_NX2_CATALOG_DIR": str(self.base / "catalog-local")}
+        self.run_command("python3", "-I", str(tool), "add", "--title", "0400F43008C44001",
+                         "--game", "Test Game", "--key", "0123456789abcdef",
+                         "--object", "test object", env=env)
+        return env
+
+    def test_pre_commit_checks_shader_catalogue(self):
+        self.stub_checks()
+        env = self.prepare_local_catalogue()
+        refused = self.run_command("sh", "hooks/pre-commit", env=env, check=False)
+        self.assertEqual(refused.returncode, 1, refused.stdout + refused.stderr)
+        self.assertIn("catalog.py merge", refused.stdout + refused.stderr)
+        self.assertIn("tools/nx2/catalog/*.json", refused.stdout + refused.stderr)
+        self.assertIn("own commit", refused.stdout + refused.stderr)
+        self.run_command("python3", "-I", str(self.repo / "tools/nx2/catalog.py"), "merge", env=env)
+        self.run_command("git", "add", "tools/nx2/catalog", env=env)
+        self.run_command("git", "config", "core.hooksPath", "hooks")
+        commit = self.run_command(
+            "git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm",
+            "tools/nx2: catalogue: test game: 1 program", env=env, check=False)
+        self.assertEqual(commit.returncode, 0, commit.stdout + commit.stderr)
+        after = self.run_command("sh", "hooks/pre-commit", env=env, check=False)
+        self.assertEqual(after.returncode, 0, after.stdout + after.stderr)
+
+    def test_pre_commit_catalogue_check_passes_in_ci(self):
+        self.stub_checks()
+        env = self.prepare_local_catalogue()
+        result = self.run_command("sh", "hooks/pre-commit", env={**env, "CI": "true"}, check=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_pre_commit_catalogue_check_skips_absent_tool(self):
+        self.stub_checks()
+        result = self.run_command("sh", "hooks/pre-commit", env=self.env, check=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_pre_commit_reminds_todo_guard_non_blocking(self):
+        self.stub_checks()
+        guard = self.repo / "tools" / "todo-guard.py"
+        guard.write_text("import sys\nprint('todo reminder')\nsys.exit(1)\n")
+        result = self.run_command("sh", "hooks/pre-commit", env=self.env, check=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("todo reminder", result.stdout)
+
+    def test_pre_commit_skips_absent_todo_guard(self):
+        self.stub_checks()
+        result = self.run_command("sh", "hooks/pre-commit", env=self.env, check=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("todo reminder", result.stdout)
+
+    def test_pre_commit_catalogue_check_warns_when_it_cannot_run(self):
+        self.stub_checks()
+        tool = self.repo / "tools" / "nx2" / "catalog.py"
+        tool.parent.mkdir(parents=True, exist_ok=True)
+        for body in ("import sys\nsys.exit(2)\n", "raise RuntimeError('boom')\n"):
+            with self.subTest(body):
+                tool.write_text(body)
+                result = self.run_command("sh", "hooks/pre-commit", env=self.env, check=False)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("Warning: NOT checked", result.stderr)
+
+    def test_commit_msg_hook_is_executable_and_never_blocks(self):
+        self.assertTrue(os.access(ROOT / "hooks" / "commit-msg", os.X_OK))
+        self.stub_checks()
+        guard = self.repo / "tools" / "commit-guard.py"
+        guard.write_text("import sys\nprint('guard says no', file=sys.stderr)\nsys.exit(7)\n")
+        message = self.base / "message.txt"
+        message.write_text("video_core: fix black screen\n")
+        result = self.run_command("sh", "hooks/commit-msg", str(message), env=self.env, check=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("guard says no", result.stderr)
+
+    def test_commit_msg_hook_without_python_passes(self):
+        (self.repo / "tools" / "commit-guard.py").write_text("import sys\nsys.exit(0)\n")
+        message = self.base / "message.txt"
+        message.write_text("video_core: fix black screen\n")
+        result = self.run_command("sh", "hooks/commit-msg", str(message),
+                                  env=self.path_without_python(), check=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("NOT checked, Python", result.stderr)
+
     def test_hook_scripts_keep_unix_line_endings(self):
-        result = subprocess.run(["git", "check-attr", "eol", "hooks/pre-push", "hooks/find-python.sh"],
+        result = subprocess.run(["git", "check-attr", "eol", "hooks/pre-push",
+                                 "hooks/find-python.sh", "hooks/commit-msg"],
                                 cwd=ROOT, capture_output=True, text=True, check=True)
-        self.assertEqual(result.stdout.count("eol: lf"), 2)
+        self.assertEqual(result.stdout.count("eol: lf"), 3)
 
 
 if __name__ == "__main__":

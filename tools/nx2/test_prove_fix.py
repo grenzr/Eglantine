@@ -3,7 +3,9 @@
 # SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+import argparse
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -209,6 +211,72 @@ class MachineTest(unittest.TestCase):
         log = "x: Report: Driver: NVIDIA 620.85\nx: Report: Device: GeForce\nInit: Host CPU: AMD Ryzen  | AVX\n"
         machine = prove_fix.machine_of(log)
         self.assertEqual((machine["gpu"], machine["driver"], machine["cpu"]), ("GeForce", "NVIDIA 620.85", "AMD Ryzen"))
+
+
+
+class ObserveLedgerTest(unittest.TestCase):
+    def make_proof(self, folder):
+        proof = {"bug": "stripes", "case": {"program_id": "0100000000000000"},
+                 "detector": {"metric": "stripes", "above": 0.1},
+                 "sides": {"broken": {}, "fixed": {}}}
+        path = folder / "proof.json"
+        path.write_text(json.dumps(proof), encoding="utf-8")
+        return path
+
+    def test_observe_refuses_while_live_changes_are_unrestored(self):
+        from test_debug_mcp import FakeClock, FakeEmulator
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            ledger_dir = folder / "ledger"
+            output = folder / "proof"
+            proof = self.make_proof(folder)
+            clock = FakeClock()
+            fake = FakeEmulator(str(folder), clock)
+            previous = os.environ.get(prove_fix.debug_mcp.LEDGER_ENV)
+            os.environ[prove_fix.debug_mcp.LEDGER_ENV] = str(ledger_dir)
+            adapter = prove_fix.debug_mcp.Adapter(
+                prove_fix.Emulator(f"127.0.0.1:{fake.port}"), ledger_dir=ledger_dir,
+                clock=clock.time, sleep=clock.sleep)
+            try:
+                reply = adapter.handle({"id": 1, "method": "tools/call",
+                                        "params": {"name": "log_filter",
+                                                   "arguments": {"filter": "*:Debug"}}})
+                self.assertFalse(reply["result"]["isError"])
+                adapter.emulator.close()
+                args = argparse.Namespace(
+                    proof=proof, side="broken", gpu="G", driver="D", label=None,
+                    output=output, server=f"127.0.0.1:{fake.port}", frames=1,
+                    frame_check=folder / "frame-check", allow_changes=None)
+                with self.assertRaises(ValueError) as caught:
+                    prove_fix.command_observe(args)
+                self.assertIn("log_filter", str(caught.exception))
+                self.assertIn("*:Debug", str(caught.exception))
+                self.assertFalse(output.exists())
+
+                frame_check = folder / "frame-check"
+                frame_check.write_text(
+                    "#!/usr/bin/env python3\n"
+                    "import sys\n"
+                    "sep = chr(9)\n"
+                    "print(sep.join(['path', 'dark', 'stripes', 'seam', 'flicker', 'jump', "
+                    "'difference']))\n"
+                    "for image in sys.argv[1:]:\n"
+                    "    print(sep.join([image, '0', '0', '0', '0', '0', '0']))\n",
+                    encoding="utf-8")
+                frame_check.chmod(0o755)
+                args.frame_check = frame_check
+                args.allow_changes = "bisecting with the live filter left on"
+                code = prove_fix.command_observe(args)
+                self.assertIn(code, (0, 1))
+                results = json.loads((output / "results.json").read_text(encoding="utf-8"))
+                self.assertEqual(results["allow_changes"], args.allow_changes)
+                self.assertEqual(results["runs"][0]["allow_changes"], args.allow_changes)
+            finally:
+                fake.close()
+                if previous is None:
+                    os.environ.pop(prove_fix.debug_mcp.LEDGER_ENV, None)
+                else:
+                    os.environ[prove_fix.debug_mcp.LEDGER_ENV] = previous
 
 
 if __name__ == "__main__":

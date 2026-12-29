@@ -70,11 +70,18 @@ restart-prompt flow:
 - `QtConfig::SaveAllValues()` persists a changed restart-required setting in
   the isolated `qt-config.ini` before a restart action.
 
+`src/yuzu/tests/hardware_warning_ui.cpp` compiles the production hardware-warning evaluation and dialog and tests the launch warning flow:
+
+- `HardwareWarning::Evaluate` warns for less than 16 GB of RAM, less than 8 GB of VRAM, integrated graphics, and software rendering, and accepts 16 GB of rounded RAM with 8 GB of VRAM.
+- The real `HardwareWarningDialog` shows the hardware target card with detected values, **Continue** default button, **Cancel**, and **Don't show this warning again**.
+- The test clicks the real buttons with `QTest::mouseClick` and checks the accepted, rejected, and skipped outcomes.
+- `QtConfig::SaveAllValues()` persists `skip_hardware_warning` in the isolated `qt-config.ini`.
+
 The verification skill lives at `.claude/skills/verify-eglantine/SKILL.md` with
 helpers in `.claude/skills/verify-eglantine/scripts/` and a feature map in
 `.claude/skills/verify-eglantine/features/`. Set
 `EGLANTINE_UI_EVIDENCE_DIR` to capture `restart-prompt.txt`, prompt screenshots,
-and the saved `qt-config.ini` copy outside the repository.
+the hardware-warning prompt and the saved `qt-config.ini` copy outside the repository.
 
 ## Evidence
 

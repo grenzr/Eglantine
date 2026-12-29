@@ -1,0 +1,107 @@
+---
+title: GPU map hook
+sidebar_label: GPU map hook
+---
+
+# GPU map hook
+
+`tools/map-hook.py` puts the matching GPU feature map section in front of an agent when it touches
+GPU code. Agents without Claude Code hooks get the same section through the MCP delegate task,
+and people can query the map with the CLI.
+
+The map lives in `.claude/skills/verify-eglantine-nvn/features/`. Its `emulated-gpu.md` file holds
+one `##` section per feature, with one-line `Symptoms`, `Emulated`, `NVN`, `Contract`, `References`,
+`Debug` and `Tests` bullets. The other Markdown files in that folder are the free-form NVN maps;
+their backticked file names and globs are matched as a fallback.
+
+## Set it up
+
+Merge these entries into the `hooks` object in the project Claude settings file. Keep the entries
+that are already there.
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Read|Edit|Write|Bash|Grep|Glob|mcp__t3-code__delegate_task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "hook=\"$CLAUDE_PROJECT_DIR/tools/map-hook.py\"; [ ! -f \"$hook\" ] || python3 -I \"$hook\" hook"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "hook=\"$CLAUDE_PROJECT_DIR/tools/map-hook.py\"; [ ! -f \"$hook\" ] || python3 -I \"$hook\" hook"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "compact|resume|clear",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "hook=\"$CLAUDE_PROJECT_DIR/tools/map-hook.py\"; [ ! -f \"$hook\" ] || python3 -I \"$hook\" hook"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+## What each event does
+
+- **File tools, Bash, Grep and Glob:** a path under `src/video_core/`, `src/core/hle/nvn/`,
+  `src/shader_recompiler/` or their tests returns the matching map section as
+  `hookSpecificOutput.additionalContext`. The most specific match wins: an exact file before a
+  glob, and a glob matching fewer files before a wider one. Each section is shown once per session,
+  at most two sections and 40 lines per call. A GPU file that matches nothing is reported once per
+  session as unmapped, with a reminder to add it to the map.
+- **Open to-dos:** when a tool names a file in any module defined by `tools/modules.json`, or a
+  root file, the open items of that module (or root-only items) follow the map section, ranked as
+  `todo.py for` ranks them. At most three are shown, shortened, including their ids, each once per
+  session; when more are open it says how many and gives
+  `python3 -I tools/todo.py list --module <name>` to list them.
+- **MCP delegate task:** `mcp__t3-code__delegate_task` gets its `task` extended with a block headed
+  `Added by tools/map-hook.py`. It includes up to three matching sections, or the fixed lines when
+  only this repository is named. The fixed lines are to open the map before searching, that NVN is
+  the reference when it is right and the emulated GPU is wrong, to run
+  `python3 -I tools/agent-guard.py check` before finishing and report its result, and not to commit,
+  push or create worktrees. Other input fields are left unchanged, and a task that already has the
+  block is left alone.
+- **User prompt:** a prompt whose words or phrases match one section's `Symptoms` (two distinct
+  words, or one multi-word phrase) gets only that section's title, map path and `Debug` line, at
+  most two sections once per session. Generic words such as `wrong` or `missing` do not count on their
+  own, and completion reports from helper agents are ignored.
+- **Session start:** `compact`, `resume` and `clear` reset what this session has seen. `fork` and
+  `startup` keep the shown state.
+
+The delegate rewrite uses `hookSpecificOutput.updatedInput` without any `permissionDecision`, so it
+never auto-approves a call. Claude Code's hooks reference says `updatedInput` replaces the tool's
+input with no `permissionDecision` and that in auto mode the changed input can be denied until the
+classifier has covered it; repeating the call lets the reviewed input through. If a call is denied
+that way, the hook has not changed its permissions.
+
+The hook never blocks and never sets a permission decision. Malformed input, an internal error or a
+missing map exits 0 with no stdout. It makes at most one `git` call to find the state directory and
+finishes well under 200 ms. Per-session state lives under `.git/eglantine-map-hook/`, is written
+atomically and safely under concurrent hooks, and files older than 14 days are pruned.
+
+## Ask the map yourself
+
+```sh
+python3 -I tools/map-hook.py show src/video_core/texture_cache/texture_cache.cpp
+python3 -I tools/map-hook.py show black screen
+```
+
+The CLI prints matching sections, or a fallback map path and heading, with no session state. An
+empty result prints nothing and exits 0.

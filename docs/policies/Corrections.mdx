@@ -17,12 +17,17 @@ strengthen it.
 | No code comments | `tools/comment-lint.py` in the hook and CI |
 | A clean log is not proof that a bug is fixed | `tools/nx2/prove_fix.py` verdicts, `AGENTS.md`, `prove-fix` skill |
 | A model must describe the current code | `tools/formal-coverage.py` in the hook and CI |
+| Release notes must cover major user-facing features, including controller support | Review the release diff and user documentation for major features before finalizing the changelog; this requires editorial judgment |
 | Test with the default debug knobs (0), never with others | `tools/nx2/benchmark.py` refuses other values, `tools/nx2/prove_fix.py` ignores leftovers; `tools/nx2/test_prove_fix.py` |
 | Lab runs must not stall the PC with disk writes | Captured frames go to memory and runs share one unpacked game: `tools/nx2/prove_fix.py`, `tools/nx2/benchmark.py` |
 | One utilization reading does not mean the GPU is busy | `nx2-lab-automation` skill |
+| Benchmark charts need readable text and distinguishable series in dark mode | Preview charts in dark mode with explicit high-contrast text and distinct series colors; visual review is required |
 | Measure FPS with an unlocked frame rate; a 60 fps cap hides the cost | `tools/nx2/benchmark.py` unlocks every run unless `--capped` is given; `tools/nx2/test_benchmark.py` |
 | Do not spend launch after launch on one tool problem | `tools/nx2/benchmark.py` stops at the first failure, checks saved screenshots before a launch and holds one game open (`--hold`); `tools/nx2/test_benchmark.py`, `tools/nx2/test_benchmark_step.py`, `tools/nx2/test_benchmark_screens.py` |
 | Ask before downloading an SDK or toolchain or accepting its licence, and name the system package to install | `tools/portability-check.py` never downloads anything; a missing toolchain is a `SKIPPED` line that says what to install |
 | Fix detected errors and warnings yourself instead of leaving them to the user | `tools/agent-guard.py` keeps a Claude Code session working until they are gone ([Agent guard](../developer/agent-guard.mdx)); `hooks/pre-push` blocks errors for everyone |
 | Do not ask for a relaunch when a live switch can test it | `AGENTS.md` |
+| Do not wait for the user's decision before a live debug experiment; announce it, watch for a freeze and restore it | `nx2-debug-server` skill |
 | Work on a branch in the existing checkout; never create another folder (worktree or clone) | `tools/checkout-guard.py`: `hooks/post-checkout` fails `git worktree add` for everyone with the tracked hooks; the Claude Code hook in [Development](../Development.mdx#extra-checkouts) blocks it beforehand |
+| "To-do list" means `todo.txt`, per module and mirrored in the root, not GitHub issues | `tools/todo.py` keeps both in step, `tools/map-hook.py` shows open items; `AGENTS.md` |
+| Do not send the same answer twice after a hook reminder | `tools/todo-guard.py` asks only for a short note on what was recorded; `tools/test_todo_guard.py` fails when it asks for the answer again |

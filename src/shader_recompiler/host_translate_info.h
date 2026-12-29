@@ -47,7 +47,6 @@ struct HostTranslateInfo {
     bool nvn_raw_global_unbiased_tracking{};
     bool nvn_raw_global_table_ssbo{};
     bool raw_coverage{};
-    bool raw_global_last_hit{};
     bool raw_global_store_alias{};
     bool compute_storage64{};
     bool skip_rescaling_pass{};

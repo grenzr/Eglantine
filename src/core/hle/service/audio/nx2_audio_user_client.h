@@ -34,8 +34,7 @@ private:
     void GetAudioOutManager(HLERequestContext& ctx) {
         IPC::RequestParser rp{ctx};
         const u32 arg = rp.Pop<u32>();
-        LOG_WARNING(Service_Audio, "(STUBBED) Switch 2 aud:u 1 arg={}, returning IAudioOutManager",
-                    arg);
+        LOG_INFO(Service_Audio, "Switch 2 aud:u 1 arg={}, returning IAudioOutManager", arg);
         IPC::ResponseBuilder rb{ctx, 2, 0, 1};
         rb.Push(ResultSuccess);
         rb.PushIpcInterface(ctx, audio_out_manager);
@@ -44,8 +43,7 @@ private:
     void GetAudioRendererManager(HLERequestContext& ctx) {
         IPC::RequestParser rp{ctx};
         const u32 arg = rp.Pop<u32>();
-        LOG_WARNING(Service_Audio, "(STUBBED) Switch 2 aud:u 2 arg={}, returning IAudioRendererManager",
-                    arg);
+        LOG_INFO(Service_Audio, "Switch 2 aud:u 2 arg={}, returning IAudioRendererManager", arg);
         IPC::ResponseBuilder rb{ctx, 2, 0, 1};
         rb.Push(ResultSuccess);
         rb.PushIpcInterface(ctx, audio_renderer_manager);

@@ -1,0 +1,18 @@
+{
+ "title": "0400F0E024D46000",
+ "game": "Lies of P: Complete Edition",
+ "notes": "",
+ "programs": [
+  {"key": "566f31ef6bc43e44", "stage": "compute", "object": "Uploads changed object records (29 vec4 each) to Unreal's GPU scene", "group": "GPU scene", "how": "Dispatch or draw dump bindings on VTX-HLE in the first train carriage: destination, record size and pointers", "updated": "2026-12-18T18:07:12Z"},
+  {"key": "b76fbd73832e2917", "stage": "vertex", "object": "Base pass vertex program of level meshes; reads each object's transform from the GPU scene", "group": "Level", "how": "Draw log and SPIR-V: the transform is read at id * 464", "updated": "2026-12-18T18:07:12Z"},
+  {"key": "9d02d240f7e2fb8d", "stage": "vertex", "object": "Depth pre-pass of level meshes", "group": "Level", "how": "Draw log: depth only, before the base pass", "updated": "2026-12-18T18:07:12Z"},
+  {"key": "adc5ccad93c393ea", "stage": "vertex", "object": "Depth pre-pass of level meshes, second variant", "group": "Level", "how": "Draw log: depth only, before the base pass", "updated": "2026-12-18T18:07:12Z"},
+  {"key": "63b2b397a4e71025", "stage": "pixel", "object": "Main base pass material of the train", "group": "Level", "how": "Dispatch or draw dump bindings on VTX-HLE in the first train carriage", "updated": "2026-12-18T18:07:12Z"},
+  {"key": "3a9477362bb3ecfb", "stage": "vertex", "object": "Bounding boxes of the occlusion queries", "group": "Occlusion", "how": "Draw log: 36 indices per box, no colour, one sample query per draw", "updated": "2026-12-18T18:07:12Z"},
+  {"key": "62f42ef29f9a34d8", "stage": "compute", "object": "Exposure, one texel", "group": "Post-processing", "how": "Dispatch or draw dump bindings on VTX-HLE in the first train carriage", "updated": "2026-12-18T18:07:12Z"},
+  {"key": "aa54d44535f2b938", "stage": "compute", "object": "Final tonemap", "group": "Post-processing", "how": "Dispatch or draw dump bindings on VTX-HLE in the first train carriage", "updated": "2026-12-18T18:07:12Z"},
+  {"key": "f0c4ae5601803c40", "stage": "compute", "object": "Integrates the fog volume along the view", "group": "Volumetric fog", "how": "Dispatch or draw dump bindings on VTX-HLE in the first train carriage", "updated": "2026-12-18T18:07:12Z"},
+  {"key": "47a4631abf81c2cd", "stage": "compute", "object": "Light scattering in the fog volume", "group": "Volumetric fog", "how": "Dispatch or draw dump bindings on VTX-HLE in the first train carriage", "updated": "2026-12-18T18:07:12Z"},
+  {"key": "e20572c83b0af72f", "stage": "compute", "object": "Writes the fog material volume", "group": "Volumetric fog", "how": "Dispatch or draw dump bindings on VTX-HLE in the first train carriage", "updated": "2026-12-18T18:07:12Z"}
+ ]
+}

@@ -28,6 +28,11 @@ void SevenSixAxis::OnInit() {}
 void SevenSixAxis::OnRelease() {}
 
 void SevenSixAxis::OnUpdate(const Core::Timing::CoreTiming& core_timing) {
+    std::scoped_lock lock{transfer_memory_mutex};
+    if (transfer_memory_owner != nullptr && transfer_memory_owner->IsTerminated()) {
+        transfer_memory = {};
+        transfer_memory_owner = nullptr;
+    }
     if (!IsControllerActivated() || transfer_memory == 0 || transfer_memory_owner == nullptr) {
         seven_sixaxis_lifo.buffer_count = 0;
         seven_sixaxis_lifo.buffer_tail = 0;
@@ -56,8 +61,24 @@ void SevenSixAxis::OnUpdate(const Core::Timing::CoreTiming& core_timing) {
 }
 
 void SevenSixAxis::SetTransferMemoryAddress(Common::ProcessAddress t_mem, Kernel::KProcess* owner) {
+    std::scoped_lock lock{transfer_memory_mutex};
     transfer_memory = t_mem;
     transfer_memory_owner = owner;
+    transfer_memory_owner_id = owner != nullptr ? owner->GetProcessId() : 0;
+}
+
+void SevenSixAxis::ClearTransferMemory() {
+    std::scoped_lock lock{transfer_memory_mutex};
+    transfer_memory = {};
+    transfer_memory_owner = nullptr;
+}
+
+void SevenSixAxis::ReleaseProcess(u64 process_id) {
+    std::scoped_lock lock{transfer_memory_mutex};
+    if (transfer_memory_owner != nullptr && transfer_memory_owner_id == process_id) {
+        transfer_memory = {};
+        transfer_memory_owner = nullptr;
+    }
 }
 
 void SevenSixAxis::ResetTimestamp() {

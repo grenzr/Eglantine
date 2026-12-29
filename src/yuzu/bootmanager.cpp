@@ -917,6 +917,7 @@ void GRenderWindow::OnMinimalClientAreaChangeRequest(std::pair<u32, u32> minimal
 bool GRenderWindow::InitializeOpenGL() {
 #ifdef HAS_OPENGL
     if (!QOpenGLContext::supportsThreadedOpenGL()) {
+        LOG_ERROR(Frontend, "OpenGL shared contexts are not supported");
         QMessageBox::warning(this, tr("OpenGL not available!"),
                              tr("OpenGL shared contexts are not supported."));
         return false;
@@ -956,6 +957,7 @@ bool GRenderWindow::LoadOpenGL() {
     auto context = CreateSharedContext();
     auto scope = context->Acquire();
     if (!gladLoadGL()) {
+        LOG_ERROR(Frontend, "OpenGL functions could not be loaded");
         QtCommon::Frontend::Warning(
             tr("Error while initializing OpenGL!"),
             tr("Your GPU may not support OpenGL, or you do not have the latest graphics driver."));
@@ -964,6 +966,8 @@ bool GRenderWindow::LoadOpenGL() {
     const QString renderer =
         QString::fromUtf8(reinterpret_cast<const char*>(glGetString(GL_RENDERER)));
     if (!GLAD_GL_VERSION_4_6) {
+        LOG_ERROR(Frontend, "OpenGL 4.6 is not available: renderer {}, version {}.{}",
+                  renderer.toStdString(), GLVersion.major, GLVersion.minor);
         QtCommon::Frontend::Warning(
             tr("Error while initializing OpenGL 4.6!"),
             tr("Your GPU may not support OpenGL 4.6, or you do not have the "

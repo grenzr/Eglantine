@@ -821,7 +821,10 @@ void DrawContext::Dispatch(const VC::DispatchPayload& p) {
     }
     if (grass && !probe_skip && (indirect || (p.x && p.y && p.z))) {
         const u32 count_slot = scatter ? 0U : 1U;
-        const u64 count_offset = scatter ? 4U : 8U;
+        const u64 count_offset =
+            (scatter ? 4U : 8U) +
+            bound.storage[count_slot].address %
+                (std::max<u64>)(impl.device.GetStorageBufferAlignment(), 1);
         size_t buffer = 0;
         for (const auto& binding : compute->descriptors.bindings) {
             if (binding.kind == VC::DescriptorKind::StorageBuffer &&

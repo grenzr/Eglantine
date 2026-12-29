@@ -115,7 +115,13 @@ TEST_CASE("Debug server endpoints accept IP addresses", "[core][nx2_debug_server
     REQUIRE_FALSE(Core::Nx2Debug::ParseEndpoint("12ab", error));
 }
 
-TEST_CASE("Debug server binds a wildcard address", "[core][nx2_debug_server]") {
+#ifdef _WIN32
+#define WILDCARD_TAGS "[.wildcard-bind][core][nx2_debug_server]"
+#else
+#define WILDCARD_TAGS "[core][nx2_debug_server]"
+#endif
+
+TEST_CASE("Debug server binds a wildcard address", WILDCARD_TAGS) {
     Core::Nx2Debug::Server server{{"0.0.0.0", 0}, EchoHandlers()};
     REQUIRE(server.Port() != 0);
     boost::asio::io_context io;

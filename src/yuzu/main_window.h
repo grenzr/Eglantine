@@ -417,6 +417,10 @@ private slots:
     void OnOpenLogFolder();
     void OnReportBug();
     void OnSentCrashReports();
+    void CheckCrashMessages(bool notify);
+    void UpdateCrashMessageBadge(int unread_reports, int unread_messages);
+    void ShowCrashMessageNotice(int unread_messages);
+    void PositionCrashMessageNotice();
     void ProcessPendingCrashReports();
     void OnFreezeTick();
     void OnVerifyInstalledContents();
@@ -590,6 +594,8 @@ private:
     QPushButton* graphics_path_button = nullptr;
     QPushButton* renderer_status_button = nullptr;
     QPushButton* refresh_button = nullptr;
+    QPushButton* crash_message_badge = nullptr;
+    QPushButton* crash_message_notice = nullptr;
     QPushButton* dock_status_button = nullptr;
     QPushButton* filter_status_button = nullptr;
     QPushButton* aa_status_button = nullptr;
@@ -672,6 +678,7 @@ private:
     bool crash_prompt_active{};
     bool crash_prompt_scheduled{};
     bool manual_report_active{};
+    u64 crash_message_check_request_{};
     std::string last_load_failure_reason;
 
     QActionGroup* game_size_actions;

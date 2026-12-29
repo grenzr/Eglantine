@@ -78,6 +78,7 @@ add_library(hid_core STATIC
     resources/mouse/mouse_types.h
     resources/mouse/nmouse.cpp
     resources/mouse/nmouse.h
+    resources/mouse/synced_pointer.h
     resources/npad/npad.cpp
     resources/npad/npad.h
     resources/npad/npad_data.cpp

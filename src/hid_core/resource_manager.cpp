@@ -319,6 +319,12 @@ void ResourceManager::UnregisterAppletResourceUserId(u64 aruid) {
         npad->UnregisterAppletResourceUserId(aruid);
     }
     npad->ReleaseSupportedNpadStyleSet(aruid);
+    if (nmouse != nullptr) {
+        nmouse->ReleaseProcess(aruid);
+    }
+    if (seven_six_axis != nullptr) {
+        seven_six_axis->ReleaseProcess(aruid);
+    }
 }
 
 Result ResourceManager::GetSharedMemoryHandle(Kernel::KSharedMemory** out_handle, u64 aruid) {

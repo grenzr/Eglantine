@@ -12,6 +12,7 @@
 #include <cstring>
 #include <type_traits>
 #include <span>
+#include <vector>
 
 #include "audio_core/adsp/apps/audio_renderer/audio_renderer.h"
 #include "audio_core/adsp/apps/audio_renderer/command_buffer.h"
@@ -42,7 +43,10 @@
 #include "core/core_timing.h"
 #include "core/hle/kernel/k_event.h"
 #include "core/hle/kernel/k_process.h"
+#include "core/hle/kernel/k_scheduler.h"
+#include "core/hle/kernel/k_thread.h"
 #include "core/hle/kernel/k_transfer_memory.h"
+#include "core/hle/kernel/kernel.h"
 #include "core/memory.h"
 #include "common/savestate/archive.h"
 
@@ -369,7 +373,8 @@ Result System::InitializeWorkbuffer() {
     }
 
     render_time_limit_percent = 100;
-    drop_voice = params.voice_drop_enabled && params.execution_mode == ExecutionMode::Auto;
+    drop_voice = params.voice_drop_enabled && params.execution_mode == ExecutionMode::Auto &&
+                 behavior.IsProcessingTimeEstimateKnown();
     drop_voice_param = 1.0f;
     num_voices_dropped = 0;
 
@@ -807,6 +812,10 @@ Result System::Update(std::span<const u8> input, std::span<u8> performance, std:
 
     adsp_rendered_event->Clear(core.Kernel());
     num_times_updated++;
+    if (const auto gap = update_gap.Updated(Sink::UpdateGap::Clock::now())) {
+        LOG_INFO(Service_Audio, "session {} the game's sound update came after {} ms", session_id,
+                 gap->count());
+    }
 
     const auto end_time{core.CoreTiming().GetGlobalTimeNs().count()};
     ticks_spent_updating += end_time - start_time;
@@ -890,7 +899,11 @@ void System::SendCommandToDsp() {
             if (remaining_command_count == 0) {
                 adsp_rendered_event->Signal(core.Kernel());
             }
+            if (update_gap.Rendered(Sink::UpdateGap::Clock::now())) {
+                ReportLateUpdate();
+            }
         } else {
+            update_gap.Reset();
             audio_renderer.ClearRemainCommandCount(session_id);
             terminate_event.Set();
         }
@@ -1042,6 +1055,51 @@ void System::ReportHeldVoices() {
     }
 }
 
+void System::ReportLateUpdate() {
+    constexpr size_t MostThreads = 12;
+    std::string cores;
+    std::string threads;
+    const auto start = Sink::UpdateGap::Clock::now();
+    {
+        Kernel::KScopedSchedulerLock lk{core.Kernel()};
+        for (u32 i = 0; i < Core::Hardware::NUM_CPU_CORES; ++i) {
+            const auto& scheduler = core.Kernel().Scheduler(i);
+            const auto* thread = scheduler.GetSchedulerCurrentThread();
+            if (thread == nullptr || scheduler.IsIdle()) {
+                cores += fmt::format(" {}: idle;", i);
+                continue;
+            }
+            const auto& svc = thread->GetSvcEntrySnapshot();
+            cores += fmt::format(" {}: thread {} priority {}, last svc {:#x};", i,
+                                 thread->GetThreadId(), thread->GetPriority(),
+                                 svc.valid ? svc.svc_number : 0);
+        }
+    }
+    if (auto* process = core.ApplicationProcess(); process != nullptr) {
+        Kernel::KScopedLightLock list_lk{process->GetListLock()};
+        Kernel::KScopedSchedulerLock lk{core.Kernel()};
+        std::vector<const Kernel::KThread*> order;
+        for (const auto& thread : process->GetThreadList()) {
+            order.push_back(&thread);
+        }
+        const auto shown = order.begin() + (std::min)(MostThreads, order.size());
+        std::ranges::partial_sort(order, shown, {}, &Kernel::KThread::GetPriority);
+        for (auto it = order.begin(); it != shown; ++it) {
+            const auto* thread = *it;
+            const auto* owner = thread->GetLockOwner(core.Kernel());
+            threads += fmt::format(" {} priority {} core {} state {} wait {} lock owner {};",
+                                   thread->GetThreadId(), thread->GetPriority(),
+                                   thread->GetActiveCore(), static_cast<u32>(thread->GetState()),
+                                   static_cast<u32>(thread->GetWaitReasonForDebugging()),
+                                   owner != nullptr ? owner->GetThreadId() : 0);
+        }
+    }
+    const auto waited = std::chrono::duration_cast<std::chrono::microseconds>(
+        Sink::UpdateGap::Clock::now() - start);
+    LOG_INFO(Service_Audio, "session {} waits for the game's sound update, cores:{} threads:{} read in {} us",
+             session_id, cores, threads, waited.count());
+}
+
 u32 System::DropVoices(CommandBuffer& command_buffer, u32 estimated_process_time, u32 time_limit) {
     u32 i{0};
     auto command_list{command_buffer.command_list.data() + sizeof(CommandListHeader)};
@@ -1100,7 +1158,6 @@ u32 System::DropVoices(CommandBuffer& command_buffer, u32 estimated_process_time
             cmd = reinterpret_cast<ICommand*>(command_list);
             i++;
         }
-        i++;
     }
     return voices_dropped;
 }

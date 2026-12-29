@@ -24,6 +24,9 @@ and the same over the central half (cr, cg, cb). `bisect` finds one program whos
 """
 
 import argparse
+import contextlib
+import csv
+import io
 import json
 import os
 import re
@@ -31,12 +34,24 @@ import signal
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import zlib
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None
 
 KEY = re.compile(r"^[0-9a-f]{16}$")
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
+EMULATOR_NAMES = ("eglantine", "eden-cli", "eden")
 
 
 def read(path, default=None):
@@ -194,7 +209,171 @@ def drawlist(path):
 
 
 
+def emulator_names(windows=None):
+    if windows is None:
+        windows = os.name == "nt" or sys.platform == "win32"
+    names = set(EMULATOR_NAMES)
+    if windows:
+        names |= {name + ".exe" for name in EMULATOR_NAMES}
+    return names
+
+
+def proc_state(stat_text):
+    end = stat_text.rfind(")")
+    if end < 0:
+        return ""
+    return stat_text[end + 1:].strip()[:1]
+
+
+def proc_zombie(folder):
+    try:
+        with open(os.path.join(folder, "stat"), encoding="utf-8", errors="replace") as file:
+            if proc_state(file.read()) in ("Z", "X", "x"):
+                return True
+    except OSError:
+        pass
+    try:
+        with open(os.path.join(folder, "status"), encoding="utf-8", errors="replace") as file:
+            for line in file:
+                if line.startswith("State:"):
+                    return line.split(":", 1)[1].strip()[:1] in ("Z", "X", "x")
+    except OSError:
+        pass
+    return False
+
+
+def linux_emulators(proc_root="/proc", names=None):
+    names = emulator_names() if names is None else names
+    found = []
+    entries = sorted(os.listdir(proc_root))
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        folder = os.path.join(proc_root, entry)
+        if proc_zombie(folder):
+            continue
+        try:
+            with open(os.path.join(folder, "cmdline"), "rb") as file:
+                raw = file.read()
+        except OSError:
+            raw = b""
+        parts = [part.decode("utf-8", "replace") for part in raw.split(b"\0") if part]
+        try:
+            with open(os.path.join(folder, "comm"), encoding="utf-8", errors="replace") as file:
+                name = file.read().strip()
+        except OSError:
+            name = ""
+        try:
+            executable = os.path.basename(os.readlink(os.path.join(folder, "exe")))
+        except OSError:
+            executable = ""
+        executable = executable.removesuffix(" (deleted)")
+        if name not in names and executable not in names:
+            continue
+        command = " ".join(parts)
+        found.append((int(entry), command or name or executable))
+    return found
+
+
+def parse_ps(text, names=None):
+    names = emulator_names(windows=False) if names is None else names
+    found = []
+    for line in text.splitlines():
+        parts = line.strip().split(None, 2)
+        if len(parts) < 3 or not parts[0].isdigit() or "Z" in parts[1]:
+            continue
+        command = parts[2].strip()
+        name = os.path.basename(command) if command else ""
+        if name in names:
+            found.append((int(parts[0]), command))
+    return found
+
+
+def parse_tasklist(text, names=None):
+    names = emulator_names(windows=True) if names is None else names
+    lowered = {name.lower() for name in names}
+    found = []
+    for row in csv.reader(io.StringIO(text)):
+        if len(row) < 2 or not row[1].strip().isdigit():
+            continue
+        image = row[0].strip()
+        if os.path.basename(image).lower() in lowered:
+            found.append((int(row[1].strip()), image))
+    return found
+
+
+def posix_emulators():
+    result = subprocess.run(["ps", "-axo", "pid=,stat=,comm="],
+                            capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        raise OSError(f"ps exited with {result.returncode}: {result.stderr.strip()}")
+    return parse_ps(result.stdout)
+
+
+def windows_emulators():
+    result = subprocess.run(["tasklist", "/FO", "CSV", "/NH"],
+                            capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        raise OSError(f"tasklist exited with {result.returncode}: {result.stderr.strip()}")
+    return parse_tasklist(result.stdout)
+
+
+def running_emulators(proc_root="/proc"):
+    if sys.platform.startswith("linux") and os.path.isdir(proc_root):
+        return linux_emulators(proc_root)
+    if os.name == "nt":
+        return windows_emulators()
+    return posix_emulators()
+
+
+def launch_lock_path():
+    base = os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()
+    user = os.getuid() if hasattr(os, "getuid") else os.environ.get("USERNAME", "user")
+    return os.path.join(base, f"eglantine-lab-{user}.lock")
+
+
+@contextlib.contextmanager
+def launch_lock():
+    path = launch_lock_path()
+    descriptor = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        if fcntl is not None:
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+        elif msvcrt is not None:
+            os.lseek(descriptor, 0, os.SEEK_SET)
+            msvcrt.locking(descriptor, msvcrt.LK_LOCK, 1)
+        yield path
+    finally:
+        if fcntl is not None:
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
+        elif msvcrt is not None:
+            os.lseek(descriptor, 0, os.SEEK_SET)
+            msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
+        os.close(descriptor)
+
+
 def command_launch(args):
+    if args.max_seconds is None or args.max_seconds <= 0:
+        print("--max-seconds must be a positive number of seconds", file=sys.stderr)
+        sys.exit(1)
+    with launch_lock():
+        if not getattr(args, "allow_second", None):
+            try:
+                running = running_emulators()
+            except Exception as error:
+                print(f"warning: could not check for a running emulator: {error}", file=sys.stderr)
+                running = []
+            if running:
+                details = "\n".join(f"  pid {pid}: {command}" for pid, command in running)
+                print("refusing to start a second emulator; one is already running:\n"
+                      f"{details}\n"
+                      'stop it first, or pass --allow-second "<reason>" to override',
+                      file=sys.stderr)
+                sys.exit(1)
+        start_launch(args)
+
+
+def start_launch(args):
     os.makedirs(args.diag_dir, exist_ok=True)
     environment = dict(os.environ)
     environment.update({
@@ -388,7 +567,9 @@ def main():
     launch.add_argument("--keys", help="EDEN_NX2_KEY_SCRIPT (\"seconds:code,...\" or \"@file\")")
     launch.add_argument("--env", action="append", help="extra NAME=VALUE")
     launch.add_argument("--max-seconds", type=int, default=900,
-                        help="stop the emulator after this long (0: never)")
+                        help="stop the emulator after this many seconds; must be greater than 0")
+    launch.add_argument("--allow-second", metavar="REASON",
+                        help="start even when another emulator runs, giving the reason")
     launch.add_argument("--binary")
     launch.add_argument("--config", help="eden-cli -c: a configuration file (e.g. a copy of qt-config.ini)")
     launch.set_defaults(func=command_launch)

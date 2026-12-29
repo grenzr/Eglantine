@@ -7,6 +7,7 @@
 #pragma once
 
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -55,6 +56,6 @@ private:
 
 std::vector<std::string> ListCubebSinkDevices(bool capture);
 
-u32 GetCubebLatency();
+std::optional<u32> GetCubebLatency();
 
 }

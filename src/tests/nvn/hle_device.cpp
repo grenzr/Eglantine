@@ -6,6 +6,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "core/hle/service/nx2_display_rate.h"
 #include "tests/nvn/hle_rig.h"
 #include "video_core/nvn/guest_memory.h"
 
@@ -60,6 +61,25 @@ TEST_CASE("nvn hle device: nvInitializeGraphics and nvFinalizeGraphics record th
     CHECK(again.r[0] == 0x3000'0000);
     rig.Call("_ZN2nv16FinalizeGraphicsEv");
     CHECK_FALSE(rig.runtime.nv_initialized.load());
+}
+
+TEST_CASE("nvn hle device: the layer's extended swap interval reaches the present pacing",
+          "[nvn][hle][hle-device]") {
+    using Service::Nx2DisplayRate::Swap;
+    auto& display = Service::Nx2DisplayRate::g_state;
+    display.Reset();
+    Rig rig;
+    const auto set = rig.Invoke("_ZN2nn2vi28SetLayerExtendedSwapIntervalEPNS0_5LayerEii",
+                                {Rig::I(0x4000), Rig::I(1), Rig::I(120)});
+    CHECK(set.r[0] == 0x4000);
+    CHECK(set.r[1] == 1);
+    CHECK(set.r[2] == 120);
+    CHECK(display.WindowSwap(2) == Swap{1, 60});
+    display.rates = Service::Nx2DisplayRate::SupportedRates;
+    CHECK(display.WindowSwap(2) == Swap{1, 120});
+    rig.Call("_ZN2nn2vi30ClearLayerExtendedSwapIntervalEPNS0_5LayerE", {Rig::I(0x4000)});
+    CHECK(display.WindowSwap(2) == Swap{2, 60});
+    display.Reset();
 }
 
 TEST_CASE("nvn hle device: nvnDeviceFinalize clears the device tag and allows reinitialize",

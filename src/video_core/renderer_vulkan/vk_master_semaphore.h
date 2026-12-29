@@ -45,11 +45,13 @@ public:
         return current_tick.fetch_add(1, std::memory_order_release);
     }
 
-    void Refresh() { vk::Check(TryRefresh()); }
+    void Refresh() { CheckWait(TryRefresh()); }
     [[nodiscard]] VkResult TryRefresh();
 
-    void Wait(u64 tick) { vk::Check(TryWait(tick)); }
+    void Wait(u64 tick) { CheckWait(TryWait(tick)); }
     [[nodiscard]] VkResult TryWait(u64 tick);
+
+    void CheckWait(VkResult result) const;
 
     Nx2Sync::ImportWarmup& HostImportWarmup() {
         return import_warmup;

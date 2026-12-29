@@ -16,6 +16,7 @@
 
 #include "common/boot_counter.h"
 #include "common/logging.h"
+#include "common/scope_exit.h"
 #include "common/settings.h"
 #include "video_core/host_shaders/blit_color_srgb_to_linear_frag_spv.h"
 #include "video_core/host_shaders/full_screen_triangle_vert_spv.h"
@@ -60,6 +61,17 @@ void LogUpscaleStage(std::string_view what, const char* stage) {
     }
     if (logged.emplace(what, stage).second) {
         LOG_INFO(Render_Vulkan, "[nvn] {} replaced by {} stage", what, stage);
+    }
+}
+
+void LogFsr3Refusal(const char* reason) {
+    static Common::BootCounter boot;
+    static std::set<std::string_view> logged;
+    if (boot.First()) {
+        logged.clear();
+    }
+    if (logged.emplace(reason).second) {
+        LOG_WARNING(Render_Vulkan, "[nvn] FSR 3.1 refuses a temporal upscale: {}", reason);
     }
 }
 
@@ -557,10 +569,21 @@ bool DrawContext::EvaluateDlss(const UpscaleJob& job, bool dlaa,
 
 bool DrawContext::EvaluateFsr3(const UpscaleJob& job,
                                const VideoCore::Upscaler::Rect* input_rect_override) {
-    if (impl.game_fsr3_failed || (!job.camera_motion && (!job.game_dlss || job.host_inputs)) ||
-        job.depth.texture == nullptr ||
-        (job.motion_vectors.texture == nullptr && !job.camera_motion) ||
-        job.hdr_color != job.depth_inverted || job.motion_vectors_jittered) {
+    if (impl.game_fsr3_failed ||
+        (!job.camera_motion && (!job.game_dlss || job.host_inputs))) {
+        return false;
+    }
+    if (job.depth.texture == nullptr ||
+        (job.motion_vectors.texture == nullptr && !job.camera_motion)) {
+        LogFsr3Refusal("no depth or motion vectors");
+        return false;
+    }
+    if (job.hdr_color != job.depth_inverted) {
+        LogFsr3Refusal("the colour range does not match the depth direction");
+        return false;
+    }
+    if (job.motion_vectors_jittered) {
+        LogFsr3Refusal("jittered motion vectors");
         return false;
     }
     const VideoCore::Upscaler::Rect input_rect =
@@ -568,13 +591,20 @@ bool DrawContext::EvaluateFsr3(const UpscaleJob& job,
     const u32 motion_width = job.motion_width != 0 ? job.motion_width : input_rect.width;
     const u32 motion_height = job.motion_height != 0 ? job.motion_height : input_rect.height;
     if (input_rect.x != 0 || input_rect.y != 0 || job.depth.x != 0 || job.depth.y != 0 ||
-        job.motion_vectors.x != 0 || job.motion_vectors.y != 0 ||
-        motion_width != input_rect.width || motion_height != input_rect.height) {
+        job.motion_vectors.x != 0 || job.motion_vectors.y != 0) {
+        LogFsr3Refusal("a colour, depth or motion rectangle that does not start at 0,0");
         return false;
     }
     const VkExtent2D render{input_rect.width, input_rect.height};
     const VkExtent2D output{job.output_rect.width, job.output_rect.height};
+    const Fsr3Gpu::MotionSize motion_size =
+        Fsr3Gpu::ClassifyMotion({motion_width, motion_height}, render, output);
+    if (motion_size == Fsr3Gpu::MotionSize::Unsupported) {
+        LogFsr3Refusal("motion vectors of neither the input nor the output size");
+        return false;
+    }
     if (!Fsr3Gpu::SupportsSize(render, output)) {
+        LogFsr3Refusal("images too small");
         return false;
     }
     if (!impl.fsr3_gpu) {
@@ -591,10 +621,23 @@ bool DrawContext::EvaluateFsr3(const UpscaleJob& job,
             return false;
         }
     }
-    const auto view_of = [&](const UpscaleImage& image) -> VkImageView {
-        if (image.texture == nullptr) {
-            return VK_NULL_HANDLE;
+    const std::array<const UpscaleImage*, 3> input_images{&job.input, &job.depth,
+                                                          &job.motion_vectors};
+    if (job.input.texture == nullptr) {
+        return false;
+    }
+    for (const UpscaleImage* const image : input_images) {
+        if (image->texture == nullptr) {
+            continue;
         }
+        Storage& storage = *image->texture->storage;
+        if ((!storage.FormatListAllows(ViewFormat(*image->texture, image->format)) ||
+             storage.pending_unrestricted_formats) &&
+            !host->HostUpgradeImageCaps(storage, false, true)) {
+            return false;
+        }
+    }
+    const auto view_of = [&](const UpscaleImage& image) -> VkImageView {
         const Storage& storage = *image.texture->storage;
         const VkImageAspectFlags aspect =
             (storage.aspect & VK_IMAGE_ASPECT_DEPTH_BIT) != 0
@@ -609,10 +652,6 @@ bool DrawContext::EvaluateFsr3(const UpscaleJob& job,
             .base_layer = image.layer,
             .layers = 1,
         };
-        if ((!storage.FormatListAllows(key.format) || storage.pending_unrestricted_formats) &&
-            !host->HostUpgradeImageCaps(*image.texture->storage, false, true)) {
-            return VK_NULL_HANDLE;
-        }
         return resources.GetView(*image.texture, key);
     };
     const VkImageView color_view = view_of(job.input);
@@ -653,13 +692,14 @@ bool DrawContext::EvaluateFsr3(const UpscaleJob& job,
         .frame_time_ms = frame_time_ms,
         .pre_exposure = job.pre_exposure,
         .reset = reset,
+        .output_size_motion = motion_size == Fsr3Gpu::MotionSize::Output,
         .sharpen = sharpen,
         .sharpness = 1.0f - stops / 2.0f,
     };
     std::optional<GpuProf::Scope> timed;
     TimeUpscale(timed, ProfFlight(), *host, GpuProf::SUB_UPSCALE_INPUT, render.width,
                 render.height);
-    for (const UpscaleImage* image : {&job.input, &job.depth, &job.motion_vectors}) {
+    for (const UpscaleImage* const image : input_images) {
         if (image->texture != nullptr) {
             host->HostTransition(*image->texture->storage, VK_IMAGE_LAYOUT_GENERAL);
         }
@@ -998,6 +1038,14 @@ bool DrawContext::UpscaleWithoutDlss(const UpscaleJob& job, bool use_fsr) {
 }
 
 bool DrawContext::RunUpscale(const UpscaleJob& job, const char*& stage) {
+    bool fsr3_ran = false;
+    SCOPE_EXIT {
+        if ((job.game_dlss || job.camera_motion) && !fsr3_ran) {
+            if (const auto it = impl.game_fsr3.find(job.viewport); it != impl.game_fsr3.end()) {
+                it->second.has_last_time = false;
+            }
+        }
+    };
     const bool same_extent = job.input_rect.width == job.output_rect.width &&
                              job.input_rect.height == job.output_rect.height;
     const Settings::Upscaler setting = VideoCore::Upscaler::Effective();
@@ -1057,7 +1105,8 @@ bool DrawContext::RunUpscale(const UpscaleJob& job, const char*& stage) {
     }
     if ((dlss_requested || fsr_replacement) && !skip_fsr3 && temporal_inputs &&
         !dlaa_input_too_large) {
-        if (EvaluateFsr3(job)) {
+        fsr3_ran = EvaluateFsr3(job);
+        if (fsr3_ran) {
             stage = same_extent ? "FSR 3.1 (native AA)" : "FSR 3.1";
             return true;
         }

@@ -119,6 +119,16 @@ constexpr auto FailureCodes = std::to_array<std::string_view>({
     "memory", "system_files", "shared_font", "unknown",
 });
 
+constexpr auto FaultAccessValues =
+    std::to_array<std::string_view>({"", "read", "write", "execute", "unknown"});
+constexpr auto FaultErrorValues = std::to_array<std::string_view>(
+    {"", "access_violation", "bus_error", "illegal_instruction", "arithmetic", "stack_overflow",
+     "breakpoint", "abort", "other"});
+constexpr auto GpuFaultValues = std::to_array<std::string_view>(
+    {"", "unavailable", "none", "read_invalid", "write_invalid", "execute_invalid",
+     "instruction_pointer_invalid", "instruction_pointer_unknown", "instruction_pointer_fault",
+     "vendor", "other"});
+
 using NamePair = std::pair<std::string_view, std::string_view>;
 constexpr auto LinuxSystems = std::to_array<NamePair>({
     {"arch", "Arch Linux"}, {"bazzite", "Bazzite"}, {"cachyos", "CachyOS"}, {"debian", "Debian"},
@@ -235,6 +245,12 @@ u32 MemorySize() {
         }
     }
     return 512;
+}
+
+u32 RoundedGiB(u64 bytes) {
+    using namespace Common::Literals;
+    const u64 rounded = (bytes + 512_MiB) / 1_GiB;
+    return static_cast<u32>(std::min<u64>(rounded, 512));
 }
 
 std::string HostOs() {
@@ -382,7 +398,30 @@ json ChangedSettings() {
 }
 
 json EmptyFailure() {
-    return {{"code", ""}, {"where", ""}, {"thread", ""}, {"frames", json::array()}};
+    return {{"code", ""}, {"where", ""}, {"thread", ""}, {"access", ""}, {"error", ""},
+            {"gpu_fault", ""}, {"frames", json::array()}, {"threads", json::array()}};
+}
+
+std::string DefaultFaultError(std::string_view code) {
+    if (code == "SIGSEGV") {
+        return "access_violation";
+    }
+    if (code == "SIGBUS") {
+        return "bus_error";
+    }
+    if (code == "SIGILL") {
+        return "illegal_instruction";
+    }
+    if (code == "SIGFPE") {
+        return "arithmetic";
+    }
+    if (code == "SIGTRAP") {
+        return "breakpoint";
+    }
+    if (code == "SIGABRT") {
+        return "abort";
+    }
+    return "other";
 }
 
 std::string CodeForKind(std::string_view text, std::string_view kind) {
@@ -682,24 +721,19 @@ void CaptureLogSnapshot() {
 std::string ReadPendingLog(const std::filesystem::path& record) {
     std::error_code error;
     const auto snapshot = LogSnapshotPath(record);
-    if (std::filesystem::is_regular_file(snapshot, error)) {
-        std::ifstream file{snapshot, std::ios::binary};
-        if (file) {
-            const std::string text{std::istreambuf_iterator<char>{file},
-                                   std::istreambuf_iterator<char>{}};
-            if (!text.empty() && text.size() <= MaxLogBytes) {
-                return text;
-            }
-        }
+    if (!std::filesystem::is_regular_file(snapshot, error)) {
+        return {};
     }
-    std::string log = ReadLogTail(OldLogPath());
-    if (log.empty()) {
-        log = ReadLogTail(LogPath());
+    std::ifstream file{snapshot, std::ios::binary};
+    if (!file) {
+        return {};
     }
-    if (!log.empty()) {
-        SaveLogSnapshot(snapshot, log);
+    const std::string text{std::istreambuf_iterator<char>{file},
+                           std::istreambuf_iterator<char>{}};
+    if (text.empty() || text.size() > MaxLogBytes) {
+        return {};
     }
-    return log;
+    return RedactLog(text);
 }
 
 std::filesystem::path SentPath() {
@@ -1062,6 +1096,7 @@ json WithConsent(const json& report) {
 json BuildReport(const SessionFacts& facts) {
     std::string_view channel;
     const std::string tag = BuildTag(channel);
+    const Common::MemoryInfo& memory = Common::GetMemInfo();
     json out = {
         {"schema", SchemaVersion},
         {"kind", ""},
@@ -1073,6 +1108,8 @@ json BuildReport(const SessionFacts& facts) {
         {"hardware",
          {{"cpu", Processor()},
           {"memory_gib", MemorySize()},
+          {"available_gib", RoundedGiB(memory.AvailablePhysicalMemory)},
+          {"pagefile_gib", RoundedGiB(memory.TotalSwapMemory)},
           {"gpu", facts.gpu.empty() ? std::string{} : Model(facts.gpu, GraphicsCards)},
           {"gpu_driver", DriverVersion(facts.gpu_driver)},
           {"gpu_api", GpuApi(facts.gpu_api)}}},
@@ -1114,10 +1151,9 @@ void RecordLaunchFailure(const SessionFacts& facts, std::string_view reason) {
 
 void RecordFreeze(const SessionFacts& facts, int elapsed_s, int still_s, bool ever_presented) {
     static_cast<void>(facts);
-    Common::CrashRecord::WriteHere(Common::CrashRecord::Kind::Freeze,
-                                   std::source_location::current(),
-                                   ever_presented ? "no_frames" : "no_first_frame", elapsed_s,
-                                   still_s, ever_presented);
+    Common::CrashRecord::WriteFreeze(std::source_location::current(),
+                                     ever_presented ? "no_frames" : "no_first_frame", elapsed_s,
+                                     still_s, ever_presented);
     CaptureLogSnapshot();
 }
 
@@ -1139,6 +1175,9 @@ std::optional<PendingReport> ReadPendingReport(const std::filesystem::path& path
     }
     PendingReport report;
     json failure = EmptyFailure();
+    json primary_frames = json::array();
+    json extra_threads = json::array();
+    bool primary_thread_seen = false;
     std::string kind;
     bool presented = false;
     while (!record.empty()) {
@@ -1165,7 +1204,19 @@ std::optional<PendingReport> ReadPendingReport(const std::filesystem::path& path
         } else if (key == "where") {
             failure["where"] = Source(value);
         } else if (key == "thread") {
-            failure["thread"] = Thread(value);
+            const std::string name = Thread(value);
+            if (!primary_thread_seen) {
+                failure["thread"] = name;
+                primary_thread_seen = true;
+            } else if (extra_threads.size() < 16) {
+                extra_threads.push_back({{"thread", name}, {"frames", json::array()}});
+            }
+        } else if (key == "access") {
+            failure["access"] = std::string{value};
+        } else if (key == "error") {
+            failure["error"] = std::string{value};
+        } else if (key == "gpu_fault") {
+            failure["gpu_fault"] = std::string{value};
         } else if (key == "elapsed_s") {
             s64 number = 0;
             const auto [end, error] =
@@ -1184,10 +1235,19 @@ std::optional<PendingReport> ReadPendingReport(const std::filesystem::path& path
             }
         } else if (key == "presented") {
             presented = true;
-        } else if (key == "frame" && failure["frames"].size() < MaxFrames) {
-            failure["frames"].push_back(Frame(value));
+        } else if (key == "frame") {
+            if (!extra_threads.empty()) {
+                auto& frames = extra_threads.back()["frames"];
+                if (frames.size() < 32) {
+                    frames.push_back(Frame(value));
+                }
+            } else if (primary_frames.size() < MaxFrames) {
+                primary_frames.push_back(Frame(value));
+            }
         }
     }
+    failure["frames"] = std::move(primary_frames);
+    failure["threads"] = std::move(extra_threads);
     if (!report.body.is_object() || report.body.value("schema", 0) != SchemaVersion) {
         return std::nullopt;
     }
@@ -1208,6 +1268,48 @@ std::optional<PendingReport> ReadPendingReport(const std::filesystem::path& path
     }
     if (failure["thread"].is_string()) {
         failure["thread"] = Thread(failure["thread"].get<std::string>());
+    }
+    std::string access = failure["access"].is_string()
+                             ? failure["access"].get<std::string>()
+                             : std::string{};
+    std::string error = failure["error"].is_string()
+                            ? failure["error"].get<std::string>()
+                            : std::string{};
+    if (!Holds(FaultAccessValues, access)) {
+        access.clear();
+    }
+    if (!Holds(FaultErrorValues, error)) {
+        error.clear();
+    }
+    if (kind == "crash") {
+        if (error.empty()) {
+            error = DefaultFaultError(code);
+        }
+        if (access.empty()) {
+            access = "unknown";
+        }
+    } else {
+        access.clear();
+        error.clear();
+    }
+    failure["access"] = std::move(access);
+    failure["error"] = std::move(error);
+    std::string gpu_fault = failure["gpu_fault"].is_string()
+                                ? failure["gpu_fault"].get<std::string>()
+                                : std::string{};
+    if (!Holds(GpuFaultValues, gpu_fault)) {
+        gpu_fault.clear();
+    }
+    if (kind == "device_lost") {
+        if (gpu_fault.empty()) {
+            gpu_fault = "unavailable";
+        }
+    } else {
+        gpu_fault.clear();
+    }
+    failure["gpu_fault"] = std::move(gpu_fault);
+    if (kind != "freeze") {
+        failure["threads"] = json::array();
     }
     if (kind == "crash" && failure["frames"].empty()) {
         failure["frames"].push_back(Frame({}));
@@ -1374,6 +1476,155 @@ bool DeleteRemoteReport(std::string_view id, std::string_view delete_key) {
     } catch (const std::exception&) {
         return false;
     }
+}
+
+namespace {
+
+std::string ResponseError(const json& response, int status, std::string_view fallback) {
+    if (response.is_object() && response.contains("error") && response["error"].is_object()) {
+        return response["error"].value("message", std::string{fallback});
+    }
+    if (status == 404) {
+        return "Report not found or its private key is no longer valid.";
+    }
+    return fmt::format("The report server answered with HTTP {}.", status);
+}
+
+}
+
+ReportMessages FetchReportMessages(std::string_view id, std::string_view delete_key,
+                                   bool mark_read) {
+    ReportMessages out;
+    const std::string server = ServerUrl();
+    if (server.empty() || id.empty() || delete_key.empty()) {
+        out.error = "No report server or private key is available.";
+        return out;
+    }
+    try {
+        httplib::Client client(server);
+        if (!client.is_valid()) {
+            out.error = "The report server address is invalid.";
+            return out;
+        }
+        client.set_connection_timeout(15);
+        client.set_read_timeout(15);
+        client.set_write_timeout(15);
+        client.set_follow_location(false);
+        client.set_default_headers({
+            {"User-Agent", fmt::format("Eglantine/{}", Common::g_build_version)},
+            {"Accept", "application/json"},
+            {"X-Delete-Key", std::string{delete_key}},
+        });
+        Common::Net::ConfigureCaStore(client);
+        std::string path = fmt::format("/v1/reports/{}/messages", id);
+        if (mark_read) {
+            path += "?mark_read=1";
+        }
+        const httplib::Result result = client.Get(path);
+        if (!result) {
+            out.error = "The report server could not be reached.";
+            return out;
+        }
+        out.status = result->status;
+        const json response = json::parse(result->body, nullptr, false);
+        if (result->status >= 200 && result->status < 300 && response.is_object() &&
+            response.contains("messages") && response["messages"].is_array()) {
+            out.ok = true;
+            out.status_label = response.value("status_label", "");
+            out.unread_messages = response.value("unread_messages", 0);
+            out.marked_read = response.value("marked_read", 0);
+            for (const auto& item : response["messages"]) {
+                if (!item.is_object()) {
+                    continue;
+                }
+                ReportMessage message{
+                    .id = item.value("id", 0),
+                    .author = item.value("author", ""),
+                    .author_login = item.value("author_login", ""),
+                    .body = item.value("body", ""),
+                    .created_at = item.value("created_at", ""),
+                    .read = item.value("read", false),
+                };
+                out.messages.push_back(std::move(message));
+            }
+            return out;
+        }
+        out.error = ResponseError(response, result->status, "The messages could not be read.");
+    } catch (const std::exception& exception) {
+        out.error = fmt::format("Messages could not be read: {}", exception.what());
+    }
+    return out;
+}
+
+SendMessageResult SendReportMessage(std::string_view id, std::string_view delete_key,
+                                    std::string_view body) {
+    SendMessageResult out;
+    const std::string server = ServerUrl();
+    if (server.empty() || id.empty() || delete_key.empty()) {
+        out.error = "No report server or private key is available.";
+        return out;
+    }
+    if (body.empty() || body.find_first_not_of(" \t\r\n") == std::string_view::npos) {
+        out.error = "The message is empty.";
+        return out;
+    }
+    if (body.size() > static_cast<size_t>(MaxMessageLength) * 4) {
+        out.error = "The message is too long.";
+        return out;
+    }
+    try {
+        httplib::Client client(server);
+        if (!client.is_valid()) {
+            out.error = "The report server address is invalid.";
+            return out;
+        }
+        client.set_connection_timeout(15);
+        client.set_read_timeout(15);
+        client.set_write_timeout(15);
+        client.set_follow_location(false);
+        client.set_default_headers({
+            {"User-Agent", fmt::format("Eglantine/{}", Common::g_build_version)},
+            {"Accept", "application/json"},
+            {"X-Delete-Key", std::string{delete_key}},
+        });
+        Common::Net::ConfigureCaStore(client);
+        const std::string payload = json{{"body", std::string{body}}}.dump();
+        const std::string path = fmt::format("/v1/reports/{}/messages", id);
+        const httplib::Result result = client.Post(path, payload, "application/json");
+        if (!result) {
+            out.error = "The report server could not be reached.";
+            return out;
+        }
+        out.status = result->status;
+        const json response = json::parse(result->body, nullptr, false);
+        if (result->status >= 200 && result->status < 300 && response.is_object()) {
+            out.ok = true;
+            return out;
+        }
+        out.error = ResponseError(response, result->status, "The message could not be sent.");
+    } catch (const std::exception& exception) {
+        out.error = fmt::format("The message could not be sent: {}", exception.what());
+    }
+    return out;
+}
+
+UnreadSummary CheckUnreadMessages() {
+    UnreadSummary summary;
+    for (const auto& report : SentReports()) {
+        const ReportMessages messages =
+            FetchReportMessages(report.id, report.delete_key, false);
+        if (!messages.ok) {
+            if (messages.status == 0) {
+                break;
+            }
+            continue;
+        }
+        if (messages.unread_messages > 0) {
+            ++summary.unread_reports;
+            summary.unread_messages += messages.unread_messages;
+        }
+    }
+    return summary;
 }
 
 std::vector<SentReport> SentReports() {

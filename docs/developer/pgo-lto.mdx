@@ -1,0 +1,136 @@
+---
+title: PGO and LTO builds
+sidebar_label: PGO and LTO
+---
+
+# PGO and LTO builds
+
+Both make the compiler produce faster code from the same source:
+
+- **PGO** (profile-guided optimization) uses a recording of real play, `eglantine.profdata`, to optimize the code that runs most.
+- **LTO** (link-time optimization) optimizes across source files when the program is linked. It needs no recording.
+
+The steps below are for Linux with Clang. Run every command from the repository root, in the same terminal.
+
+| Goal | Build folder | What to do |
+| --- | --- | --- |
+| Play a fast build | `build-fast` | [Build with PGO and LTO](#build-with-pgo-and-lto) |
+| Improve the profile | `build-train`, then `build-fast` | [Train the profile](#train-the-profile) |
+
+## Before you start
+
+- Use a Clang at least as new as `PGO_LLVM_VERSION` in `.github/workflows/build-linux.yml`, and `llvm-profdata` from the same LLVM version. GCC cannot read this profile.
+- If Miniconda is on `PATH`, add `-DCMAKE_IGNORE_PREFIX_PATH=<its prefix>` to each `cmake` command, as for the [profiling build](../nx2/flame-graph).
+- Git ignores `build*` folders and `pgo-raw`, so they are never uploaded and are safe to delete when you are done. It does not ignore `new.profdata` and `check.log`; remove those yourself.
+
+## Build with PGO and LTO
+
+```sh
+FLAGS="-fprofile-use=$PWD/eglantine.profdata -mllvm -static-func-full-module-prefix=false -Wno-backend-plugin -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date"
+
+cmake -S . -B build-fast -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+  -DCMAKE_C_FLAGS="$FLAGS" -DCMAKE_CXX_FLAGS="$FLAGS" \
+  -DENABLE_LTO=ON -DYUZU_TESTS=OFF
+
+ninja -C build-fast yuzu
+./build-fast/bin/eglantine
+```
+
+`-fprofile-use` turns PGO on and `-DENABLE_LTO=ON` turns LTO on. They work independently:
+
+| Build | `FLAGS` | `ENABLE_LTO` |
+| --- | --- | --- |
+| Neither | empty | `OFF` (default) |
+| LTO only | empty | `ON` |
+| PGO only | as above | `OFF` |
+| Both | as above | `ON` |
+
+With Clang, `ENABLE_LTO` uses ThinLTO (`-flto=thin`). Linking then takes more time and memory; if memory runs short, limit the build with `ninja -j8`. `src/core/CMakeLists.txt` leaves `kernel.cpp` out of LTO on purpose.
+
+## Train the profile
+
+Train again when the profiled code changed a lot or a game takes paths the profile does not cover.
+
+### 1. Build the training version
+
+```sh
+FLAGS="-fprofile-generate=$PWD/pgo-raw -mllvm -static-func-full-module-prefix=false -Wno-backend-plugin"
+
+cmake -S . -B build-train -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+  -DCMAKE_C_FLAGS="$FLAGS" -DCMAKE_CXX_FLAGS="$FLAGS" \
+  -DENABLE_LTO=OFF -DYUZU_TESTS=OFF
+
+ninja -C build-train yuzu
+```
+
+Leave LTO off here. The recording works for builds with and without LTO.
+
+### 2. Play each game
+
+Start the training version once per game and give each recording a name:
+
+```sh
+LLVM_PROFILE_FILE="$PWD/pgo-raw/dkb-%m.profraw" ./build-train/bin/eglantine
+LLVM_PROFILE_FILE="$PWD/pgo-raw/mkw-%m.profraw" ./build-train/bin/eglantine
+```
+
+- Play about five minutes of normal, demanding scenes on the graphics path you want to speed up (NVN or the emulated GPU).
+- This version is slow. That does not distort the profile, which counts how often code runs, not how long it takes.
+- Stop the game, then close the window. The data is written on a normal exit only: Ctrl+C, a crash, or a game that hangs while stopping loses that recording.
+- Check that a new `.profraw` file is in `pgo-raw`. Playing the same game again adds to its file.
+
+Several games in one session also work, but they share one file, so you cannot weight them and one crash loses them all.
+
+### 3. Merge the recordings
+
+```sh
+llvm-profdata merge -o new.profdata pgo-raw/*.profraw eglantine.profdata
+strings new.profdata | grep -c "$HOME"
+```
+
+The second command must print `0`. Any other number means the file would publish your folder names, because the `-static-func-full-module-prefix=false` option was missing.
+
+This keeps what the current profile covers. To make one game count double, name the files instead of using `*` and write that one as `--weighted-input=2,<file>`. After large code changes, leave out `eglantine.profdata` and train every game again; old entries for changed functions are useless.
+
+### 4. Build with it and compare
+
+Repeat [Build with PGO and LTO](#build-with-pgo-and-lto) with `-fprofile-use=$PWD/new.profdata`. Use a new file name for each profile, because Ninja does not notice when the contents of the same file change.
+
+Compare with a build that uses the current profile, both with the same LTO setting: same scene and settings, three runs each. FPS hides a gain at the 60 FPS limit. On NVN, compare `replay_cpu` in the `[frame] last 300 presents` log lines instead.
+
+### 5. Replace the profile
+
+Do this only when no game got slower, including one on the emulated GPU:
+
+```sh
+mv new.profdata eglantine.profdata
+rm -r pgo-raw build-train
+```
+
+Name the games, GPU, operating system and results in the commit.
+
+## Check whether the profile is out of date
+
+A function that changed since the recording gets no profile, and the usual flags hide the warning. To see it, configure a separate folder with only the first two options and count the functions:
+
+```sh
+FLAGS="-fprofile-use=$PWD/eglantine.profdata -mllvm -static-func-full-module-prefix=false"
+
+cmake -S . -B build-check -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+  -DCMAKE_C_FLAGS="$FLAGS" -DCMAKE_CXX_FLAGS="$FLAGS" -DYUZU_TESTS=OFF
+
+ninja -C build-check video_core 2>&1 | tee check.log | grep -c "hash mismatch"
+```
+
+`check.log` names the functions.
+
+## The profile in the repository
+
+`eglantine.profdata` is LLVM IR-level data merged from a 2026-10-31 recording and one of 2026-12-28 on the NVN path (Donkey Kong Bananza, NVIDIA, Linux). At one save spot in that game, the replay thread went from 17.0 ms per frame without PGO to 14.1 ms with it, and to 13.3 ms with LTO as well. Other games and the emulated GPU were not measured. NVN code changed after the recording, so the gain on current code can be smaller.
+
+Names of file-local functions hold only the file name, not a folder, so they match in any checkout. Every build that writes or reads the profile therefore needs `-mllvm -static-func-full-module-prefix=false`; without it those functions silently lose their profile.
+
+The Linux and Nix PGO builds in CI use this file and do not set `ENABLE_LTO`. Windows and macOS builds have no PGO. See [CI](../CI) for when the PGO variants are built.

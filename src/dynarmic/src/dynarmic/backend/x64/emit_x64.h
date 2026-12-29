@@ -12,8 +12,10 @@
 #pragma once
 
 #include <array>
-#include <functional>
+#include <cstddef>
 #include <memory>
+#include <memory_resource>
+#include <new>
 #include <optional>
 #include <string>
 #include <type_traits>
@@ -55,6 +57,44 @@ template<typename T>
 using HalfVectorArray = std::array<T, A64FullVectorWidth::value / mcl::bitsizeof<T> / 2>;
 
 using SharedLabel = Xbyak::Label*;
+
+class DeferredEmits {
+public:
+    DeferredEmits() = default;
+    DeferredEmits(const DeferredEmits&) = delete;
+    DeferredEmits& operator=(const DeferredEmits&) = delete;
+    ~DeferredEmits() {
+        for (const Entry& entry : entries)
+            entry.destroy(entry.closure);
+    }
+
+    template<typename F>
+    void emplace_back(F&& emit) {
+        using Closure = std::decay_t<F>;
+        void* const memory = arena.allocate(sizeof(Closure), alignof(Closure));
+        entries.push_back({
+            new (memory) Closure(std::forward<F>(emit)),
+            [](void* closure) { (*static_cast<Closure*>(closure))(); },
+            [](void* closure) { static_cast<Closure*>(closure)->~Closure(); },
+        });
+    }
+
+    void Run() const {
+        for (const Entry& entry : entries)
+            entry.run(entry.closure);
+    }
+
+private:
+    struct Entry {
+        void* closure;
+        void (*run)(void*);
+        void (*destroy)(void*);
+    };
+    alignas(std::max_align_t) std::array<std::byte, 4096> storage;
+    std::pmr::monotonic_buffer_resource arena{storage.data(), storage.size()};
+    boost::container::small_vector<Entry, 32> entries;
+};
+
 struct EmitContext {
     EmitContext(RegAlloc& reg_alloc, IR::Block& block, boost::container::stable_vector<Xbyak::Label>& shared_labels);
     virtual ~EmitContext();
@@ -65,7 +105,7 @@ struct EmitContext {
         return &shared_labels.emplace_back();
     }
 
-    std::vector<std::function<void()>> deferred_emits;
+    DeferredEmits deferred_emits;
     RegAlloc& reg_alloc;
     IR::Block& block;
     boost::container::stable_vector<Xbyak::Label>& shared_labels;

@@ -115,6 +115,7 @@ struct Values {
     Setting<bool> first_start{linkage, true, "firstStart", Category::Ui};
     Setting<bool> quickstart_completed{linkage, true, "quickstart_completed", Category::UiGeneral};
     std::set<u64> skipped_recommended_settings;
+    bool skip_hardware_warning{false};
     Setting<bool> pause_when_in_background{linkage,
                                            false,
                                            "pauseWhenInBackground",

@@ -28,6 +28,7 @@ This documentation includes user guides, build instructions, development guideli
 | --- | --- |
 | [General Build Instructions](./Build) | Build Eglantine |
 | [CMake Options](./Options) | Configure build options |
+| [PGO and LTO builds](./developer/pgo-lto) | Build a faster binary and train the profile it uses |
 | [Cross Compiling](./CrossCompile) | Cross-compilation guidance |
 | [Development Guidelines](./Development) | Development practices |
 | [Qt UI Verification](./developer/qt-ui-verification) | Isolated Qt Widgets tests, evidence, and the verification skill |
@@ -56,6 +57,14 @@ This documentation includes user guides, build instructions, development guideli
 | [NX2 Benchmark Save Bank](./nx2/save-bank) | Save export layout and downloads |
 | [NX2 Emulated Bindless Table](./nx2/bindless-table) | Run-time texture handles on the emulated GPU path |
 | [NX2 Separate Texture Array Set](./nx2/separate-texture-arrays) | Retained descriptor set for large graphics texture arrays |
+| [NX2 Frame Compare](./nx2/frame-compare) | Compare emulated-GPU and NVN frame captures draw by draw |
+| [NX2 Flame Graph](./nx2/flame-graph) | See which module uses the CPU while playing |
+| [Reference checkouts](./developer/references) | Track and query the local Mesa, Vulkan, ScarletNX and analysis references |
+| [Local todo files](./developer/todo-files) | Per-module `todo.txt` files, commands, and the mirrored root overview |
+| [Todo guard](./developer/todo-guard) | Asks agents to record the gaps they name and close the to-dos they finished |
+| [OpenCode hooks](./developer/opencode-hooks) | Runs the same project hooks for DeepSeek and other OpenCode agents |
+| [Commit guard](./developer/commit-guard) | Shader catalogue check on commit and a reminder for "fixed" claims |
+| [GPU map hook](./developer/map-hook) | Shows agents the matching GPU map section when they touch GPU code |
 | [Architecture Decision Records](./adr/README) | Decisions that used to live in code comments |
 | [Switchbrew references](./developer/switchbrew) | Where HLE behaviour comes from on Switchbrew and libnx |
 | [NX2 Determinism Log](./nx2/determinism-log) | Per-present state hashes and SVC/IPC traces to compare two runs; deterministic single-core mode |

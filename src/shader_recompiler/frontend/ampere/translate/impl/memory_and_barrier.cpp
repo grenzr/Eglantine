@@ -541,6 +541,10 @@ void TranslatorVisitor::BAR_SYNC() {
     ir.Barrier();
 }
 
+void TranslatorVisitor::AL2P(const Instruction& insn) {
+    R(insn.Bits(16, 8), IR::U32{ir.IAdd(R(insn.Bits(24, 8)), ir.Imm32(insn.Bits(40, 10)))});
+}
+
 void TranslatorVisitor::ALD_AST(const Instruction& insn) {
     const u32 opcode = insn.Bits(0, 12);
     const bool store = opcode == 0x322U;
@@ -555,6 +559,15 @@ void TranslatorVisitor::ALD_AST(const Instruction& insn) {
         return;
     }
     const IR::U32 vertex = R(store ? insn.Bits(64, 8) : insn.Bits(32, 8));
+    if (insn.Bits(77, 1) != 0) {
+        const IR::U32 physical = R(insn.Bits(24, 8));
+        for (u32 i = 0; i < components; ++i) {
+            const IR::U32 element =
+                i == 0U ? physical : IR::U32{ir.IAdd(physical, ir.Imm32(i * 4U))};
+            F(value_reg + i, ir.GetAttributeIndexed(element, vertex));
+        }
+        return;
+    }
     const u32 base_attr = address / 4U;
     for (u32 i = 0; i < components; ++i) {
         if (patch) {

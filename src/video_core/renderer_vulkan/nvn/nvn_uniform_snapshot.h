@@ -45,6 +45,9 @@ public:
     [[nodiscard]] u64 CompletedSeq() const noexcept {
         return snapshot != nullptr ? snapshot->completed_seq : 0;
     }
+    [[nodiscard]] size_t LiveRanges() const noexcept {
+        return live_ranges;
+    }
     [[nodiscard]] u64 Epoch() const noexcept {
         return epoch;
     }

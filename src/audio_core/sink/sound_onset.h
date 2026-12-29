@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <mutex>
@@ -74,6 +75,55 @@ private:
     std::size_t used{};
 };
 
+class SoundGaps {
+public:
+    using Clock = std::chrono::steady_clock;
+
+    struct Entry {
+        u64 device_gaps;
+        u64 device_frames;
+        u64 voice_gaps;
+    };
+
+    static SoundGaps& Instance() {
+        static SoundGaps gaps;
+        return gaps;
+    }
+
+    void AddDevice(u64 frames) {
+        device_gaps.fetch_add(1, std::memory_order_relaxed);
+        device_frames.fetch_add(frames, std::memory_order_relaxed);
+    }
+
+    void AddVoice() {
+        voice_gaps.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    std::optional<Entry> Take(Clock::time_point now) {
+        if (device_gaps.load(std::memory_order_relaxed) == 0 &&
+            voice_gaps.load(std::memory_order_relaxed) == 0) {
+            return std::nullopt;
+        }
+        std::scoped_lock lock{mutex};
+        if (taken_at && now - *taken_at < Interval) {
+            return std::nullopt;
+        }
+        taken_at = now;
+        return Entry{device_gaps.exchange(0, std::memory_order_relaxed),
+                     device_frames.exchange(0, std::memory_order_relaxed),
+                     voice_gaps.exchange(0, std::memory_order_relaxed)};
+    }
+
+private:
+    static constexpr std::chrono::seconds Interval{1};
+
+    std::atomic<u64> device_gaps{};
+    std::atomic<u64> device_frames{};
+    std::atomic<u64> voice_gaps{};
+    std::mutex mutex;
+    std::optional<Clock::time_point> taken_at;
+};
+
 struct HeldVoices {
     u32 dropped{};
     u32 unmapped{};
@@ -117,6 +167,38 @@ private:
     HeldVoices most;
     std::optional<Clock::time_point> reported_at;
     std::optional<Clock::time_point> changed_at;
+};
+
+class UpdateGap {
+public:
+    using Clock = std::chrono::steady_clock;
+
+    bool Rendered(Clock::time_point now) {
+        if (!last_update || late || now - *last_update < Late) {
+            return false;
+        }
+        late = true;
+        return true;
+    }
+
+    std::optional<std::chrono::milliseconds> Updated(Clock::time_point now) {
+        const auto previous = std::exchange(last_update, now);
+        if (!std::exchange(late, false)) {
+            return std::nullopt;
+        }
+        return std::chrono::duration_cast<std::chrono::milliseconds>(now - *previous);
+    }
+
+    void Reset() {
+        last_update.reset();
+        late = false;
+    }
+
+private:
+    static constexpr std::chrono::milliseconds Late{100};
+
+    std::optional<Clock::time_point> last_update;
+    bool late{};
 };
 
 class SoundOnset {

@@ -30,6 +30,7 @@
 #include "core/hle/nvn/hle_call.h"
 #include "core/hle/nvn/hle_runtime.h"
 #include "core/hle/nvn/present_pacing.h"
+#include "core/hle/service/nx2_display_rate.h"
 #include "core/hle/service/nx2_frame_interval_driver.h"
 #include "core/hle/service/nx2_oot_time.h"
 #include "core/perf_stats.h"
@@ -701,11 +702,13 @@ PresentPaceInputs PaceInputsFor(Call& c, s32 present_interval) {
                               !Settings::values.mkw_30fps.GetValue();
     const bool fixed_step =
         process == nullptr || process->GetProgramId() == Settings::MarioKartWorldProgramId;
-    const s32 interval = AdaptivePresentInterval(present_interval, mkw_adaptive, video);
+    const auto swap = Service::Nx2DisplayRate::g_state.WindowSwap(present_interval);
+    const s32 interval =
+        AdaptivePresentInterval(static_cast<s32>(swap.interval), mkw_adaptive, video);
     const u32 cap = Settings::FrameRateCap();
     return {
         .present_interval = interval,
-        .display_hz = EmulatedDisplayHz(cap, interval, fixed_step, video),
+        .display_hz = EmulatedDisplayHz(cap, interval, fixed_step, video, swap.hz),
         .frame_rate_cap = cap,
         .use_speed_limit = Settings::values.use_speed_limit.GetValue(),
         .speed_limit_percent = Settings::SpeedLimit(),

@@ -91,6 +91,14 @@ Result IStorage::Read(
                      offset);
         }
     }
+    const u64 available = backend->GetSize();
+    const u64 expected = static_cast<u64>(offset) < available
+                             ? (std::min)(static_cast<u64>(length), available - offset)
+                             : 0;
+    if (returned < expected) {
+        LOG_ERROR(Service_FS, "reading {} bytes at offset {:#x} gave only {} bytes", expected,
+                  offset, returned);
+    }
     static const s64 trace_size = [] {
         const char* value = std::getenv("EDEN_FS_TRACE_READ_SIZE");
         return value != nullptr ? std::strtoll(value, nullptr, 10) : s64{0};
@@ -120,6 +128,7 @@ Result IStorage::Read(
         }
     }
 
+    R_UNLESS(returned >= expected, FileSys::ResultDataCorrupted);
     R_SUCCEED();
 }
 

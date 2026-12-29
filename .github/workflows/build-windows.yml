@@ -231,6 +231,27 @@ jobs:
           }
           windeployqt --release --no-translations --qmldir src/yuzu/qml build/release/bin/eglantine.exe
 
+      # Keep PDBs out of the public binary artifact; crash-report symbolization reads them from
+      # the separate private workflow artifact below.
+      - name: Stage Windows symbols
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'symbols'
+          Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $pdbs = @(Get-ChildItem build/release/bin -Filter '*.pdb' -File)
+          if ($pdbs.Count -eq 0) { throw 'No PDB files were produced' }
+          foreach ($pdb in $pdbs) {
+            Copy-Item $pdb.FullName $dir
+            Remove-Item $pdb.FullName
+          }
+          foreach ($exe in 'eglantine.exe', 'eden-cli.exe') {
+            if (Test-Path "build/release/bin/$exe") {
+              Copy-Item "build/release/bin/$exe" $dir
+            }
+          }
+          Get-ChildItem $dir | Select-Object Name, Length
+
       # The artifact is the bin folder itself: GitHub zips artifacts on download, and uploading a
       # zip gave a zip inside a zip. The release job zips it once for the release.
       - name: Upload Windows binary
@@ -240,3 +261,11 @@ jobs:
           path: build/release/bin/
           if-no-files-found: error
           retention-days: 7
+
+      - name: Upload Windows symbols
+        uses: actions/upload-artifact@v7
+        with:
+          name: eglantine-symbols-windows-x86_64-${{ inputs.sha }}
+          path: ${{ runner.temp }}/symbols/
+          if-no-files-found: error
+          retention-days: 90

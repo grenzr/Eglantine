@@ -1,0 +1,39 @@
+---
+title: Commit guard
+sidebar_label: Commit guard
+---
+
+# Commit guard
+
+Two tracked hooks run around each commit when `git config core.hooksPath hooks` is set, as described
+in [Set up the local checks](./local-checks).
+
+## Shader catalogue check
+
+`hooks/pre-commit` runs `python3 -I tools/nx2/catalog.py status` after the other checks. When the
+local catalogue has entries the repo copy lacks, it stops the commit and asks you to run:
+
+```sh
+python3 -I tools/nx2/catalog.py merge
+git add tools/nx2/catalog/*.json
+git commit -m "tools/nx2: catalogue: <game>: <n> programs"
+```
+
+Commit the catalogue JSON files as their own commit. The check passes once the merged files are in
+the repo copy, when the commit is that catalogue commit, on branches without the catalogue tool, and
+in CI (`CI` set). If the tool crashes or exits with a code other than 1, the hook prints a warning
+and lets the commit continue.
+
+## Fix-claim reminder
+
+`hooks/commit-msg` calls `tools/commit-guard.py message <file>`. It never blocks a commit. When the
+staged change touches `src/video_core/`, `src/core/hle/nvn/` or `src/shader_recompiler/` and the
+message says fix, fixes, fixed, resolve or resolves, the hook reminds you that "fixed" needs a
+`tools/nx2/prove_fix.py` verdict (see `.claude/skills/prove-fix/SKILL.md` and
+[Fix proofs](../nx2/fix-proofs)) or the word `untested`.
+
+It stays quiet for merge commits, reverts, `fixup!` and `squash!` subjects, comment lines, and
+messages that name a proof file in `tools/nx2/proofs/` or a prove-fix verdict (`PROVEN`, `REFUTED`,
+`NOT REPRODUCED`, `INCONCLUSIVE`), or say `untested`, `could not reproduce` or `not a game bug`.
+
+The reminder stays a reminder when Python is missing or the guard fails.

@@ -23,11 +23,12 @@ namespace Core::NvnHle {
 inline constexpr u32 ConsoleDisplayHz = 60;
 
 [[nodiscard]] constexpr u32 EmulatedDisplayHz(u32 frame_rate_cap, s32 present_interval,
-                                              bool fixed_step, bool video) noexcept {
-    if (fixed_step || video || present_interval != 1) {
-        return ConsoleDisplayHz;
+                                              bool fixed_step, bool video,
+                                              u32 console_hz = ConsoleDisplayHz) noexcept {
+    if (fixed_step || video || present_interval != 1 || console_hz < ConsoleDisplayHz) {
+        return console_hz;
     }
-    return std::max(frame_rate_cap, ConsoleDisplayHz);
+    return std::max(frame_rate_cap, console_hz);
 }
 
 [[nodiscard]] constexpr u64 DisplayPeriodNs(u32 display_hz) noexcept {

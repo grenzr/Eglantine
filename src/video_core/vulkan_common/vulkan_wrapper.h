@@ -347,6 +347,7 @@ struct DeviceDispatch : InstanceDispatch {
     PFN_vkGetBufferDeviceAddress vkGetBufferDeviceAddress{};
     PFN_vkGetMemoryHostPointerPropertiesEXT vkGetMemoryHostPointerPropertiesEXT{};
     PFN_vkGetDescriptorSetLayoutSizeEXT vkGetDescriptorSetLayoutSizeEXT{};
+    PFN_vkGetDeviceFaultInfoEXT vkGetDeviceFaultInfoEXT{};
     PFN_vkGetDescriptorSetLayoutBindingOffsetEXT vkGetDescriptorSetLayoutBindingOffsetEXT{};
     PFN_vkGetDescriptorEXT vkGetDescriptorEXT{};
     PFN_vkCmdBindDescriptorBuffersEXT vkCmdBindDescriptorBuffersEXT{};
@@ -1073,6 +1074,12 @@ public:
             .buffer = buffer,
         };
         return dld->vkGetBufferDeviceAddress(handle, &info);
+    }
+
+    VkResult GetDeviceFaultInfoEXT(VkDeviceFaultCountsEXT* counts,
+                                   VkDeviceFaultInfoEXT* info) const noexcept {
+        return dld->vkGetDeviceFaultInfoEXT ? dld->vkGetDeviceFaultInfoEXT(handle, counts, info)
+                                            : VK_ERROR_EXTENSION_NOT_PRESENT;
     }
 
     [[nodiscard]] VkDeviceSize GetDescriptorSetLayoutSizeEXT(

@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <array>
 #include <string>
 
 #include <fmt/format.h>
@@ -33,9 +34,22 @@ enum class Opcode {
 
 constexpr size_t OpcodeCount = static_cast<size_t>(Opcode::NUM_OPCODE);
 
-Type GetTypeOf(Opcode op) noexcept;
-size_t GetNumArgsOf(Opcode op) noexcept;
-Type GetArgTypeOf(Opcode op, size_t arg_index) noexcept;
+struct OpcodeMeta {
+    std::array<Type, 5> arg_types;
+    Type type;
+    u16 num_args;
+};
+extern const std::array<OpcodeMeta, OpcodeCount> opcode_info;
+
+inline Type GetTypeOf(Opcode op) noexcept {
+    return opcode_info[size_t(op)].type;
+}
+inline size_t GetNumArgsOf(Opcode op) noexcept {
+    return opcode_info[size_t(op)].num_args;
+}
+inline Type GetArgTypeOf(Opcode op, size_t arg_index) noexcept {
+    return opcode_info[size_t(op)].arg_types[arg_index];
+}
 std::string_view GetNameOf(Opcode op) noexcept;
 
 constexpr bool IsArithmeticShift(const Opcode op) noexcept {

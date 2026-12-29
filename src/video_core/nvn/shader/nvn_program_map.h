@@ -12,6 +12,7 @@
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "common/common_types.h"
@@ -212,6 +213,8 @@ public:
     }
     [[nodiscard]] bool IsCbufStorageBufferPointer(u32 cbuf_index, u32 cbuf_offset) override;
     [[nodiscard]] u32 ReadCbufValue(u32 cbuf_index, u32 cbuf_offset) override;
+    [[nodiscard]] std::optional<u32> ProgramConstant(u32 cbuf_index, u32 cbuf_offset) override;
+    [[nodiscard]] u32 CombineHandleWords(u32 lhs, u32 rhs) override;
     [[nodiscard]] Shader::TextureType ReadTextureType(u32 raw_handle) override;
     [[nodiscard]] bool IsTextureType(u32 raw_handle, Shader::TextureType type) override;
     [[nodiscard]] Shader::TexturePixelFormat ReadTexturePixelFormat(u32 raw_handle) override;
@@ -252,6 +255,7 @@ private:
     std::vector<NvnHandleRecord> records;
     std::vector<u8> reads;
     std::unordered_map<u64, u32> record_index;
+    std::vector<std::pair<u32, u32>> handle_pairs;
     u32 texture_bound{};
     u32 local_memory_size{};
     u32 shared_memory_size{};

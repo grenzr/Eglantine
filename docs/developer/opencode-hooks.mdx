@@ -1,0 +1,387 @@
+---
+title: OpenCode hooks
+sidebar_label: OpenCode hooks
+---
+
+# OpenCode hooks
+
+OpenCode agents do not read the local Claude settings file, so they used to skip the project
+hooks in Claude Code and other local tools. This bridge runs the same hooks for OpenCode:
+
+- A small local OpenCode plugin passes each relevant event as JSON to `tools/opencode-hook.py`
+  and applies the JSON reply.
+- `tools/opencode-hook.py` reads the hooks from the local Claude settings file (or the file named
+  by `OPENCODE_HOOK_SETTINGS`), honours their event names, `matcher` patterns and `timeout`
+  values, translates between OpenCode and Claude Code tool names and input keys, and sets
+  `CLAUDE_PROJECT_DIR`. Registering a hook in that settings file is therefore enough; the bridge
+  needs no change for new hooks.
+
+The plugin has no policy of its own. Its only job is moving events and replies across the
+OpenCode process boundary. Hooks, matchers, timeouts, decisions and limits live in the Python
+bridge and in the settings file.
+
+The project's languages are C and C++ with Python for tools, and `tools/stack-lint.py` refuses
+tracked JavaScript. OpenCode plugins can only be JavaScript, so `.opencode/plugins/opencode-hooks.js`
+is local and git-ignored (`/.opencode/` in `.gitignore`), like the local Claude settings file.
+This page holds its complete source so anyone can recreate it.
+
+## Map of the events
+
+| OpenCode event | Claude Code hook | Behaviour |
+| --- | --- | --- |
+| tool before (`execute.before`) | `PreToolUse` | A matching hook that exits 2, or returns `permissionDecision: deny` (or legacy `decision: block`), refuses the call with its reason. `additionalContext` is appended to that tool's result text. `updatedInput` is mapped back to OpenCode's input keys and applied. |
+| tool after (`execute.after`) | `PostToolUse` | The OpenCode result and error are passed as `tool_response`. `additionalContext`, a `decision: block` reason, or exit 2 stderr is appended to the tool result (or error message). |
+| new prompt (`prompt`) | `SessionStart`, then `UserPromptSubmit` | `SessionStart` runs once per OpenCode session with `source: "startup"` before the first prompt; hooks whose matcher does not cover `startup` (such as `compact|resume|clear`) do not run there. `UserPromptSubmit` runs for every prompt. Their `additionalContext` (and plain stdout text) is appended to the prompt the model sees. A refusal refuses the prompt. Stop-hook continuation state is reset for the session. |
+| idle (`experimental.idle`) | `Stop` | Runs when the session becomes idle, with `last_assistant_message`, a Claude Code style JSONL transcript at `transcript_path`, and `stop_hook_active`. A `decision: block` or exit 2 reply continues the session once with the reason, through a synthetic message. All matching `Stop` hooks run at the same time and their reasons are joined, so one that blocks does not hide another. A continuation is dropped when a new prompt arrives first. `stop_hook_active` is `true` on the follow-up. Continuations are capped at three per prompt, and the state is kept in the git directory so a hook that always blocks cannot loop. Sessions with running background work (`background` is non-empty) and OpenCode sub-sessions (`parentID` set) are skipped. |
+
+## Tool names and input keys
+
+OpenCode's tool names and input keys differ from Claude Code's. The bridge translates both ways:
+
+| OpenCode tool | Claude Code tool | Input keys sent to hooks |
+| --- | --- | --- |
+| `read` | `Read` | `path`/`filePath`/`file_path` becomes `file_path`; other keys stay |
+| `write` | `Write` | `path`/`filePath`/`file_path` becomes `file_path`; `content` stays |
+| `edit` | `Edit` | path becomes `file_path`; `oldString`/`old_string` becomes `old_string`; `newString`/`new_string` becomes `new_string`; `replaceAll` becomes `replace_all` |
+| `patch`, `apply_patch` | `Edit` | `patchText` is parsed for `*** Add File:`, `Update File:`, `Delete File:` and `Move to:` paths; hooks run once per affected path with that path as `file_path`, so `PostToolUse` edit tracking records every file |
+| `shell`, `bash` | `Bash` | `command` (and other keys) stay; `workdir` is preserved |
+| `grep` | `Grep` | keys stay, including `pattern` and `path` |
+| `glob` | `Glob` | keys stay, including `pattern` and `path` |
+| `subagent` | `Task` | keys stay, including worktree fields the checkout guard checks |
+| `opencode_worktree_create` | `EnterWorktree` | keys stay so the checkout guard can refuse it |
+| MCP tools named `mcp__t3-code__...` or `mcp__t3-code-<id>__...` or flat `t3-code(-<id>)?_(...)` names | `mcp__t3-code__<tool>` | input keys stay (for example `task` for `delegate_task`) |
+
+`updatedInput` is translated back to OpenCode's keys (`file_path` to `path`, `old_string` to
+`oldString`, and so on). An unknown tool or MCP name is passed through unchanged.
+
+## Install it
+
+Add `/.opencode/` to `.gitignore` if it is not there, then create
+`.opencode/plugins/opencode-hooks.js` with the source at the end of this page. No change to
+`.opencode/opencode.json` is needed; OpenCode loads files in `.opencode/plugins/` automatically.
+
+The bridge and plugin use these environment variables:
+
+| Variable | Default | Use |
+| --- | --- | --- |
+| `OPENCODE_HOOK_SETTINGS` | the local Claude settings file (`settings.json` in `.claude/`) | Path to another settings file, for example a temporary copy with one test hook |
+| `OPENCODE_HOOK_TRACE` | unset | Any value other than `0`, `false`, `no` or `off` appends event, hook and reply records to `eglantine-opencode-hooks/trace.jsonl` in the git directory. Off by default. |
+| `OPENCODE_HOOK_PYTHON` | `python3` | Python executable the plugin runs |
+
+The bridge finds the project root from its own location (`tools/opencode-hook.py`), sets
+`CLAUDE_PROJECT_DIR` to it for every hook command, and runs hooks with that directory as their
+working directory. Stop continuation state lives under `eglantine-opencode-hooks/stop/` in the
+git directory; a temporary transcript file is deleted right after the `Stop` hooks return.
+
+## What OpenCode cannot do
+
+- **No streaming to `execute.before`.** OpenCode's before-hook runs before the tool, so a
+  `PreToolUse` `additionalContext` cannot be returned there. The plugin remembers it by tool call
+  id and appends it to the matching `execute.after` result, which is the text the model sees. If
+  the call is refused, the context is dropped.
+- **Tool output channel.** OpenCode models see a tool result's `content` blocks, not the legacy
+  `output` string, so the plugin appends context blocks to `content` only.
+- **Prompt and session-start context.** OpenCode has no system-reminder channel in a user
+  prompt, so `SessionStart` and `UserPromptSubmit` context is appended as text to the prompt.
+  This reaches the model, and it also appears as part of the user message.
+- **No `ask` permission decision.** `permissionDecision: ask` is ignored (the call is allowed);
+  only `deny` and blocking exit 2 refuse a call.
+- **Stop continuation is capped.** Claude Code's own loop prevention is the hook's
+  `stop_hook_active` check. Here the bridge also passes `stop_hook_active: true` on follow-ups
+  and refuses a fourth consecutive block in one prompt, so a broken Stop hook cannot loop.
+- **No `compact`/`resume`/`clear` SessionStart.** OpenCode has no equivalent event exposed to
+  this plugin; only `startup` is sent before the first prompt of a session. Sub-sessions
+  (`parentID`) do not run `Stop`, and a session with background work waits for that work to
+  finish.
+- **Patch runs hooks per file.** A multi-file patch is one OpenCode call but several Claude Code
+  edits; relevant hooks run once for each affected path. `updatedInput` on a patch can only
+  change its `patchText`.
+- **Hooks do not freeze other sessions.** The plugin waits for the bridge without blocking the OpenCode
+  process, which may serve several sessions.
+- **Settings are read per event.** The bridge reads the settings file on each event, so editing
+  hooks does not need an OpenCode restart, but a hook must be registered in the settings file
+  the bridge sees. Events are not batched; a matching tool call costs one bridge process for
+  `PreToolUse` and one for `PostToolUse`, and tools covered by no matcher cost none.
+
+## Test it
+
+The tests use fake hooks and temporary settings, and load the plugin in Node against a mock
+OpenCode context:
+
+```sh
+python3 -I tools/test_opencode_hook.py
+```
+
+## The plugin
+
+Copy this file to `.opencode/plugins/opencode-hooks.js`:
+
+```js
+import { spawn } from "node:child_process"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..")
+const bridge = join(root, "tools", "opencode-hook.py")
+const python = process.env.OPENCODE_HOOK_PYTHON || "python3"
+
+let routing = { tools: {}, events: { prompt: false, stop: false } }
+let timeouts = { init: 15000, tool: 65000, prompt: 65000, stop: 65000 }
+let initialized = false
+let disabled = false
+const started = new Set()
+const prompts = new Map()
+const pending = new Map()
+
+function call(payload, timeout) {
+  return new Promise((resolve) => {
+    let text = ""
+    let settled = false
+    let timer = null
+    const finish = (reply) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(reply)
+    }
+    try {
+      const child = spawn(python, ["-I", bridge], {
+        cwd: root,
+        stdio: ["pipe", "pipe", "ignore"],
+      })
+      timer = setTimeout(() => {
+        child.kill()
+        finish(null)
+      }, timeout || 30000)
+      child.on("error", () => finish(null))
+      child.stdin.on("error", () => {})
+      child.stdout.setEncoding("utf8")
+      child.stdout.on("data", (chunk) => { text += chunk })
+      child.on("close", (status) => {
+        if (!text.trim()) return finish(status === 0 ? {} : null)
+        try {
+          const reply = JSON.parse(text)
+          finish(reply && typeof reply === "object" && !Array.isArray(reply) ? reply : null)
+        } catch {
+          finish(null)
+        }
+      })
+      child.stdin.end(JSON.stringify(payload))
+    } catch {
+      finish(null)
+    }
+  })
+}
+
+function configure(reply) {
+  if (reply.tools && typeof reply.tools === "object") {
+    routing.tools = { ...routing.tools, ...reply.tools }
+  }
+  if (reply.events && typeof reply.events === "object") {
+    routing.events = { ...routing.events, ...reply.events }
+  }
+  if (reply.timeouts && typeof reply.timeouts === "object") {
+    timeouts = { ...timeouts, ...reply.timeouts }
+  }
+}
+
+async function ensureRouting(names) {
+  if (disabled) return
+  const wanted = []
+  for (const name of Array.isArray(names) ? names : []) {
+    if (typeof name === "string" && name && !(name in routing.tools) && !wanted.includes(name)) {
+      wanted.push(name)
+    }
+  }
+  if (initialized && wanted.length === 0) return
+  const reply = await call({ hook: "init", tools: wanted.length > 0 ? wanted : [] }, timeouts.init)
+  initialized = true
+  if (!reply) {
+    disabled = true
+    return
+  }
+  configure(reply)
+}
+
+async function listTools(api) {
+  try {
+    const listed = await api.tool.list()
+    const items = Array.isArray(listed) ? listed : Array.isArray(listed?.data) ? listed.data : []
+    return items
+      .map((item) => (typeof item === "string" ? item : item?.id ?? item?.name))
+      .filter((name) => typeof name === "string" && name)
+  } catch {
+    return []
+  }
+}
+
+function callKey(event) {
+  if (event && event.id) return String(event.id)
+  return `${event?.sessionID ?? ""}:${event?.messageID ?? ""}:${event?.tool ?? ""}`
+}
+
+async function before(event) {
+  let reply = null
+  try {
+    if (!initialized) await ensureRouting([])
+    if (disabled) return
+    if (!(event.tool in routing.tools)) await ensureRouting([event.tool])
+    const route = routing.tools[event.tool]
+    if (!route || !route.before) return
+    reply = await call({
+      hook: "before",
+      sessionID: event.sessionID,
+      tool: event.tool,
+      input: event.input ?? {},
+    }, timeouts.tool)
+  } catch {
+    return
+  }
+  if (!reply) return
+  if (reply.context) pending.set(callKey(event), String(reply.context))
+  if (reply.deny) {
+    pending.delete(callKey(event))
+    throw new Error(String(reply.deny))
+  }
+  if (reply.input && typeof reply.input === "object") {
+    event.input = reply.input
+  }
+}
+
+async function after(event) {
+  const key = callKey(event)
+  const saved = pending.get(key)
+  pending.delete(key)
+  const extra = saved ? [saved] : []
+  try {
+    if (!disabled) {
+      if (!initialized) await ensureRouting([])
+      if (!disabled && !(event.tool in routing.tools)) await ensureRouting([event.tool])
+      const route = routing.tools[event.tool]
+      if (route && route.after) {
+        const reply = await call({
+          hook: "after",
+          sessionID: event.sessionID,
+          tool: event.tool,
+          input: event.input ?? {},
+          status: event.status,
+          result: event.result,
+          error: event.error,
+        }, timeouts.tool)
+        if (reply && typeof reply.context === "string" && reply.context) {
+          extra.push(reply.context)
+        }
+      }
+    }
+  } catch {}
+  if (extra.length === 0) return
+  const text = extra.join("\n\n")
+  if (event.status === "completed" && event.result) {
+    const content = event.result.content
+    if (typeof content === "string") event.result.content = content + "\n\n" + text
+    else if (Array.isArray(content)) event.result.content = [...content, { type: "text", text }]
+    else event.result.content = [{ type: "text", text }]
+  } else if (event.status === "error" && event.error && typeof event.error.message === "string") {
+    event.error.message = event.error.message + "\n\n" + text
+  }
+}
+
+async function prompt(event) {
+  let reply = null
+  const sessionID = event?.sessionID
+  try {
+    if (!initialized) await ensureRouting([])
+    if (sessionID) prompts.set(sessionID, (prompts.get(sessionID) ?? 0) + 1)
+    if (disabled) return
+    if (!routing.events.prompt) return
+    const first = sessionID ? !started.has(sessionID) : false
+    const text = typeof event?.prompt?.text === "string" ? event.prompt.text : ""
+    reply = await call({
+      hook: "prompt",
+      sessionID,
+      cwd: root,
+      prompt: text,
+      first,
+    }, timeouts.prompt)
+    if (sessionID) started.add(sessionID)
+  } catch {
+    return
+  }
+  if (!reply) return
+  if (reply.deny) throw new Error(String(reply.deny))
+  if (typeof reply.context === "string" && reply.context && typeof event?.prompt?.text === "string") {
+    event.prompt.text = event.prompt.text + "\n\n" + reply.context
+  }
+}
+
+async function refreshRoutes(event) {
+  try {
+    const keys = event?.tools && typeof event.tools === "object" ? Object.keys(event.tools) : []
+    if (keys.length > 0) await ensureRouting(keys)
+  } catch {}
+}
+
+async function idle(event) {
+  try {
+    if (!initialized) await ensureRouting([])
+    if (disabled) return
+    if (!routing.events.stop) return
+    const background = Array.isArray(event?.background) ? event.background : []
+    if (background.length > 0) return
+    const sessionID = event?.sessionID
+    if (!sessionID) return
+    const turn = prompts.get(sessionID)
+    let info = null
+    try {
+      const got = await ctx.session.get({ sessionID })
+      info = got && typeof got === "object" && "data" in got ? got.data : got
+    } catch {}
+    if (info?.parentID) return
+    let messages = []
+    try {
+      const got = await ctx.session.context({ sessionID })
+      if (Array.isArray(got)) messages = got
+      else if (Array.isArray(got?.data)) messages = got.data
+    } catch {
+      return
+    }
+    const cwd = info?.location?.directory ?? root
+    const reply = await call({ hook: "idle", sessionID, cwd, messages }, timeouts.stop)
+    if (prompts.get(sessionID) !== turn) return
+    if (reply && typeof reply.continue === "string" && reply.continue.trim()) {
+      await ctx.session.synthetic({
+        sessionID,
+        text: reply.continue,
+        description: "Project hooks",
+      })
+    }
+  } catch {}
+}
+
+let ctx = null
+
+export default {
+  id: "eglantine.opencode-hooks",
+  async setup(api) {
+    ctx = api
+    try {
+      await ensureRouting(await listTools(api))
+    } catch {}
+    try {
+      await api.tool.hook("execute.before", before)
+    } catch {}
+    try {
+      await api.tool.hook("execute.after", after)
+    } catch {}
+    try {
+      await api.session.hook("prompt", prompt)
+    } catch {}
+    try {
+      await api.session.hook("context", refreshRoutes)
+    } catch {}
+    try {
+      await api.session.hook("experimental.idle", idle)
+    } catch {}
+  },
+}
+```

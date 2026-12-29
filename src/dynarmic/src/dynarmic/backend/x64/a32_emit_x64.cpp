@@ -173,8 +173,7 @@ finish_this_inst:
     EmitTerminal(block.terminal, ctx.Location().SetSingleStepping(false), ctx.IsSingleStep());
     code.int3();
 
-    for (auto& deferred_emit : ctx.deferred_emits)
-        deferred_emit();
+    ctx.deferred_emits.Run();
     code.int3();
 
     const size_t size = size_t(code.getCurr() - entrypoint);

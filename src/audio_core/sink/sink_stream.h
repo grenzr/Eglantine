@@ -132,6 +132,9 @@ protected:
 private:
     static constexpr u32 BufferQueueCapacity = 0x10000;
     static constexpr std::size_t SampleBufferCapacity = 0x10000;
+    static constexpr u32 FewQueuedBuffers = 2;
+    static constexpr u32 SpareBuffers = 3;
+    static constexpr std::chrono::microseconds LeastListInterval{4500};
 
     void QueueOutput(SinkBuffer buffer, std::span<const s16> samples);
 
@@ -147,6 +150,8 @@ private:
     u64 level_frames{};
     std::atomic<u32> queued_buffers{};
     u32 max_queue_size{};
+    std::atomic<u32> device_buffers{};
+    std::chrono::steady_clock::time_point last_list_time{};
     std::mutex sample_count_lock;
     u64 min_played_sample_count{};
     u64 max_played_sample_count{};

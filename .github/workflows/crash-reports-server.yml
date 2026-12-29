@@ -1,0 +1,110 @@
+name: Crash reports server deploy
+
+on:
+  push:
+    branches:
+      - nx2
+      - nx2-experimental
+    paths:
+      - tools/crash-reports-server/**
+      - .github/workflows/crash-reports-server.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crash-reports-server-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Run server tests
+        run: python3 -I -m unittest discover -s tools/crash-reports-server -p 'test_*.py'
+
+      - name: Deploy to reports host
+        if: github.repository == 'Eglantine-Community/Eglantine'
+        env:
+          SSH_KEY: ${{ secrets.CRASH_REPORTS_DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.CRASH_REPORTS_DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          if [ -z "$SSH_KEY" ] || [ -z "$KNOWN_HOSTS" ]; then
+            echo "::error::CRASH_REPORTS_DEPLOY_SSH_KEY and CRASH_REPORTS_DEPLOY_KNOWN_HOSTS must be set."
+            exit 1
+          fi
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$SSH_KEY" > "$HOME/.ssh/eglantine_reports_deploy"
+          printf '%s\n' "$KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/eglantine_reports_deploy"
+          chmod 644 "$HOME/.ssh/known_hosts"
+          ssh_opts=(
+            -i "$HOME/.ssh/eglantine_reports_deploy"
+            -o IdentitiesOnly=yes
+            -o StrictHostKeyChecking=yes
+            -o UserKnownHostsFile="$HOME/.ssh/known_hosts"
+            -o BatchMode=yes
+            -o ConnectTimeout=15
+          )
+          tar -czf - -C tools/crash-reports-server \
+            admin_api.py admin_core.py admin_handler.py admin_report_ui.py admin_ui.py \
+            app.py config.py game_titles.json github_auth.py notifications.py privacy.html \
+            schema.py server.py store.py symbols.py upload_handler.py |
+            ssh "${ssh_opts[@]}" reports-deploy@vpn.bekaert.fr
+
+      - name: Post deploy status to Discord
+        if: always() && github.repository == 'Eglantine-Community/Eglantine'
+        env:
+          WEBHOOK: ${{ secrets.CRASH_REPORTS_DISCORD_WEBHOOK }}
+          STATUS: ${{ job.status }}
+          BRANCH: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+          ACTOR: ${{ github.actor }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ -z "$WEBHOOK" ]; then
+            echo "No CRASH_REPORTS_DISCORD_WEBHOOK secret, skipping."
+            exit 0
+          fi
+          SUBJECT=$(git log -1 --pretty=%s)
+          if [ "$STATUS" = "success" ]; then
+            TITLE="✅ Crash reports server deployed"
+            COLOR=5763719
+          else
+            TITLE="❌ Crash reports server deploy failed"
+            COLOR=15548997
+          fi
+          jq -n \
+            --arg title "$TITLE" \
+            --arg url "$RUN_URL" \
+            --arg branch "$BRANCH" \
+            --arg sha "$SHA" \
+            --arg actor "$ACTOR" \
+            --arg subject "$SUBJECT" \
+            --arg status "$STATUS" \
+            --argjson color "$COLOR" \
+            --argjson ts "$(date +%s)" '
+            {
+              allowed_mentions: {parse: []},
+              embeds: [{
+                title: $title,
+                url: $url,
+                color: $color,
+                description: ("Automatic deploy of the crash reports server on `" + $branch + "`."),
+                fields: [
+                  {name: "Commit", value: ("`" + ($sha[0:7]) + "` " + ($subject[0:200])), inline: false},
+                  {name: "Branch", value: ("`" + $branch + "`"), inline: true},
+                  {name: "Triggered by", value: $actor, inline: true},
+                  {name: "Status", value: $status, inline: true}
+                ],
+                timestamp: ($ts | todate),
+                footer: {text: "Eglantine crash reports server"}
+              }]
+            }' |
+            curl -fsS -H "Content-Type: application/json" -d @- "$WEBHOOK" ||
+            echo "::warning::Could not post deploy status to Discord."

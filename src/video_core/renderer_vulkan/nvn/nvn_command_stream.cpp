@@ -392,6 +392,7 @@ struct CommandStream::Impl {
     }
 
     static void VKAPI_CALL Barrier(VkCommandBuffer cmd, const VkDependencyInfo* deps) {
+        Common::FrameStats::Count(Common::FrameStats::Counter::Barriers, 1);
         const auto fn = current->direct.vkCmdPipelineBarrier2;
         const size_t buffers = deps->memoryBarrierCount * sizeof(VkMemoryBarrier2);
         const size_t images =

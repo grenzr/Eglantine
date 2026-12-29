@@ -8,7 +8,9 @@
 #include <utility>
 #include <vector>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
+#include "shader_recompiler/exception.h"
 #include "shader_recompiler/frontend/ir/ir_emitter.h"
 #include "shader_recompiler/host_translate_info.h"
 #include "shader_recompiler/ir_opt/passes.h"
@@ -22,6 +24,7 @@ using IR::Value;
 class HandleEnvironment final : public Shader::Environment {
 public:
     bool integer_texture{};
+    bool nvn_hle{};
     u32 format_reads{};
     u32 expected_handle{0xabc};
     std::map<std::pair<u32, u32>, u32> cbuf_values{{{0, 0}, 0xabc}};
@@ -41,6 +44,7 @@ public:
         ++format_reads;
         return integer_texture;
     }
+    bool IsNvnHleProgram() const override { return nvn_hle; }
     u32 ReadViewportTransformState() override { return 1; }
     u32 TextureBoundBuffer() const override { return 0; }
     u32 LocalMemorySize() const override { return 0; }
@@ -63,6 +67,7 @@ struct HandleProgram {
     IR::Program program;
     HandleEnvironment env;
     bool handle_table_arrays{true};
+    u32 sampled_image_limit{};
 
     HandleProgram() {
         program.stage = Shader::Stage::Fragment;
@@ -110,6 +115,7 @@ struct HandleProgram {
     void Run() {
         Shader::HostTranslateInfo host;
         host.support_handle_table_arrays = handle_table_arrays;
+        host.max_per_stage_descriptor_sampled_images = sampled_image_limit;
         host.ApplyDescriptorLimitPolicy();
         Shader::Optimization::TexturePass(env, program, host);
     }
@@ -328,6 +334,30 @@ TEST_CASE("A handle selected again on every loop iteration keeps the word the lo
     CHECK_FALSE(descriptor.has_secondary);
 }
 
+TEST_CASE("A handle built from its own previous value ends the search",
+          "[video_core][texture_handles]") {
+    HandleProgram shader;
+    shader.env.cbuf_values = {{{2, 0x248}, 0x123}, {{2, 0x5c0}, 0x24000000}};
+    shader.env.expected_handle = 0x123;
+    const auto word = [&](u32 offset) {
+        return shader.Emit(Opcode::GetCbufU32, {Value{2U}, Value{offset}});
+    };
+    const Value initial{word(0x248)};
+    const Value other{word(0x5c0)};
+    const Value handle{shader.Phi(initial, other)};
+    Value next{handle};
+    for (u32 i = 0; i < 24; ++i) {
+        const Value low{shader.Emit(Opcode::BitwiseAnd32, {next, Value{0xfffffU}})};
+        const Value high{shader.Emit(Opcode::BitwiseAnd32, {next, Value{0xfff00000U}})};
+        next = shader.Emit(Opcode::BitwiseOr32, {low, high});
+    }
+    handle.Inst()->SetArg(1, shader.Emit(Opcode::BitwiseOr32, {next, other}));
+    auto& sample{shader.Sample(handle)};
+    shader.Run();
+    const auto& descriptor = shader.Descriptor(sample);
+    CHECK(descriptor.cbuf_index == 2);
+}
+
 TEST_CASE("Failed Phi handle subtrees discard their cached values",
           "[video_core][texture_handles]") {
     for (const bool nested : {false, true}) {
@@ -483,6 +513,102 @@ TEST_CASE("Hosts without handle table arrays keep the word the earlier search fi
     }
 }
 
+TEST_CASE("A select on a branch's own condition resolves inside that branch",
+          "[video_core][texture_handles]") {
+    HandleProgram shader;
+    const Value depth{shader.Emit(Opcode::BitCastF32U32,
+                                  {shader.Emit(Opcode::GetRegister, {Value{IR::Reg::R0}})})};
+    const Value inside{shader.Emit(Opcode::FPOrdGreaterThan32, {depth, Value{1.0f}})};
+    const Value table{shader.Emit(Opcode::GetCbufU32, {Value{0U}, Value{0xe0U}})};
+    const Value other{shader.Emit(Opcode::GetRegister, {Value{IR::Reg::R1}})};
+    const Value address{shader.Emit(Opcode::SelectU32, {inside, table, other})};
+    const Value opposite{shader.Emit(
+        Opcode::SelectU32, {shader.Emit(Opcode::LogicalNot, {inside}), table, other})};
+    const Value unrelated{shader.Emit(
+        Opcode::SelectU32,
+        {shader.Emit(Opcode::FPOrdGreaterThan32, {depth, Value{2.0f}}), table, other})};
+    shader.Emit(Opcode::ConditionRef, {inside});
+    shader.block.AddBranch(&shader.left);
+    shader.block.AddBranch(&shader.merge);
+    shader.left.AddBranch(&shader.merge);
+    shader.program.blocks = {&shader.block, &shader.left, &shader.merge};
+    shader.program.post_order_blocks = {&shader.merge, &shader.left, &shader.block};
+    shader.insertion_block = &shader.left;
+    const Value taken{shader.Add(address, opposite)};
+    const Value kept{shader.Add(unrelated, Value{1U})};
+    shader.insertion_block = &shader.merge;
+    const Value after{shader.Add(address, Value{1U})};
+
+    Shader::Optimization::ConditionalSelectPass(shader.program);
+    CHECK(taken.Inst()->Arg(0) == table);
+    CHECK(taken.Inst()->Arg(1) == other);
+    CHECK(kept.Inst()->Arg(0) == unrelated);
+    CHECK(after.Inst()->Arg(0) == address);
+}
+
+TEST_CASE("Handles selected by shader values become a small table",
+          "[video_core][texture_handles]") {
+    HandleProgram shader;
+    const Value depth{shader.Emit(Opcode::BitCastF32U32,
+                                  {shader.Emit(Opcode::GetRegister, {Value{IR::Reg::R0}})})};
+    const Value near_split{shader.Emit(Opcode::FPOrdGreaterThan32, {depth, Value{1.0f}})};
+    const Value far_split{shader.Emit(Opcode::FPOrdGreaterThan32, {depth, Value{2.0f}})};
+    const auto entry = [&](u32 offset) {
+        return shader.Emit(Opcode::LoadStorage32, {Value{1U}, Value{offset}});
+    };
+    const Value inner{shader.Emit(Opcode::SelectU32, {far_split, entry(8), entry(4)})};
+    const Value handle{shader.Emit(Opcode::SelectU32, {near_split, inner, entry(0)})};
+
+    SECTION("supported") {
+        auto& sample{shader.Sample(handle)};
+        shader.Run();
+        const auto& descriptor{shader.Descriptor(sample)};
+        REQUIRE(descriptor.count == 4);
+        CHECK(EvaluateTableElement(shader, descriptor, 0) == 0x1000);
+        CHECK(EvaluateTableElement(shader, descriptor, 1) == 0x1004);
+        CHECK(EvaluateTableElement(shader, descriptor, 2) == 0x1000);
+        CHECK(EvaluateTableElement(shader, descriptor, 3) == 0x1008);
+        CHECK_FALSE(sample.Arg(0).IsImmediate());
+    }
+    SECTION("a table of the exact size of the descriptor budget") {
+        shader.sampled_image_limit = 4;
+        auto& sample{shader.Sample(handle)};
+        shader.Run();
+        CHECK(shader.Descriptor(sample).count == 4);
+    }
+    SECTION("a table larger than the descriptor budget") {
+        shader.sampled_image_limit = 3;
+        shader.Sample(handle);
+        CHECK_THROWS_AS(shader.Run(), Shader::NotImplementedException);
+    }
+    SECTION("a static descriptor next to a table counts towards the budget") {
+        const bool static_first{GENERATE(false, true)};
+        const u32 limit{GENERATE(4U, 5U)};
+        CAPTURE(static_first, limit);
+        const Value fixed{shader.Emit(Opcode::GetCbufU32, {Value{0U}, Value{0U}})};
+        shader.sampled_image_limit = limit;
+        auto& first{shader.Sample(static_first ? fixed : handle)};
+        auto& second{shader.Sample(static_first ? handle : fixed)};
+        if (limit == 4) {
+            CHECK_THROWS_AS(shader.Run(), Shader::NotImplementedException);
+        } else {
+            shader.Run();
+            CHECK(shader.Descriptor(static_first ? second : first).count == 4);
+            CHECK(shader.Descriptor(static_first ? first : second).count == 1);
+        }
+    }
+    SECTION("one condition used twice") {
+        const Value twice{shader.Emit(Opcode::SelectU32, {near_split, entry(12), handle})};
+        const Value other{shader.Emit(Opcode::SelectU32, {near_split, twice, entry(0)})};
+        auto& sample{shader.Sample(other)};
+        shader.Run();
+        const auto& descriptor{shader.Descriptor(sample)};
+        REQUIRE(descriptor.count == 4);
+        CHECK(EvaluateTableElement(shader, descriptor, 0) == 0x1000);
+        CHECK(EvaluateTableElement(shader, descriptor, 1) == 0x100c);
+    }
+}
+
 TEST_CASE("Handle tracking skips the floating-point math a reused register leads to",
           "[video_core][texture_handles]") {
     HandleProgram shader;
@@ -543,4 +669,69 @@ TEST_CASE("A spilled shared index reads its handle table as a descriptor array",
     CHECK(evaluate(0) == 0x24001000U);
     CHECK(evaluate(3) == 0x24001000U + 3U * 96U);
     CHECK(evaluate(63) == 0x24001000U + 63U * 96U);
+}
+
+TEST_CASE("A size query takes its type from the other uses of its handle",
+          "[video_core][texture_handles]") {
+    HandleProgram shader;
+    const Value handle{shader.Storage(0)};
+    IR::IREmitter ir{shader.block};
+    IR::Inst& query{*ir.ImageQueryDimension(handle, ir.Imm32(0U), ir.Imm1(true)).Inst()};
+    const auto write = [&](Shader::TextureType type) {
+        IR::TextureInstInfo flags{};
+        flags.type.Assign(type);
+        ir.ImageWrite(handle, ir.CompositeConstruct(ir.Imm32(0U), ir.Imm32(0U), ir.Imm32(0U)),
+                      ir.CompositeConstruct(ir.Imm32(0U), ir.Imm32(0U), ir.Imm32(0U),
+                                            ir.Imm32(0U)),
+                      flags);
+    };
+
+    SECTION("an image write") {
+        write(Shader::TextureType::Color3D);
+        shader.Run();
+        CHECK(query.Flags<IR::TextureInstInfo>().type.Value() == Shader::TextureType::Color3D);
+    }
+    SECTION("a sample wins over an image write") {
+        write(Shader::TextureType::ColorArray2D);
+        shader.Sample(handle, Shader::TextureType::ColorCube);
+        shader.Run();
+        CHECK(query.Flags<IR::TextureInstInfo>().type.Value() == Shader::TextureType::ColorCube);
+    }
+}
+
+TEST_CASE("A 1D fetch through a computed handle is a texel buffer unless only an image fits",
+          "[video_core][texture_handles]") {
+    HandleProgram shader;
+    shader.env.nvn_hle = true;
+    const Value handle{shader.Storage(0)};
+    IR::IREmitter ir{shader.block};
+    const auto fetch = [&](const IR::U32& lod) -> IR::Inst& {
+        IR::TextureInstInfo flags{};
+        flags.type.Assign(Shader::TextureType::Color1D);
+        return *ir.ImageFetch(handle, ir.Imm32(0U), {}, lod, {}, flags).Inst();
+    };
+    const auto type_of = [](const IR::Inst& inst) {
+        return inst.Flags<IR::TextureInstInfo>().type.Value();
+    };
+    IR::Inst& level_zero{fetch(ir.Imm32(0U))};
+
+    SECTION("a level 0 fetch") {
+        shader.Run();
+        CHECK(type_of(level_zero) == Shader::TextureType::Buffer);
+        CHECK(shader.program.info.texture_buffer_descriptors.size() == 1);
+        CHECK(shader.program.info.texture_descriptors.empty());
+    }
+    SECTION("a fetch that selects a level") {
+        IR::Inst& other_level{fetch(IR::U32{shader.Emit(Opcode::GetRegister, {Value{IR::Reg::R0}})})};
+        shader.Run();
+        CHECK(type_of(level_zero) == Shader::TextureType::Color1D);
+        CHECK(type_of(other_level) == Shader::TextureType::Color1D);
+        CHECK(shader.program.info.texture_buffer_descriptors.empty());
+    }
+    SECTION("a sample of the same handle") {
+        shader.Sample(handle, Shader::TextureType::Color1D);
+        shader.Run();
+        CHECK(type_of(level_zero) == Shader::TextureType::Color1D);
+        CHECK(shader.program.info.texture_buffer_descriptors.empty());
+    }
 }

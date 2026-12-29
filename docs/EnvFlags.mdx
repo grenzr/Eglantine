@@ -51,6 +51,7 @@ A variable applies to one launch and is read at start. [Basics](./user/Basics.md
 | `EDEN_FS_TRACE_READ_SIZE` | [NX2 Debug Server and Frame Captures](./nx2/debug-mcp.mdx) |
 | `EDEN_JIT_CODE_CACHE_MB` | [Environment Variables](./user/EnvironmentVariables.mdx), [Performance](./user/Performance.mdx) |
 | `EDEN_JIT_COMPILE_ORIGIN` | [Environment Variables](./user/EnvironmentVariables.mdx), [Debug Guidelines](./Debug.mdx) |
+| `EDEN_NX2_ADDRESS_LOG` | [NX2 Debug Server and Frame Captures](./nx2/debug-mcp.mdx) |
 | `EDEN_NX2_ALIAS_TICK_SKIP` | [Performance plan](./nx2/perf-optimization-plan.md) |
 | `EDEN_NX2_ASTC_FUSED` | [Known Game Issues](./user/KnownGameIssues.mdx) |
 | `EDEN_NX2_AUTO_STUB` | [Environment Variables](./user/EnvironmentVariables.mdx) |
@@ -214,7 +215,7 @@ These have no other page. Names, accepted values and defaults come from the sour
 | `EDEN_NX2_PIPELINE_DIFF` | Presence | Logs why a new pipeline key differs from known ones. |
 | `EDEN_NX2_TRY_COMPUTE_STORAGE64` | Off; `1` enables | Tries 64-bit storage access in compute shaders. |
 | `EDEN_NX2_TRY_NATIVE_F32_ATOMICS`, `EDEN_NX2_TRY_ATOMIC_RESERVE`, `EDEN_NX2_TRY_RO_MIRROR_EXACT`, `EDEN_NX2_TRY_STORAGE_RAW_WRITE_THROUGH` | On; a value starting with `1` enables | Individual shader and storage experiments that are on by default. |
-| `EDEN_NX2_TRY_RAWGLOBAL_FAST`, `EDEN_NX2_TRY_DIRECT_UNUSED_ATOMICS` | Off; a value starting with `1` enables | Individual shader experiments that are off by default. |
+| `EDEN_NX2_TRY_DIRECT_UNUSED_ATOMICS` | Off; a value starting with `1` enables | A shader experiment that is off by default. |
 
 ### Driver workarounds
 
@@ -480,7 +481,7 @@ These can slow the game down or change what it draws.
 | `EDEN_NX2_NVN_POKE` | `index:value` | Overwrites one word; the value is hex. |
 | `EDEN_NX2_NVN_WATCH` | Hex address, `peek`, `disp`, `gs` or `ind`, then `:size` in hex | Watches a range for changes. |
 | `EDEN_NX2_NVN_LOG_BACKING` | `program[:max]` | Logs the memory behind a program's buffers. |
-| `EDEN_NX2_NVN_ASTC_VERIFY`, `EDEN_NX2_NVN_CACHE_LOG`, `EDEN_NX2_NVN_UPLOADLOG`, `EDEN_NX2_NVN_FEEDBACK_LOG`, `EDEN_NX2_NVN_STORAGE_CENSUS`, `EDEN_NX2_NVN_VTXCOV_DIAG`, `EDEN_NX2_NVN_WB_MONITOR`, `EDEN_NX2_NVN_DIAG_RO_RAW_KEEP`, `EDEN_NX2_NVN_CENSUS`, `EDEN_NX2_NVN_THREADS`, `EDEN_NX2_NVN_TIMELINE` | Off; any value except `0` enables | Checks or logs ASTC decoding, the cache, uploads, feedback copies, storage use, vertex coverage, write-backs, kept read-only ranges, API use, threads and a timeline. |
+| `EDEN_NX2_NVN_ASTC_VERIFY`, `EDEN_NX2_NVN_CACHE_LOG`, `EDEN_NX2_NVN_UPLOADLOG`, `EDEN_NX2_NVN_FEEDBACK_LOG`, `EDEN_NX2_NVN_STORAGE_CENSUS`, `EDEN_NX2_NVN_VTXCOV_DIAG`, `EDEN_NX2_NVN_WB_MONITOR`, `EDEN_NX2_NVN_DIAG_RO_RAW_KEEP`, `EDEN_NX2_NVN_CENSUS`, `EDEN_NX2_NVN_THREADS`, `EDEN_NX2_NVN_TIMELINE` | Off; any value except `0` enables | Checks or logs ASTC decoding, the cache, uploads, feedback copies, storage use, vertex coverage, write-backs, kept read-only ranges, API use, threads and a timeline. The upload log also gives the present at which the texture was created, how often it was created again, why it is uploaded again, and the 4 KiB pages the CPU changed since its creation or its last upload (`-1`: unknown). |
 | `EDEN_NX2_NVN_GPU_PROFILE` | `frame`, `ops` or a number | GPU timing per frame or per operation. |
 | `EDEN_NX2_NVN_COSTSPLIT` | `<class>:<start>[:<modes>][:<period>]` | Measures the cost of a class of work: `depth`, `color`, `compute`, `all` or `prog:<hash>`. |
 | `EDEN_NX2_NVN_MEMORY_LOG` | On; `0` disables | Logs memory use. |

@@ -608,6 +608,32 @@ TEST_CASE("NVN draw: a slice range of a 3D texture clears every slice of the ran
     CHECK(rig.context.Stats().ops_unsupported == 0);
 }
 
+TEST_CASE("NVN draw: a view of zero layers covers every slice from its first", "[nvn]") {
+    auto vulkan = MakeHeadlessVulkan();
+    if (!vulkan) {
+        SKIP("no Vulkan device");
+    }
+    Rig rig{*vulkan};
+    rig.context.CreateTexture(Make3DTexture(33, 0));
+    std::vector<u64> list;
+    SetTargets(list, {SliceTarget(33, 0, 0)});
+    ClearColor(list, {0.0f, 0.0f, 1.0f, 1.0f});
+    SetTargets(list, {SliceTarget(33, 2, 0)});
+    ClearColor(list, {1.0f, 0.0f, 0.0f, 1.0f});
+    for (u32 slice = 0; slice < SLICES; ++slice) {
+        CopySliceToBuffer(list, 33, slice, BUFFER_POOL_VA + slice * 64 * 1024);
+    }
+    rig.Run(std::move(list), {33});
+    for (u32 slice = 0; slice < SLICES; ++slice) {
+        const auto texel = Texel(rig.readback, slice * 64 * 1024, 7, 7);
+        INFO("slice " << slice);
+        CHECK(Near(texel[0], slice >= 2 ? 255 : 0));
+        CHECK(Near(texel[2], slice >= 2 ? 0 : 255));
+    }
+    CHECK(rig.context.Stats().ops_failed == 0);
+    CHECK(rig.context.Stats().ops_unsupported == 0);
+}
+
 TEST_CASE("NVN draw: a masked clear on a 3D texture slice only touches that slice", "[nvn]") {
     auto vulkan = MakeHeadlessVulkan();
     if (!vulkan) {

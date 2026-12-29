@@ -17,15 +17,13 @@ KEvent::KEvent(KernelCore& kernel)
 
 KEvent::~KEvent() = default;
 
-void KEvent::Initialize(KernelCore& kernel, KProcess* owner) {
+void KEvent::Initialize(KernelCore& kernel, KProcess& owner) {
     KAutoObject::Create(std::addressof(m_readable_event));
 
     m_readable_event.Initialize(kernel, this);
 
-    if (owner != nullptr) {
-        m_owner = owner;
-        m_owner->Open(kernel);
-    }
+    m_owner = std::addressof(owner);
+    m_owner->Open(kernel);
 
     m_initialized = true;
 }
@@ -52,11 +50,8 @@ Result KEvent::Clear(KernelCore& kernel) {
 
 void KEvent::PostDestroy(KernelCore& kernel, uintptr_t arg) {
     KProcess* owner = reinterpret_cast<KProcess*>(arg);
-
-    if (owner != nullptr) {
-        owner->GetResourceLimit()->Release(kernel, LimitableResource::EventCountMax, 1);
-        owner->Close(kernel);
-    }
+    owner->GetResourceLimit()->Release(kernel, LimitableResource::EventCountMax, 1);
+    owner->Close(kernel);
 }
 
 }

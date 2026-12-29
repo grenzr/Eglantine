@@ -586,6 +586,49 @@ TEST_CASE("Nx2 video frame threads give every picture at the start, after a flus
     }
 }
 
+TEST_CASE("Nx2 video goes on with one thread when no more packets come before the first picture",
+          "[nx2_video]") {
+    const auto previous_mode = Settings::values.nvdec_emulation.GetValue();
+    Settings::values.nvdec_emulation.SetValue(Settings::NvdecEmulation::Cpu);
+    SCOPE_EXIT {
+        Settings::values.nvdec_emulation.SetValue(previous_mode);
+    };
+    const auto packets = Packets();
+    Nx2VideoDecoder decoder{Avc(), 3};
+    REQUIRE(decoder.IsOpen());
+    CHECK_FALSE(decoder.HoldsFirstPicture());
+    std::vector<Nx2Picture> pictures;
+    SECTION("the packets sent so far give their pictures, and later ones follow at once") {
+        for (size_t i = 0; i < 6; ++i) {
+            decoder.Decode(packets[i % packets.size()], i, pictures);
+            if (i == 1) {
+                CHECK(pictures.empty());
+                CHECK(decoder.HoldsFirstPicture());
+                decoder.ContinueOnOneThread(pictures);
+                CHECK_FALSE(decoder.HoldsFirstPicture());
+            }
+            CHECK(pictures.size() == (i == 0 ? 0 : i + 1));
+        }
+        for (size_t i = 0; i < pictures.size(); ++i) {
+            CHECK(pictures[i].pts == i);
+        }
+    }
+    SECTION("a film that is fed ahead keeps its threads") {
+        for (size_t i = 0; i < 6; ++i) {
+            decoder.Decode(packets[i % packets.size()], i, pictures);
+        }
+        CHECK(pictures.size() == 4);
+        CHECK_FALSE(decoder.HoldsFirstPicture());
+        decoder.ContinueOnOneThread(pictures);
+        CHECK(pictures.size() == 4);
+        decoder.Drain(pictures);
+        CHECK(pictures.size() == 6);
+        CHECK_FALSE(decoder.HoldsFirstPicture());
+        decoder.Decode(packets[0], 10, pictures);
+        CHECK(decoder.HoldsFirstPicture());
+    }
+}
+
 TEST_CASE("Nx2 video takes the parameter sets from the setup data", "[nx2_video]") {
     using Tegra::Host1x::VideoSetupData;
     constexpr std::span<const u8> stream{clip};

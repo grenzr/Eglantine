@@ -314,7 +314,9 @@ PoolMirror* Context::Impl::VramMirror(Pool& pool, bool create, bool storage) {
         }
         if (storage && !pool.vram_mirror->storage && create) {
             AttachStorageState(pool, *pool.vram_mirror);
+            RawMemoryChanged();
             pool_generation.fetch_add(1, std::memory_order_release);
+            ++ro_alias_generation;
             stats.vram_mirrors_promoted.fetch_add(1, std::memory_order_relaxed);
         }
         return pool.vram_mirror.get();
@@ -391,13 +393,14 @@ PoolMirror* Context::Impl::VramMirror(Pool& pool, bool create, bool storage) {
     vram_mirrored.push_back(&pool);
     vram_mirror_bytes += pool.size;
     if (storage) {
-        pool_generation.fetch_add(1, std::memory_order_release);
+        RawMemoryChanged();
     }
     stats.vram_mirrors.fetch_add(1, std::memory_order_relaxed);
     if (!storage) {
         stats.vram_mirrors_read_only.fetch_add(1, std::memory_order_relaxed);
     }
     pool_generation.fetch_add(1, std::memory_order_release);
+    ++ro_alias_generation;
     LOG_INFO(Render_Vulkan, "[nvn] pool {:#x} ({:#x} bytes, flags {:#x}) has a {}VRAM mirror ({} MiB "
                             "in {} mirrors)",
              pool.address, pool.size, pool.flags, storage ? "" : "read-only ",
@@ -605,6 +608,7 @@ void Context::Impl::ReleaseVramMirror(Pool& pool) {
         }
     }
     pool_generation.fetch_add(1, std::memory_order_release);
+    ++ro_alias_generation;
     vram_mirror_bytes -= pool.size;
 }
 

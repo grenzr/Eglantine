@@ -22,14 +22,76 @@
 #include "video_core/renderer_vulkan/nvn/nvn_draw.h"
 #include "video_core/renderer_vulkan/nvn/nvn_draw_resources.h"
 #include "video_core/renderer_vulkan/nvn/nvn_descriptor_template.h"
+#include "video_core/renderer_vulkan/nvn/nvn_fault_ranges.h"
 #include "video_core/renderer_vulkan/nvn/nvn_pass_state.h"
 #include "video_core/renderer_vulkan/nvn/nvn_pipeline_state.h"
 #include "video_core/renderer_vulkan/nvn/nvn_uniform_snapshot.h"
 #include "video_core/renderer_vulkan/nvn/nvn_vertex_stage.h"
+#include "video_core/vulkan_common/vulkan_address_log.h"
 
 namespace {
 
 using Vulkan::Nvn::PassBoundState;
+
+TEST_CASE("NVN device fault: the address names every range it touches", "[nvn]") {
+    using Vulkan::Nvn::FaultRange;
+    const std::vector<FaultRange> ranges{
+        {.kind = "pool", .serial = 1, .device = 0x10000, .size = 0x4000},
+        {.kind = "chunk", .serial = 2, .device = 0x8000, .size = 0x20000},
+        {.kind = "mirror", .serial = 3, .device = 0x40800, .size = 0x1000},
+        {.kind = "pool", .serial = 4, .device = 0x60000, .size = 0x1000, .destroyed = true},
+        {.kind = "unknown", .serial = 5, .device = 0, .size = 0x100000},
+        {.kind = "empty", .serial = 6, .device = 0x50000, .size = 0},
+    };
+    const auto serials = [&](u64 address, u64 precision) {
+        std::vector<u64> found;
+        for (const FaultRange* const range :
+             Vulkan::Nvn::FindFaultRanges(ranges, address, precision).hits) {
+            found.push_back(range->serial);
+        }
+        return found;
+    };
+    CHECK(serials(0x12000, 0x1000) == std::vector<u64>{1, 2});
+    CHECK(serials(0x14000, 0x1000) == std::vector<u64>{2});
+    CHECK(serials(0x40000, 0x1000) == std::vector<u64>{3});
+    CHECK(serials(0x40000, 0).empty());
+    CHECK(serials(0x60fff, 1) == std::vector<u64>{4});
+
+    const auto gap = Vulkan::Nvn::FindFaultRanges(ranges, 0x50000, 0x1000);
+    CHECK(gap.hits.empty());
+    REQUIRE(gap.below);
+    CHECK(gap.below->serial == 3);
+    REQUIRE(gap.above);
+    CHECK(gap.above->serial == 4);
+    CHECK_FALSE(Vulkan::Nvn::FindFaultRanges(ranges, 0x1000, 1).below);
+    CHECK_FALSE(Vulkan::Nvn::FindFaultRanges(ranges, 0x70000, 1).above);
+}
+
+TEST_CASE("address log finds what covers an address and what covered it", "[nvn]") {
+    Vulkan::AddressLog log;
+    log.NoteSubmission(7);
+    log.Bind({.address = 0x10000, .size = 0x40000, .type = VK_OBJECT_TYPE_DEVICE_MEMORY,
+              .handle = 1});
+    log.Bind({.address = 0x20000, .size = 0x1000, .type = VK_OBJECT_TYPE_IMAGE, .handle = 2});
+    CHECK(log.Find(0x20800, 0x1000).size() == 2);
+    log.NoteSubmission(9);
+    log.NoteCompletion(8);
+    log.Release(0x20000, 0x1000, 2);
+    const auto found = log.Find(0x20800, 0x1000);
+    REQUIRE(found.size() == 2);
+    CHECK(found[0].handle == 1);
+    CHECK_FALSE(found[0].released);
+    CHECK(found[1].handle == 2);
+    CHECK(found[1].released);
+    CHECK(found[1].type == VK_OBJECT_TYPE_IMAGE);
+    CHECK(found[1].bind.submission == 7);
+    CHECK(found[1].unbind.submission == 9);
+    CHECK(found[1].unbind.completed == 8);
+    log.Release(0x10000, 0x40000, 1);
+    CHECK(log.Find(0x60000, 1).empty());
+    CHECK(log.Find(0x4ffff, 1).size() == 1);
+    CHECK(log.Describe(0x20800, 0x1000).size() == 7);
+}
 
 TEST_CASE("NVN staged input rejects distant writes and keeps physical aliases", "[nvn][vertex]") {
     Vulkan::Nvn::StagedVertexPages pages;
@@ -279,6 +341,17 @@ TEST_CASE("NVN pass state: template descriptors elide identical buffer and image
         REQUIRE_FALSE(state.TakeTemplateDescriptors(layout, buffers, next_images));
         REQUIRE(state.TakeTemplateDescriptors(layout, buffers, next_images));
     }
+    SECTION("a repeated draw may keep them only while they are still bound") {
+        REQUIRE(state.HoldsTemplateDescriptors(layout, false));
+        REQUIRE_FALSE(state.HoldsTemplateDescriptors(layout, true));
+        REQUIRE_FALSE(state.HoldsTemplateDescriptors(Handle<VkPipelineLayout>(0x200), false));
+        state.ForgetDescriptors();
+        REQUIRE_FALSE(state.HoldsTemplateDescriptors(layout, false));
+        REQUIRE_FALSE(state.TakeTemplateDescriptors(layout, buffers, images));
+        REQUIRE(state.HoldsTemplateDescriptors(layout, false));
+        state.Reset();
+        REQUIRE_FALSE(state.HoldsTemplateDescriptors(layout, false));
+    }
     SECTION("a different pipeline layout invalidates template descriptors") {
         const auto other = Handle<VkPipelineLayout>(0x200);
         state.OnPipelineBind(other, true);
@@ -299,13 +372,14 @@ TEST_CASE("NVN pass state: template descriptors elide identical buffer and image
 TEST_CASE("NVN descriptor templates read interleaved bindings from typed scratch arrays",
           "[nvn][pass_state][descriptor-template]") {
     using Vulkan::Nvn::DescriptorTemplateLayout;
-    const DescriptorTemplateLayout layout{{2, 3, 1}};
-    const std::array<VkDescriptorSetLayoutBinding, 5> bindings{{
+    const DescriptorTemplateLayout layout{{2, 3, 2}};
+    const std::array<VkDescriptorSetLayoutBinding, 6> bindings{{
         {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2, {}, nullptr},
         {1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, {}, nullptr},
         {2, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 1, {}, nullptr},
         {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, {}, nullptr},
         {4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, {}, nullptr},
+        {5, VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, 1, {}, nullptr},
     }};
     const std::array buffers{
         VkDescriptorBufferInfo{Handle<VkBuffer>(8), 0, 256},
@@ -318,7 +392,7 @@ TEST_CASE("NVN descriptor templates read interleaved bindings from typed scratch
                               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
         VkDescriptorImageInfo{VK_NULL_HANDLE, Handle<VkImageView>(6), VK_IMAGE_LAYOUT_GENERAL},
     };
-    const std::array views{Handle<VkBufferView>(7)};
+    const std::array views{Handle<VkBufferView>(7), Handle<VkBufferView>(10)};
     std::vector<std::byte> scratch;
     auto offsets = layout.Offsets();
     std::array<VkDescriptorUpdateTemplateEntry, bindings.size()> entries;
@@ -340,6 +414,7 @@ TEST_CASE("NVN descriptor templates read interleaved bindings from typed scratch
         CHECK(std::memcmp(data + entries[2].offset, &views[0], entries[2].stride) == 0);
         CHECK(std::memcmp(data + entries[3].offset, &buffers[1], entries[3].stride) == 0);
         CHECK(std::memcmp(data + entries[4].offset, &images[2], entries[4].stride) == 0);
+        CHECK(std::memcmp(data + entries[5].offset, &views[1], entries[5].stride) == 0);
     };
     check();
     images[2].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;

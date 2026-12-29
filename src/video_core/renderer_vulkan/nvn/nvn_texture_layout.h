@@ -90,6 +90,8 @@ u64 TextureLevelOffset(const TextureLayoutDesc& desc, u32 level);
 
 u32 TextureLevelGobs(const TextureLayoutDesc& desc, u32 level);
 
+u32 TextureLevelStrideAlignment(const TextureLayoutDesc& desc, u32 level);
+
 void TextureLevelTiles(const TextureLayoutDesc& desc, u32 level, u32& tile_h, u32& tile_d);
 
 bool IsLinearStorage(const TextureLayoutDesc& desc);

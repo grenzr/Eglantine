@@ -167,10 +167,18 @@ emulated CPU core had no thread to run, and `guest_present_cpu` gives the CPU ti
 that presents. A slow frame with little idle time on a core was held up by game code or by
 emulation on that core. A slow frame with mostly idle cores was waiting for something else.
 
+When no frame arrives for 100 ms, the log also gets a `[frame] no present for` line. It samples the
+emulated cores every 50 ms until the next frame, at most 20 times, and gives for each core the CPU
+time of its host thread and the game threads it ran, with the system call each one was in. A core
+that ran a game thread with little CPU time was blocked in the emulator or paused by the system.
+
 `jit_compile` is the time spent translating game code when a core first needs it, and `jit_wait` is
 the time the other cores stood still for it, added up over the cores. `file_read` is the time game
 file reads took. `vram_alloc` and `vram_free` are the driver calls that allocate and free video
-memory; a call of 4 ms or more also gets a `slow memory call` line. Frees normally run on their own
+memory; a call of 4 ms or more also gets a `slow memory call` line. `slow presentation call` names a
+swapchain step of 50 ms or more. `slow completion` means the GPU result came at least 100 ms after
+the emulator began to wait for it; `slow release` means freeing a finished submission took 20 ms or
+more. Frees normally run on their own
 thread, so `vram_free` normally stays 0.
 
 The last columns of the CSV are totals for the frame. `draws` counts the draws that the replay
@@ -182,6 +190,18 @@ that caused them, and `gpu_busy_us` stays 0 until the game asks for GPU times. `
 time the replay thread took to watch game memory pages for writes. `repeat_checked` counts the images
 and buffer ranges of one draw in 64 when the draw before it was in the same render pass, and
 `repeat_same` how many of those the draw before it also used.
+
+The `images_` columns say how often the replay thread checks the same textures again. They cover about
+one texture set in eight. `images_checked` counts the images of these sets, and the next five columns
+divide them: `images_same_pass` were checked before in the same render pass and did not change since,
+`images_other_pass` were checked before in the same command buffer but in another pass,
+`images_changed` changed since the last check, `images_new_set` belong to a set that the command buffer
+did not use before, and `images_written` belong to a set that the shader can also write.
+
+`passes` counts render passes, and `pass_splits` counts the passes that ended because the next draw
+needed an upload, a copy or a layout change. `barriers`, `dispatches` and `uploads` count barriers
+recorded for the encode thread, compute dispatches and texture uploads. `pool_writes` counts GPU
+writes to game memory, and `cpu_writes` counts the writes by the CPU that the game reported.
 
 On Windows the last columns describe the GPU, measured every two seconds. `gpu_busy_pct` is the
 share of the time in which the GPU worked on the game, from Eglantine's own GPU time stamps on the
@@ -356,7 +376,7 @@ The following NX2 switches are verified in the current source. Use **Open nx2_sw
 | `EDEN_NX2_TC_EXPECTED_MIB` and `EDEN_NX2_TC_CRITICAL_MIB` | Texture-cache memory thresholds in MiB. Raising thresholds may help with eviction under VRAM pressure, but can worsen out-of-memory problems. Adjust cautiously and only when investigating memory pressure. |
 | `EDEN_NX2_TC_BURST_RESERVE_MIB` | Extra texture-cache headroom for scene changes in MiB. Defaults to 1024 when the driver's texture budget is at least 8 GiB and 0 on smaller budgets; `0` disables it. It is printed as `burst reserve` in the `Memory margins:` log line. |
 | `EDEN_NX2_TENSOR=1` or `stub` | Experimental emulation of native tensor/matrix-multiply programs. `stub` is cheaper but may affect image output. Leave unset unless testing a game-specific issue. |
-| `EDEN_NX2_DLSS_REPLACEMENT=fsr` or `fsr1` | Turns off a game's own DLSS network; reported as a workaround for some boot crashes, not a general DLSS performance option. Without VTX-HLE, `fsr` also turns off NVIDIA DLSS, while `fsr1` leaves it active where it is available. Under VTX-HLE, `fsr` skips DLSS, and FSR 3.1 is tried when the game supplies what it needs (for example depth and motion vectors). `fsr1` skips both DLSS and FSR 3.1. When neither runs under VTX-HLE, the image is enlarged with the older spatial FSR 1, which can shake or look grainy in games that jitter the camera, or copied when no scaling is needed. |
+| `EDEN_NX2_DLSS_REPLACEMENT=fsr` or `fsr1` | Turns off a game's own DLSS network; reported as a workaround for some boot crashes, not a general DLSS performance option. Without VTX-HLE, `fsr` also turns off NVIDIA DLSS, while `fsr1` leaves it active where it is available. Under VTX-HLE, `fsr` skips DLSS, and FSR 3.1 is tried when the game supplies what it needs (for example depth and motion vectors). `fsr1` skips both DLSS and FSR 3.1. When neither runs under VTX-HLE, the older spatial FSR 1 is tried, which can shake or look grainy in games that jitter the camera; if it cannot run either, the image is enlarged with bilinear filtering. When no scaling is needed the image is usually copied, but FSR 1 also runs at equal sizes when the game reads the image in another format. |
 | `EDEN_NX2_OOT_AA=0` | See above; trades Ocarina of Time anti-aliasing quality for less GPU work. |
 | `EDEN_NX2_HOST_IMPORT=1` | Reads eligible native 64 KiB uniform banks directly from guest memory rather than copying. Requires driver support; unsupported drivers fall back to copying. The Performance tab recommends it only for supported NVIDIA configurations. |
 | `EDEN_NX2_BANK_REUPLOAD=0` | Skips the once-per-frame bank re-upload; NVIDIA-specific optional setting. It may improve performance in a measured scene, but can bring back occasional one-frame white flashes. |

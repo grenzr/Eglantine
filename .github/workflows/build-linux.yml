@@ -157,7 +157,7 @@ jobs:
             sudo tee /etc/apt/sources.list.d/llvm.list > /dev/null
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            "clang-$PGO_LLVM_VERSION" "lld-$PGO_LLVM_VERSION" "libclang-rt-$PGO_LLVM_VERSION-dev"
+            binutils "clang-$PGO_LLVM_VERSION" "lld-$PGO_LLVM_VERSION" "libclang-rt-$PGO_LLVM_VERSION-dev"
           "clang-$PGO_LLVM_VERSION" --version
 
       # The profile is in the source tree, where the configure step reads it.
@@ -201,15 +201,18 @@ jobs:
             -DUSE_CCACHE=ON
             -DNIGHTLY_BUILD=${{ inputs.nightly && 'ON' || 'OFF' }}
           )
+          debug_flags="-g1"
           if [ '${{ matrix.pgo }}' = 'true' ]; then
             # Same flags Eden's CI passes for its clang PGO build.
             profile="-fprofile-use=$PWD/eglantine.profdata -Wno-backend-plugin \
-              -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date"
-            flags+=(
-              "-DCMAKE_C_FLAGS=$profile"
-              "-DCMAKE_CXX_FLAGS=$profile"
-            )
+              -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date \
+              -mllvm -static-func-full-module-prefix=false"
+            debug_flags="$debug_flags $profile"
           fi
+          flags+=(
+            "-DCMAKE_C_FLAGS=$debug_flags"
+            "-DCMAKE_CXX_FLAGS=$debug_flags"
+          )
           cmake -S . -B build/release -G Ninja "${flags[@]}"
 
       - name: ccache settings
@@ -265,6 +268,9 @@ jobs:
           set -euo pipefail
           test -x build/release/bin/eglantine
           test -x build/release/bin/eden-cli
+          mkdir -p "$RUNNER_TEMP/symbols"
+          objcopy --only-keep-debug build/release/bin/eglantine "$RUNNER_TEMP/symbols/eglantine.debug"
+          objcopy --only-keep-debug build/release/bin/eden-cli "$RUNNER_TEMP/symbols/eden-cli.debug"
           strip build/release/bin/eglantine build/release/bin/eden-cli
           test -f build/release/bin/librenhdrum.so
           cp dist/72-eglantine-input.rules build/release/bin/72-eglantine-input.rules
@@ -343,6 +349,14 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+
+      - name: Upload Linux symbols
+        uses: actions/upload-artifact@v7
+        with:
+          name: eglantine-symbols-linux-${{ env.PLATFORM }}-${{ inputs.sha }}
+          path: ${{ runner.temp }}/symbols/*.debug
+          if-no-files-found: error
+          retention-days: 90
 
       - uses: actions/upload-artifact@v7
         if: always()

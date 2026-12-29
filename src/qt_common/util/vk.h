@@ -74,13 +74,17 @@ struct Capabilities {
 class Record {
 public:
     explicit Record(std::string_view name, const std::vector<VkPresentModeKHR>& vsync_modes,
-                    bool has_broken_compute, Capabilities capabilities = {});
+                    bool has_broken_compute, Capabilities capabilities = {},
+                    u64 device_local_memory = 0, bool integrated = false, bool software = false);
     ~Record();
 
     const std::string name;
     const std::vector<VkPresentModeKHR> vsync_support;
     const bool has_broken_compute;
     const Capabilities capabilities;
+    const u64 device_local_memory;
+    const bool integrated;
+    const bool software;
 };
 
 void PopulateRecords(std::vector<Record>& records, QWindow* window);

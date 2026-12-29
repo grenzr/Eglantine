@@ -6,7 +6,7 @@ When the user asks, you may create local commits, open pull requests, or file is
 
 ## Fix what the checks find
 
-- Before you say you are done with a code change, its errors and warnings must be fixed. In Claude Code the [agent guard](docs/developer/agent-guard.mdx) hands them to you; every other agent runs `python3 -I tools/agent-guard.py check` itself.
+- Before you say you are done with a code change, its errors and warnings must be fixed. In Claude Code the [agent guard](docs/developer/agent-guard.mdx) hands them to you, and in OpenCode the [hook bridge](docs/developer/opencode-hooks.mdx) does; every other agent runs `python3 -I tools/agent-guard.py check` itself.
 - Fix findings in your own change at the cause, without asking the user. Do not silence them with pragmas, casts, baselines or allowlists, and never use `--no-verify`.
 - Only tell the user about a finding when it is not yours, or when you could not fix it.
 
@@ -49,6 +49,30 @@ Use these as the primary Switch 2/NX2 HLE references before adding or changing h
 - [ScarletNX driver bugs](https://scarletnx.github.io/manual/driver-bugs/) is the working driver-bug and extension-ban list, combining manual Eden findings with ScarletNX/Claudio findings. Check it before enabling a Vulkan extension or feature, changing device feature selection, or adding a driver workaround. Preserve the listed driver/version range, retest case, and override setting when acting on an entry.
 - [NVIDIA Windows WDDM and private escape ABI](https://github.com/nvdriver/nvdriver-windows/blob/177706e14b54c97f4031c9c4fc9e92f5b670ed4f/src/common/abi/src/wddm.rs#L157) contains reverse-engineered `NvAdminDevice`/escape wire constants and layouts for NVIDIA Windows drivers. Use it for Windows NVIDIA direct-GPU or driver-ABI work; treat versioned layouts as specific to the recorded driver until verified on the target driver.
 - Every generated SPIR-V shader you create or change must be run through [ucas](https://github.com/scarletnx/ucas) before the change is called validated. Use its `simplify`/`spirv_simplify` workflow on the generated SPIR-V assembly (see its README and skill) and report the result. Quote the statement that ran and the proof kind; a sampled result is evidence, not proof.
+
+## Reference checkouts
+
+Mesa, the Vulkan spec, ScarletNX, xspe, ucas and Amberlith are read from local checkouts tracked in `tools/references.json`. Run `python3 -I tools/references.py status` to see where they are and whether they moved past the commit our facts were checked at, `grep <name> <pattern>` to search and `cite <name> <path>:<line>` for a permanent link. If one is missing or its drive is not mounted, tell the user; do not answer from memory as if it were verified. See `docs/developer/references.mdx`.
+
+## Where to start, by symptom
+
+| Symptom | Map section or skill | References |
+| --- | --- | --- |
+| Wrong or black on the emulated GPU but right on NVN | `.claude/skills/verify-eglantine-nvn/features/emulated-gpu.md` section for the symptom; compare both paths FIRST, NVN is the reference unless shown otherwise. With a capture of each, run `python3 -I tools/nx2/frame_compare.py <emulated dir> <nvn dir>` | `docs/nx2/frame-compare.mdx`, `docs/nx2/debug-mcp.mdx` |
+| Wrong on NVN only | `emulated-gpu.md` NVN column, `.claude/skills/verify-eglantine-nvn/features/README.md` | `.claude/skills/verify-eglantine-nvn/SKILL.md` |
+| Device lost or hang, including AMD only | `emulated-gpu.md` device-loss and sync sections, `nx2-vram-triage`, `nx2-pipeline-triage` | `docs/DriverBugs.mdx`, `docs/user/GpuTroubleshooting.mdx` |
+| NVN function behaves wrong | `emulated-gpu.md` NVN column, `.claude/skills/verify-eglantine-nvn/features/hle-ipc.md` | [ScarletNX horizon-nvn](https://scarletnx.github.io/manual/xspe-hooks/horizon-nvn/), `docs/developer/switchbrew.mdx` |
+| Rejected shader or failed pipeline | `nx2-shader-triage`, `nx2-pipeline-triage`, `emulated-gpu.md` pipeline and lowering section | `docs/nx2/debug-mcp.mdx` |
+| Out of VRAM | `nx2-vram-triage`, `emulated-gpu.md` buffer and rescale sections | `docs/user/GpuTroubleshooting.mdx` |
+| Stutter or low frame rate | `emulated-gpu.md` sync and present sections, `docs/nx2/perf-optimization-plan.md` | `docs/user/Performance.mdx`, `docs/nx2/debug-mcp.mdx` |
+| Vulkan validity or vendor behaviour | `nx2-driver-reference` | [Mesa](https://gitlab.freedesktop.org/mesa/mesa) ([docs](https://docs.mesa3d.org/)), [Vulkan spec](https://registry.khronos.org/vulkan/specs/latest/html/vkspec.html) |
+
+## To-do list
+
+- "The to-do list" is `todo.txt`: one in the home folder of each of the ten modules in `tools/modules.json`, mirrored in the project root, which also holds work that belongs to no single module. `python3 -I tools/todo.py overview` lists them. It does not mean GitHub issues; file an issue only when the user asks for one.
+- Put follow-up work there as soon as you defer it: `python3 -I tools/todo.py add --module <module or path> --priority <A|B|C> "..."`. Passing the file or folder concerned records it as `at:<path>`, which is how the task reaches whoever touches that code next. One task, one entry. Finish one with `done <id>`. Do not edit the mirror by hand; run `sync` if someone did.
+- Before changing code, read its open items: `python3 -I tools/todo.py for <path>`. The files are private to the checkout and git-ignored. See `docs/developer/todo-files.mdx`.
+- At the end of a turn the [to-do guard](docs/developer/todo-guard.mdx) asks about gaps you named without an entry and about open items on files you changed. Do not add entries only to satisfy it.
 
 ## Fixed means proven
 

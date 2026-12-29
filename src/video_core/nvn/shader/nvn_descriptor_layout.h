@@ -94,6 +94,16 @@ struct DescriptorBinding {
     std::string issue;
 };
 
+[[nodiscard]] constexpr bool IsUniformHandlePair(const DescriptorBinding& binding) noexcept {
+    return binding.texture.source == HandleSource::UniformBuffer &&
+           binding.sampler.source == HandleSource::UniformBuffer;
+}
+
+[[nodiscard]] constexpr HandleRef SeparateSamplerElement(const DescriptorBinding& binding,
+                                                         u32 index) noexcept {
+    return IsUniformHandlePair(binding) ? HandleRef{} : HandleElement(binding.sampler, index);
+}
+
 struct StageInfo {
     ShaderStage stage{};
     const Shader::Info& info;
@@ -105,8 +115,16 @@ struct LayoutOptions {
     u32 first_binding{};
 };
 
+struct RawPointerSource {
+    ShaderStage stage{};
+    Shader::RawPointerDescriptor pointer{};
+
+    [[nodiscard]] bool operator==(const RawPointerSource&) const noexcept = default;
+};
+
 struct DescriptorLayout {
     std::vector<DescriptorBinding> bindings;
+    std::vector<RawPointerSource> raw_pointers;
     u32 binding_count{};
     bool uses_rescaling_uniform{};
     bool uses_render_area{};

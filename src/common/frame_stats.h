@@ -35,6 +35,7 @@ enum class Cause : u32 {
     PipelineCompile,
     PoolBacking,
     RawTableRebuild,
+    BackingWait,
     TextureUpload,
     CoherencyCheck,
     HeldBack,
@@ -87,7 +88,7 @@ enum class Cause : u32 {
 
 constexpr std::array<const char*, static_cast<size_t>(Cause::Count)> CauseNames{
     "guest_acquire", "guest_syncwait", "guest_pace",     "legacy_fence", "legacy_composite",
-    "pipeline",      "pool_backing",   "raw_table",      "tex_upload",   "coherency",
+    "pipeline",      "pool_backing",   "raw_table",      "backing_wait", "tex_upload",   "coherency",
     "held_back",     "replay_exec",    "queue_submit",   "present_blit", "present_idle",
     "present_acquire", "draw_pipeline", "descriptors", "prepare_pass", "mirror_writeback",
     "present_handover", "encode_wait", "encode_inline",
@@ -110,6 +111,19 @@ enum class Counter : u32 {
     PageArm,
     RepeatChecked,
     RepeatSame,
+    ImagesChecked,
+    ImagesSamePass,
+    ImagesOtherPass,
+    ImagesChanged,
+    ImagesNewSet,
+    ImagesWritten,
+    Passes,
+    PassSplits,
+    Barriers,
+    Dispatches,
+    Uploads,
+    PoolWrites,
+    CpuWrites,
     Count,
 };
 
@@ -137,7 +151,9 @@ constexpr std::array<const char*, static_cast<size_t>(GpuGauge::Count)> GpuGauge
 
 constexpr std::array<const char*, static_cast<size_t>(Counter::Count)> CounterNames{
     "draws", "draw_images", "draw_ranges", "gpu_busy_us", "gpu_span_us", "page_arm_us",
-    "repeat_checked", "repeat_same",
+    "repeat_checked", "repeat_same", "images_checked", "images_same_pass", "images_other_pass",
+    "images_changed", "images_new_set", "images_written", "passes", "pass_splits", "barriers",
+    "dispatches", "uploads", "pool_writes", "cpu_writes",
 };
 
 namespace Detail {
@@ -171,6 +187,7 @@ extern const double g_ns_per_tick;
     case Cause::PipelineCompile:
     case Cause::PoolBacking:
     case Cause::RawTableRebuild:
+    case Cause::BackingWait:
     case Cause::TextureUpload:
     case Cause::ReplayExecute:
     case Cause::QueueSubmit:

@@ -17,6 +17,7 @@
 #include <unordered_set>
 #include <utility>
 
+#include <boost/container/small_vector.hpp>
 #include <fmt/format.h>
 
 #include "common/assert.h"
@@ -298,11 +299,11 @@ public:
                                VkImageLayout source_layout, const PixelRect& source_rect,
                                VkFilter filter, const PixelRect& target, bool flip_y = false);
     void Finish(std::span<const VkSemaphore> binary_signals);
-    void SetLookahead(const VC::Submission& submission, size_t list,
-                      const PassSegments* segments = nullptr) {
+    void SetLookahead(const VC::Submission& submission, size_t list_index,
+                      const PassSegments* upcoming_segments = nullptr) {
         lookahead_submission = &submission;
-        lookahead_list = list;
-        pass_segments = segments;
+        lookahead_list = list_index;
+        pass_segments = upcoming_segments;
     }
 
     Context::Impl& HostImpl() override {
@@ -2016,6 +2017,7 @@ void Recorder::UploadRange(Pool& pool, u64 offset, u64 size) {
 void Recorder::NotePoolWrite(Pool& pool, u64 offset, u64 size, bool invalidate_mirror,
                              u64 row_bytes, u64 row_stride, u32 row_count,
                              bool host_timestamp_write, bool direct_imported) {
+    Common::FrameStats::Count(Common::FrameStats::Counter::PoolWrites, 1);
     impl.NoteNonInlinePoolWrite(pool.address + offset, size, flight.seq);
     if (impl.mario_kart_world && (pool.flags & PoolFlag::Physical) != 0 &&
         !impl.sparse_virtual_pools.empty()) {
@@ -2233,6 +2235,7 @@ void Recorder::WriteReadbacks() {
     }
     host_barrier_needed = true;
     flight.readbacks = readbacks;
+    flight.readback_order = ++impl.readback_order;
     for (Pool* pool : dirty_pool_set) {
         flight.dirty_pools.push_back(impl.pools.at(pool->serial));
     }
@@ -3165,6 +3168,7 @@ void Recorder::ResumeGpuSpan() {
 
 void Recorder::UploadStorage(Storage& s) {
     const Common::FrameStats::Scope stall{Common::FrameStats::Cause::TextureUpload};
+    Common::FrameStats::Count(Common::FrameStats::Counter::Uploads, 1);
     const bool again = s.origin != StorageOrigin::None || s.force_upload;
     s.force_upload = false;
     s.force_check = false;
@@ -3204,6 +3208,9 @@ void Recorder::UploadStorage(Storage& s) {
     const bool cpu_visible = pool.IsVirtual() || (pool.flags & PoolFlag::CpuNoAccess) == 0;
     u64 upload_tracked_pool = 0;
     u32 upload_tracked_gen = 0;
+    s64 log_changed_pages = -1;
+    u64 log_first_changed = 0;
+    u64 log_last_changed = 0;
     if (cpu_visible && impl.tex_hash_tracked) {
         Pool* track_pool = &pool;
         u64 track_offset = s.pool_offset;
@@ -3216,6 +3223,20 @@ void Recorder::UploadStorage(Storage& s) {
             const u64 first_page = track_offset / Pool::MIRROR_PAGE;
             const u64 last_page = (track_offset + size - 1) / Pool::MIRROR_PAGE;
             impl.ArmPoolMirrorPages(*track_pool, first_page, last_page);
+            if (Debug::Get().upload_log && s.upload_log_gen != 0 && track_pool == &pool) {
+                log_changed_pages = 0;
+                const u64 page_count = track_pool->page_write_gen.size();
+                for (u64 page = first_page; page <= last_page && page < page_count; ++page) {
+                    if (track_pool->page_write_gen[static_cast<size_t>(page)] >
+                        s.upload_log_gen) {
+                        log_first_changed = log_changed_pages == 0 ? page - first_page
+                                                                   : log_first_changed;
+                        log_last_changed = page - first_page;
+                        ++log_changed_pages;
+                    }
+                }
+            }
+            s.upload_log_gen = track_pool->cpu_write_gen;
             upload_tracked_pool = track_pool->serial;
             upload_tracked_gen = track_pool->cpu_write_gen;
         }
@@ -3417,7 +3438,8 @@ void Recorder::UploadStorage(Storage& s) {
             "[nvn] upload: present {} seq {} {}x{}x{} lv {} ly {} fmt {:#x} {} {} {} {:.2f} MB "
             "guest -> {:.2f} MB staged, pieces {}, pool flags {:#x} {} | ms: total {:.2f} "
             "guest {:.2f} plan {:.2f} hash {:.2f} staging {:.2f} fill {:.2f} record {:.2f} "
-            "decode {:.2f}",
+            "decode {:.2f} | created at present {}, recreated {}, cause {}, pages changed {} "
+            "({} to {}), pool {:#x} +{:#x}",
             impl.stats.presents.load(std::memory_order_relaxed), flight.seq, s.extent.width,
             s.extent.height, s.extent.depth, s.levels, s.layers, s.desc.format,
             on_gpu && s.host.bc_standin               ? "astcgpu-bc"
@@ -3431,8 +3453,11 @@ void Recorder::UploadStorage(Storage& s) {
             pool.IsVirtual() ? "virtual" : (pool.host ? "host" : "nohost"), ms(log_begin, log_end),
             ms(log_begin, log_guest), ms(log_guest, log_planned), ms(log_planned, log_hashed),
             ms(log_hashed, log_staged), ms(log_staged, log_filled), ms(log_filled, log_end),
-            upload_stats.decode_ns / 1e6);
+            upload_stats.decode_ns / 1e6, s.created_present, s.recreations, s.upload_cause,
+            log_changed_pages, log_first_changed, log_last_changed, s.pool_serial, s.pool_offset);
     }
+    s.recreations = 0;
+    s.upload_cause = "none";
 
     if (!std::exchange(s.contents_valid, true)) {
         impl.NoteBindlessStorageChanged(s);
@@ -3684,6 +3709,7 @@ void Recorder::SyncSparse(Storage& s, bool will_overwrite, bool used_in_flight) 
         return;
     }
     const Common::FrameStats::Scope stall{Common::FrameStats::Cause::TextureUpload};
+    Common::FrameStats::Count(Common::FrameStats::Counter::Uploads, 1);
     SparseBacking::Uploads uploads;
     {
         const Common::FrameStats::Scope bind{Common::FrameStats::Cause::UploadBind};
@@ -4003,7 +4029,8 @@ void Recorder::SyncSparse(Storage& s, bool will_overwrite, bool used_in_flight) 
                     .output_offset = gpu_regions.size() * SPARSE_TILE_BYTES,
                     .columns = layout.shape.tile_cols, .rows = layout.shape.tile_rows,
                     .slices = 1, .bytes_per_block = layout.block.bytes,
-                    .tile_height = layout.shape.tile_h, .tile_depth = 0};
+                    .tile_height = layout.shape.tile_h, .tile_depth = 0,
+                    .native_tiling = !s.desc.maxwell_gob_layout};
                 if (!UntileGpu::Fits(piece) || UntileGpu::InputSize(piece) != SPARSE_TILE_BYTES ||
                     UntileGpu::OutputSize(piece) != SPARSE_TILE_BYTES) {
                     continue;
@@ -4152,7 +4179,7 @@ bool Recorder::AstcGpuLevels(const Storage& s, const UploadPlan& plan, u64 input
         if (piece.layer != 0) {
             continue;
         }
-        if (piece.slices != 1 ||
+        if (piece.slices != 1 || piece.RowColumns() != piece.cols ||
             ((input_offset + piece.guest_offset) % decoder.OffsetAlignment()) != 0) {
             return false;
         }
@@ -5158,6 +5185,9 @@ bool Recorder::UploadUntileOnGpu(Storage& s, const UploadPlan& plan, Pool& pool,
         }
     }
     for (const UploadPiece& piece : linear.pieces) {
+        if (piece.RowColumns() != piece.cols) {
+            return false;
+        }
         UntileGpu::Piece gpu{
             .input_offset = 0,
             .output_offset = 0,
@@ -5513,7 +5543,7 @@ struct OverlapCopyPlan {
     bool covers_whole_destination{false};
     VkImageAspectFlags src_aspect{};
     VkImageAspectFlags dst_aspect{};
-    std::vector<VkImageCopy> image_copies;
+    boost::container::small_vector<VkImageCopy, 16> image_copies;
     struct BufferLevel {
         VkBufferImageCopy src_region;
         VkBufferImageCopy dst_region;
@@ -5802,7 +5832,7 @@ bool DenseStorageByteSpan(const Storage& s, u64& dense_begin, u64& dense_end) {
         dense_end = begin + row_bytes * piece.rows;
         return dense_end > dense_begin;
     }
-    const u64 gobs_in_x = (static_cast<u64>(piece.cols) * block.bytes + 63) / 64;
+    const u64 gobs_in_x = (static_cast<u64>(piece.RowColumns()) * block.bytes + 63) / 64;
     const u64 row_bytes = gobs_in_x << (9 + piece.tile_h + piece.tile_d);
     if (row_bytes == 0 || static_cast<u64>(piece.cols) * block.bytes != gobs_in_x * 64) {
         return false;
@@ -6204,10 +6234,10 @@ bool CollectAliasPieces(const Storage& s, const UploadPlan& plan, u64 window_beg
             pitch = static_cast<u32>(row_bytes);
             span = row_bytes * piece.rows;
         } else {
-            gobs_in_x = (static_cast<u64>(piece.cols) * block.bytes + 63) / 64;
+            gobs_in_x = (static_cast<u64>(piece.RowColumns()) * block.bytes + 63) / 64;
             row_bytes = gobs_in_x << (9 + piece.tile_h + piece.tile_d);
             rows_per_step = 8u << piece.tile_h;
-            span = Tegra::Texture::CalculateSize(true, block.bytes, piece.cols, piece.rows,
+            span = Tegra::Texture::CalculateSize(true, block.bytes, piece.RowColumns(), piece.rows,
                                                  piece.slices, piece.tile_h, piece.tile_d);
         }
         const u64 end = begin + span;
@@ -8489,6 +8519,9 @@ bool Recorder::RecordList(std::span<const u64> list, size_t start, size_t& stop,
         if (const auto cause = ReplayCauseOf(op)) {
             op_timing.emplace(*cause);
         }
+        if (op == VC::Op::Dispatch) {
+            Common::FrameStats::Count(Common::FrameStats::Counter::Dispatches, 1);
+        }
         if (flight.gpu_prof) {
             flight.gpu_prof->MarkOp(Cmd(), header->op, draw.PassOpen());
         }
@@ -10503,6 +10536,7 @@ VC::StreamItem::Step SubmissionItem::Advance(bool release) {
             recorder->BindSubmission(submission);
         }
         impl.replay_seq.store(submission.seq, std::memory_order_relaxed);
+        AddressLog::Get().NoteSubmission(submission.seq);
         const u64 replayed_before = recorder->RecordsReplayed();
         while (list_index < submission.lists.size()) {
             const std::vector<u64>& list = submission.lists[list_index];

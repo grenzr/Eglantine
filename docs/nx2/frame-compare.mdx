@@ -1,0 +1,72 @@
+---
+title: NX2 Frame Compare
+---
+
+# NX2 Frame Compare
+
+`tools/nx2/frame_compare.py` compares two `capture_frame` directories from the debug server: one from the emulated GPU and one from VTX-HLE (NVN). It aligns the same passes, draws and dispatches, then ranks the inputs that differ so a black or missing surface on one path can be traced to the first differing draw input.
+
+```sh
+python3 -I tools/nx2/frame_compare.py <emulated capture dir> <nvn capture dir>
+python3 -I tools/nx2/frame_compare.py <emulated dir> <nvn dir> --limit 20 --json report.json
+python3 -I tools/nx2/frame_compare.py <emulated dir> <nvn dir> --draw 968
+python3 -I tools/nx2/frame_compare.py <emulated dir> <nvn dir> --pass 42
+python3 -I tools/nx2/frame_compare.py <emulated dir> <nvn dir> --key 23b5f4526a6b332f
+```
+
+Compare two captures of the same path for a noise baseline too: when both manifests come from the same path type the sides are labelled `A` and `B` instead of `emulated` and `NVN`.
+
+## What it reads
+
+The input is only `manifest.jsonl` plus the referenced `.raw.zst`, `.bin.zst` and `.png` files. It knows both writers, `src/video_core/renderer_vulkan/vk_frame_dump.cpp` and `src/video_core/renderer_vulkan/nvn/nvn_debug_capture.cpp`:
+
+- Native program keys are equal on both paths, so draws are matched by key tuple. Two captures of one path may also be compared.
+- The emulated manifest lists six key slots with `""` for unused stages; the NVN manifest lists only used stages in `stages`. Both are normalised to the used stage names, with the NVN task/mesh stages matched to the emulated pipeline's vertex/tessellation slots.
+- Shader hashes, GPU and device addresses, host pointers, and TIC numbers are not compared. NVN virtual addresses carrying the `0x7d00000000000000` pool base are ordinary addresses to this tool.
+- Emulated uniform buffers record only the shader-used size and hash; NVN records the descriptor's bound size. Uniform and storage buffers are therefore compared over their common prefix, and NVN's per-stage storage slot ordinals are mapped to the emulated storage slot.
+- NVN may record the same buffer with a different timing (`pass_end`, `before_dispatch`), and both writers deduplicate buffers across draws. The tool carries each buffer's last recorded state forward in draw/dispatch order before comparing.
+- Reads are lazy: only differing buffers with raw files on both sides are decompressed. `python3 -I` needs either the Python `zstandard` module or the `zstd` command-line tool; if neither is available the tool stops with an explicit error when it first needs to decompress a `.zst` file.
+
+## Matching and confidence
+
+Passes are aligned first by render-target format, size and slots and by the key sequences of their draws; consecutive passes with identical target signatures are grouped so a pass split by one path still aligns. Within each aligned pass group, draws are aligned by key tuple in order with a sequence alignment that breaks repeats using `index_count`/`instance_count`/`topology`, draw argument equality, and matching vertex/index/indirect buffer hashes. Dispatches are aligned by key tuple and grid, with launch arguments as the repeat tiebreaker.
+
+Every matched draw gets a confidence:
+
+- `strong`: same keys, equal draw arguments, and the compared vertex/index/indirect buffer hashes agree.
+- `medium`: same keys and arguments, but dynamic vertex/index content differs between runs or was not captured, or the pass target signature differs.
+- `weak`: the key tuple matched, but draw arguments disagree. Weak matches are marked in the output and are never shown as sure.
+
+A capture's missing data is never reported as a difference. Entries with `skipped` reasons, entries missing because a side's `summary.truncated` is true, and captures with no `summary` line appear under `not captured` with the reason. Capture coverage reports matched and unmatched draws, dispatches and passes on both sides.
+
+## What is compared for each match
+
+- Draw arguments: topology, indexed, index format, counts, base vertex/instance, mesh fields, indirect presence, and stream strides. Emulated decodes indirect draw arguments while NVN records the template, so the indirect resolved counts are compared only through the indirect buffer entry instead of producing false argument differences.
+- Vertex, index and indirect buffers: content hashes, sizes, and raw bytes when they differ.
+- Uniform and storage buffers by stage and slot, including the NVN driver bank, program constants and storage slots. When raw bytes differ, the tool shows the differing 16-byte rows with offsets, hex, and float views.
+- Sampled textures by stage and index/slot: format, dimensions, mip level/layer, sampler state when both manifests carry it (NVN does not record sampler state), and min/max/mean/NaN/Inf statistics.
+- Render-target outputs: pass targets, dispatch outputs and the presented image, by format, size and statistics.
+
+Missing ground truth is called out rather than invented. NVN does not record sampler state, and the two manifests do not carry condition fields by default; when `build`, `gpu`, `scene` or `switches` (or a nested `conditions` object) is present in the header, differences are printed before the findings. Otherwise the tool states that conditions are not recorded, so scene and time of day must be checked against the printed present-image paths.
+
+## Ranking and output
+
+Findings are grouped across draws: the same finding seen on many draws is one line with a count, confidence breakdown, representative side draw numbers, keys, stage and slot, values, and file paths. `tools/nx2/catalog` names are shown next to known native program keys. Findings are ordered by strength. When an emulated capture is compared with an NVN one, data that is missing, constant or broken on the emulated side comes before data that is missing only on the NVN side within the same strength, because NVN is the reference unless shown otherwise:
+
+1. Present versus missing, zero versus filled, constant or black on one side, NaN/Inf on one side. A zero-on-one-side/filled-on-the-other buffer region is the strongest signal; the output reports the zero side, the region count, the largest contiguous cluster of zero-vs-filled regions, and sample rows.
+2. Structural differences: topology, index format, buffer size, texture format/size/level, sampler state, draw/launch argument structure.
+3. Large statistical or content differences.
+4. Small numeric differences, hidden by default and shown with `--all`.
+
+Options: `--pass N`, `--key K` and `--draw N` restrict comparison output; `--limit N` sets how many top findings print (default 10); `--all` adds small numeric differences; `--json out.json` writes the full report. Output fits a terminal by default while the JSON report keeps the grouped findings, coverage, matches, conditions, warnings and not-captured entries.
+
+## Limits
+
+- Image pixels are not compared; image entries use manifest statistics (`min`/`max`/`mean`/`nan`/`inf`), formats and sizes. Use the PNG paths printed at the top to inspect a surface by eye.
+- Raw row views are 16-byte aligned samples; a huge differing region is summarised by its first and last few rows rather than every row.
+- Camera, time and animation changes make dynamic vertex content and some constants differ between two runs. That is expected noise; the tool ranks zero/filled and structural differences above numeric drift, and reports weak or medium matches separately.
+- Present image dimensions can differ between paths (for example upscaled render versus guest-crop present); that is reported as a structural finding, not hidden.
+- The comparison reads manifests into memory and lazily decompresses only the differing buffers it inspects; a large capture pair can still take seconds to write a `--json` report.
+
+The unit tests use small synthetic captures covering slot/stage normalisation, repeat disambiguation, inserted draws, zero-vs-filled detection after many unrelated differences, skipped and truncated data, self-compare, swapped argument order, malformed manifest lines, conditions, and the CLI:
+`python3 -I tools/nx2/test_frame_compare.py`.

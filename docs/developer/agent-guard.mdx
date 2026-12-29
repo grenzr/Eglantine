@@ -17,6 +17,10 @@ something, the agent does not get to stop: it receives the findings and fixes th
 The guard does not edit files itself. Shadowed names or a clash with a Windows macro need a decision
 about the code, so the agent makes the change and the guard checks the result again.
 
+When the guard blocks, errors come first, then warnings, then drift, then notes about what was not
+checked. Findings have the line budget; notes get at most five lines and only what findings leave
+over. Each line is cut to 300 characters so one long finding cannot hide the rest.
+
 ## Set it up
 
 `.claude/settings.json` is not tracked. Add these entries to the `hooks` object in your own copy and
@@ -27,6 +31,16 @@ keep the entries that are already there:
   "hooks": {
     "SessionStart": [{ "hooks": [{ "type": "command", "command": "COMMAND" }] }],
     "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "COMMAND" }] }],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|NotebookEdit",
+        "hooks": [{ "type": "command", "timeout": 30, "command": "COMMAND" }]
+      },
+      {
+        "matcher": "mcp__t3-code__delegate_task|mcp__t3-code__task_status|mcp__t3-code__task_cancel",
+        "hooks": [{ "type": "command", "timeout": 30, "command": "COMMAND" }]
+      }
+    ],
     "Stop": [{ "hooks": [{ "type": "command", "timeout": 300, "command": "COMMAND" }] }]
   }
 }
@@ -38,6 +52,10 @@ Replace each `COMMAND` with:
 guard=\"$CLAUDE_PROJECT_DIR/tools/agent-guard.py\"; [ ! -f \"$guard\" ] || python3 -I \"$guard\" hook
 ```
 
+The `PostToolUse` hooks record which files the session edited itself and which helper tasks it
+started or finished. Without them the guard treats the session as having no files of its own and no
+running helpers.
+
 Agents without Claude Code hooks, and people, run the same checks by hand. This compares with the
 merge base of `origin/nx2-experimental` and exits with 1 when there is something to fix:
 
@@ -47,9 +65,23 @@ python3 -I tools/agent-guard.py check
 
 ## What it leaves alone
 
-- Changes that were in the checkout before the session began. Later edits count even if somebody else
-  made them, because the guard cannot tell who wrote a file. The agent is told to leave those alone and
-  mention them.
+- Changes that were in the checkout before the session began. Later edits count when the session
+  made them itself through `Edit`, `Write` or `NotebookEdit`.
+- Files a helper task is still writing. A task started with `mcp__t3-code__delegate_task` is tracked
+  from the `taskId` in its result until `mcp__t3-code__task_status` reports a finished state, its
+  completion message arrives or
+  `mcp__t3-code__task_cancel` cancels it, for at most three hours. While a task runs, findings and
+  drift lines that name changed files the session did not edit itself are deferred, as are drift
+  lines that name no file or a file not changed since baseline. Findings in the session's own files
+  still block. Deferred findings are not accepted or remembered as known, so they are checked again
+  at a later Stop once no helper runs. A short system message reports deferrals once per change of
+  the deferred set, and never as the block itself.
+- Files that change while the check is running. The guard hashes changed files before and after the
+  checks; when a file's content changed during the check, its findings are deferred the same way for
+  that Stop.
+- Edits made through Bash. The guard cannot tell which session ran them, so while a helper task runs
+  they count as not the session's own and are deferred. With no helper running they are checked like
+  any other change.
 - Anything it could not check, such as a timeout or a missing `build/compile_commands.json`. This never
   stops the agent.
 - More than 24 changed C++ files at once. The rest is left to the pre-push hook.
@@ -57,5 +89,7 @@ python3 -I tools/agent-guard.py check
 After three rounds without success, or when the same findings return with nothing changed, the guard
 lets the agent stop and shows you what is still broken. The pre-push hook still blocks errors then.
 
-The guard keeps one small state file per session in `.git/eglantine-agent-guard/` and removes files
-older than 14 days.
+The guard keeps one state file and one records file per session in `.git/eglantine-agent-guard/` and
+removes files older than 14 days. The records file holds the helper tasks and session edits, so a
+`PostToolUse` hook never overwrites the state the `Stop` hook saved. Older state files without the
+newer fields still load.

@@ -1,0 +1,9 @@
+{
+ "title": "0400E95004038001",
+ "game": "Xenoblade Chronicles 2 – Nintendo Switch 2 Edition",
+ "notes": "",
+ "programs": [
+  {"key": "ac7abeecdd17ac3d", "hash": "6be3e528ca839de0", "stage": "pixel", "object": "Half-resolution environment lighting", "group": "Lighting", "how": "Frame capture and draw dump show the packed volume indices and cube array feeding two B10G11R11 targets.", "source": "7e43ec1de9, VTX-HLE, RADV, 3.0.1", "updated": "2026-12-20T09:10:10Z"},
+  {"key": "70ccb10d6ab29b8b", "hash": "51b307772b5b44d3", "stage": "pixel", "object": "Local lighting volume selection", "group": "Lighting", "how": "Atomic OR on the per-pixel volume mask and packed indices in RG32_UINT. Skipping this shader brightens the shaded stairs and crates.", "source": "7e43ec1de9, VTX-HLE, RADV, 3.0.1", "updated": "2026-12-20T09:10:10Z"}
+ ]
+}

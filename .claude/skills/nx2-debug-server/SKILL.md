@@ -15,6 +15,7 @@ Full reference: `docs/nx2/debug-mcp.mdx`, `tools/nx2/catalog/README.md`.
 - Only talk to an emulator the user launched with the debug server enabled (Qt setting **Start Debug Session Automatically** / `mcp_debug_server`, or `EDEN_NX2_DEBUG_SERVER`) or one you started via `lab_ctl.py launch --max-seconds`. Never start or stop the user's emulator.
 - Prefer live switches and tools (`nvn_switches`, `nvn_draw_skip`, `nvn_draw_dump`, `capture_frame`, `reject_shaders`) over asking for a relaunch. Do not ask for a restart when a live switch can test the hypothesis; the user works interactively and restarts lose state. Restart only when the knob is env-only, and name the exact env var and what it tests.
 - Restore every hash you reject, every `nvn_draw_skip` and `nvn_switches` change, every injected input and every memory write before finishing.
+- `reject_shaders` and `nvn_draw_skip` work on the user's game without asking first. Do not wait for a decision: say in one line what will look wrong while it runs (missing objects, sky colour through walls), then go on. The adapter watches `presents` after each change and undoes a change that stalls a presenting game; each live change is in the ledger (`changes`, `restore_all`).
 - `write_memory` needs `EDEN_NX2_DEBUG_WRITE=1` on the emulator; leave it off unless needed.
 
 ## Access
@@ -51,9 +52,15 @@ Hashes and keys must be all 16 hex digits.
 | `capture_frame` | frame dump now (`sampled`, `buffers` options); `index` builds contact sheet |
 | `capture_image` | one PNG of a capture made this session |
 | `reject_shaders` | reject/restore programs by native key or shader hash |
+| `astc_fusion` | query or toggle ASTC-to-BC fusion live |
+| `flame_graph` | Linux CPU flame graph of the running game: `record` (1-60 s, default 10), rolling `start` / `grab` / `stop` / `state`; read-only, no ledger entry |
 | `read_memory`, `search_memory`, `read_gpu_memory` | guest/GPU memory (<= 64 KiB per read) |
+| `write_memory` | debug-write guest memory (`EDEN_NX2_DEBUG_WRITE=1`); restore previous bytes |
 | `input`, `input_sequence` | buttons/sticks for exact numbers of presented frames |
 | `sample` | profiler (Windows only) |
+| `changes` | list live changes still held for this game run |
+| `restore_all` | undo every live change, newest first, reporting failures |
+| `nvn_stats` | VTX-HLE health from the log; `presents` is live |
 
 Limits: `reject_shaders` does nothing on VTX-HLE (use `nvn_draw_skip`). On VTX-HLE `nvn_draw_dump` shows guest texture descriptors and CPU guest bytes, not the host image the draw bound (scaled twin or overlap-resolved storage), so zero bytes there do not prove the pass sampled zeros; check the `capture_frame` `pass` entries. Mirror-backed pools (`read_gpu_memory` reports `backing mirror`) can also read as zeros in `nvn_draw_dump`'s guest bytes; `capture_frame` with `buffers: true` gives the bytes the GPU actually binds (`source: mirror`). On VTX-HLE `capture_frame` gives `present.png` (window picture, tone-mapped), a `present` entry with the raw guest image (`.raw.zst`, PNG, min/max/mean), `pass` colour/depth/stencil targets per render-target group, compute storage images (named `dispatch` entries), `sampled` textures when asked (`tic` and `sampled_tics` are NVN texture IDs; BC stand-ins keep host blocks plus a decoded PNG) and the frame's draw census (`pipeline` rows with `hashes`, unnamed `dispatch` rows); per-pipeline `pipeline` entries with a `draw` carry NVN stage hashes plus native `keys` (catalogue keys); `buffers` adds `draw_args`, `launch` and `buffer` entries copied from the buffer the GPU reads (`source`, `timing: pass_end` for draws, so pass-written storage shows post-pass bytes); `index` works, and `read_gpu_memory` reads the guest memory behind the NVN pools (virtual pools resolved and split at mapping ends), so un-written-back GPU writes are not visible; on the emulated GPU it writes GPU-modified data back first. `screenshot` works with the window hidden; a timed-out one is withdrawn. The adapter only resends read-only requests after a dropped connection. Wait at least 1 s after `nvn_draw_skip` / `nvn_switches` changes before sampling: the replay can sit ~30 submissions behind event waits, and a `screenshot` spans several presented frames. fps and input follow Switch 2 presents; one request at a time; no pause or frame step.
 

@@ -54,6 +54,8 @@ feature. Pure state/planning/layout tests run on CPU.
   without a Vulkan device or native BC4 images.
 - `src/tests/nvn/binding_repeats.cpp`: `[nvn][binding-repeats]` CPU-only
   comparison of the bindings of one draw in 64 with the draw before it.
+- `src/tests/nvn/image_check_repeats.cpp`: `[nvn][image-check-repeats]` CPU-only
+  reasons why a texture set is checked again (`nvn_image_check_repeats.h`).
 - `src/tests/nvn/barrier_track.cpp`: `[nvn][barrier]` CPU-only barrier tracker
   and pass-read tracker cases: read/write conflicts, disjoint and adjacent
   ranges, bucket collisions, barrier reset, write-back chains, copy-in

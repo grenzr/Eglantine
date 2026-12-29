@@ -39,7 +39,7 @@ std::optional<SparseLayout> BuildSparseLayout(const Storage& s) {
     layout.tile_width = shape->tile_cols * block.width;
     layout.tile_height = shape->tile_rows * block.height;
     if (layout.layer_size % SPARSE_TILE_BYTES != 0 ||
-        s.layout.size != layout.layer_size * (s.layout.layers ? s.layout.layers : 1) ||
+        s.layout.size > layout.layer_size * (s.layout.layers ? s.layout.layers : 1) ||
         (s.layout.layers ? s.layout.layers : 1) != s.layers) {
         return std::nullopt;
     }

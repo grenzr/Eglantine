@@ -22,13 +22,6 @@ namespace {
 using namespace AmpereExec;
 
 
-constexpr Inst WithRegisters(Inst inst, u32 rd, u32 ra, u32 rb, u32 rc) {
-    inst.w[0] = (inst.w[0] & ~0xff00ffffU) | 0 | (rd << 16) | (ra << 24) | (inst.w[0] & 0xffff);
-    inst.w[1] = (inst.w[1] & ~0xffU) | rb;
-    inst.w[2] = (inst.w[2] & ~0xffU) | rc;
-    return inst;
-}
-
 constexpr Inst Mov(u32 rd, u32 rc) {
     return {{0xff007224U | (rd << 16), 0xff, 0x078e0000U | rc, Sched}};
 }

@@ -81,6 +81,7 @@ void QtConfig::ReloadAllValues() {
     UISettings::values.recent_home_backgrounds.clear();
     UISettings::values.shortcuts.clear();
     UISettings::values.skipped_recommended_settings.clear();
+    UISettings::values.skip_hardware_warning = false;
     UISettings::values.multiplayer_ban_list = {};
     Reload();
     ReadQtValues();
@@ -316,6 +317,9 @@ void QtConfig::ReadUIValues() {
     }
     EndArray();
 
+    UISettings::values.skip_hardware_warning =
+        ReadBooleanSetting("skip_hardware_warning", false);
+
     EndGroup();
 }
 
@@ -540,6 +544,8 @@ void QtConfig::SaveUIValues() {
         WriteIntegerSetting("program_id", program_id);
     }
     EndArray();
+
+    WriteBooleanSetting("skip_hardware_warning", UISettings::values.skip_hardware_warning, false);
 
     WriteStringSetting("theme", UISettings::values.theme, std::string(UISettings::default_theme));
 

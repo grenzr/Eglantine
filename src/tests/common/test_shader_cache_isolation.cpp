@@ -16,3 +16,15 @@ TEST_CASE("The test process isolates its default shader cache", "[test-cache-iso
     CHECK(shader.filename().string().starts_with("eglantine-tests-shader-"));
     CHECK(std::getenv("EDEN_NX2_NVN_CACHE_DIR") == nullptr);
 }
+
+TEST_CASE("The test process stays out of the user profile", "[test-cache-isolation]") {
+    using Common::FS::EdenPath;
+    const auto root = Common::FS::GetEdenPath(EdenPath::ShaderDir);
+    for (int i = 0; i <= static_cast<int>(EdenPath::StreamlineDir); ++i) {
+        const auto path = Common::FS::GetEdenPath(static_cast<EdenPath>(i));
+        const auto relative = path.lexically_relative(root);
+        INFO(path.string());
+        CHECK_FALSE(relative.empty());
+        CHECK(*relative.begin() != "..");
+    }
+}

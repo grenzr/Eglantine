@@ -59,6 +59,33 @@ TEST_CASE("Dynarmic preserves live scalar and vector values across spills", "[dy
     CHECK(jit.GetPC() == (env.code_mem.size() - 1) * sizeof(u32));
 }
 
+TEST_CASE("Dynarmic compiles short blocks after long ones", "[dynarmic]") {
+    A64TestEnv env;
+    Dynarmic::A64::UserConfig config{};
+    config.callbacks = &env;
+    config.code_cache_size = 8 * 1024 * 1024;
+    Dynarmic::A64::Jit jit{config};
+
+    u64 sum = 0;
+    u64 bits = 0;
+    for (const u32 length : {700u, 1u, 90u, 9u, 1200u, 40u, 3u}) {
+        for (u32 i = 0; i < length; ++i) {
+            const u32 immediate = (i * 7 + length) % 4096;
+            env.code_mem.push_back(0x91000000 | (immediate << 10));
+            env.code_mem.push_back(0xca000421);
+            sum += immediate;
+            bits ^= sum << 1;
+        }
+        env.code_mem.push_back(0x14000001);
+    }
+    env.code_mem.push_back(0x14000000);
+    env.ticks_left = env.code_mem.size();
+    jit.Run();
+    CHECK(jit.GetRegister(0) == sum);
+    CHECK(jit.GetRegister(1) == bits);
+    CHECK(jit.GetPC() == (env.code_mem.size() - 1) * sizeof(u32));
+}
+
 namespace {
 class JournalEnv final : public A64TestEnv {
 public:

@@ -99,6 +99,9 @@ jobs:
           ((${#artifacts[@]} > 0)) || { echo "No build artifacts were downloaded" >&2; exit 1; }
           for artifact in "${artifacts[@]}"; do
             name=$(basename "$artifact")
+            if [[ "$name" == eglantine-symbols-* ]]; then
+              continue
+            fi
             appimages=("$artifact"*.AppImage)
             apks=("$artifact"*.apk)
             mac_zips=("$artifact"*.zip)

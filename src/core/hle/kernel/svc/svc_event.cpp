@@ -73,7 +73,7 @@ Result CreateEvent(Core::System& system, Handle* out_write, Handle* out_read) {
     KEvent* event = KEvent::Create(system.Kernel());
     R_UNLESS(event != nullptr, ResultOutOfResource);
 
-    event->Initialize(system.Kernel(), GetCurrentProcessPointer(system.Kernel()));
+    event->Initialize(system.Kernel(), GetCurrentProcess(system.Kernel()));
 
     event_reservation.Commit();
 

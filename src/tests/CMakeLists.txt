@@ -10,6 +10,7 @@
 add_executable(tests
     main.cpp
     audio_core/effect_restore.cpp
+    audio_core/multi_tap_biquad.cpp
     audio_core/opus_mailbox.cpp
     audio_core/output_underrun.cpp
     audio_core/renderer_hold.cpp
@@ -20,8 +21,11 @@ add_executable(tests
     visual/frame_check.cpp
     visual/frame_check.h
     visual/frame_check_tests.cpp
+    core/nx2_display_rate.cpp
     core/nx2_frame_interval.cpp
     core/nx2_video_ready.cpp
+    core/failed_gpu_start.cpp
+    core/kernel_event_owner.cpp
     core/kernel_finish_termination.cpp
     core/kernel_light_lock.cpp
     core/kernel_object_list.cpp
@@ -88,6 +92,7 @@ add_executable(tests
     common/profile_migration.cpp
     frontend_common/profile_import.cpp
     common/log_ring.cpp
+    common/log_shm.cpp
     common/range_map.cpp
     common/range_set_subtract.cpp
     common/ring_buffer.cpp
@@ -98,6 +103,7 @@ add_executable(tests
     common/unique_function.cpp
     common/zstd_compression.cpp
     input_common/switch2_native.cpp
+    input_common/synced_pointer.cpp
     core/core_timing.cpp
     core/host_wait_margin.cpp
     core/font_merge.cpp
@@ -110,6 +116,7 @@ add_executable(tests
     core/savestate_svci_command.cpp
     core/firmware_manager.cpp
     core/capture_album.cpp
+    core/late_frame_watch.cpp
     core/launch_params.cpp
     core/music_extract.cpp
     core/nup_zstd_read.cpp
@@ -241,6 +248,7 @@ add_executable(tests
     nvn/nvn_shader_containers.cpp
     nvn/pass_state.cpp
     nvn/pending_write_index.cpp
+    nvn/image_check_repeats.cpp
     nvn/image_set_memo.cpp
     nvn/input_use.cpp
     nvn/pipeline_cache.cpp

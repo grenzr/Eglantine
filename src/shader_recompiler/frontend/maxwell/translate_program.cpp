@@ -437,6 +437,9 @@ IR::Program FinalizeProgram(IR::AbstractSyntaxList&& syntax_list, Environment& e
     Optimization::BlitConstantsPass(env, program);
 
     Optimization::ApplyNvnBufferWindow(env, program);
+    if (env.IsNvnHleProgram()) {
+        Optimization::ConditionalSelectPass(program);
+    }
     Optimization::GlobalMemoryToStorageBufferPass(env, program, normalized_host_info);
     Optimization::GeometryCompactionPass(program, normalized_host_info);
     Optimization::TexturePass(env, program, normalized_host_info);

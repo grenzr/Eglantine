@@ -22,7 +22,7 @@ public:
     explicit KEvent(KernelCore& kernel);
     ~KEvent() override;
 
-    void Initialize(KernelCore& kernel, KProcess* owner);
+    void Initialize(KernelCore& kernel, KProcess& owner);
 
     void Finalize(KernelCore& kernel) override;
 

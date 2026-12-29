@@ -216,6 +216,12 @@ class SentReportsModel final : public QObject {
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
     Q_PROPERTY(bool hasStatus READ hasStatus NOTIFY statusChanged)
+    Q_PROPERTY(QVariantList messages READ messages NOTIFY messagesChanged)
+    Q_PROPERTY(bool messagesLoading READ messagesLoading NOTIFY messagesLoadingChanged)
+    Q_PROPERTY(QString messagesStatus READ messagesStatus NOTIFY messagesStatusChanged)
+    Q_PROPERTY(bool hasMessagesStatus READ hasMessagesStatus NOTIFY messagesStatusChanged)
+    Q_PROPERTY(QString replyText READ replyText WRITE setReplyText NOTIFY replyTextChanged)
+    Q_PROPERTY(bool sendingReply READ sendingReply NOTIFY sendingReplyChanged)
 
 public:
     explicit SentReportsModel(QObject* parent = nullptr);
@@ -241,9 +247,30 @@ public:
     [[nodiscard]] bool hasStatus() const {
         return !status_.isEmpty();
     }
+    [[nodiscard]] QVariantList messages() const {
+        return messages_;
+    }
+    [[nodiscard]] bool messagesLoading() const {
+        return messages_loading_;
+    }
+    [[nodiscard]] QString messagesStatus() const {
+        return messages_status_;
+    }
+    [[nodiscard]] bool hasMessagesStatus() const {
+        return !messages_status_.isEmpty();
+    }
+    [[nodiscard]] QString replyText() const {
+        return reply_text_;
+    }
+    void setReplyText(const QString& text);
+    [[nodiscard]] bool sendingReply() const {
+        return reply_sending_;
+    }
 
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void select(const QString& id);
+    Q_INVOKABLE void refreshMessages();
+    Q_INVOKABLE void sendReply();
     Q_INVOKABLE void deleteSelected();
     Q_INVOKABLE void forgetSelected();
     Q_INVOKABLE void openFolder();
@@ -254,17 +281,30 @@ signals:
     void selectedIdChanged();
     void busyChanged();
     void statusChanged();
+    void messagesChanged();
+    void messagesLoadingChanged();
+    void messagesStatusChanged();
+    void replyTextChanged();
+    void sendingReplyChanged();
     void finished();
 
 private:
     void OnDeleteFinished();
+    void ClearMessages();
+    [[nodiscard]] QString KeyFor(const QString& id) const;
 
     QVariantList reports_;
+    QVariantList messages_;
     QString selected_id_;
     QString status_;
+    QString messages_status_;
+    QString reply_text_;
     QString deleting_id_;
     QString deleting_key_;
     bool busy_{};
+    bool messages_loading_{};
+    bool reply_sending_{};
+    u64 messages_request_{};
     QFutureWatcher<bool> delete_watcher;
 };
 

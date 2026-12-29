@@ -21,10 +21,11 @@
 namespace CrashReports {
 
 constexpr int SchemaVersion = 1;
-constexpr int PolicyVersion = 3;
+constexpr int PolicyVersion = 6;
 constexpr const char* DefaultServer = "https://reports.eglantine-emu.org";
 constexpr const char* PrivacyUrl = "https://reports.eglantine-emu.org/privacy";
 constexpr int MaxDescriptionLength = 4000;
+constexpr int MaxMessageLength = 4000;
 constexpr size_t MaxAttachmentBytes = 1500 * 1024;
 constexpr size_t MaxTotalAttachmentBytes = 7500 * 1024;
 constexpr size_t MaxColorAttachments = 31;
@@ -82,6 +83,36 @@ struct SentReport {
     std::string game_id;
 };
 
+struct ReportMessage {
+    int id{};
+    std::string author;
+    std::string author_login;
+    std::string body;
+    std::string created_at;
+    bool read{};
+};
+
+struct ReportMessages {
+    bool ok{};
+    int status{};
+    std::string status_label;
+    int unread_messages{};
+    int marked_read{};
+    std::vector<ReportMessage> messages;
+    std::string error;
+};
+
+struct SendMessageResult {
+    bool ok{};
+    int status{};
+    std::string error;
+};
+
+struct UnreadSummary {
+    int unread_reports{};
+    int unread_messages{};
+};
+
 std::string ServerUrl();
 std::string CheckedServer(std::string_view url);
 std::filesystem::path Directory();
@@ -105,6 +136,11 @@ void PrunePendingReports();
 
 UploadResult Submit(const nlohmann::json& report);
 bool DeleteRemoteReport(std::string_view id, std::string_view delete_key);
+ReportMessages FetchReportMessages(std::string_view id, std::string_view delete_key,
+                                   bool mark_read = true);
+SendMessageResult SendReportMessage(std::string_view id, std::string_view delete_key,
+                                    std::string_view body);
+UnreadSummary CheckUnreadMessages();
 
 std::vector<SentReport> SentReports();
 void AddSentReport(const SentReport& report);

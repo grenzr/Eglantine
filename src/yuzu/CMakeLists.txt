@@ -291,6 +291,8 @@ add_executable(yuzu
     data_widget.ui
     ryujinx_dialog.h ryujinx_dialog.cpp ryujinx_dialog.ui
     main_window.h main_window.cpp main.ui
+    hardware_warning.h hardware_warning.cpp
+    hardware_warning_dialog.h hardware_warning_dialog.cpp
     recommended_settings_dialog.h recommended_settings_dialog.cpp
 
     configuration/system/new_user_dialog.h configuration/system/new_user_dialog.cpp configuration/system/new_user_dialog.ui
@@ -585,6 +587,11 @@ if (YUZU_QT_UI_TESTS)
     add_executable(qt-ui-tests
         tests/settings_restart_ui.cpp
         tests/settings_restart_ui.h
+        tests/hardware_warning_ui.cpp
+        tests/hardware_warning_ui.h
+        hardware_warning.cpp
+        hardware_warning_dialog.h
+        hardware_warning_dialog.cpp
         configuration/configuration_shared.cpp
         configuration/configuration_shared.h
     )

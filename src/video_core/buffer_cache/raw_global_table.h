@@ -15,7 +15,6 @@
 #include <vector>
 
 #include "common/common_types.h"
-#include "common/diag_request.h"
 
 namespace VideoCommon {
 
@@ -128,10 +127,6 @@ inline u64 TranslateRawGlobalAddressLastHit(std::span<const RawGlobalRange> rang
     last = {range.guest, range.device, range.size};
     const u64 relative{guest - range.guest};
     return relative < range.size ? range.device + relative : 0;
-}
-
-[[nodiscard]] inline bool RawGlobalFastEnabled() {
-    return Common::DiagRequest::TrySwitchEnabled("TRY_RAWGLOBAL_FAST");
 }
 
 inline void AddRawGlobalFallbackRanges(std::vector<RawGlobalRange>& ranges,

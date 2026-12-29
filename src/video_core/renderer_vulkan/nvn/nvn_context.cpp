@@ -779,6 +779,7 @@ Context::Impl::~Impl() {
         backing_stop = true;
         backing_queue.clear();
         warm_queue.clear();
+        window_queue.clear();
     }
     backing_cv.notify_all();
     if (backing_thread.joinable()) {
@@ -843,6 +844,9 @@ Context::Impl::~Impl() {
         present_target->Detach();
     }
     retired.clear();
+    standin_upgrades.active.reset();
+    standin_upgrades.ready.clear();
+    standin_upgrades.waiting.clear();
     commands.clear();
     inflight.clear();
     draw_contexts.clear();
@@ -879,6 +883,8 @@ Context::Impl::~Impl() {
         }
     }
     import_chunks.clear();
+    import_chunk_index.Clear();
+    host_windows.clear();
     {
         std::scoped_lock lock{imported_ranges_mutex};
         imported_guest_ranges.clear();
@@ -1085,8 +1091,10 @@ void Context::Impl::ReplayMain() {
             FlushSubmitBatch();
         } catch (const std::exception&) {
         }
+        DescribePendingFault();
     };
     for (;;) {
+        DescribePendingFault();
         if (!submit_batch.entries.empty() || !submit_batch.marks.empty() ||
             async_submits_pending) {
             bool idle_wait = false;
@@ -1114,14 +1122,19 @@ void Context::Impl::ReplayMain() {
                 work_cv.wait_for(lock, std::chrono::milliseconds(250),
                                  [this] { return stopping || !commands.empty(); });
             } else {
-                work_cv.wait(lock, [this] { return stopping || !commands.empty(); });
+                work_cv.wait(lock, [this] {
+                    return stopping || !commands.empty() ||
+                           fault_pending.load(std::memory_order_acquire);
+                });
             }
             if (stopping) {
                 break;
             }
             if (commands.empty()) {
                 lock.unlock();
-                PumpStreams(true);
+                if (streams_waiting) {
+                    PumpStreams(true);
+                }
                 continue;
             }
             command = std::move(commands.front());
@@ -1356,9 +1369,13 @@ void Context::Impl::NoteDeviceLost(const char* where) {
                  "[nvn] the Vulkan device was lost ({}): the replay completes every later "
                  "submission and present without running it, and the emulation is being stopped",
                  where);
-    if (std::this_thread::get_id() == replay_thread.get_id()) {
-        DescribeDeviceFault();
-    }
+    LOG_CRITICAL(Render_Vulkan,
+                 "[nvn] device lost while submission {} was replayed: {} submitted, {} completed",
+                 replay_seq.load(std::memory_order_relaxed),
+                 gpu_submitted_seq.load(std::memory_order_relaxed),
+                 completed_seq.load(std::memory_order_relaxed));
+    fault_pending.store(true, std::memory_order_release);
+    work_cv.notify_all();
     {
         std::scoped_lock lock{failure_mutex};
         if (failure_callback) {
@@ -1373,7 +1390,111 @@ void Context::Impl::NoteDeviceLost(const char* where) {
     }
 }
 
+void Context::Impl::DescribePendingFault() {
+    if (fault_pending.load(std::memory_order_acquire)) [[unlikely]] {
+        fault_pending.store(false, std::memory_order_relaxed);
+        stats.device_fault_lookups.fetch_add(1, std::memory_order_relaxed);
+        DescribeDeviceFault();
+    }
+}
+
+std::vector<FaultRange> Context::Impl::DeviceRanges() const {
+    std::vector<FaultRange> ranges;
+    const bool addressable = (pool_usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) != 0;
+    const auto add = [&](const char* kind, u64 serial, u64 guest_address, VkBuffer buffer,
+                         u64 known, u64 size) {
+        if (known == 0 && addressable && buffer != VK_NULL_HANDLE) {
+            known = device.GetLogical().GetBufferDeviceAddress(buffer);
+        }
+        if (known != 0) {
+            ranges.push_back({.kind = kind,
+                              .serial = serial,
+                              .guest = guest_address,
+                              .device = known,
+                              .size = size});
+        }
+    };
+    for (const auto& [serial, pool] : pools) {
+        if (pool->IsVirtual() || pool->pending.load(std::memory_order_acquire)) {
+            continue;
+        }
+        add("pool", serial, pool->address, pool->Handle(), pool->device_address, pool->size);
+        for (const Pool::SplitRun& run : pool->split_runs) {
+            add("split run", serial, pool->address + run.offset, *run.imported.buffer,
+                run.device_address, run.size);
+        }
+        if (pool->vram_mirror) {
+            add(pool->vram_mirror->storage ? "storage mirror" : "read-only mirror", serial,
+                pool->address, *pool->vram_mirror->buffer, 0, pool->size);
+        }
+    }
+    for (const auto& chunk : import_chunks) {
+        add("import chunk", 0, chunk->guest_base, *chunk->address_buffer, chunk->device_address,
+            chunk->size);
+    }
+    const auto add_table = [&](const char* kind, const std::shared_ptr<RawTableBuffer>& table) {
+        if (table) {
+            add(kind, 0, 0, VK_NULL_HANDLE, table->address, table->count * sizeof(RawGlobalRange));
+        }
+    };
+    add_table("raw memory table", raw_table.device);
+    add_table("raw alias table", raw_write_through_table.device);
+    const u64 kept = (std::min<u64>)(retired_address_count, retired_addresses.size());
+    ranges.insert(ranges.end(), retired_addresses.begin(), retired_addresses.begin() + kept);
+    return ranges;
+}
+
 void Context::Impl::DescribeDeviceFault() {
+    if (options.simulate_device_loss_from_seq != 0) {
+        return;
+    }
+    LOG_WARNING(Render_Vulkan, "[nvn] Vulkan device fault category: {}",
+                device.DescribeDeviceFault());
+    const Device::FaultReport* const fault = device.Fault();
+    if (fault == nullptr) {
+        return;
+    }
+    const std::vector<FaultRange> ranges = DeviceRanges();
+    LOG_CRITICAL(Render_Vulkan,
+                 "[nvn] device fault: {} known device ranges, {} destroyed so far, raw table "
+                 "generation {} of {}",
+                 ranges.size(), retired_address_count, raw_table.generation,
+                 raw_generation.load(std::memory_order_relaxed));
+    const auto describe = [](const FaultRange& range) {
+        std::string text =
+            fmt::format("{}{} (pool #{}, guest {:#x}, device {:#x}, size {:#x})",
+                        range.destroyed ? "destroyed " : "", range.kind, range.serial, range.guest,
+                        range.device, range.size);
+        if (range.destroyed) {
+            text += fmt::format(", last used by submission {}, destroyed at {}", range.last_use_seq,
+                                range.destroyed_in_seq);
+        }
+        return text;
+    };
+    for (const VkDeviceFaultAddressInfoEXT& info : fault->addresses) {
+        const u64 address = info.reportedAddress;
+        const FaultMatch match = FindFaultRanges(ranges, address, info.addressPrecision);
+        for (const FaultRange* const range : match.hits) {
+            LOG_CRITICAL(Render_Vulkan, "[nvn] fault address {:#x} is in {}", address,
+                         describe(*range));
+        }
+        if (!match.hits.empty()) {
+            continue;
+        }
+        LOG_CRITICAL(Render_Vulkan,
+                     "[nvn] fault address {:#x} is in no known range: an image, an internal buffer "
+                     "or freed memory",
+                     address);
+        if (match.below) {
+            LOG_CRITICAL(Render_Vulkan, "[nvn] {:#x} bytes after the end of {}",
+                         address - (match.below->device + match.below->size),
+                         describe(*match.below));
+        }
+        if (match.above) {
+            LOG_CRITICAL(Render_Vulkan, "[nvn] {:#x} bytes before {}",
+                         match.above->device - address, describe(*match.above));
+        }
+    }
 }
 
 void Context::Impl::NoteIfDeviceLost(const char* where) {
@@ -1786,8 +1907,93 @@ void Context::Impl::ReleaseFlight(InFlight& flight, bool gpu_complete) {
     }
 }
 
+namespace {
+
+class ReadbackLanding {
+public:
+    template <typename Write>
+    void Land(const InFlight& flight, const InFlight::Readback& readback, u64 rel, u64 size,
+              Write&& write) {
+        if (newer.empty()) {
+            write(rel, size);
+            return;
+        }
+        const u64 begin = readback.pool_offset + rel;
+        parts.assign(1, {begin, begin + size});
+        for (const Range& range : newer) {
+            if (range.pool != readback.pool || range.order <= flight.readback_order) {
+                continue;
+            }
+            for (size_t i = parts.size(); i-- > 0;) {
+                const auto [first, last] = parts[i];
+                if (range.begin >= last || first >= range.end) {
+                    continue;
+                }
+                parts.erase(parts.begin() + static_cast<std::ptrdiff_t>(i));
+                if (first < range.begin) {
+                    parts.emplace_back(first, range.begin);
+                }
+                if (range.end < last) {
+                    parts.emplace_back(range.end, last);
+                }
+            }
+        }
+        for (const auto& [first, last] : parts) {
+            write(first - readback.pool_offset, last - first);
+        }
+    }
+
+    void Finish(const InFlight& flight) {
+        const u64 order = flight.readback_order;
+        if (order == 0) {
+            return;
+        }
+        if (order == landed_through + 1) {
+            ++landed_through;
+            while (std::erase(ahead, landed_through + 1) != 0) {
+                ++landed_through;
+            }
+            std::erase_if(newer,
+                          [this](const Range& range) { return range.order <= landed_through; });
+            return;
+        }
+        ahead.push_back(order);
+        for (const InFlight::Readback& readback : flight.readbacks) {
+            const u32 rows = readback.row_bytes > 0 ? readback.row_count : 0;
+            if (rows == 0) {
+                Keep(readback, order, 0, readback.size);
+            }
+            for (u32 row = 0; row < rows; ++row) {
+                const u64 rel = static_cast<u64>(row) * readback.row_stride;
+                Keep(readback, order, rel, (std::min)(readback.row_bytes, readback.size - rel));
+            }
+        }
+    }
+
+private:
+    struct Range {
+        std::shared_ptr<Pool> pool;
+        u64 begin;
+        u64 end;
+        u64 order;
+    };
+
+    void Keep(const InFlight::Readback& readback, u64 order, u64 rel, u64 size) {
+        const u64 begin = readback.pool_offset + rel;
+        newer.push_back({readback.pool, begin, begin + size, order});
+    }
+
+    u64 landed_through{0};
+    std::vector<u64> ahead;
+    std::vector<Range> newer;
+    std::vector<std::pair<u64, u64>> parts;
+};
+
+}
+
 void Context::Impl::CompleteMain() {
     VC::FrameReportClock report_clock;
+    ReadbackLanding readback_landing;
     for (;;) {
         std::shared_ptr<InFlight> flight;
         bool queue_finish_only = false;
@@ -1842,8 +2048,31 @@ void Context::Impl::CompleteMain() {
                 .pSemaphores = &semaphore,
                 .pValues = &value,
             };
+            u32 timeouts = 0;
+            std::chrono::steady_clock::time_point first_timeout{};
+            std::chrono::steady_clock::time_point previous_timeout{};
+            std::chrono::steady_clock::duration longest_slice{};
             for (;;) {
                 const VkResult result = dld.vkWaitSemaphores(logical, &wait_info, 20'000'000);
+                if (result == VK_TIMEOUT) {
+                    const auto now = std::chrono::steady_clock::now();
+                    if (timeouts++ == 0) {
+                        first_timeout = now;
+                    } else {
+                        longest_slice = std::max(longest_slice, now - previous_timeout);
+                    }
+                    previous_timeout = now;
+                } else if (timeouts >= 5) {
+                    const auto now = std::chrono::steady_clock::now();
+                    const auto ms = [](std::chrono::steady_clock::duration time) {
+                        return std::chrono::duration_cast<std::chrono::milliseconds>(time).count();
+                    };
+                    LOG_INFO(Render_Vulkan,
+                             "[nvn] slow completion: seq {} (value {}) waited {} ms after its first "
+                             "20 ms, {} timeouts, longest {} ms, last {} ms",
+                             flight->seq, value, ms(now - first_timeout), timeouts,
+                             ms(longest_slice), ms(now - previous_timeout));
+                }
                 if (queue_finish_only && result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST) {
                     if (result != VK_TIMEOUT) {
                         if (!flight->queue_finish_wait_error) {
@@ -1911,23 +2140,23 @@ void Context::Impl::CompleteMain() {
             VC::GuestMemory* memory = guest.load(std::memory_order_acquire);
             for (const InFlight::Readback& readback : flight->readbacks) {
                 const u8* source = mapped.data() + readback.download_offset;
+                const auto write = [&](u64 rel, u64 size) {
+                    if (readback.pool->host) {
+                        std::memcpy(readback.pool->host + readback.pool_offset + rel, source + rel,
+                                    static_cast<size_t>(size));
+                    } else if (memory) {
+                        memory->Write(readback.pool->address + readback.pool_offset + rel,
+                                      source + rel, static_cast<size_t>(size));
+                    }
+                };
                 if (readback.row_count > 0 && readback.row_bytes > 0) {
                     for (u32 row = 0; row < readback.row_count; ++row) {
                         const u64 rel = static_cast<u64>(row) * readback.row_stride;
                         const u64 len = (std::min)(readback.row_bytes, readback.size - rel);
-                        if (readback.pool->host) {
-                            std::memcpy(readback.pool->host + readback.pool_offset + rel,
-                                        source + rel, static_cast<size_t>(len));
-                        } else if (memory) {
-                            memory->Write(readback.pool->address + readback.pool_offset + rel,
-                                          source + rel, static_cast<size_t>(len));
-                        }
+                        readback_landing.Land(*flight, readback, rel, len, write);
                     }
-                } else if (readback.pool->host) {
-                    std::memcpy(readback.pool->host + readback.pool_offset, source, readback.size);
-                } else if (memory) {
-                    memory->Write(readback.pool->address + readback.pool_offset, source,
-                                  readback.size);
+                } else {
+                    readback_landing.Land(*flight, readback, 0, readback.size, write);
                 }
                 if (mirror_hash_tracked) {
                     std::scoped_lock lock{readback.pool->dirty_mutex};
@@ -1942,6 +2171,7 @@ void Context::Impl::CompleteMain() {
                 }
             }
         }
+        readback_landing.Finish(*flight);
         mark_landing(2);
         if ((flight->counters || flight->gpu_spans) && counters_engine) {
             counters_engine->Complete(flight->counters.get(), flight->gpu_spans.get(),
@@ -2072,6 +2302,7 @@ void Context::Impl::CompleteMain() {
                 const u64 current = gpu_completed_seq.load(std::memory_order_relaxed);
                 if (flight->seq > current) {
                     gpu_completed_seq.store(flight->seq, std::memory_order_release);
+                    AddressLog::Get().NoteCompletion(flight->seq);
                 }
             }
 
@@ -2115,7 +2346,13 @@ void Context::Impl::CompleteMain() {
                             landing_plans, part(1), flight->readbacks.size(), landing_bytes,
                             part(2), landing_reports, part(3)));
         }
+        const auto release_start = std::chrono::steady_clock::now();
         ReleaseFlight(*flight, gpu_complete);
+        if (const auto time = std::chrono::steady_clock::now() - release_start;
+            time >= std::chrono::milliseconds{20}) {
+            LOG_INFO(Render_Vulkan, "[nvn] slow release: seq {} took {} ms", flight->seq,
+                     std::chrono::duration_cast<std::chrono::milliseconds>(time).count());
+        }
         publish();
         {
             std::scoped_lock lock{state_mutex};
@@ -2150,6 +2387,7 @@ Context::Context(const Device& device, std::mutex& submit_mutex,
 Context::~Context() = default;
 
 void Context::CreatePool(const VC::PoolDesc& desc) {
+    impl->RequestHostWindows(desc);
     impl->Enqueue(CmdCreatePool{desc}, nullptr);
 }
 
@@ -2351,7 +2589,7 @@ bool Context::WaitIdleForSaveState(std::chrono::nanoseconds timeout, std::string
         size_t backing_active = 0;
         {
             std::scoped_lock lock{impl->backing_queue_mutex};
-            backing = impl->backing_queue.size();
+            backing = impl->backing_queue.size() + impl->window_queue.size();
             backing_active = impl->backing_active;
         }
         if (stopping) {
@@ -2548,6 +2786,7 @@ ContextStats Context::Stats() const {
     };
     stats.device_lost = impl->device_lost.load(relaxed) ? 1 : 0;
     stats.dropped_after_device_loss = s.dropped_after_device_loss.load(relaxed);
+    stats.device_fault_lookups = s.device_fault_lookups.load(relaxed);
     stats.indirect_draws = s.indirect_draws.load(relaxed);
     stats.indirect_counted_draws = s.indirect_counted_draws.load(relaxed);
     stats.indirect_unsupported = s.indirect_unsupported.load(relaxed);
@@ -2562,6 +2801,7 @@ ContextStats Context::Stats() const {
         stats.driver_bank_uploads = draw.driver_bank_uploads.load(relaxed);
         stats.handle_bank_uploads = draw.handle_bank_uploads.load(relaxed);
         stats.pipeline_state_reuses = draw.pipeline_state_reuses.load(relaxed);
+        stats.repeated_descriptors = draw.repeated_descriptors.load(relaxed);
         stats.shadow_creates = draw.shadow_creates.load(relaxed);
         stats.shadow_redirects = draw.shadow_redirects.load(relaxed);
         stats.shadow_flush_segment = draw.shadow_flush_segment.load(relaxed);
@@ -3277,6 +3517,8 @@ void Context::CollectStats(std::vector<VideoCommon::Nvn::SinkStat>& out) const {
                        impl->stats.image_transitions.load()});
         out.push_back({"texture tables: entries that hold no texture (a dummy is bound)",
                        draw.table_entries_empty.load()});
+        out.push_back({"draws that kept the descriptors of the draw before them",
+                       draw.repeated_descriptors.load()});
         out.push_back({"texture sets: draws served from a remembered set",
                        draw.image_set_hits.load()});
         out.push_back({"texture sets: draws that looked their textures up",

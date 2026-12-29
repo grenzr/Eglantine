@@ -20,9 +20,12 @@ all without the user. Built on `eden-cli` (SDL frontend) and the shader lab's di
 
 ## Rules
 
-- **Always bound the run.** `launch` takes `--max-seconds` (default 900; use ~200-420), and every
-  command chain ends with `lab_ctl stop`. A forgotten hidden emulator holds the user's GPU and
-  they'll have to force-kill it.
+- **Always bound the run.** `launch` takes a positive `--max-seconds` (default 900; use ~200-420;
+  0 and negative values are refused), and every command chain ends with `lab_ctl stop`. A forgotten
+  hidden emulator holds the user's GPU and they'll have to force-kill it.
+- **One emulator at a time.** `launch` refuses when `eglantine`, `eden-cli` or `eden` already runs
+  and names its pid and command. Stop that run or, when two are really needed, pass
+  `--allow-second "<reason>"`; never kill an emulator you did not start.
 - **Keep runs short.** The user's own checks take 1-2 minutes; boot-to-save (~130 s with
   `scripts/to_gameplay.sh`) plus about 1 minute of gameplay is enough for a fix check. Don't run
   4-5 minute walks or sleep through long fixed waits. Ask before a long series of runs if the user
@@ -35,8 +38,9 @@ all without the user. Built on `eden-cli` (SDL frontend) and the shader lab's di
   gamepad, so keys do nothing), and pass `launch --config`.
 - **Never `cd` into dumps or run scripts from them.** Pass paths as arguments, and run Python
   with `-I`.
-- Check `pgrep -af 'eden-cli|eglantine'` before launching: only one instance should own the GPU.
-  When the user says they're testing manually, `lab_ctl stop` the lab instance at once.
+- `launch` checks `eglantine`, `eden-cli` and `eden` before starting; use `pgrep -af` when you need
+  to see whose run it is. Only one instance should own the GPU. When the user says they're testing
+  manually, `lab_ctl stop` the lab instance at once.
 - **Do not call the GPU busy from one utilization reading.** An idle GPU at low clocks can show 98%.
   Read utilization, clock and power for a few seconds, and look for a running emulator.
 - **Lab-run every port before the user gets the build**, at least boot-to-save plus a walk.
@@ -144,7 +148,7 @@ thread`, is a fence/split deadlock: see `references/gpu-split-hangs.md` for the 
   and capture again.
 - **Stale results across runs:** capture numbers restart per process. `launch` clears the old
   `capture-*.tga`/`draw-list-*.tsv`, and `capture` matches by mtime.
-- **Hidden runs still use the GPU fully:** keep `--max-seconds`.
+- **Hidden runs still use the GPU fully:** keep a positive `--max-seconds`.
 - **Don't `pkill -f <script name>` from a shell command that mentions that name:** it matches
   and kills your own shell, cutting the output. Stop runs with `lab_ctl stop` or by pid.
 - **Fixed boot sleeps waste most of a run.** Time a title once with a capture every 10 s (luma
@@ -157,7 +161,8 @@ thread`, is a fence/split deadlock: see `references/gpu-split-hangs.md` for the 
   compare the difference counts instead.
 - The shader lab browser UI (`EDEN_NX2_LAB=open`) and `lab_ctl` share the same files and can run
   together. The lab shows each program's shader catalogue entry and saves new names to the local
-  catalogue (`tools/nx2/catalog.py`); `catalog.py status` / `merge` before a commit (AGENTS.md).
+  catalogue (`tools/nx2/catalog.py`); the pre-commit hook runs `catalog.py status` and fails until
+  you merge and commit the JSON (AGENTS.md).
 - The debug server (`EDEN_NX2_DEBUG_SERVER`, `docs/nx2/debug-mcp.mdx`) works in `eden-cli` too:
   `input_sequence` replays exact frame-timed moves, `capture_frame` dumps the frame's passes.
 

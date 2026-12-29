@@ -22,8 +22,15 @@ Item {
     Rectangle {
         anchors.fill: parent
         color: theme.window
-        topLeftRadius: titleBar.maximized ? 0 : 8
-        topRightRadius: titleBar.maximized ? 0 : 8
+        radius: titleBar.maximized ? 0 : 8
+
+        Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            height: parent.radius
+            color: parent.color
+        }
     }
 
     MouseArea {

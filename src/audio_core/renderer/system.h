@@ -127,6 +127,7 @@ public:
 
     u32 DropVoices(CommandBuffer& command_buffer, u32 estimated_process_time, u32 time_limit);
     void ReportHeldVoices();
+    void ReportLateUpdate();
 
     f32 GetVoiceDropParameter() const;
 
@@ -186,6 +187,7 @@ private:
     bool adsp_behind{};
     u32 num_voices_dropped{};
     Sink::HeldVoiceReport held_voice_report;
+    Sink::UpdateGap update_gap;
     u64 render_start_tick{};
     f32 drop_voice_param{1.0f};
     bool adopt_attached_pools{};

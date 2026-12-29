@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include <mutex>
+
 #include "common/common_types.h"
 #include "common/vector_math.h"
 #include "common/typed_address.h"
@@ -38,6 +40,10 @@ public:
 
     void SetTransferMemoryAddress(Common::ProcessAddress t_mem, Kernel::KProcess* owner);
 
+    void ClearTransferMemory();
+
+    void ReleaseProcess(u64 process_id);
+
     void ResetTimestamp();
 
 private:
@@ -60,7 +66,9 @@ private:
 
     SevenSixAxisState next_seven_sixaxis_state{};
     Common::ProcessAddress transfer_memory{};
+    std::mutex transfer_memory_mutex;
     Kernel::KProcess* transfer_memory_owner{};
+    u64 transfer_memory_owner_id{};
     Core::HID::EmulatedConsole* console = nullptr;
 
     Core::System& system;

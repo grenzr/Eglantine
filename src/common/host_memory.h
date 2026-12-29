@@ -12,6 +12,7 @@
 #include <atomic>
 #include <memory>
 #include <optional>
+#include <span>
 #include "common/common_funcs.h"
 #include "common/common_types.h"
 #include "common/settings_enums.h"
@@ -63,6 +64,9 @@ public:
     ColdHintAction HintCold(size_t physical_offset, size_t length,
                             std::optional<size_t> virtual_offset) const;
     void MarkUsed(size_t physical_offset, size_t length);
+
+    [[nodiscard]] std::span<u8> UsedSpanAround(const void* host, size_t length,
+                                               size_t block) const;
 
     void MarkDirty(size_t physical_offset, size_t length);
 

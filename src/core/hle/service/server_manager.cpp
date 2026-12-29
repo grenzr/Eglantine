@@ -27,6 +27,7 @@
 #include "core/hle/kernel/svc_results.h"
 #include "core/hle/service/hle_ipc.h"
 #include "core/hle/service/ipc_helpers.h"
+#include "core/hle/service/kernel_helpers.h"
 #include "core/savestate/enabled.h"
 #include "core/hle/service/server_manager.h"
 #include "core/hle/service/sm/sm.h"
@@ -113,10 +114,9 @@ ServerManager::ServerManager(Core::System& system)
     m_host_process = Kernel::GetCurrentProcessPointer(system.Kernel());
     m_host_process_known = Core::SaveState::Enabled();
 
-    m_wakeup_event = Kernel::KEvent::Create(system.Kernel());
-    m_wakeup_event->Initialize(m_system.Kernel(), nullptr);
-
-    Kernel::KEvent::Register(system.Kernel(), m_wakeup_event);
+    m_wakeup_event = KernelHelpers::CreateOwnedEvent(system.Kernel(),
+                                                     Kernel::GetCurrentProcess(system.Kernel()));
+    ASSERT(m_wakeup_event != nullptr);
 
     m_wakeup_holder.emplace(std::addressof(m_wakeup_event->GetReadableEvent()));
     m_wakeup_holder->LinkToMultiWait(std::addressof(m_deferred_list));
@@ -241,12 +241,9 @@ Result ServerManager::ManageNamedPort(const std::string& service_name,
 }
 
 Result ServerManager::ManageDeferral(Kernel::KEvent** out_event) {
-    m_deferral_event = Kernel::KEvent::Create(m_system.Kernel());
+    m_deferral_event = KernelHelpers::CreateOwnedEvent(
+        m_system.Kernel(), Kernel::GetCurrentProcess(m_system.Kernel()));
     ASSERT(m_deferral_event != nullptr);
-
-    m_deferral_event->Initialize(m_system.Kernel(), nullptr);
-
-    Kernel::KEvent::Register(m_system.Kernel(), m_deferral_event);
 
     *out_event = m_deferral_event;
 

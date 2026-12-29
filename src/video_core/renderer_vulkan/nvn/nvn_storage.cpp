@@ -19,6 +19,7 @@
 #include <limits>
 #include <vector>
 
+#include "common/alignment.h"
 #include "common/assert.h"
 #include "common/boot_counter.h"
 #include "common/cityhash.h"
@@ -470,6 +471,10 @@ void Context::Impl::DetectGuestChange(Storage& s, u64 seq) {
         return;
     }
     if (s.coherency_unhashed) {
+        s.upload_cause = forced        ? "forced"
+                         : !trusted    ? "untracked"
+                         : raw_pending ? "raw write"
+                                       : "pages";
         s.coherency_unhashed = false;
         s.cpu_trusted_gen = 0;
         s.page_hashes.clear();
@@ -1379,6 +1384,8 @@ void Context::Impl::MapVirtualNow(u64 pool_serial, const std::vector<VC::Virtual
     Pool& pool = *found->second;
     if (!mappings.empty()) {
         ++pool_generation;
+        ++mkw_mapping_generation;
+        raw_generation.fetch_add(1, std::memory_order_release);
     }
     PoolIndex* const index = [&]() -> PoolIndex* {
         const auto it = storage_index.find(pool_serial);
@@ -1667,6 +1674,7 @@ void Context::Impl::NotifySparseWrite(u64 address, u64 size) {
 }
 
 void Context::Impl::NotifyCpuWriteNow(u64 address, u64 size, bool host_write) {
+    Common::FrameStats::Count(Common::FrameStats::Counter::CpuWrites, 1);
     if (!sparse_virtual_pools.empty()) {
         NotifySparseWrite(address, size);
     }
@@ -3290,6 +3298,7 @@ void Context::Impl::FlushTextureNow(CmdFlushTexture& command) {
         u64 buffer_offset;
         u64 guest_offset;
         u32 tile_h, tile_d;
+        u32 stride_alignment;
     };
     std::vector<Piece> pieces;
     u64 total = 0;
@@ -3313,6 +3322,7 @@ void Context::Impl::FlushTextureNow(CmdFlushTexture& command) {
             piece.guest_offset = static_cast<u64>(layer) * s.layout.layer_size +
                                  (linear ? 0 : TextureLevelOffset(s.desc, level));
             TextureLevelTiles(s.desc, level, piece.tile_h, piece.tile_d);
+            piece.stride_alignment = TextureLevelStrideAlignment(s.desc, level);
             total = (total + region_alignment - 1) / region_alignment * region_alignment;
             piece.buffer_offset = total;
             total += static_cast<u64>(piece.cols) * piece.rows * piece.slices * block.bytes;
@@ -3444,7 +3454,8 @@ void Context::Impl::FlushTextureNow(CmdFlushTexture& command) {
                             static_cast<size_t>(row_bytes));
             }
         } else {
-            const u64 needed = Tegra::Texture::CalculateSize(true, block.bytes, piece.cols,
+            const u32 row_columns = Common::AlignUpLog2(piece.cols, piece.stride_alignment);
+            const u64 needed = Tegra::Texture::CalculateSize(true, block.bytes, row_columns,
                                                              piece.rows, piece.slices,
                                                              piece.tile_h, piece.tile_d);
             const u64 available = storage_size - piece.guest_offset;
@@ -3457,8 +3468,8 @@ void Context::Impl::FlushTextureNow(CmdFlushTexture& command) {
             }
             Tegra::Texture::SwizzleTexture(std::span<u8>{target, static_cast<size_t>(needed)},
                                            source, block.bytes, piece.cols, piece.rows,
-                                           piece.slices, piece.tile_h, piece.tile_d, 0,
-                                           !s.desc.maxwell_gob_layout);
+                                           piece.slices, piece.tile_h, piece.tile_d,
+                                           piece.stride_alignment, !s.desc.maxwell_gob_layout);
             if (!padded.empty()) {
                 std::memcpy(storage_bytes + piece.guest_offset, padded.data(),
                             static_cast<size_t>(available));

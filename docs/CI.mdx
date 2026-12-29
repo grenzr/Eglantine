@@ -43,6 +43,10 @@ The `ci` manual dispatch offers these options:
 
 Version pushes and scheduled builds request both PGO variants. Branch builds default to no PGO variants. Linux standard and PGO builds, the sanitizer workflow, and the Dynarmic test workflow all compile with pinned Clang 23 from apt.llvm.org and link with lld. macOS does not have a PGO build, and Windows PGO is deferred.
 
+## PGO profile
+
+Every PGO build reads `eglantine.profdata` from the repository root. [PGO and LTO builds](./developer/pgo-lto) explains how to build with it, add LTO and train it again.
+
 ## Platform jobs and artifacts
 
 The reusable workflows upload artifacts named with the build commit SHA. The release workflow strips that SHA and puts the release tag in its place, so every published file names the release it came from: `eglantine-<sha>-linux-x86_64.AppImage` is published as `eglantine_v1.0.1_linux-x86_64.AppImage`, the Windows ZIP as `eglantine_v1.0.1_windows-x86_64.zip`, and a daily build as `eglantine_daily-20261211_windows-x86_64.zip`.

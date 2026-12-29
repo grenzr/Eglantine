@@ -15,16 +15,49 @@ be restarted between calls: the adapter reconnects on demand.
 """
 
 import argparse
+import atexit
 import base64
+import contextlib
+import datetime
+import importlib.util
 import json
 import os
 import socket
+import struct
 import subprocess
 import sys
+import threading
+import time
+import uuid
 
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 DEFAULT_SERVER = "127.0.0.1:6545"
 HERE = os.path.dirname(os.path.abspath(__file__))
+LEDGER_VERSION = 1
+LEDGER_FILE = "debug-ledger.json"
+LEDGER_ENV = "EDEN_NX2_DEBUG_LEDGER_DIR"
+PRE_WINDOW_S = 0.25
+SETTLE_S = 0.4
+WATCH_RISE = 2
+WATCH_TIMEOUT_S = 3.0
+WATCH_POLL_S = 0.25
+RECOVER_TIMEOUT_S = 3.0
+RECOVER_POLL_S = 0.25
+FREEZE_TOOLS = {"reject_shaders", "nvn_draw_skip", "nvn_switches", "astc_fusion"}
+FLAME_STATUS_TIMEOUT_S = 2.0
+
+
+def load_local_module(name, filename):
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, os.path.join(HERE, filename))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+flame = load_local_module("flame", "flame.py")
 
 BUTTONS = ["A", "B", "X", "Y", "L", "R", "ZL", "ZR", "Plus", "Minus", "Up", "Down", "Left", "Right",
            "StickL", "StickR"]
@@ -41,7 +74,9 @@ TOOLS = [
                        "filter and the shader hashes rejected at runtime. 'vtx_hle': the game "
                        "booted on VTX-HLE (replay context created or NVN hooks running); "
                        "'vtx_hle_hooks': the NVN hooks are running; 'graphics_path': where "
-                       "capture_frame and read_gpu_memory go now (vtx_hle, emulated or none).",
+                       "capture_frame and read_gpu_memory go now (vtx_hle, emulated or none); "
+                       "'unrestored': live changes still held by the adapter's ledger for this "
+                       "game run.",
         "inputSchema": {
             "type": "object",
             "properties": {"fps_window_ms": {"type": "integer", "minimum": 0, "maximum": 5000}},
@@ -159,6 +194,9 @@ TOOLS = [
                 "hashes": {"type": "array", "items": {"type": "string"}},
                 "reject": {"type": "boolean"},
                 "timeout_s": {"type": "integer", "minimum": 0, "maximum": 60},
+                "watch": {"type": "boolean",
+                          "description": "Watch presents after a change and undo a freeze "
+                                         "(default true)."},
             },
         },
     },
@@ -176,6 +214,9 @@ TOOLS = [
             "properties": {
                 "enable": {"type": "boolean"},
                 "timeout_s": {"type": "integer", "minimum": 1, "maximum": 60},
+                "watch": {"type": "boolean",
+                          "description": "Watch presents after a change and undo a freeze "
+                                         "(default true)."},
             },
         },
     },
@@ -365,6 +406,9 @@ TOOLS = [
                 "mode": {"type": "string", "enum": ["skip", "only"]},
                 "first": {"type": "integer", "minimum": 0},
                 "count": {"type": "integer", "minimum": 1},
+                "watch": {"type": "boolean",
+                          "description": "Watch presents after a change and undo a freeze "
+                                         "(default true)."},
             },
         },
     },
@@ -406,6 +450,9 @@ TOOLS = [
                 "action": {"type": "string", "enum": ["get", "set", "clear"]},
                 "switches": {"type": "object",
                              "additionalProperties": {"type": ["boolean", "null"]}},
+                "watch": {"type": "boolean",
+                          "description": "Watch presents after a change and undo a freeze "
+                                         "(default true)."},
             },
         },
     },
@@ -454,6 +501,60 @@ TOOLS = [
             "properties": {"census_lines": {"type": "integer", "minimum": 0, "maximum": 200}},
         },
     },
+    {
+        "name": "flame_graph",
+        "description": "CPU flame graph of the running game on Linux, attached read-only to "
+                       "the emulator that owns this debug server port (perf record -p; never "
+                       "pauses, freezes or changes the game and adds no ledger entry). 'action' "
+                       "is required: record attaches for 'seconds' (default 10, 1 to 60), "
+                       "builds the report and returns the compact result; start begins a "
+                       "background rolling recording that keeps roughly the last "
+                       "'keep_seconds' (default 30, 1 to 120) with bounded disk use, ends by "
+                       "itself when the game exits, when the adapter exits or after "
+                       "'max_minutes' (default 30), and keeps the adapter answering other "
+                       "tools; grab returns the compact result for the last kept seconds and "
+                       "leaves the rolling recording running; stop ends it and removes its "
+                       "temporary files; state reports whether one is running, since when and "
+                       "its disk use. The result has directory, absolute paths flame_html and "
+                       "summary_json, fps, frame_ms and cpu_ms_per_frame (all threads "
+                       "together) when the debug server answered, "
+                       "waiting_pct, the top 8 modules, busiest threads, top 15 functions by "
+                       "own and by total time (plumbing hidden, optional thread and module "
+                       "filters) and warnings (few samples, lost samples, wrong build). "
+                       "Needs the profiling binary with line tables; errors say whether perf "
+                       "or line tables are missing, no game runs, or a recording is already "
+                       "active.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string",
+                           "enum": ["record", "start", "grab", "stop", "state"]},
+                "seconds": {"type": "integer", "minimum": 1, "maximum": 60, "default": 10},
+                "keep_seconds": {"type": "integer", "minimum": 1, "maximum": 120,
+                                 "default": 30},
+                "max_minutes": {"type": "integer", "minimum": 1, "default": 30},
+                "thread": {"type": "string"},
+                "module": {"type": "string"},
+            },
+            "required": ["action"],
+        },
+    },
+    {
+        "name": "changes",
+        "description": "Lists the adapter's ledger of live changes still held for the running "
+                       "game: each entry has tool, changed arguments, original value, exact "
+                       "restore calls, time and an uncertain flag for a lost reply. Entries "
+                       "disappear when their tool call restores the original value and when a "
+                       "new game run starts.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "restore_all",
+        "description": "Undoes every live change in the ledger, newest first, by its recorded "
+                       "restore calls. Reports each result and keeps entries whose restore "
+                       "failed. Entries whose restore succeeded are removed.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
 ]
 
 TOOL_NAMES = {tool["name"] for tool in TOOLS}
@@ -481,6 +582,194 @@ def retry_safe(method, params):
 
 class EmulatorError(Exception):
     pass
+
+
+class MaybeApplied(EmulatorError):
+    pass
+
+
+def ledger_dir():
+    env = os.environ.get(LEDGER_ENV)
+    if env:
+        return os.path.expanduser(env)
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA") or os.path.join(
+            os.path.expanduser("~"), "AppData", "Local")
+    else:
+        base = os.environ.get("XDG_STATE_HOME") or os.path.join(
+            os.path.expanduser("~"), ".local", "state")
+    return os.path.join(base, "eglantine")
+
+
+def canonical_hash(value):
+    text = str(value).lower()
+    return text[2:] if text.startswith("0x") else text
+
+
+def same_run(stored, status, wall_now):
+    for key in ("program_id", "title", "build", "scm_rev"):
+        if stored.get(key) is not None and status.get(key) is not None \
+                and stored[key] != status[key]:
+            return False
+    if status.get("powered_on") is False:
+        return False
+    presents = status.get("presents")
+    if isinstance(stored.get("presents"), int) and isinstance(presents, int) \
+            and presents < stored["presents"]:
+        return False
+    uptime = status.get("uptime_s")
+    stored_uptime = stored.get("uptime_s")
+    if isinstance(uptime, (int, float)) and isinstance(stored_uptime, (int, float)) \
+            and uptime + 1.0 < stored_uptime:
+        return False
+    if isinstance(uptime, (int, float)) and isinstance(stored_uptime, (int, float)) \
+            and stored.get("boot_wall") is not None:
+        if uptime > stored_uptime + 0.01 \
+                and abs((wall_now - uptime) - stored["boot_wall"]) > 2.0:
+            return False
+    return True
+
+
+def run_record(status, wall_now):
+    uptime = status.get("uptime_s")
+    return {
+        "program_id": status.get("program_id"),
+        "title": status.get("title"),
+        "build": status.get("build"),
+        "scm_rev": status.get("scm_rev"),
+        "presents": status.get("presents"),
+        "uptime_s": uptime,
+        "boot_wall": wall_now - uptime if isinstance(uptime, (int, float)) else None,
+    }
+
+
+def empty_ledger():
+    return {"version": LEDGER_VERSION, "run": None, "entries": []}
+
+
+class Ledger:
+    """One JSON file shared by adapter processes, locked and replaced atomically."""
+
+    def __init__(self, state_dir=None):
+        self.directory = os.path.abspath(os.path.expanduser(state_dir or ledger_dir()))
+        self.path = os.path.join(self.directory, LEDGER_FILE)
+        self.lock_path = self.path + ".lock"
+
+    @contextlib.contextmanager
+    def locked(self):
+        os.makedirs(self.directory, exist_ok=True)
+        descriptor = os.open(self.lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            if os.name == "nt":
+                import msvcrt
+                if os.fstat(descriptor).st_size == 0:
+                    os.write(descriptor, b"\0")
+                os.lseek(descriptor, 0, os.SEEK_SET)
+                while True:
+                    try:
+                        msvcrt.locking(descriptor, msvcrt.LK_LOCK, 1)
+                        break
+                    except OSError:
+                        continue
+                try:
+                    yield
+                finally:
+                    os.lseek(descriptor, 0, os.SEEK_SET)
+                    msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(descriptor, fcntl.LOCK_EX)
+                try:
+                    yield
+                finally:
+                    fcntl.flock(descriptor, fcntl.LOCK_UN)
+        finally:
+            os.close(descriptor)
+
+    def _load(self):
+        try:
+            with open(self.path, "r", encoding="utf-8") as file:
+                data = json.load(file)
+        except (FileNotFoundError, ValueError):
+            return empty_ledger()
+        if not isinstance(data, dict):
+            return empty_ledger()
+        data.setdefault("version", LEDGER_VERSION)
+        data.setdefault("run", None)
+        if not isinstance(data.get("entries"), list):
+            data["entries"] = []
+        return data
+
+    def _save(self, data):
+        temporary = f"{self.path}.tmp.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}"
+        try:
+            with open(temporary, "w", encoding="utf-8") as file:
+                json.dump(data, file, indent=1, sort_keys=True)
+                file.write("\n")
+                file.flush()
+                os.fsync(file.fileno())
+            os.replace(temporary, self.path)
+        finally:
+            if os.path.exists(temporary):
+                try:
+                    os.unlink(temporary)
+                except OSError:
+                    pass
+
+    def snapshot(self):
+        with self.locked():
+            return self._load()
+
+    def entries_for(self, status, wall_now=None):
+        wall_now = time.time() if wall_now is None else wall_now
+        with self.locked():
+            data = self._load()
+            entries = data.get("entries", [])
+            if not entries:
+                return []
+            run = data.get("run")
+            if not run or not same_run(run, status, wall_now):
+                data["entries"] = []
+                data["run"] = run_record(status, wall_now)
+                self._save(data)
+                return []
+            return entries
+
+    def update(self, mutate):
+        with self.locked():
+            data = self._load()
+            result = mutate(data)
+            self._save(data)
+            return result
+
+    def remove(self, entry_id):
+        with self.locked():
+            data = self._load()
+            entries = data.get("entries", [])
+            kept = [entry for entry in entries if entry.get("id") != entry_id]
+            if len(kept) != len(entries):
+                data["entries"] = kept
+                self._save(data)
+                return True
+            return False
+
+
+def is_change(name, params):
+    if name == "reject_shaders":
+        return bool(params.get("hashes"))
+    if name in ("nvn_draw_skip", "nvn_switches"):
+        return params.get("action", "get") != "get"
+    if name == "astc_fusion":
+        return params.get("enable") is not None
+    return name in ("log_filter", "write_memory")
+
+
+def is_restore_hint(name, params):
+    if name == "reject_shaders":
+        return params.get("reject", True) is False
+    if name in ("nvn_draw_skip", "nvn_switches"):
+        return params.get("action") == "clear"
+    return False
 
 
 class Emulator:
@@ -542,18 +831,23 @@ class Emulator:
             except (ConnectionRefusedError, socket.timeout) as error:
                 self.close()
                 if isinstance(error, socket.timeout):
+                    if sent and not retry_safe(method, params):
+                        raise MaybeApplied(
+                            f"no answer within {timeout} s; {method} may have run already: "
+                            "check its effect (status, log_tail) before calling it again"
+                        ) from error
                     raise EmulatorError(f"no answer within {timeout} s") from error
                 raise EmulatorError(
                     f"nothing listens on {self.host}:{self.port}: start Eglantine with "
                     f"EDEN_NX2_DEBUG_SERVER={self.host}:{self.port} and boot a game") from error
             except OSError as error:
                 self.close()
-                if attempt == 1:
-                    raise EmulatorError(str(error)) from error
                 if sent and not retry_safe(method, params):
-                    raise EmulatorError(
+                    raise MaybeApplied(
                         f"{error}; {method} was not sent again because it may have run already: "
                         "check its effect (status, log_tail) before calling it again") from error
+                if attempt == 1:
+                    raise EmulatorError(str(error)) from error
         if "error" in response:
             raise EmulatorError(response["error"])
         return response.get("result")
@@ -578,9 +872,505 @@ def text(value):
 
 
 class Adapter:
-    def __init__(self, emulator):
+    def __init__(self, emulator, ledger=None, clock=None, sleep=None, wall_clock=None,
+                 ledger_dir=None, flame_api=None):
         self.emulator = emulator
         self.captures = set()
+        self.ledger = ledger or Ledger(ledger_dir)
+        self.clock = clock or time.monotonic
+        self.sleep = sleep or time.sleep
+        self.wall_clock = wall_clock or time.time
+        self.flame_api = flame_api or flame
+        self.flame_rolling = None
+        self._flame_record_active = False
+        self._flame_lock = threading.RLock()
+        self._flame_atexit = False
+
+    def _flame_address(self):
+        return f"{self.emulator.host}:{self.emulator.port}"
+
+    def _flame_status(self):
+        status_emulator = Emulator(self._flame_address())
+        try:
+            result = status_emulator.call(
+                "status", {"fps_window_ms": 0}, FLAME_STATUS_TIMEOUT_S)
+            answered_at = time.monotonic()
+            presents = result.get("presents")
+            graphics_path = result.get("graphics_path")
+            return {
+                "available": True,
+                "presents": presents if isinstance(presents, int)
+                and not isinstance(presents, bool) else None,
+                "graphics_path": graphics_path if isinstance(graphics_path, str) else None,
+                "note": "debug server answered",
+                "monotonic": answered_at,
+            }
+        except (EmulatorError, OSError, ValueError) as error:
+            return {
+                "available": False,
+                "presents": None,
+                "graphics_path": None,
+                "note": f"debug server did not answer: {error}",
+                "monotonic": time.monotonic(),
+            }
+        finally:
+            status_emulator.close()
+
+    @staticmethod
+    def _flame_number(arguments, key, default, minimum=None, maximum=None):
+        value = arguments.get(key, default)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise EmulatorError(f"{key} must be a number")
+        number = float(value)
+        if minimum is not None and number < minimum:
+            raise EmulatorError(f"{key} must be at least {minimum}")
+        if maximum is not None and number > maximum:
+            raise EmulatorError(f"{key} must be at most {maximum}")
+        return number
+
+    def _flame_arguments(self, arguments):
+        if not isinstance(arguments, dict):
+            raise EmulatorError("flame_graph arguments must be an object")
+        action = arguments.get("action")
+        if action not in ("record", "start", "grab", "stop", "state"):
+            raise EmulatorError(
+                "flame_graph action must be record, start, grab, stop or state")
+        seconds = self._flame_number(arguments, "seconds", 10.0, 1.0, 60.0)
+        keep = self._flame_number(
+            arguments, "keep_seconds", flame.DEFAULT_KEEP_SECONDS, 1.0,
+            flame.MAX_KEEP_SECONDS)
+        if int(keep) != keep:
+            raise EmulatorError("keep_seconds must be an integer")
+        max_minutes = self._flame_number(
+            arguments, "max_minutes", flame.DEFAULT_MAX_MINUTES, 1.0)
+        thread = arguments.get("thread")
+        module = arguments.get("module")
+        if thread is not None and not isinstance(thread, str):
+            raise EmulatorError("thread must be a string")
+        if module is not None and not isinstance(module, str):
+            raise EmulatorError("module must be a string")
+        return action, seconds, int(keep), max_minutes, thread, module
+
+    def _flame_raise(self, error):
+        if isinstance(error, EmulatorError):
+            raise error
+        raise EmulatorError(str(error)) from error
+
+    def _flame_record(self, arguments):
+        action, seconds, keep, max_minutes, thread, module = self._flame_arguments(arguments)
+        if action == "state":
+            return self._flame_state()
+        if action == "stop":
+            return self._flame_stop()
+        if action == "grab":
+            return self._flame_grab(thread, module)
+        with self._flame_lock:
+            rolling = self.flame_rolling
+            if rolling is not None and rolling.state().get("running"):
+                raise EmulatorError(
+                    "two recordings at once are not supported: a rolling recording is "
+                    "already running; call flame_graph action stop first")
+            if rolling is not None:
+                self.flame_rolling = None
+                self._flame_unregister_atexit()
+            if self._flame_record_active:
+                raise EmulatorError(
+                    "two recordings at once are not supported: another flame recording is "
+                    "running")
+            if action == "record":
+                self._flame_record_active = True
+            else:
+                try:
+                    recorder = self.flame_api.start_rolling_recording(
+                        keep_seconds=keep, max_minutes=max_minutes,
+                        debug_address=self._flame_address(),
+                        status_provider=self._flame_status)
+                except (flame.FlameError, OSError, ValueError) as error:
+                    self._flame_raise(error)
+                self.flame_rolling = recorder
+                self._flame_register_atexit()
+                return recorder.state()
+        try:
+            recorded = self.flame_api.record_flame(
+                seconds, debug_address=self._flame_address(),
+                status_provider=self._flame_status)
+            analysis = self.flame_api.report_recording(recorded["directory"])
+            return self.flame_api.compact_report(
+                analysis.summary, thread=thread, module=module)
+        except (flame.FlameError, OSError, ValueError) as error:
+            self._flame_raise(error)
+        finally:
+            with self._flame_lock:
+                self._flame_record_active = False
+
+    def _flame_state(self):
+        with self._flame_lock:
+            recorder = self.flame_rolling
+            if recorder is None:
+                return {"running": False, "since": None, "disk_bytes": 0, "disk_mb": 0.0}
+            state = recorder.state()
+            if not state.get("running"):
+                self.flame_rolling = None
+                self._flame_unregister_atexit()
+            return state
+
+    def _flame_stop(self):
+        with self._flame_lock:
+            recorder = self.flame_rolling
+            if recorder is None:
+                return {"running": False, "since": None, "disk_bytes": 0, "disk_mb": 0.0,
+                        "stopped": False}
+            self.flame_rolling = None
+            self._flame_unregister_atexit()
+        try:
+            return recorder.stop()
+        except (flame.FlameError, OSError) as error:
+            self._flame_raise(error)
+
+    def _flame_grab(self, thread, module):
+        with self._flame_lock:
+            recorder = self.flame_rolling
+        if recorder is None:
+            raise EmulatorError(
+                "no rolling recording is running; call flame_graph action start first")
+        try:
+            result = recorder.grab(thread=thread, module=module)
+        except (flame.FlameError, OSError, ValueError) as error:
+            self._flame_raise(error)
+        if not recorder.state().get("running"):
+            with self._flame_lock:
+                if self.flame_rolling is recorder:
+                    self.flame_rolling = None
+                    self._flame_unregister_atexit()
+        return result
+
+    def _flame_register_atexit(self):
+        if not self._flame_atexit:
+            atexit.register(self.close)
+            self._flame_atexit = True
+
+    def _flame_unregister_atexit(self):
+        if self._flame_atexit:
+            atexit.unregister(self.close)
+            self._flame_atexit = False
+
+    def flame_graph(self, arguments):
+        return self._flame_record(arguments)
+
+    def close(self):
+        with self._flame_lock:
+            recorder = self.flame_rolling
+            self.flame_rolling = None
+            self._flame_unregister_atexit()
+        if recorder is not None:
+            try:
+                recorder.close()
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+    def _timeout(self, name, params):
+        return max(int(params.get("timeout_s", default_timeout(name, params))), 1) + 30
+
+    def _fetch_status(self):
+        return self.emulator.call("status", {"fps_window_ms": 0}, 15)
+
+    def _fetch_presents(self):
+        result = self._fetch_status()
+        presents = result.get("presents")
+        if not isinstance(presents, (int, float)):
+            raise EmulatorError("status carries no presents count")
+        return presents
+
+    @staticmethod
+    def _skip_state(state):
+        return {"mode": state.get("mode", "skip"),
+                "hashes": sorted(canonical_hash(value) for value in state.get("hashes", [])),
+                "first": state.get("first", 0),
+                "count": state.get("count")}
+
+    @staticmethod
+    def _switches_state(result):
+        switches = result.get("switches", {})
+        if not isinstance(switches, dict):
+            return {}
+        return {name: info.get("override") if isinstance(info, dict) else info
+                for name, info in switches.items()}
+
+    @staticmethod
+    def _write_hex(params):
+        if "f32" in params:
+            data = b"".join(struct.pack("<f", float(value)) for value in params.get("f32") or [])
+            return data.hex()
+        return str(params.get("hex", "")).lower()
+
+    def _read_original(self, name, params, status_before):
+        if name == "log_filter":
+            return status_before.get("log_filter", "")
+        if name == "reject_shaders":
+            result = self.emulator.call("reject_shaders", {}, self._timeout(name, {}))
+            return sorted(canonical_hash(value) for value in result.get("rejected", []))
+        if name == "nvn_draw_skip":
+            result = self.emulator.call("nvn_draw_skip", {"action": "get"},
+                                        self._timeout(name, {"action": "get"}))
+            return self._skip_state(result)
+        if name == "nvn_switches":
+            result = self.emulator.call("nvn_switches", {"action": "get"},
+                                        self._timeout(name, {"action": "get"}))
+            return self._switches_state(result)
+        if name == "astc_fusion":
+            result = self.emulator.call("astc_fusion", {}, self._timeout(name, {}))
+            return result.get("enabled")
+        if name == "write_memory":
+            data = self._write_hex(params)
+            size = len(data) // 2
+            if size < 1 or size > 4096:
+                raise EmulatorError("write 1 to 4096 bytes")
+            query = {"address": params["address"], "size": size, "as": "hex"}
+            result = self.emulator.call("read_memory", query, self._timeout("read_memory", query))
+            return str(result.get("hex", "")).lower()
+        return None
+
+    def _state_after(self, name, params, result, original):
+        if name == "reject_shaders":
+            if "rejected" not in result:
+                return original
+            return sorted(canonical_hash(value) for value in result.get("rejected", []))
+        if name == "nvn_draw_skip":
+            if "mode" not in result or "hashes" not in result:
+                return original
+            return self._skip_state(result)
+        if name == "nvn_switches":
+            if "switches" not in result:
+                return original
+            return self._switches_state(result)
+        if name == "astc_fusion":
+            if result.get("applied"):
+                return result.get("enabled")
+            if result.get("queued"):
+                return result.get("requested")
+            return original
+        if name == "log_filter":
+            return result.get("filter", params.get("filter"))
+        if name == "write_memory":
+            return self._write_hex(params)
+        return original
+
+    @staticmethod
+    def _restore_calls(name, params, original, after):
+        if name == "reject_shaders":
+            original = original or []
+            after = after or []
+            added = [value for value in after if value not in original]
+            removed = [value for value in original if value not in after]
+            calls = []
+            if added:
+                calls.append({"method": "reject_shaders",
+                              "params": {"hashes": added, "reject": False}})
+            if removed:
+                calls.append({"method": "reject_shaders",
+                              "params": {"hashes": removed, "reject": True}})
+            return calls
+        if name == "nvn_draw_skip":
+            state = original or {"mode": "skip", "hashes": [], "first": 0, "count": None}
+            restore = {"action": "set", "hashes": list(state.get("hashes", [])),
+                       "mode": state.get("mode", "skip")}
+            if state.get("count") is not None:
+                restore["first"] = state.get("first", 0)
+                restore["count"] = state["count"]
+            return [{"method": name, "params": restore}]
+        if name == "nvn_switches":
+            overrides = original or {}
+            if not any(value is not None for value in overrides.values()):
+                restore = {"action": "clear"}
+            else:
+                restore = {"action": "set", "switches": dict(overrides)}
+            return [{"method": name, "params": restore}]
+        if name == "astc_fusion":
+            enable = original if isinstance(original, bool) else False
+            return [{"method": name, "params": {"enable": enable}}]
+        if name == "log_filter":
+            return [{"method": name, "params": {"filter": original}}]
+        if name == "write_memory":
+            return [{"method": name,
+                     "params": {"address": params["address"], "hex": original}}]
+        return []
+
+    def _uncertain_restore_calls(self, name, params, original):
+        if name == "reject_shaders":
+            original = original or []
+            hashes = sorted({canonical_hash(value) for value in params.get("hashes", [])})
+            if params.get("reject", True):
+                added = [value for value in hashes if value not in original]
+                return [{"method": name, "params": {"hashes": added, "reject": False}}] \
+                    if added else []
+            removed = [value for value in hashes if value in original]
+            return [{"method": name, "params": {"hashes": removed, "reject": True}}] \
+                if removed else []
+        return self._restore_calls(name, params, original, original)
+
+    @staticmethod
+    def _time_text(wall_now):
+        return datetime.datetime.fromtimestamp(
+            wall_now, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def _record_change(self, status_before, status_wall, name, params, original, after,
+                       restore):
+        wall_now = self.wall_clock()
+        stamp = self._time_text(wall_now)
+
+        def same_target(entry):
+            return entry.get("tool") == name and (
+                name != "write_memory"
+                or entry["changed"].get("address") == params.get("address"))
+
+        def mutate(data):
+            run = data.get("run")
+            if not run or not same_run(run, status_before, status_wall):
+                data["entries"] = []
+                data["run"] = run_record(status_before, status_wall)
+            entries = data["entries"]
+            match = None
+            for index, entry in enumerate(entries):
+                if same_target(entry) and entry.get("original") == after:
+                    match = index
+                    break
+            if match is not None:
+                data["entries"] = [entry for index, entry in enumerate(entries)
+                                   if not (index >= match and same_target(entry))]
+                return None
+            entry = {"id": uuid.uuid4().hex[:12], "tool": name, "changed": params,
+                     "original": original, "after": after, "restore": restore,
+                     "time": stamp, "uncertain": False}
+            entries.append(entry)
+            return entry["id"]
+
+        return self.ledger.update(mutate)
+
+    def _record_uncertain(self, status_before, status_wall, name, params, original, restore):
+        wall_now = self.wall_clock()
+        stamp = self._time_text(wall_now)
+
+        def mutate(data):
+            run = data.get("run")
+            if not run or not same_run(run, status_before, status_wall):
+                data["entries"] = []
+                data["run"] = run_record(status_before, status_wall)
+            entry = {"id": uuid.uuid4().hex[:12], "tool": name, "changed": params,
+                     "original": original, "after": None, "restore": restore,
+                     "time": stamp, "uncertain": True}
+            data["entries"].append(entry)
+            return entry["id"]
+
+        return self.ledger.update(mutate)
+
+    def _invoke_restore(self, calls):
+        errors = []
+        for call in calls:
+            method = call["method"]
+            params = dict(call.get("params") or {})
+            try:
+                self.emulator.call(method, params, self._timeout(method, params))
+            except (EmulatorError, KeyError) as error:
+                errors.append(f"{method}: {error}")
+        if errors:
+            raise EmulatorError("; ".join(errors))
+
+    def _read_presents(self, fallback):
+        try:
+            return self._fetch_presents()
+        except EmulatorError:
+            return fallback
+
+    def _check_freeze(self, entry_id, restore, baseline, rising):
+        watch = {"presents_before": baseline, "presents_after": baseline,
+                 "frozen": False, "undone": False, "recovered": False}
+        if not rising:
+            watch["presents_after"] = self._read_presents(baseline)
+            return watch
+        self.sleep(SETTLE_S)
+        settled = last = self._read_presents(baseline)
+        healthy = False
+        deadline = self.clock() + WATCH_TIMEOUT_S
+        while self.clock() < deadline:
+            remaining = deadline - self.clock()
+            self.sleep(min(WATCH_POLL_S, max(remaining, 0.0)))
+            last = self._read_presents(last)
+            if last - settled >= WATCH_RISE:
+                healthy = True
+                break
+        watch["presents_after"] = last
+        if healthy:
+            return watch
+        watch["frozen"] = True
+        try:
+            self._invoke_restore(restore)
+        except EmulatorError as error:
+            watch["undo_error"] = str(error)
+            return watch
+        watch["undone"] = True
+        self.ledger.remove(entry_id)
+        recovered = False
+        recovered_presents = last
+        current = self._read_presents(last)
+        if current > last:
+            recovered = True
+            recovered_presents = current
+        else:
+            deadline = self.clock() + RECOVER_TIMEOUT_S
+            while self.clock() < deadline:
+                remaining = deadline - self.clock()
+                self.sleep(min(RECOVER_POLL_S, max(remaining, 0.0)))
+                current = self._read_presents(recovered_presents)
+                if current > last:
+                    recovered = True
+                    recovered_presents = current
+                    break
+        watch["recovered"] = recovered
+        if recovered:
+            watch["presents_recovered"] = recovered_presents
+        return watch
+
+    def _attach_unrestored(self, result):
+        result["unrestored"] = self.ledger.entries_for(result, self.wall_clock())
+        return result
+
+    def changes(self):
+        entries = self.ledger.snapshot().get("entries", [])
+        if entries:
+            try:
+                status = self._fetch_status()
+            except EmulatorError:
+                status = None
+            if status is not None:
+                entries = self.ledger.entries_for(status, self.wall_clock())
+        return {"count": len(entries), "entries": entries, "unrestored": entries}
+
+    def restore_all(self, arguments):
+        entries = self.ledger.snapshot().get("entries", [])
+        if entries:
+            status = self._fetch_status()
+            entries = self.ledger.entries_for(status, self.wall_clock())
+        results = []
+        restored = failed = 0
+        for entry in reversed(entries):
+            calls = entry.get("restore") or []
+            try:
+                if not calls and not entry.get("uncertain"):
+                    raise EmulatorError("no restore call recorded")
+                if calls:
+                    self._invoke_restore(calls)
+            except EmulatorError as error:
+                failed += 1
+                results.append({"id": entry.get("id"), "tool": entry.get("tool"),
+                                "restored": False, "error": str(error)})
+            else:
+                restored += 1
+                self.ledger.remove(entry.get("id"))
+                results.append({"id": entry.get("id"), "tool": entry.get("tool"),
+                                "restored": True})
+        remaining = self.ledger.snapshot().get("entries", [])
+        return {"restored": restored, "failed": failed, "results": results,
+                "remaining": remaining, "count": len(remaining)}
 
     def run(self, name, arguments):
         """Runs one tool; returns its result and the PNG it produced, if any."""
@@ -588,10 +1378,53 @@ class Adapter:
             raise EmulatorError(f"unknown tool {name}")
         if name == "capture_image":
             return self.capture_image(arguments)
+        if name == "flame_graph":
+            return self.flame_graph(arguments), None
+        if name == "changes":
+            return self.changes(), None
+        if name == "restore_all":
+            return self.restore_all(arguments), None
         params = dict(arguments)
+        watch = params.pop("watch", True) is not False
         index = params.pop("index", False)
-        timeout = max(int(params.get("timeout_s", default_timeout(name, params))), 1) + 30
-        result = self.emulator.call(name, params, timeout)
+        timeout = self._timeout(name, params)
+        changing = is_change(name, params)
+        restore_hint = is_restore_hint(name, params)
+        status_before = original = None
+        status_wall = None
+        baseline = None
+        rising = False
+        if changing:
+            status_before = self._fetch_status()
+            status_wall = self.wall_clock()
+            original = self._read_original(name, params, status_before)
+            if watch and name in FREEZE_TOOLS and not restore_hint:
+                try:
+                    before = self._fetch_presents()
+                    self.sleep(PRE_WINDOW_S)
+                    baseline = self._fetch_presents()
+                    rising = baseline > before
+                except EmulatorError:
+                    baseline = None
+        try:
+            result = self.emulator.call(name, params, timeout)
+        except MaybeApplied as error:
+            if changing:
+                restore = self._uncertain_restore_calls(name, params, original)
+                self._record_uncertain(status_before, status_wall, name, params, original,
+                                       restore)
+            raise
+        if name == "status":
+            result = self._attach_unrestored(result)
+        if changing:
+            after = self._state_after(name, params, result, original)
+            if after != original:
+                restore = self._restore_calls(name, params, original, after)
+                entry_id = self._record_change(status_before, status_wall, name, params,
+                                               original, after, restore)
+                if entry_id is not None and watch and name in FREEZE_TOOLS \
+                        and not restore_hint and baseline is not None:
+                    result["watch"] = self._check_freeze(entry_id, restore, baseline, rising)
         if name == "screenshot":
             png = result.pop("png_base64", None)
             return result, base64.b64decode(png) if png else None
@@ -658,19 +1491,24 @@ class Adapter:
 
 
 def serve(adapter, stdin, stdout):
-    for line in stdin:
-        if not line.strip():
-            continue
-        try:
-            message = json.loads(line)
-        except ValueError:
-            response = {"jsonrpc": "2.0", "id": None,
-                        "error": {"code": -32700, "message": "parse error"}}
-        else:
-            response = adapter.handle(message)
-        if response is not None:
-            stdout.write(json.dumps(response) + "\n")
-            stdout.flush()
+    try:
+        for line in stdin:
+            if not line.strip():
+                continue
+            try:
+                message = json.loads(line)
+            except ValueError:
+                response = {"jsonrpc": "2.0", "id": None,
+                            "error": {"code": -32700, "message": "parse error"}}
+            else:
+                response = adapter.handle(message)
+            if response is not None:
+                stdout.write(json.dumps(response) + "\n")
+                stdout.flush()
+    finally:
+        close = getattr(adapter, "close", None)
+        if close is not None:
+            close()
 
 
 def call_once(adapter, request_text, out, stdout):
@@ -703,9 +1541,12 @@ def main():
     parser.add_argument("--out", metavar="PNG", help="with --call: where to save the PNG")
     args = parser.parse_args()
     adapter = Adapter(Emulator(args.server))
-    if args.call is not None:
-        sys.exit(call_once(adapter, args.call, args.out, sys.stdout))
-    serve(adapter, sys.stdin, sys.stdout)
+    try:
+        if args.call is not None:
+            sys.exit(call_once(adapter, args.call, args.out, sys.stdout))
+        serve(adapter, sys.stdin, sys.stdout)
+    finally:
+        adapter.close()
 
 
 if __name__ == "__main__":

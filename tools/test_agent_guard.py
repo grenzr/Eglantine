@@ -31,6 +31,10 @@ with open(root / "calls.log", "a", encoding="utf-8") as log:
 config_path = root / "portability.json"
 config = json.loads(config_path.read_text(encoding="utf-8")) if config_path.exists() else {}
 time.sleep(float(config.get("sleep", 0)))
+for item in config.get("write", []):
+    target = root / item["path"]
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(item["content"], encoding="utf-8")
 if "raw" in config:
     print(config["raw"])
     sys.exit(int(config.get("exit", 0)))
@@ -121,6 +125,42 @@ class AgentGuardTest(unittest.TestCase):
     def prompt(self, session="s1"):
         return self.run_hook({"session_id": session, "hook_event_name": "UserPromptSubmit"})
 
+    def post(self, tool, tool_input=None, tool_response=None, session="s1", **extra):
+        event = {
+            "session_id": session,
+            "hook_event_name": "PostToolUse",
+            "tool_name": tool,
+            "tool_input": tool_input if tool_input is not None else {},
+            "tool_response": tool_response,
+        }
+        event.update(extra)
+        return self.run_hook(event)
+
+    def delegate(self, task_id, session="s1", response=None, shape="dict"):
+        if response is None:
+            response = self.shape(task_id, shape)
+        return self.post("mcp__t3-code__delegate_task", {}, response, session=session)
+
+    def shape(self, task_id, shape):
+        payload = {"taskId": task_id, "workState": "working", "status": "working"}
+        if shape == "dict":
+            return payload
+        if shape == "string":
+            return json.dumps(payload)
+        if shape == "list":
+            return [{"type": "text", "text": json.dumps(payload)}]
+        return payload
+
+    def finish_shape(self, task_id, shape):
+        payload = {"taskId": task_id, "workState": "result_available", "status": "completed"}
+        if shape == "dict":
+            return payload
+        if shape == "string":
+            return json.dumps(payload)
+        if shape == "list":
+            return [{"type": "text", "text": json.dumps(payload)}]
+        return payload
+
     def portability_config(self, config):
         (self.repo / "portability.json").write_text(json.dumps(config), encoding="utf-8")
 
@@ -133,9 +173,9 @@ class AgentGuardTest(unittest.TestCase):
             return []
         return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line]
 
-    def error_output(self, message="new error"):
+    def error_output(self, message="new error", file="src/a.cpp"):
         return {
-            "errors": [{"target": "host", "file": "src/a.cpp", "line": 1, "message": message}],
+            "errors": [{"target": "host", "file": file, "line": 1, "message": message}],
             "warnings": [],
             "timeouts": [],
             "unverified": [],
@@ -145,6 +185,251 @@ class AgentGuardTest(unittest.TestCase):
 
     def write_source(self, content):
         (self.repo / "src" / "a.cpp").write_text(content, encoding="utf-8")
+
+    def test_tool_response_shapes_track_and_clear_child(self):
+        for index, shape in enumerate(("dict", "string", "list")):
+            session = f"shape-{shape}"
+            self.start(session)
+            self.delegate(f"task-{shape}", session=session, shape=shape)
+            records = MODULE.load_records(session)
+            self.assertIn(f"task-{shape}", records["children"])
+            self.post(
+                "mcp__t3-code__task_status",
+                {"taskId": f"task-{shape}"},
+                self.finish_shape(f"task-{shape}", shape),
+                session=session,
+            )
+            records = MODULE.load_records(session)
+            self.assertNotIn(f"task-{shape}", records["children"])
+        self.start("unknown")
+        self.post("mcp__t3-code__delegate_task", {}, {"nothing": "here"}, session="unknown")
+        self.post("mcp__t3-code__delegate_task", {}, "not json", session="unknown")
+        self.post(
+            "mcp__t3-code__delegate_task", {},
+            [{"type": "image", "text": '{"taskId":"hidden"}'}], session="unknown")
+        self.assertEqual(MODULE.load_records("unknown")["children"], {})
+        self.delegate("task-cancel", session="unknown")
+        self.post("mcp__t3-code__task_cancel", {"taskId": "task-cancel"}, {}, session="unknown")
+        self.assertEqual(MODULE.load_records("unknown")["children"], {})
+
+    def test_child_status_working_keeps_child(self):
+        self.start()
+        self.delegate("t1")
+        self.post(
+            "mcp__t3-code__task_status",
+            {"taskId": "t1"},
+            {"taskId": "t1", "workState": "working", "status": "running"},
+        )
+        self.assertIn("t1", MODULE.load_records("s1")["children"])
+        self.post(
+            "mcp__t3-code__task_status",
+            {"taskId": "t1"},
+            {"taskId": "t1", "workState": "waiting_for_children"},
+        )
+        self.assertIn("t1", MODULE.load_records("s1")["children"])
+
+    def test_running_child_file_deferred_then_blocks_when_finished(self):
+        self.start()
+        self.delegate("t1")
+        self.portability_config({"output": self.error_output("child error")})
+        self.write_source("int a; int child;\n")
+        code, stdout, _ = self.stop()
+        self.assertEqual(code, 0)
+        payload = json.loads(stdout)
+        self.assertNotIn("decision", payload)
+        self.assertIn("deferred", payload["systemMessage"])
+        state = MODULE.load_state("s1")
+        self.assertNotIn("src/a.cpp", state["accepted"])
+        self.assertNotIn("child error", " ".join(state["known"]))
+        code, stdout, _ = self.stop()
+        self.assertEqual((code, stdout), (0, ""))
+        self.post(
+            "mcp__t3-code__task_status",
+            {"taskId": "t1"},
+            {"taskId": "t1", "workState": "result_available", "status": "completed"},
+        )
+        code, stdout, _ = self.stop()
+        payload = json.loads(stdout)
+        self.assertEqual(payload["decision"], "block")
+        self.assertIn("child error", payload["reason"])
+
+    def test_completion_message_clears_only_that_child(self):
+        self.start()
+        tail = "delegated-task:command%3Amcp%3Aabc%3Adelegate-task%3A"
+        for name in ("one", "two"):
+            self.delegate(f"node:{tail}{name}")
+        event = {"session_id": "s1", "hook_event_name": "UserPromptSubmit"}
+        self.run_hook({**event, "prompt": f"look at thread:{tail}one please"})
+        self.assertEqual(len(MODULE.load_records("s1")["children"]), 2)
+        self.run_hook({
+            **event,
+            "prompt": f'Delegated task "C: guard" [completed] in child thread thread:{tail}one (x):\nDone',
+        })
+        self.assertEqual(list(MODULE.load_records("s1")["children"]), [f"node:{tail}two"])
+
+    def test_own_file_broken_while_child_runs_blocks(self):
+        self.start()
+        self.delegate("t1")
+        self.post(
+            "Edit",
+            {"file_path": str(self.repo / "src" / "a.cpp")},
+            {"ok": True},
+        )
+        self.portability_config({"output": self.error_output("own error")})
+        self.write_source("int a; int own;\n")
+        code, stdout, _ = self.stop()
+        payload = json.loads(stdout)
+        self.assertEqual(payload["decision"], "block")
+        self.assertIn("own error", payload["reason"])
+
+    def test_edit_write_notebook_record_own_files(self):
+        for tool, key in (("Edit", "file_path"), ("Write", "path"),
+                          ("NotebookEdit", "notebook_path")):
+            session = f"edit-{tool}"
+            self.start(session)
+            self.post(tool, {key: str(self.repo / "src" / "a.cpp")}, {"ok": True},
+                      session=session)
+            self.assertIn("src/a.cpp", MODULE.load_records(session)["edited"])
+
+    def test_drift_without_file_deferred_while_child_runs(self):
+        self.start()
+        self.delegate("t1")
+        self.lint_config({"knowledge.py": {"exit": 1, "stdout": "something without a path\n"}})
+        self.write_source("int a; int drift;\n")
+        code, stdout, _ = self.stop()
+        self.assertEqual(code, 0)
+        payload = json.loads(stdout)
+        self.assertNotIn("decision", payload)
+        self.assertIn("deferred", payload["systemMessage"])
+        self.post(
+            "mcp__t3-code__task_cancel", {"taskId": "t1"}, {}, session="s1")
+        code, stdout, _ = self.stop()
+        payload = json.loads(stdout)
+        self.assertEqual(payload["decision"], "block")
+        self.assertIn("something without a path", payload["reason"])
+
+    def test_file_changing_during_check_is_deferred(self):
+        self.start()
+        self.write_source("int a; int before;\n")
+        self.portability_config({
+            "sleep": 0.15,
+            "write": [{"path": "src/a.cpp", "content": "int a; int during;\n"}],
+            "output": self.error_output("during error"),
+        })
+        code, stdout, _ = self.stop()
+        self.assertEqual(code, 0)
+        payload = json.loads(stdout)
+        self.assertNotIn("decision", payload)
+        self.assertIn("deferred", payload["systemMessage"])
+        self.assertNotIn("src/a.cpp", MODULE.load_state("s1")["accepted"])
+        self.portability_config({"output": self.error_output("during error")})
+        code, stdout, _ = self.stop()
+        payload = json.loads(stdout)
+        self.assertEqual(payload["decision"], "block")
+        self.assertIn("during error", payload["reason"])
+
+    def test_corrupt_records_file_is_ignored(self):
+        self.start()
+        path = MODULE.records_file("s1")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{not json", encoding="utf-8")
+        self.assertEqual(MODULE.load_records("s1"), {"children": {}, "edited": {}})
+        self.portability_config({"output": self.error_output("record error")})
+        self.write_source("int a; int broken;\n")
+        code, stdout, _ = self.stop()
+        payload = json.loads(stdout)
+        self.assertEqual(payload["decision"], "block")
+        self.assertIn("record error", payload["reason"])
+
+    def test_expired_child_does_not_defer(self):
+        self.start()
+        self.delegate("t1")
+        path = MODULE.records_file("s1")
+        path.write_text(json.dumps({
+            "children": {"t1": time.time() - 4 * 60 * 60},
+            "edited": {},
+        }), encoding="utf-8")
+        self.portability_config({"output": self.error_output("expired error")})
+        self.write_source("int a; int expired;\n")
+        code, stdout, _ = self.stop()
+        payload = json.loads(stdout)
+        self.assertEqual(payload["decision"], "block")
+        self.assertIn("expired error", payload["reason"])
+
+    def test_old_state_without_last_deferred_loads(self):
+        self.start()
+        path = MODULE.state_file("s1")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data.pop("last_deferred", None)
+        path.write_text(json.dumps(data), encoding="utf-8")
+        state = MODULE.load_state("s1")
+        self.assertIsNone(state["last_deferred"])
+
+    def test_errors_visible_with_many_notes(self):
+        findings = {
+            "errors": ["error one", "error two", "error three"],
+            "warnings": [],
+            "drift": [],
+            "unchecked": [f"unchecked {index}" for index in range(100)],
+            "could_not_check": [f"missing {index}" for index in range(100)],
+        }
+        reason = MODULE.build_reason(findings)
+        lines = reason.splitlines()
+        self.assertLessEqual(len(lines), MODULE.MAX_REASON_LINES)
+        for text in ("error one", "error two", "error three"):
+            self.assertIn(text, reason)
+        note_lines = [line for line in lines if "checked" in line or "not-checked" in line]
+        self.assertLessEqual(len(note_lines), MODULE.MAX_NOTES_LINES)
+        self.assertGreater(len(note_lines), 0)
+        self.assertEqual(lines[-len(MODULE.INSTRUCTIONS):], MODULE.INSTRUCTIONS)
+        self.assertLess(reason.index("error three"), reason.index("Not checked:"))
+
+    def test_long_line_is_truncated(self):
+        findings = {
+            "errors": ["e" * 5000],
+            "warnings": ["w" * 5000],
+            "drift": ["d" * 5000],
+            "unchecked": ["u" * 5000],
+            "could_not_check": [],
+        }
+        reason = MODULE.build_reason(findings)
+        self.assertTrue(all(len(line) <= MODULE.MAX_LINE_CHARS for line in reason.splitlines()))
+        summary = MODULE.summary_message(findings, 1)
+        self.assertTrue(all(len(line) <= MODULE.MAX_LINE_CHARS for line in summary.splitlines()))
+
+    def test_findings_cut_errors_last_with_counts(self):
+        findings = {
+            "errors": [f"error {index}" for index in range(20)],
+            "warnings": [f"warning {index}" for index in range(30)],
+            "drift": [f"drift {index}" for index in range(30)],
+            "unchecked": ["note"],
+            "could_not_check": [],
+        }
+        reason = MODULE.build_reason(findings)
+        lines = reason.splitlines()
+        self.assertLessEqual(len(lines), MODULE.MAX_REASON_LINES)
+        for index in range(20):
+            self.assertIn(f"error {index}", reason)
+        marker = [line for line in lines if "more lines omitted" in line]
+        self.assertEqual(len(marker), 1)
+        self.assertIn("0 errors", marker[0])
+        self.assertIn("16 warnings", marker[0])
+        self.assertIn("30 drift", marker[0])
+
+    def test_summary_message_same_order_and_counts(self):
+        findings = {
+            "errors": ["err"],
+            "warnings": ["warn"],
+            "drift": ["drift " + "x" * 5000],
+            "unchecked": [],
+            "could_not_check": [],
+        }
+        text = MODULE.summary_message(findings, 2)
+        lines = text.splitlines()
+        self.assertIn("err", text)
+        self.assertIn("warn", text)
+        self.assertLess(lines.index("err"), lines.index("warn"))
+        self.assertTrue(all(len(line) <= MODULE.MAX_LINE_CHARS for line in lines))
 
     def test_baseline_dirt_is_not_blamed_but_new_edit_is(self):
         self.write_source("int a; int dirt;\n")

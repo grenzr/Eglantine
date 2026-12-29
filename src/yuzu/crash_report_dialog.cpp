@@ -3,6 +3,7 @@
 
 #include <QByteArray>
 #include <QCloseEvent>
+#include <QDateTime>
 #include <QDesktopServices>
 #include <QEvent>
 #include <QGuiApplication>
@@ -152,10 +153,10 @@ QString CrashReportModel::summary() const {
                   "names or other private details, so review them before sending.");
     }
     return tr("Nothing is sent unless you choose Send report. You can help fix this by sending a "
-              "small anonymous report. It contains the failure, the game ID and version, changed "
-              "settings, a hardware and system summary, and optionally a redacted recent log. It "
-              "never contains your name, user name, file paths, screenshots, saves, keys, or "
-              "accounts.");
+              "small report. It contains the failure, the game ID and version, changed settings, "
+              "a hardware and system summary, and optionally a redacted recent log. It does not "
+              "add your name, user name, file paths, screenshots, saves, keys, or accounts, but "
+              "optional free text you type is not redacted and can identify you.");
 }
 
 void CrashReportModel::setDescription(const QString& description) {
@@ -216,8 +217,10 @@ void CrashReportModel::setAttachmentIncluded(int index, bool include) {
 
 QString CrashReportModel::details() const {
     nlohmann::json preview = report.body;
-    if (manual_) {
+    if (manual_ || !description_.isEmpty()) {
         preview["description"] = description_.toStdString();
+    }
+    if (manual_) {
         nlohmann::json list = nlohmann::json::array();
         for (const StoredAttachment& item : attachment_items_) {
             if (!item.included) {
@@ -279,8 +282,10 @@ void CrashReportModel::send() {
     emit statusChanged();
     emit sendLabelChanged();
     nlohmann::json payload = report.body;
-    if (manual_) {
+    if (manual_ || !description_.isEmpty()) {
         payload["description"] = description_.toStdString();
+    }
+    if (manual_) {
         nlohmann::json list = nlohmann::json::array();
         for (const StoredAttachment& item : attachment_items_) {
             if (!item.included) {
@@ -392,8 +397,8 @@ void CrashReportModel::OnUploadFinished() {
         if (!report.path.empty()) {
             CrashReports::DeletePendingReport(report.path);
         }
-        status_ = tr("Report sent. Its ID is %1. You can delete it later from Help > Sent Crash "
-                     "Reports.")
+        status_ = tr("Report sent. Its ID is %1. You can read replies or delete it later from "
+                     "Help > Sent Crash Reports.")
                       .arg(report_id_);
         emit busyChanged();
         emit statusChanged();
@@ -513,6 +518,7 @@ void SentReportsModel::refresh() {
         if (!found) {
             selected_id_.clear();
             emit selectedIdChanged();
+            ClearMessages();
         }
     }
     emit reportsChanged();
@@ -524,6 +530,163 @@ void SentReportsModel::select(const QString& id) {
     }
     selected_id_ = id;
     emit selectedIdChanged();
+    reply_text_.clear();
+    emit replyTextChanged();
+    refreshMessages();
+}
+
+QString SentReportsModel::KeyFor(const QString& id) const {
+    for (const auto& report : CrashReports::SentReports()) {
+        if (QString::fromStdString(report.id) == id) {
+            return QString::fromStdString(report.delete_key);
+        }
+    }
+    return {};
+}
+
+void SentReportsModel::ClearMessages() {
+    ++messages_request_;
+    messages_.clear();
+    messages_status_.clear();
+    messages_loading_ = false;
+    reply_text_.clear();
+    emit messagesChanged();
+    emit messagesStatusChanged();
+    emit messagesLoadingChanged();
+    emit replyTextChanged();
+}
+
+void SentReportsModel::refreshMessages() {
+    ++messages_request_;
+    messages_.clear();
+    messages_status_.clear();
+    messages_loading_ = false;
+    emit messagesChanged();
+    if (selected_id_.isEmpty()) {
+        emit messagesStatusChanged();
+        emit messagesLoadingChanged();
+        return;
+    }
+    const QString key = KeyFor(selected_id_);
+    if (key.isEmpty()) {
+        messages_status_ = tr("This report has no private key on this PC.");
+        emit messagesStatusChanged();
+        emit messagesLoadingChanged();
+        return;
+    }
+    const std::string id = selected_id_.toStdString();
+    const std::string key_text = key.toStdString();
+    const u64 token = messages_request_;
+    messages_loading_ = true;
+    messages_status_ = tr("Loading messages...");
+    emit messagesStatusChanged();
+    emit messagesLoadingChanged();
+    auto* watcher = new QFutureWatcher<CrashReports::ReportMessages>(this);
+    connect(watcher, &QFutureWatcher<CrashReports::ReportMessages>::finished, this,
+            [this, watcher, token] {
+                const CrashReports::ReportMessages result = watcher->result();
+                watcher->deleteLater();
+                if (token != messages_request_) {
+                    return;
+                }
+                messages_loading_ = false;
+                messages_.clear();
+                if (!result.ok) {
+                    messages_status_ = tr("Messages could not be loaded: %1")
+                                           .arg(QString::fromStdString(result.error));
+                    emit messagesLoadingChanged();
+                    emit messagesStatusChanged();
+                    emit messagesChanged();
+                    return;
+                }
+                for (const auto& message : result.messages) {
+                    const QString author = QString::fromStdString(message.author);
+                    QString author_label;
+                    if (author == QStringLiteral("maintainer")) {
+                        const QString login = QString::fromStdString(message.author_login);
+                        author_label =
+                            login.isEmpty() ? tr("Maintainer") : tr("Maintainer (%1)").arg(login);
+                    } else {
+                        author_label = tr("You");
+                    }
+                    QString time = QString::fromStdString(message.created_at);
+                    const QDateTime parsed = QDateTime::fromString(time, Qt::ISODate);
+                    if (parsed.isValid()) {
+                        time = parsed.toLocalTime().toString(QStringLiteral("yyyy-MM-dd HH:mm"));
+                    }
+                    QVariantMap item;
+                    item.insert(QStringLiteral("author"), author);
+                    item.insert(QStringLiteral("authorLabel"), author_label);
+                    item.insert(QStringLiteral("body"), QString::fromStdString(message.body));
+                    item.insert(QStringLiteral("time"), time);
+                    item.insert(QStringLiteral("read"), message.read);
+                    messages_.push_back(item);
+                }
+                messages_status_.clear();
+                emit messagesLoadingChanged();
+                emit messagesStatusChanged();
+                emit messagesChanged();
+            });
+    watcher->setFuture(QtConcurrent::run([id, key_text] {
+        return CrashReports::FetchReportMessages(id, key_text, true);
+    }));
+}
+
+void SentReportsModel::setReplyText(const QString& text) {
+    const QString clipped = text.left(CrashReports::MaxMessageLength);
+    if (reply_text_ == clipped) {
+        return;
+    }
+    reply_text_ = clipped;
+    emit replyTextChanged();
+}
+
+void SentReportsModel::sendReply() {
+    if (reply_sending_ || selected_id_.isEmpty()) {
+        return;
+    }
+    const QString text = reply_text_.trimmed();
+    if (text.isEmpty()) {
+        return;
+    }
+    const QString key = KeyFor(selected_id_);
+    if (key.isEmpty()) {
+        messages_status_ = tr("This report has no private key on this PC.");
+        emit messagesStatusChanged();
+        return;
+    }
+    const QString id = selected_id_;
+    const std::string id_text = id.toStdString();
+    const std::string key_text = key.toStdString();
+    const std::string body = text.toStdString();
+    reply_sending_ = true;
+    messages_status_ = tr("Sending reply...");
+    emit sendingReplyChanged();
+    emit messagesStatusChanged();
+    auto* watcher = new QFutureWatcher<CrashReports::SendMessageResult>(this);
+    connect(watcher, &QFutureWatcher<CrashReports::SendMessageResult>::finished, this,
+            [this, watcher, id] {
+                const CrashReports::SendMessageResult result = watcher->result();
+                watcher->deleteLater();
+                reply_sending_ = false;
+                emit sendingReplyChanged();
+                if (!result.ok) {
+                    messages_status_ = tr("Reply could not be sent: %1")
+                                           .arg(QString::fromStdString(result.error));
+                    emit messagesStatusChanged();
+                    return;
+                }
+                status_ = tr("Reply sent to the Eglantine team.");
+                emit statusChanged();
+                if (selected_id_ == id) {
+                    reply_text_.clear();
+                    emit replyTextChanged();
+                    refreshMessages();
+                }
+            });
+    watcher->setFuture(QtConcurrent::run([id_text, key_text, body] {
+        return CrashReports::SendReportMessage(id_text, key_text, body);
+    }));
 }
 
 void SentReportsModel::deleteSelected() {
@@ -594,7 +757,7 @@ SentReportsDialog::SentReportsDialog(QWidget* parent) : QDialog(parent) {
     if (parent != nullptr) {
         setWindowIcon(parent->windowIcon());
     }
-    setMinimumSize(560, 420);
+    setMinimumSize(620, 540);
     model = new SentReportsModel(this);
     theme = new SettingsTheme(this);
     view = new QQuickWidget(this);
@@ -609,7 +772,7 @@ SentReportsDialog::SentReportsDialog(QWidget* parent) : QDialog(parent) {
                                TitleBarCornerRadius);
     layout->addWidget(view);
     connect(model, &SentReportsModel::finished, this, &QDialog::accept);
-    resize(680, 500);
+    resize(820, 640);
 }
 
 SentReportsDialog::~SentReportsDialog() {

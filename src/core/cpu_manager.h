@@ -29,6 +29,7 @@ class Fiber;
 
 namespace Core {
 
+class LateFrameWatch;
 class System;
 
 class CpuManager {
@@ -103,6 +104,7 @@ private:
         std::jthread host_thread;
     };
     std::array<CoreData, Core::Hardware::NUM_CPU_CORES> core_data{};
+    std::unique_ptr<LateFrameWatch> late_frame_watch;
     Core::System& system;
     std::atomic<std::size_t> current_core{};
     std::size_t idle_count{};

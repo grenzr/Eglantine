@@ -43,7 +43,9 @@
 #include "common/thread.h"
 #include "shader_recompiler/bindless_table.h"
 #include "video_core/vulkan_common/nsight_aftermath_tracker.h"
+#include "video_core/vulkan_common/vk_enum_string_helper.h"
 #include "video_core/vulkan_common/vma.h"
+#include "video_core/vulkan_common/vulkan_address_log.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_memory_budget.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
@@ -1171,12 +1173,141 @@ VkFormat Device::GetSupportedFormat(VkFormat wanted_format, VkFormatFeatureFlags
     return wanted_format;
 }
 
-void Device::ReportLoss() const {
-    LOG_CRITICAL(Render_Vulkan, "Device loss occurred!");
-    Common::CrashRecord::WriteHere(Common::CrashRecord::Kind::DeviceLost,
-                                   std::source_location::current(), "device_lost");
+const Device::FaultReport* Device::Fault() const {
+    if (!extensions.device_fault) {
+        return nullptr;
+    }
+    std::call_once(fault_once, [this] {
+        VkDeviceFaultCountsEXT counts{
+            .sType = VK_STRUCTURE_TYPE_DEVICE_FAULT_COUNTS_EXT,
+            .pNext = nullptr,
+            .addressInfoCount = 0,
+            .vendorInfoCount = 0,
+            .vendorBinarySize = 0,
+        };
+        if (const VkResult result = logical.GetDeviceFaultInfoEXT(&counts, nullptr);
+            result != VK_SUCCESS) {
+            LOG_CRITICAL(Render_Vulkan, "The driver has no device fault information: {}",
+                         string_VkResult(result));
+            return;
+        }
+        FaultReport report;
+        report.addresses.resize(counts.addressInfoCount);
+        report.vendor.resize(counts.vendorInfoCount);
+        counts.vendorBinarySize = 0;
+        VkDeviceFaultInfoEXT info{
+            .sType = VK_STRUCTURE_TYPE_DEVICE_FAULT_INFO_EXT,
+            .pNext = nullptr,
+            .description = {},
+            .pAddressInfos = report.addresses.data(),
+            .pVendorInfos = report.vendor.data(),
+            .pVendorBinaryData = nullptr,
+        };
+        const VkResult result = logical.GetDeviceFaultInfoEXT(&counts, &info);
+        if (result != VK_SUCCESS && result != VK_INCOMPLETE) {
+            LOG_CRITICAL(Render_Vulkan, "Reading the device fault information failed: {}",
+                         string_VkResult(result));
+            return;
+        }
+        report.addresses.resize(counts.addressInfoCount);
+        report.vendor.resize(counts.vendorInfoCount);
+        report.description.assign(info.description,
+                                  strnlen(info.description, sizeof(info.description)));
+        LOG_CRITICAL(Render_Vulkan, "Device fault: \"{}\", {} addresses, {} vendor entries",
+                     report.description, report.addresses.size(), report.vendor.size());
+        for (const VkDeviceFaultAddressInfoEXT& address : report.addresses) {
+            LOG_CRITICAL(Render_Vulkan, "Device fault address {:#x} (precision {:#x}): {}",
+                         address.reportedAddress, address.addressPrecision,
+                         string_VkDeviceFaultAddressTypeEXT(address.addressType));
+            if (AddressLog::Enabled()) {
+                for (const std::string& line : AddressLog::Get().Describe(
+                         address.reportedAddress, address.addressPrecision)) {
+                    LOG_CRITICAL(Render_Vulkan, "[addresses] {}", line);
+                }
+            }
+        }
+        for (const VkDeviceFaultVendorInfoEXT& vendor : report.vendor) {
+            LOG_CRITICAL(Render_Vulkan, "Device fault vendor entry \"{}\": code {:#x}, data {:#x}",
+                         std::string_view{vendor.description,
+                                          strnlen(vendor.description, sizeof(vendor.description))},
+                         vendor.vendorFaultCode, vendor.vendorFaultData);
+        }
+        fault_report = std::move(report);
+    });
+    return fault_report ? &*fault_report : nullptr;
+}
 
-    std::this_thread::sleep_for(std::chrono::seconds{15});
+std::string Device::DescribeDeviceFault() const {
+    const FaultReport* const report = Fault();
+    if (report == nullptr) {
+        return "unavailable";
+    }
+    int priority = 0;
+    std::string category = "none";
+    const auto consider = [&](int rank, const char* name) {
+        if (rank > priority) {
+            priority = rank;
+            category = name;
+        }
+    };
+    for (const VkDeviceFaultAddressInfoEXT& address : report->addresses) {
+        switch (address.addressType) {
+        case VK_DEVICE_FAULT_ADDRESS_TYPE_EXECUTE_INVALID_EXT:
+            consider(7, "execute_invalid");
+            break;
+        case VK_DEVICE_FAULT_ADDRESS_TYPE_WRITE_INVALID_EXT:
+            consider(6, "write_invalid");
+            break;
+        case VK_DEVICE_FAULT_ADDRESS_TYPE_READ_INVALID_EXT:
+            consider(5, "read_invalid");
+            break;
+        case VK_DEVICE_FAULT_ADDRESS_TYPE_INSTRUCTION_POINTER_FAULT_EXT:
+            consider(4, "instruction_pointer_fault");
+            break;
+        case VK_DEVICE_FAULT_ADDRESS_TYPE_INSTRUCTION_POINTER_INVALID_EXT:
+            consider(3, "instruction_pointer_invalid");
+            break;
+        case VK_DEVICE_FAULT_ADDRESS_TYPE_INSTRUCTION_POINTER_UNKNOWN_EXT:
+            consider(2, "instruction_pointer_unknown");
+            break;
+        case VK_DEVICE_FAULT_ADDRESS_TYPE_NONE_EXT:
+            break;
+        default:
+            consider(1, "other");
+            break;
+        }
+    }
+    if (priority == 0 && !report->vendor.empty()) {
+        return "vendor";
+    }
+    if (priority == 0 && !report->description.empty()) {
+        return "other";
+    }
+    return category;
+}
+
+void Device::ReportLoss() const {
+    constexpr std::chrono::seconds grace{15};
+    std::chrono::steady_clock::time_point until;
+    {
+        std::scoped_lock lock{loss_mutex};
+        if (loss_deadline) {
+            until = *loss_deadline;
+        } else {
+            until = std::chrono::steady_clock::now() + grace;
+            loss_deadline = until;
+            WriteLossRecord();
+        }
+    }
+    std::this_thread::sleep_until(until);
+}
+
+void Device::WriteLossRecord() const {
+    const std::string fault = DescribeDeviceFault();
+    LOG_CRITICAL(Render_Vulkan, "Device loss occurred! (gpu fault: {})", fault);
+    Common::CrashRecord::WriteHere(Common::CrashRecord::Kind::DeviceLost,
+                                   std::source_location::current(), "device_lost", 0, 0, false,
+                                   fault.c_str());
 }
 
 void Device::SaveShader(std::span<const u32> spirv) const {
@@ -1422,6 +1553,17 @@ bool Device::GetSuitability(bool requires_swapchain) {
 
     FOR_EACH_VK_FEATURE_1_1(FEATURE);
     FOR_EACH_VK_FEATURE_EXT(EXT_FEATURE);
+    if (extensions.device_fault) {
+        features.device_fault.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT;
+        SetNext(next, features.device_fault);
+    }
+    if (AddressLog::Enabled() && supported_extensions.contains(
+                                     VK_EXT_DEVICE_ADDRESS_BINDING_REPORT_EXTENSION_NAME)) {
+        loaded_extensions.insert(VK_EXT_DEVICE_ADDRESS_BINDING_REPORT_EXTENSION_NAME);
+        features.address_binding_report.sType =
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ADDRESS_BINDING_REPORT_FEATURES_EXT;
+        SetNext(next, features.address_binding_report);
+    }
     if (instance_version >= VK_API_VERSION_1_2) {
         FOR_EACH_VK_FEATURE_1_2(FEATURE);
     } else {
@@ -1766,6 +1908,11 @@ void Device::RemoveUnsuitableExtensions() {
     RemoveExtensionFeatureIfUnsuitable(extensions.robust_image_access,
                                        features.robust_image_access,
                                        VK_EXT_IMAGE_ROBUSTNESS_EXTENSION_NAME);
+
+    extensions.device_fault = features.device_fault.deviceFault;
+    RemoveExtensionFeatureIfUnsuitable(extensions.device_fault, features.device_fault,
+                                       VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
+    features.device_fault.deviceFaultVendorBinary = VK_FALSE;
 
     extensions.shader_atomic_int64 = features.shader_atomic_int64.shaderBufferInt64Atomics &&
                                      features.shader_atomic_int64.shaderSharedInt64Atomics;

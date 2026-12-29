@@ -24,6 +24,7 @@
 #include "common/settings_restart.h"
 #include "qt_common/config/qt_config.h"
 #include "qt_common/config/uisettings.h"
+#include "hardware_warning_ui.h"
 #include "settings_restart_ui.h"
 #include "yuzu/configuration/configuration_shared.h"
 
@@ -312,6 +313,25 @@ int main(int argc, char** argv) {
     Common::FS::CreateEdenPaths();
 
     QApplication app{argc, argv};
-    SettingsRestartUiTest test;
-    return QTest::qExec(&test, argc, argv);
+    SettingsRestartUiTest restart_test;
+    HardwareWarningUiTest hardware_test;
+    bool run_restart = true;
+    bool run_hardware = true;
+    for (const QString& argument : QCoreApplication::arguments()) {
+        const QByteArray method = argument.toUtf8() + "()";
+        if (HardwareWarningUiTest::staticMetaObject.indexOfMethod(method) >= 0) {
+            run_restart = false;
+        }
+        if (SettingsRestartUiTest::staticMetaObject.indexOfMethod(method) >= 0) {
+            run_hardware = false;
+        }
+    }
+    int failures = 0;
+    if (run_restart) {
+        failures += QTest::qExec(&restart_test, argc, argv);
+    }
+    if (run_hardware) {
+        failures += QTest::qExec(&hardware_test, argc, argv);
+    }
+    return failures;
 }

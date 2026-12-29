@@ -20,6 +20,7 @@ It runs in the pre-commit hook and in `.github/workflows/verification-lint.yml`.
 | `links` | A relative link resolves. External links are not checked |
 | `tags` | A Catch2 tag quoted in the NVN feature map is used by a test |
 | `nvn-map` | Every NVN source and test file is named in the NVN feature map |
+| `emu-map` | Every section of the emulated GPU feature map has the seven single-line fields, its Emulated/NVN/Tests paths, globs and tags exist, every symbol it names appears in `src/` or `tools/`, its Emulated list names a non-NVN source, and its Emulated globs cover `texture_cache`, `buffer_cache`, `engines`, `nx2*.cpp` and `memory_manager.cpp` |
 | `env` | Every switch in [Launch Arguments and Flags](../EnvFlags) is used, and every switch read in `src/` is listed there |
 
 Fix the document when it reports a problem. If the text is right, for example a path inside another

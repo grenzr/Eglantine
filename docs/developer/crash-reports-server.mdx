@@ -19,11 +19,14 @@ The opt-in crash reporter sends reports to the Eglantine report service at
   proxied admin path is disabled. The raw admin port still accepts HTTP Basic
   (`admin:<token>`) or a Bearer admin token only on direct loopback access, such as an SSH
   tunnel; an admin token sent through nginx is rejected.
-- The authenticated browser under `/admin/` lists and searches reports, shows descriptions,
-  logs, attachment previews and report metadata, and can delete reports. The token-authenticated
-  maintenance API under `/admin/api/` accepts either the browser session cookie or a GitHub
-  `Authorization: Bearer <token>` for an active member of an allowed organization. No report is
-  publicly readable: the public API only returns a report to its report ID plus deletion key.
+- The authenticated browser under `/admin/` lists, sorts, filters and searches reports, shows
+  descriptions, logs, attachment previews, system information and report metadata, can set a
+  report's status and assignee, keep internal notes for agent memory, exchange private messages
+  with the sender, and delete reports.
+  The token-authenticated maintenance API under `/admin/api/` accepts either the browser
+  session cookie or a GitHub `Authorization: Bearer <token>` for an active member of an allowed
+  organization. No report is publicly readable: the public API only returns a report and its
+  messages to its report ID plus deletion key.
 - Reports are stored in `reports.sqlite3` under `CRASH_REPORTS_DATA_DIR`. The server stores a
   SHA-256 hash of each report's deletion key, never the key itself.
 - Reports are deleted automatically after `CRASH_REPORTS_RETENTION_DAYS` (default 90).
@@ -31,14 +34,50 @@ The opt-in crash reporter sends reports to the Eglantine report service at
   limits keep only a salted hash in memory, re-seeded on every restart. Behind nginx, set
   `CRASH_REPORTS_TRUST_PROXY=1` so the limiter reads `X-Real-IP` without storing it.
 - No other upload endpoints exist. The upload handler only reads bounded JSON bodies (default
-  16 MiB) and validates every field against the fixed schema in `server.py`. The optional `log`
+  16 MiB) and validates every field against the fixed schema in `schema.py`. The optional `log`
   text field is capped by `CRASH_REPORTS_MAX_LOG_BYTES` (default 512 KiB).
-- Manual reports (`kind: manual`) may additionally contain `description` (at most 4,000
-  characters) and up to 64 `attachments` (`name`, `kind`, `mime`, `data_base64`). Attachment
-  kinds are `screenshot`, `color_attachment` and `present`; MIME types are `image/png` and
-  `image/jpeg`. Each attachment is capped by `CRASH_REPORTS_MAX_ATTACHMENT_BYTES` (default 2 MiB)
-  and the total decoded attachment size is capped at 8 MiB. Automatic report kinds reject
-  descriptions and attachments.
+- When `CRASH_REPORTS_DISCORD_WEBHOOK` is set, each accepted report posts a short embed to
+  that Discord webhook in the background: report ID and link, kind, build, system,
+  GPU, game, failure code and image count. Logs, descriptions and images are never sent to
+  Discord. A webhook failure is logged as a warning and does not reject or delay the upload.
+- Automatic reports attach only the redacted log snapshot saved with the failing run (the tail of
+  the in-memory log ring at a crash, freeze, device loss or launch failure), never a log from a
+  later session.
+- Any report kind may optionally contain `description` (at most 4,000 characters); free text is
+  shown with a privacy warning in the dialog. Manual reports (`kind: manual`) may additionally
+  contain up to 64 `attachments` (`name`, `kind`, `mime`, `data_base64`). Attachment kinds are
+  `screenshot`, `color_attachment` and `present`; MIME types are `image/png` and `image/jpeg`.
+  Each attachment is capped by `CRASH_REPORTS_MAX_ATTACHMENT_BYTES` (default 2 MiB) and the total
+  decoded attachment size is capped at 8 MiB. Automatic report kinds reject attachments.
+- Hardware reports rounded `memory_gib`, `available_gib` and `pagefile_gib`. Crash reports carry
+  fixed fault categories `failure.access` (`read`, `write`, `execute` or `unknown`) and
+  `failure.error` (`access_violation`, `bus_error`, `illegal_instruction`, `arithmetic`,
+  `stack_overflow`, `breakpoint`, `abort` or `other`); raw fault addresses are never sent.
+  Device-loss reports include fixed `failure.gpu_fault` categories (`unavailable`, `none`,
+  `read_invalid`, `write_invalid`, `execute_invalid`, `instruction_pointer_invalid`,
+  `instruction_pointer_unknown`, `instruction_pointer_fault`, `vendor` or `other`) derived from
+  Vulkan device fault info without sending addresses or vendor binaries; other report kinds
+  must send an empty value. Freeze reports additionally capture up to 16 other emulator thread
+  stacks in `failure.threads` (each `thread` plus up to 32 module-offset `frames`); other report
+  kinds must send an empty list.
+- Crash and freeze frames can be symbolized server-side from private symbol files kept outside
+  the public release assets. Windows CI uploads the PDB files as a separate private artifact
+  `eglantine-symbols-windows-x86_64-<sha>` (and excludes them from the binary artifact), and
+  Linux CI uploads `eglantine.debug`/`eden-cli.debug` in a separate
+  `eglantine-symbols-linux-<platform>-<sha>` artifact. Put a build's symbols
+  under `CRASH_REPORTS_SYMBOL_DIR/<commit>/` (`eglantine.exe` plus `eglantine.pdb` on Windows,
+  `eglantine.debug` on Linux; the build tag is accepted as a fallback directory). Admin detail and
+  `GET /admin/api/reports/<id>` add a `symbol` object (`function`, `file` basename, `line`) to
+  each resolved `eglantine` frame; unresolved frames are unchanged. `CRASH_REPORTS_SYMBOLIZER`
+  selects the symbolizer executable (default `llvm-symbolizer`; GNU/LLVM `addr2line` is also
+  supported for ELF files). Symbolization is optional and never needed to accept reports.
+- Reports have a status (`unreviewed`, `not_fixed`, `fixed_untested`, `fixed`, `finished`;
+  default `unreviewed`), an optional GitHub-login assignee, and internal notes (up to 8,000
+  characters) that maintainers and agents use as persistent memory for the report. Internal
+  notes are visible only to authenticated maintainers/agents, never shown to the sender and
+  never sent to Discord. Maintainers can also send messages to the sender. Sender messages are
+  readable by maintainers and only by someone holding the report ID and deletion key; messages
+  are deleted with the report or by retention.
 
 ## API
 
@@ -48,16 +87,38 @@ The opt-in crash reporter sends reports to the Eglantine report service at
 | `GET` | `/v1/status` | Whether reports are accepted, size limit, retention days and privacy URL. |
 | `POST` | `/v1/reports` | Upload a validated report. Returns `id` and `delete_key`. |
 | `GET` | `/v1/reports/<id>` | Retrieve a report copy with header `X-Delete-Key`. |
-| `DELETE` | `/v1/reports/<id>` | Delete a report with header `X-Delete-Key`. |
+| `DELETE` | `/v1/reports/<id>` | Delete a report and its messages with header `X-Delete-Key`. |
+| `GET` | `/v1/reports/<id>/messages` | Read the report conversation with header `X-Delete-Key` (or `?key=`). `mark_read=1` marks maintainer messages read. |
+| `POST` | `/v1/reports/<id>/messages` | Send a sender reply with header `X-Delete-Key`; JSON `{"body": "..."}` (at most 4,000 characters). |
 | `GET` | `/privacy` | Public privacy notice. |
 | `GET` | `/` | Public information page. |
 
 ## Maintenance frontend and agent API
 
-The maintenance frontend is served only through the authenticated `/admin/` path:
+The maintenance frontend is served only through the authenticated `/admin/` path. Every page
+shares a sidebar with buttons for **Reports**, **Status**, **Agent API**, **Privacy notice** and
+common report views (**Crashes**, **Freezes**, **Bug reports**, **With errors**, **With critical**,
+**With NVN log**); the current page or view is highlighted.
 
-- `GET /admin/` — report list and search (`?q=`).
-- `GET /admin/report/<id>` — report detail with description, log, attachments and metadata.
+- `GET /admin/` — report list, search and sorting/filtering (`?q=`, `?kind=`, `?status=`,
+  `?assignee=`, `?os=`, `?gpu=`, `?min_errors=1`, `?min_criticals=1`, `?min_nvn=1`, `?sort=`,
+  `?dir=`).
+- `GET /admin/status` — stored report count, retention, accepting state, webhook/GitHub-login
+  configuration and the symbol directory/symbolizer.
+- `GET /admin/agent` — human-readable agent API reference generated from the server's supported
+  parameters.
+- `GET /admin/report/<id>` — report detail with system information, description, log,
+  thread stacks with resolved symbols, attachments, metadata, status/assignee controls,
+  internal agent notes and the private sender conversation. Opening a report marks sender
+  messages read by maintainers.
+- `POST /admin/report/<id>/status` — update the report status (form field `status`).
+- `POST /admin/report/<id>/assignee` — update the assignee (form field `assignee`; empty
+  unassigns, `me` assigns the signed-in maintainer).
+- `POST /admin/report/<id>/notes` — replace the internal notes (form field `notes`; empty
+  clears them).
+- `POST /admin/report/<id>/messages` — send a maintainer message to the sender (form field
+  `body`).
+- `GET /admin/delete/<id>` — confirm deletion of a report from the browser.
 - `POST /admin/delete/<id>` — delete a report from the browser.
 - `GET /admin/auth/github/login`, `GET /admin/auth/github/callback`, `GET /admin/auth/logout` —
   GitHub OAuth sign-in for members of the configured organizations.
@@ -68,16 +129,94 @@ an active member of an allowed organization:
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/admin/api/me` | Authenticated login and organizations. |
-| `GET` | `/admin/api/reports` | List report summaries. Supports `q`, `kind`, `limit`, `offset`. |
-| `GET` | `/admin/api/reports/<id>` | Full validated report, including log and attachment data. |
+| `GET` | `/admin/api/capabilities` | Machine-readable list of summary fields, filters, sort keys, log modes and kinds. |
+| `GET` | `/admin/api/reports` | List report summaries with granular filters, sorting, field selection and pagination. |
+| `GET` | `/admin/api/reports/<id>` | Full validated report with status, assignee, internal notes and message counts; supports `include_log`, `include_attachments`, `log_type`, `log_sort`. |
+| `PATCH` | `/admin/api/reports/<id>` | Update `status`, `assignee` and/or internal `notes` with JSON `{"status": "...", "assignee": "...", "notes": "..."}`. |
+| `GET` | `/admin/api/reports/<id>/messages` | Conversation with the sender; `mark_read=1` marks sender messages read by maintainers. |
+| `POST` | `/admin/api/reports/<id>/messages` | Send a maintainer message with JSON `{"body": "..."}` (at most 4,000 characters). |
+| `GET` | `/admin/api/reports/<id>/log` | Structured log lines with severity, line numbers, counts, filtering, sorting and optional `limit`/`offset`. |
 | `GET` | `/admin/api/reports/<id>/attachments/<n>` | Raw PNG/JPEG attachment bytes. |
 | `DELETE` | `/admin/api/reports/<id>` | Delete a report and its attachments. |
 
+List query parameters:
+
+- `q` — free-text search across ID, kind, build, game title, program ID, description, internal
+  notes, note editor, fault categories, OS, CPU, GPU, state and channel.
+- Exact case-insensitive filters: `kind`, `status`, `assignee`, `os`, `os_version`, `arch`,
+  `gpu`, `gpu_driver`, `gpu_api`, `cpu`, `state`, `build`, `channel`, `program_id`,
+  `game_title`, `fault_access`, `fault_error`, `gpu_fault`, `outcome`, `id`. `status` accepts a status key or label such as
+  `fixed_untested` or `Fixed, untested`.
+- Numeric thresholds: `min_images`, `max_images`, `min_errors`, `max_errors`, `min_criticals`,
+  `max_criticals`, `min_warnings`, `max_warnings`, `min_nvn`, `max_nvn`, `min_log_bytes`,
+  `max_log_bytes`, `min_size`, `max_size`, `min_memory`, `max_memory`, `min_available`,
+  `max_available`, `min_pagefile`, `max_pagefile`, `min_threads`, `max_threads`.
+- Boolean filters (`1`/`0`/`true`/`false`): `has_log`, `has_images`, `has_warnings`, `has_errors`,
+  `has_criticals`, `has_nvn`, `has_assignee`, `has_messages`, `has_unread_messages`, `has_notes`.
+- Dates: `since` and `until`, ISO date or timestamp. `until` is exclusive; a date-only `until`
+  covers that whole UTC day.
+- Sorting: `sort=` one of `received`, `kind`, `status` (workflow order), `assignee`, `notes`,
+  `notes_updated`, `build`, `channel`, `os`, `os_version`, `arch`, `gpu`, `gpu_driver`,
+  `gpu_api`, `cpu`, `memory`, `available`, `pagefile`, `gpu_fault`, `threads`, `game` (display title, falling back to
+  program ID), `game_id`,
+  `state`, `description`, `images`, `warnings`, `errors`, `criticals`, `nvn`, `log`,
+  `messages`, `unread`, `size`, `outcome`, `id`; `dir=asc|desc`. Default is newest first.
+- Projection: `fields=` comma-separated subset of the summary keys below. Unknown field names
+  return `400` with code `invalid_request`.
+- Pagination: `limit` (1-500, default 100), `offset`.
+
+Summary keys: `id`, `received_at`, `kind`, `build_tag`, `program_id`, `game_title`, `outcome`,
+`status`, `status_label`, `assignee`, `message_count`, `unread_messages`, `notes`,
+`notes_updated_at`, `notes_updated_by`, `description`, `attachment_count`, `size_bytes`, `os`,
+`os_version`, `arch`, `gpu`, `gpu_driver`, `gpu_api`, `cpu`, `memory_gib`, `available_gib`,
+`pagefile_gib`, `fault_access`, `fault_error`, `gpu_fault`, `thread_count`, `state`, `build_channel`, `log_bytes`,
+`log_warnings`, `log_errors`, `log_criticals`, `log_nvn_lines`. In maintenance responses `unread_messages` counts sender
+messages not yet read by maintainers; in sender responses it counts maintainer messages not yet
+read by the sender. Status keys are `unreviewed`, `not_fixed`, `fixed_untested`, `fixed` and
+`finished`; labels are `Unreviewed`, `Not fixed`, `Fixed, untested`, `Fixed` and `Finished`.
+`assignee` is a GitHub login or empty, and `me` resolves to the authenticated login. `notes`
+is internal memory (at most 8,000 characters); `notes_updated_at` is empty until first set and
+`notes_updated_by` is the last editor's login. `game_title` is resolved from `tools/crash-reports-server/game_titles.json` (overridable with
+`CRASH_REPORTS_GAME_TITLES`); unknown IDs keep an empty `game_title` and fall back to
+`program_id` in display contexts.
+
+Detail responses symbolize `eglantine` stack frames when the matching private symbol file is
+present, adding `symbol: {"function", "file", "line"}` to each resolved frame (file is a
+basename, never a build path). Detail options: `include_log=0` removes the log text, `include_attachments=0` replaces attachment
+base64 data with metadata including decoded `bytes`, and `log_type=all|warning|error|critical|nvn`
+plus `log_sort=time|newest|type` filters or reorders the returned log. The response includes
+`status`, `status_label`, `assignee`, `notes`, `notes_updated_at`, `notes_updated_by`,
+`message_count`, `unread_messages`, `log_metrics` and, when a log view was applied,
+`log_view` (`type`, `sort`, `matched_lines`). Internal notes are never part of the public
+sender responses (`GET /v1/reports/<id>` and `/v1/reports/<id>/messages`).
+
+Messages are fetched separately with `GET /admin/api/reports/<id>/messages` (or the sender's
+`GET /v1/reports/<id>/messages` with the deletion key). Each message has `id`, `author`
+(`maintainer` or `sender`), `author_login` (empty for sender), `body`, `created_at`, and read flags.
+Maintainers send a message with `POST /admin/api/reports/<id>/messages` and JSON `{"body": "..."}`.
+Senders can send with the same JSON body to `/v1/reports/<id>/messages` and `X-Delete-Key`. Sender
+messages are rate-limited per address with `CRASH_REPORTS_MESSAGE_HOURLY_PER_IP` (default 60).
+
+The log endpoint returns `total_lines`, `matched_lines`, `returned_lines`, `offset`, `limit`,
+`counts`, and `lines` entries shaped like
+`{"number": 42, "severity": "Error", "nvn": false, "text": "..."}`.
+
 ```sh
 curl -H "Authorization: Bearer $GITHUB_TOKEN" \
-  https://reports.eglantine-emu.org/admin/api/reports
+  'https://reports.eglantine-emu.org/admin/api/reports?kind=crash&os=windows&min_errors=1&fields=id,received_at,os,gpu,log_errors,log_criticals&sort=errors&dir=desc'
 curl -H "Authorization: Bearer $GITHUB_TOKEN" \
-  https://reports.eglantine-emu.org/admin/api/reports/ER-ABCD-EFGH
+  'https://reports.eglantine-emu.org/admin/api/reports/ER-ABCD-EFGH?include_log=0&include_attachments=0'
+curl -H "Authorization: Bearer $GITHUB_TOKEN" \
+  'https://reports.eglantine-emu.org/admin/api/reports/ER-ABCD-EFGH/log?log_type=error&log_sort=newest&limit=20'
+curl -X PATCH -H "Authorization: Bearer $GITHUB_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"status":"fixed_untested","assignee":"me","notes":"Likely shader cache."}' \
+  'https://reports.eglantine-emu.org/admin/api/reports/ER-ABCD-EFGH'
+curl -H "Authorization: Bearer $GITHUB_TOKEN" \
+  -H 'Content-Type: application/json' -d '{"body":"Please test the new build."}' \
+  'https://reports.eglantine-emu.org/admin/api/reports/ER-ABCD-EFGH/messages'
+curl -H "X-Delete-Key: $DELETE_KEY" \
+  'https://reports.eglantine-emu.org/v1/reports/ER-ABCD-EFGH/messages?mark_read=1'
 ```
 
 ### GitHub OAuth setup
@@ -134,12 +273,30 @@ admin credential gives `403`. API responses are JSON, and list responses include
 
 ### Frontend
 
-The browser frontend is server-rendered with no third-party assets or scripts. `/admin/` shows
-all stored reports with ID, receipt time, kind, build, game ID, description, attachment count and
-outcome, plus a search box (`q`). `/admin/report/<id>` displays the description, log, attachment
-images and non-binary report fields. Deletion is a same-origin POST from the report detail page.
-All HTML is escaped, the CSP allows only inline styles and data URI images, and no report is
-publicly readable.
+The browser frontend is server-rendered with no third-party assets or scripts and has a sidebar
+with buttons for every admin page and the common report views. `/admin/` shows all stored reports
+with ID, receipt time, kind, build, OS and architecture, GPU and driver, game title (falling
+back to program ID), description, internal notes preview, attachment count, log
+warning/error/critical counts, NVN log line count and outcome. Columns are sortable with
+`dir=asc|desc`, defaulting to newest first, and the search box, Kind/Status/Assignee/OS controls
+filter the list. Log metrics are stored with each report (and backfilled for older rows on
+startup); `nvn` counts log lines mentioning NVN or `Service.Nvnflinger`. `/admin/report/<id>`
+displays the system information (OS, architecture, CPU, memory, GPU, driver and graphics API) at
+the top, followed by game/build details, failure details, thread stacks, description, attachments, a log view
+with Warning/Error/Critical counts, an "Errors in log" list linking to matching lines,
+severity-highlighted log lines, All/Warnings/Errors/Critical/NVN filter buttons and
+"Oldest → latest", "Latest → oldest" and "Sort by type" controls (`log_type=`, `log_sort=`), and
+non-binary report fields. The list shows status and assignee columns and status/assignee
+filters, and the sidebar has status views. The report page has Triage controls for status and
+assignee, an Internal notes section for agent/maintainer memory and a private Messages section
+for the sender conversation (with a message form). Game
+titles are shown instead of raw program IDs wherever the UI lists a game (the raw ID stays
+available as a tooltip and in the agent API `program_id` field). The Delete report button sits
+alone at the top right of the report page
+and opens a separate confirmation page before the same-origin POST deletes the report. Automatic
+crash and freeze reports never contain images; attachment previews appear only on manual bug
+reports. All HTML is escaped, the CSP allows only inline styles and data URI images, and no report
+is publicly readable.
 
 ### Example responses
 
@@ -160,10 +317,34 @@ publicly readable.
       "kind": "manual",
       "build_tag": "v1.1.0",
       "program_id": "0100000000010000",
+      "game_title": "Super Mario Odyssey",
       "outcome": "",
+      "status": "unreviewed",
+      "status_label": "Unreviewed",
+      "assignee": "",
+      "message_count": 0,
+      "unread_messages": 0,
+      "notes": "Likely minimap render target bug.",
+      "notes_updated_at": "2026-12-26T09:00:00+00:00",
+      "notes_updated_by": "octocat",
       "description": "The minimap is black after entering a city.",
       "attachment_count": 2,
-      "size_bytes": 18234
+      "size_bytes": 18234,
+      "os": "linux",
+      "os_version": "Ubuntu 24.04",
+      "arch": "x86_64",
+      "gpu": "NVIDIA GeForce RTX 3070",
+      "gpu_driver": "570.86",
+      "gpu_api": "Vulkan",
+      "cpu": "AMD Ryzen 7 5800X",
+      "memory_gib": 16,
+      "state": "running",
+      "build_channel": "stable",
+      "log_bytes": 12345,
+      "log_warnings": 4,
+      "log_errors": 2,
+      "log_criticals": 1,
+      "log_nvn_lines": 18
     }
   ],
   "total": 1,
@@ -174,17 +355,26 @@ publicly readable.
 
 ### Security notes
 
-- Reports are never publicly listable. Public retrieval and deletion require both the report ID
-  and its random deletion key, and the server stores only the key hash.
+- Reports are never publicly listable. Public retrieval, deletion and sender messaging require
+  both the report ID and its random deletion key, and the server stores only the key hash. Wrong
+  or missing keys return `404` for reports and messages alike. Message bodies are bounded
+  (at most 4,000 characters and a 32 KiB request) and sender posts are rate-limited per address.
 - Admin and API responses use `Cache-Control: no-store`, `X-Frame-Options: DENY`,
   `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, a restrictive CSP with no
   scripts and `frame-ancestors 'none'`. Report fields and attachment names are HTML-escaped;
   attachment previews accept only validated PNG/JPEG data URIs.
 - Browser sessions are HMAC-signed, HttpOnly, Secure when the public URL is HTTPS, SameSite=Lax,
-  expire after 12 hours, and browser report deletion checks the request `Origin` against
-  `CRASH_REPORTS_PUBLIC_URL`.
+  and expire after 12 hours. Every cookie-authenticated mutation (status, assignee, messages and
+  notes, deletion, browser form or API) checks `Origin` against `CRASH_REPORTS_PUBLIC_URL`; API
+  bearer tokens and the direct loopback admin token are not tied to an Origin. Message bodies
+  and notes are HTML-escaped in the browser, and messages and notes are never included in
+  Discord notifications or sender responses.
 - The direct admin token is accepted only on loopback/direct connections. nginx marks proxied
   requests and the server rejects the admin token through the public host.
+- Sender messages and internal notes are stored in the same private SQLite database, tied to
+  their report, and are deleted with the report and by retention cleanup. Only maintainers and
+  authenticated agents can read internal notes; only maintainers and the sender with the
+  deletion key can read messages.
 - GitHub client secrets, GitHub tokens and session secrets are never logged or stored in SQLite.
   Tokens are verified against GitHub and cached in memory for two minutes. Membership is checked
   when a token is verified or a browser signs in; a removed member keeps an existing browser
@@ -195,9 +385,30 @@ publicly readable.
   validation.
 
 The privacy notice is templated from `tools/crash-reports-server/privacy.html`. Update the policy
-version in both `server.py` and `src/yuzu/crash_report.h` if the collected fields or purpose
-change. The current version is 3 (manual bug reports with optional description, log and frame
-images).
+version in both `schema.py` and `src/yuzu/crash_report.h` if the collected fields or purpose
+change. The current version is 6 (optional description for any report, rounded available and
+pagefile memory, fixed crash and GPU fault categories, freeze thread stacks, and manual bug
+reports with optional log and frame images).
+
+## Server layout
+
+The server is split into small modules in `tools/crash-reports-server/`:
+
+- `server.py` — entrypoint, `ThreadedServer`, `serve` and `main`; re-exports the server API
+  and adds its own directory to `sys.path` so `python3 -I server.py` can import siblings.
+- `config.py` — environment and `.env.server` configuration parsing.
+- `schema.py` — constants, report validation, log analysis, triage/notes/message validation.
+- `store.py` — SQLite schema, migrations, report/message/quota store and rate limiters.
+- `symbols.py` — private symbol lookup and optional frame symbolization for admin/agent views.
+- `github_auth.py` — GitHub OAuth token exchange and organization membership verification.
+- `notifications.py` — Discord new-report webhook embed builder.
+- `app.py` — shared application state, game title loading, privacy HTML and security headers.
+- `upload_handler.py` — public upload/retrieve/delete and sender message HTTP handlers.
+- `admin_core.py` — admin sessions, auth, response helpers, body parsing and Origin checks.
+- `admin_ui.py` — shared layout, report list, status page and agent reference page.
+- `admin_report_ui.py` — report detail, triage/notes forms and message forms.
+- `admin_api.py` — agent API handlers.
+- `admin_handler.py` — combined `AdminHandler` class and HTTP routing.
 
 ## Local development
 
@@ -222,6 +433,25 @@ Set `EGLANTINE_CRASH_REPORT_URL=http://127.0.0.1:8770` for an Eglantine build un
 The reference unit is `tools/crash-reports-server/eglantine-reports.service`. It runs as the
 unprivileged `eglantine-reports` user, reads `/etc/eglantine-reports.env`, and can only write
 `/var/lib/eglantine-reports`. Generate a random admin token for that file; do not commit it.
+
+Pushes to `nx2` or `nx2-experimental` that touch `tools/crash-reports-server/**` or
+`.github/workflows/crash-reports-server.yml` run the server tests and deploy
+all allowlisted server Python modules (`server.py`, `admin_*.py`, `app.py`, `config.py`,
+`github_auth.py`, `notifications.py`, `schema.py`, `store.py`, `symbols.py`,
+`upload_handler.py`), `privacy.html` and `game_titles.json` to `vpn.bekaert.fr` through
+`.github/workflows/crash-reports-server.yml`. The deploy key belongs to the dedicated
+`reports-deploy` account (locked password, no extra groups), whose `authorized_keys` restricts
+the key to `sudo -n /usr/local/sbin/deploy-eglantine-reports` with no port forwarding, agent or
+PTY. `tools/crash-reports-server/deploy-eglantine-reports.py` must be installed on the host as
+`/usr/local/sbin/deploy-eglantine-reports` (root-owned), with
+`/etc/sudoers.d/eglantine-reports-deploy` granting only `reports-deploy` passwordless execution
+of that exact command. The helper accepts a tar stream containing only those allowlisted files,
+installs them, restarts `eglantine-reports`, checks `/healthz`, and restores the previous files
+if the service does not come back. Reinstall the helper on the host whenever its `FILES`
+allowlist changes; the root-owned host copy rejects new entries until it is updated. The workflow
+uses the repository secrets
+`CRASH_REPORTS_DEPLOY_SSH_KEY`, `CRASH_REPORTS_DEPLOY_KNOWN_HOSTS` and
+`CRASH_REPORTS_DISCORD_WEBHOOK`; success or failure is posted to the Discord status webhook.
 
 The nginx virtual host for `reports.eglantine-emu.org` proxies `/` to `127.0.0.1:8770` and
 `/admin/` to `127.0.0.1:8780/` with `proxy_set_header X-Real-IP $http_cf_connecting_ip;` and must

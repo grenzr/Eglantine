@@ -34,10 +34,25 @@ jobs:
           python3 -I tools/test_portability_check.py
           python3 -I tools/test_agent_guard.py
           python3 -I tools/test_git_hooks.py
+          python3 -I tools/test_map_hook.py
+          python3 -I tools/test_commit_guard.py
+          python3 -I tools/test_references.py
+          python3 -I tools/test_modules.py
+          python3 -I tools/test_todo.py
+          python3 -I tools/test_todo_guard.py
+          python3 -I tools/test_opencode_hook.py
+          python3 -I tools/nx2/test_lab_ctl.py
+          python3 -I tools/nx2/test_debug_mcp.py
           python3 -I tools/nx2/test_prove_fix.py
+          python3 -I tools/nx2/test_frame_compare.py
+          python3 -I tools/nx2/test_flame.py
           python3 -I tools/nx2/test_benchmark.py
           python3 -I tools/nx2/test_benchmark_step.py
           python3 -I tools/nx2/test_benchmark_screens.py
+
+      - name: Check the module map
+        if: always()
+        run: python3 -I tools/modules.py check
 
       - name: Check project languages
         run: python3 -I tools/stack-lint.py

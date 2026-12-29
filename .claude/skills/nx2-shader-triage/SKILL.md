@@ -1,6 +1,6 @@
 ---
 name: nx2-shader-triage
-description: "Use when NX2 native shaders are rejected or need lowering."
+description: "Use when NX2 native shaders are rejected, need lowering, or a title renders with missing effects or shader artefacts on either the emulated GPU or VTX-HLE path; starts from rejection logs, dumps and the shader catalogue."
 version: 1.0.0
 author: Eglantine contributors
 license: MIT

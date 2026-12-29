@@ -135,3 +135,11 @@ TEST_CASE("The first audio update after a save state load renews every effect", 
     CHECK(update(true) == EffectInfoBase::ParameterState::Initialized);
     CHECK(update(false) == EffectInfoBase::ParameterState::Updated);
 }
+
+TEST_CASE("The voice time limit only applies where the cost tables are known", "[audio_core]") {
+    BehaviorInfo behavior;
+    behavior.SetUserLibRevision(EncodeRevision(CurrentRevision, false));
+    CHECK(behavior.IsProcessingTimeEstimateKnown());
+    behavior.SetUserLibRevision(EncodeRevision(NativeCurrentRevision, true));
+    CHECK_FALSE(behavior.IsProcessingTimeEstimateKnown());
+}

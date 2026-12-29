@@ -77,6 +77,10 @@ with a different setting, pass `--label` with the setting. Restart the game betw
 are not separate runs. `observe` needs `frame-check` from the same checkout (`ninja -C build frame-check`,
 or `--frame-check <path>` before `observe`). It has not been tried on Windows or macOS yet.
 
+`observe` refuses to record evidence while the debug adapter's live-change ledger for the running
+game is non-empty, naming the entries. Restore them (`restore_all`) first, or pass
+`--allow-changes "<reason>"`, which is saved in `results.json`.
+
 Combine the folders of several machines into one table:
 
 ```sh

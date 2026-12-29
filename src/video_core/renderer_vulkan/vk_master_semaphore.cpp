@@ -43,6 +43,13 @@ VkResult MasterSemaphore::TryRefresh() {
     return VK_SUCCESS;
 }
 
+void MasterSemaphore::CheckWait(VkResult result) const {
+    if (result == VK_ERROR_DEVICE_LOST) {
+        device.ReportLoss();
+    }
+    vk::Check(result);
+}
+
 VkResult MasterSemaphore::TryWait(u64 tick) {
     if (IsFree(tick)) {
         return VK_SUCCESS;

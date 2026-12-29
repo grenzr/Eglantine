@@ -4,11 +4,14 @@
 // SPDX-FileCopyrightText: Copyright 2022 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <array>
+#include <span>
 #include <vector>
 
 #include "audio_core/renderer/command/data_source/decode.h"
 #include "audio_core/renderer/command/resample/resample.h"
+#include "audio_core/sink/sound_onset.h"
 #include "common/fixed_point.h"
 #include "common/logging.h"
 #include "common/scratch_buffer.h"
@@ -220,6 +223,8 @@ void DecodeFromWaveBuffers(Core::Memory::Memory& memory, const DecodeFromWaveBuf
     auto played_sample_count{voice_state.played_sample_count};
 
     bool is_buffer_starved{false};
+    const bool was_sounding{std::ranges::any_of(std::span{voice_state.sample_history}.first(pitch),
+                                                [](s16 sample) { return sample != 0; })};
     u32 offset{voice_state.offset};
 
     auto output_buffer = args.output;
@@ -365,6 +370,11 @@ void DecodeFromWaveBuffers(Core::Memory::Memory& memory, const DecodeFromWaveBuf
         }
 
         output_buffer = output_buffer.subspan(samples_to_write);
+    }
+
+    if (is_buffer_starved && was_sounding && wavebuffers_consumed != 0 &&
+        !args.wave_buffers[(wavebuffer_index + MaxWaveBuffers - 1) % MaxWaveBuffers].stream_ended) {
+        Sink::SoundGaps::Instance().AddVoice();
     }
 
     voice_state.wave_buffers_consumed = wavebuffers_consumed;

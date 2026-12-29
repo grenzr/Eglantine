@@ -824,6 +824,31 @@ TEST_CASE("Direct Ampere GPU execution: Tier 2 FP32 ALU and predicated if-conver
     CHECK(res.outputs[2][7] == 10U);
 }
 
+TEST_CASE("Direct Ampere GPU execution: FSEL takes its second source from a uniform register",
+          "[nvn][ampere_direct_exec]") {
+    auto rig = Rig::Create();
+    if (!rig) {
+        SKIP("no Vulkan device");
+    }
+    const std::array<Inst, 4> prog{{
+        UMovImm(5U, std::bit_cast<u32>(0.25f)),
+        {{0x0800720bU, 0x00000009U, (7U << 23) | (1U << 20) | (0U << 17) | (1U << 12), Sched}},
+        {{0x08107c08U, 0x00000005U, 0x08000000U, Sched}},
+        {{0x08117c08U, 0x00000005U, 0x08000000U | (8U << 23), Sched}},
+    }};
+    const std::vector<Words> cases{
+        {std::bit_cast<u32>(1.5f), std::bit_cast<u32>(2.0f), 0U, 0U},
+        {std::bit_cast<u32>(3.0f), std::bit_cast<u32>(2.0f), 0U, 0U},
+    };
+    const auto res = rig->Run(prog, cases);
+    INFO(res.error);
+    REQUIRE(res.error.empty());
+    CHECK(res.outputs[0][0] == std::bit_cast<u32>(1.5f));
+    CHECK(res.outputs[0][1] == std::bit_cast<u32>(0.25f));
+    CHECK(res.outputs[1][0] == std::bit_cast<u32>(0.25f));
+    CHECK(res.outputs[1][1] == std::bit_cast<u32>(3.0f));
+}
+
 TEST_CASE("Direct Ampere GPU execution: Batch B1 FP16 ALU, comparisons, and MUFU.F16",
           "[nvn][ampere_direct_exec]") {
     auto rig = Rig::Create();

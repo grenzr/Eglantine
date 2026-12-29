@@ -1,6 +1,6 @@
 ---
 name: verify-eglantine-nvn
-description: "Verify Eglantine NVN HLE IPC, recorder, and Vulkan replay backends with targeted Catch2 tests, feature maps, skip accounting, platform notes, and evidence. Use when changing or triaging src/core/hle/nvn, src/video_core/nvn, src/video_core/renderer_vulkan/nvn, or src/tests/nvn."
+description: "Verify Eglantine NVN HLE IPC, recorder, and Vulkan replay backends with targeted Catch2 tests, feature maps, skip accounting, platform notes, and evidence; also maps the emulated GPU path beside NVN for wrong or black frames, device loss, sync, present and VRAM symptoms. Use when changing or triaging src/core/hle/nvn, src/video_core/nvn, src/video_core/renderer_vulkan/nvn, src/tests/nvn, or comparing the emulated GPU with NVN."
 version: 1.0.0
 author: Eglantine contributors
 license: MIT
@@ -28,6 +28,7 @@ is:
   profiling. `src/video_core/renderer_vulkan/nvn/DESIGN.md` is the architecture
   record for this layer.
 - `src/tests/nvn/`: Catch2 tests compiled into the `tests` target.
+- `.claude/skills/verify-eglantine-nvn/features/emulated-gpu.md`: symptom map that places each emulated GPU feature beside its NVN counterpart, with source paths, contract, debug tools and tests. Read its section for the symptom before searching; compare both paths first when the emulated GPU is black and NVN is right.
 
 ## Build
 
@@ -280,7 +281,8 @@ Settings and environment variables that change what is exercised:
 
 ## Keep the map current
 
-The feature map lives in `features/README.md`. Each feature file records source
+The feature map lives in `features/README.md`, with the emulated GPU map in
+`.claude/skills/verify-eglantine-nvn/features/emulated-gpu.md`. Each feature file records source
 paths, behavior and risk, tests and tags, runnable commands, prerequisites,
 platform notes, GPU capability notes, a coverage status table, known gaps and
 evidence. Status values are defined in `features/README.md`.

@@ -32,7 +32,10 @@ import time
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from debug_mcp import Emulator, EmulatorError
+import debug_mcp
+
+Emulator = debug_mcp.Emulator
+EmulatorError = debug_mcp.EmulatorError
 
 ROOT = HERE.parents[1]
 IMAGE_METRICS = ("dark", "stripes", "seam", "flicker", "jump", "difference")
@@ -187,6 +190,9 @@ def save_results(folder, proof, runs):
                                                  if key != "reference"},
                "verdict": verdict, "reason": reason,
                "side_effects": side_effects(proof["detector"], runs), "runs": runs}
+    allowed = [run["allow_changes"] for run in runs if run.get("allow_changes")]
+    if allowed:
+        results["allow_changes"] = allowed[-1] if len(set(allowed)) == 1 else allowed
     if "reference" in proof["detector"]:
         results["detector"]["reference_sha256"] = digest(Path(proof["detector"]["reference"]))
     temporary = folder / "results.tmp"
@@ -492,22 +498,39 @@ def command_run(args):
     return 0 if results["verdict"] == "proven" else 1
 
 
+def describe_ledger(entries):
+    parts = []
+    for entry in entries:
+        mark = " (uncertain)" if entry.get("uncertain") else ""
+        changed = json.dumps(entry.get("changed"), sort_keys=True)
+        parts.append(f"{entry.get('tool')}{mark} {changed}")
+    return "; ".join(parts)
+
+
 def command_observe(args):
     proof = load_proof(args.proof)
     metric = proof["detector"]["metric"]
     require(metric != "stops", "observe cannot tell a crash from a closed game; use run")
     require(metric != "jump", "observe takes screenshots too far apart to see a jump; use run")
-    args.output.mkdir(parents=True, exist_ok=True)
-    previous = read_results(args.output)
-    runs = previous["runs"] if previous else []
     client = Emulator(args.server)
     status = client.call("status", {"fps_window_ms": 1000}, 10)
     expected = proof["case"]["program_id"].upper()
     require(status.get("program_id") == expected,
             f"the running title is {status.get('program_id')}, the proof is for {expected}")
+    entries = debug_mcp.Ledger().entries_for(status)
+    if entries and not args.allow_changes:
+        client.close()
+        raise ValueError(
+            f"live debug changes are not restored: {describe_ledger(entries)}; "
+            "run restore_all (or restore them) first, or pass --allow-changes \"<reason>\"")
+    args.output.mkdir(parents=True, exist_ok=True)
+    previous = read_results(args.output)
+    runs = previous["runs"] if previous else []
     out = args.output / f"{len(runs) + 1:02d}-{args.side}"
     out.mkdir()
     run = new_run(args.side, {"binary": f"{status['build']} {status['scm_rev']}", "settings": args.label})
+    if args.allow_changes:
+        run["allow_changes"] = args.allow_changes
     run["machine"] = {**machine_of(""), "gpu": args.gpu, "driver": args.driver}
     images = []
     for index in range(args.frames):
@@ -593,6 +616,9 @@ def main():
     observe.add_argument("--output", type=Path, required=True)
     observe.add_argument("--server", default="127.0.0.1:6545")
     observe.add_argument("--frames", type=int, default=20)
+    observe.add_argument("--allow-changes", metavar="REASON",
+                         help="record evidence despite unrestored live debug changes, recording "
+                              "this reason in results.json")
 
     calibrate = commands.add_parser("calibrate", help="check the detector against known images")
     calibrate.add_argument("proof", type=Path)

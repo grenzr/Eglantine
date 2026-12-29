@@ -590,7 +590,7 @@ struct Nx2GpuState {
 };
 
 struct Nx2Vi2State {
-    static constexpr u32 Version = 1;
+    static constexpr u32 Version = 2;
     static constexpr std::string_view ReleaseEventName = "nx2:vi2 buffer release";
 
     u32 version = Version;
@@ -603,10 +603,12 @@ struct Nx2Vi2State {
     u32 previous_fence_id = ~0U;
     u32 previous_fence_value = 0;
     s64 next_core_vblank_ns = 0;
+    u64 display_rates = 1;
+    u32 layer_swap_word = 0;
 
     bool Serialize(Common::SaveState::Archive& ar) {
         ar.Do(version);
-        if (ar.IsReading() && version != Version) {
+        if (ar.IsReading() && (version == 0 || version > Version)) {
             ar.Fail("unknown nx2:vi2 state version");
             return false;
         }
@@ -619,6 +621,10 @@ struct Nx2Vi2State {
         ar.Do(previous_fence_id);
         ar.Do(previous_fence_value);
         ar.Do(next_core_vblank_ns);
+        if (version >= 2) {
+            ar.Do(display_rates);
+            ar.Do(layer_swap_word);
+        }
         return ar.Ok();
     }
 };

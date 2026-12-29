@@ -118,6 +118,8 @@ add_library(
     intrusive_red_black_tree.h
     literals.h
     log_ring.h
+    log_shm.cpp
+    log_shm.h
     logging.cpp
     logging.h
     lz4_compression.cpp

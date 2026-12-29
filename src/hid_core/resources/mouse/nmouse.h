@@ -12,6 +12,7 @@
 #include "common/common_types.h"
 #include "common/typed_address.h"
 #include "hid_core/resources/controller_base.h"
+#include "hid_core/resources/mouse/synced_pointer.h"
 #include "hid_core/resources/ring_lifo.h"
 
 namespace Kernel {
@@ -44,6 +45,8 @@ public:
     void InitializeJcms(Common::ProcessAddress t_mem, u64 size, Kernel::KProcess* owner);
     void FinalizeJcms();
     bool SetJcmsStarted(u32 handle, bool started);
+
+    void ReleaseProcess(u64 process_id);
 
     static constexpr u32 TypeMerged = 1u << 0;
     static constexpr u32 TypeJoyLeftJcms = 1u << 1;
@@ -141,10 +144,13 @@ private:
     }};
 
     void WriteLayout();
+    void ClearOwner();
+    void ClearJcmsOwner();
 
     std::mutex mutex;
     Common::ProcessAddress transfer_memory{};
     Kernel::KProcess* owner{};
+    u64 owner_id{};
     s32 range_width{1920};
     s32 range_height{1080};
     bool show_cursor{true};
@@ -152,12 +158,14 @@ private:
     std::array<f32, 2> jc_pos_x{960.0f, 960.0f};
     std::array<f32, 2> jc_pos_y{540.0f, 540.0f};
     std::array<bool, 2> jc_pos_init{false, false};
+    std::array<SyncedPointer, 2> synced_pointers{};
     std::array<bool, Slots.size()> pointer_enabled{true, true, true};
     std::array<NmouseLifo, Slots.size()> lifos{};
 
     Common::ProcessAddress jcms_transfer_memory{};
     u64 jcms_transfer_memory_size{0};
     Kernel::KProcess* jcms_owner{};
+    u64 jcms_owner_id{};
     std::array<bool, JcmsMaxDevices> jcms_started{};
     std::array<JcmsLifo, JcmsMaxDevices> jcms_lifos{};
 

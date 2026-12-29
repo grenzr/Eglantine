@@ -1,0 +1,117 @@
+[
+  {
+    "name": "emulated-gpu",
+    "title": "Emulated GPU",
+    "home": "src/video_core",
+    "paths": [
+      "src/video_core",
+      "src/tests/video_core"
+    ]
+  },
+  {
+    "name": "vulkan",
+    "title": "Vulkan renderer",
+    "home": "src/video_core/renderer_vulkan",
+    "paths": [
+      "src/video_core/renderer_vulkan",
+      "src/video_core/vulkan_common",
+      "src/video_core/frame_gen",
+      "src/video_core/post_processing"
+    ]
+  },
+  {
+    "name": "shaders",
+    "title": "Shaders",
+    "home": "src/shader_recompiler",
+    "paths": [
+      "src/shader_recompiler",
+      "src/video_core/host_shaders",
+      "src/video_core/shader_warm"
+    ]
+  },
+  {
+    "name": "nvn",
+    "title": "NVN (VTX-HLE)",
+    "home": "src/video_core/nvn",
+    "paths": [
+      "src/video_core/nvn",
+      "src/core/hle/nvn",
+      "src/video_core/renderer_vulkan/nvn",
+      "src/tests/nvn",
+      "src/common/vtx_hle_settings*",
+      "src/video_core/host_shaders/nvn_*"
+    ]
+  },
+  {
+    "name": "cpu",
+    "title": "CPU (Dynarmic and ARM)",
+    "home": "src/dynarmic",
+    "paths": [
+      "src/dynarmic",
+      "src/core/arm"
+    ]
+  },
+  {
+    "name": "kernel-services",
+    "title": "Kernel and services",
+    "home": "src/core/hle",
+    "paths": [
+      "src/core/hle",
+      "src/tests/core"
+    ]
+  },
+  {
+    "name": "loader-files",
+    "title": "Loader and filesystem",
+    "home": "src/core/loader",
+    "paths": [
+      "src/core/loader",
+      "src/core/file_sys"
+    ]
+  },
+  {
+    "name": "audio-input",
+    "title": "Audio and input",
+    "home": "src/audio_core",
+    "paths": [
+      "src/audio_core",
+      "src/hid_core",
+      "src/input_common",
+      "src/core/hle/service/audio",
+      "src/core/hle/service/hid",
+      "src/tests/audio_core",
+      "src/tests/input_common"
+    ]
+  },
+  {
+    "name": "frontend",
+    "title": "Frontend and settings",
+    "home": "src/yuzu",
+    "paths": [
+      "src/yuzu",
+      "src/yuzu_cmd",
+      "src/qt_common",
+      "src/frontend_common",
+      "src/android",
+      "src/common/settings*",
+      "src/tests/frontend_common",
+      "src/tests/qt_launch_info"
+    ]
+  },
+  {
+    "name": "tooling",
+    "title": "Tooling and docs",
+    "home": "tools",
+    "paths": [
+      "tools",
+      "src/mcp",
+      "src/core/debugger",
+      "docs",
+      ".github",
+      ".claude",
+      "hooks",
+      "src/tests/mcp",
+      "src/tests/core/nx2_debug_server.cpp"
+    ]
+  }
+]

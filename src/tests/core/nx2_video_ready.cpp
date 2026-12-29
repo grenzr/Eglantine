@@ -10,6 +10,7 @@
 #include "core/hle/kernel/k_event.h"
 #include "core/hle/kernel/k_thread.h"
 #include "core/hle/kernel/kernel.h"
+#include "core/hle/service/kernel_helpers.h"
 #include "core/hle/service/nx2_video_ready.h"
 #include "tests/core/system_test_context.h"
 
@@ -23,10 +24,9 @@ TEST_CASE("Stopped video decoders cannot re-signal submission readiness", "[nx2]
     kernel.SetCurrentEmuThread(&*thread);
     kernel.Initialize();
     {
-        auto* event = Kernel::KEvent::Create(kernel);
+        Service::KernelHelpers::ServiceContext context{system, "VideoReadyTest"};
+        auto* event = context.CreateEvent("VideoReadyTest:Ready");
         REQUIRE(event != nullptr);
-        event->Initialize(kernel, nullptr);
-        Kernel::KEvent::Register(kernel, event);
         Service::Nx2VideoReadyState ready;
         ready.event = event;
         ready.Signal(kernel);
@@ -54,8 +54,7 @@ TEST_CASE("Stopped video decoders cannot re-signal submission readiness", "[nx2]
         ready.Signal(kernel);
         CHECK_FALSE(event->GetReadableEvent().IsSignaled(kernel));
         ready.event = nullptr;
-        event->GetReadableEvent().Close(kernel);
-        event->Close(kernel);
+        context.CloseEvent(event);
         ready.Signal(kernel);
     }
     system.CoreTiming().ClearPendingEvents();

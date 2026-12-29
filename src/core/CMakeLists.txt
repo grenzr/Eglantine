@@ -41,6 +41,8 @@ add_library(core STATIC
     cpu_manager.h
     det_mode.cpp
     det_mode.h
+    late_frame_watch.cpp
+    late_frame_watch.h
     launch_params.cpp
     launch_params.h
     savestate/core_timing_state.cpp
@@ -1157,6 +1159,7 @@ add_library(core STATIC
     hle/service/nx2_streamplay.h
     hle/service/nx2_stub_interface.h
     hle/service/nx2_gsv.h
+    hle/service/nx2_display_rate.h
     hle/service/nx2_present.h
     hle/service/nx2_movie_pacing.h
     hle/service/nx2_video_input_queue.h

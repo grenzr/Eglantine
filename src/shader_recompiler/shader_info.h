@@ -185,6 +185,17 @@ struct StorageBufferDescriptor {
     auto operator<=>(const StorageBufferDescriptor&) const = default;
 };
 
+struct RawPointerDescriptor {
+    static constexpr s32 NO_LOAD{-1};
+
+    u32 cbuf_index{};
+    u32 cbuf_offset{};
+    s32 load_offset{NO_LOAD};
+
+    auto operator<=>(const RawPointerDescriptor&) const = default;
+};
+using RawPointerDescriptors = boost::container::small_vector<RawPointerDescriptor, 4>;
+
 inline constexpr u32 RAW_GLOBAL_TABLE_CBUF{0xffffffffU};
 
 [[nodiscard]] constexpr bool IsRawGlobalTable(const StorageBufferDescriptor& desc) noexcept {
@@ -379,6 +390,7 @@ struct Info {
     bool nvn_raw_global_memory{};
     bool uses_raw_global_memory{};
     bool stores_raw_global_memory{};
+    RawPointerDescriptors raw_pointers;
     u64 global_atomics{};
     bool raw_global_table_ssbo{};
     u32 raw_global_table_index{};
@@ -468,6 +480,42 @@ enum class HandleOp : u32 {
     Load,
     Index,
 };
+
+template <typename ReadConstant>
+void FoldHandleProgram(std::span<const u32> code, std::vector<u32>& folded, ReadConstant&& read_constant) {
+    folded.clear();
+    for (size_t pc = 0; pc < code.size();) {
+        const HandleOp op = static_cast<HandleOp>(code[pc]);
+        size_t words = 1;
+        switch (op) {
+        case HandleOp::Cbuf:
+            words = 3;
+            break;
+        case HandleOp::Immediate:
+        case HandleOp::CbufDynamic:
+        case HandleOp::Storage:
+        case HandleOp::Tee:
+        case HandleOp::Load:
+            words = 2;
+            break;
+        default:
+            break;
+        }
+        words = (std::min)(words, code.size() - pc);
+        std::optional<u32> constant;
+        if (op == HandleOp::Cbuf && words == 3) {
+            constant = read_constant(code[pc + 1], code[pc + 2]);
+        }
+        if (constant) {
+            folded.push_back(static_cast<u32>(HandleOp::Immediate));
+            folded.push_back(*constant);
+        } else {
+            const auto operation = code.subspan(pc, words);
+            folded.insert(folded.end(), operation.begin(), operation.end());
+        }
+        pc += words;
+    }
+}
 
 template <typename ReadCbuf, typename ReadStorage>
 std::optional<u32> EvaluateHandleProgram(std::span<const u32> code, ReadCbuf&& read_cbuf,

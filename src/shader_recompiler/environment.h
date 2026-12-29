@@ -11,6 +11,7 @@
 
 #include <array>
 #include <optional>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 #include "common/container/unordered_map.h"
@@ -77,6 +78,7 @@ struct ConstBufferAddr {
     u32 count;
     bool has_secondary;
     u32 handle_program{~0U};
+    bool needs_every_element{};
     IR::U32 element_index{};
     u32 element_offset{};
     u32 element_stride{};
@@ -129,6 +131,14 @@ public:
     }
 
     [[nodiscard]] virtual u32 ReadCbufValue(u32 cbuf_index, u32 cbuf_offset) = 0;
+
+    [[nodiscard]] virtual std::optional<u32> ProgramConstant(u32, u32) {
+        return std::nullopt;
+    }
+
+    [[nodiscard]] virtual u32 CombineHandleWords(u32 lhs, u32 rhs) {
+        return lhs | rhs;
+    }
 
     [[nodiscard]] virtual TextureType ReadTextureType(u32 raw_handle) = 0;
 
@@ -208,6 +218,8 @@ public:
     ::Common::unordered_map<CbufWordKey, u32, CbufWordKeyHash> cbuf_word_cache;
     ::Common::unordered_map<HandleKey,  u32, HandleKeyHash> handle_cache;
     ::Common::unordered_map<const IR::Inst*, ConstBufferAddr> track_cache;
+    std::unordered_set<const IR::Inst*> track_searching;
+    std::unordered_set<const IR::Inst*> track_failed;
 };
 
 }

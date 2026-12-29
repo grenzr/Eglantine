@@ -108,6 +108,7 @@ public:
     void ERRBAR();
     void LDGDEPBAR();
     void BAR_SYNC();
+    void AL2P(const Instruction& insn);
     void ALD_AST(const Instruction& insn);
     void OUT(const Instruction& insn);
     void ISBE(const Instruction& insn);
@@ -189,6 +190,7 @@ private:
     [[nodiscard]] IR::U64 GlobalAddress(const Instruction& insn, bool is_uniform_opcode,
                                         u32 ureg_bit, bool is_descriptor);
     [[nodiscard]] IR::Value TextureDescriptorHandle(u32 binding, u32 word_offset);
+    [[nodiscard]] IR::Value SurfaceHandle(const Instruction& insn);
 
     std::span<const Instruction> code;
     const LoweringOptions& options;

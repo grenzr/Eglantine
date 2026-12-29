@@ -57,8 +57,8 @@ Rectangle {
 
                 Text {
                     Layout.fillWidth: true
-                    visible: crashReport.manual
-                    text: qsTr("What went wrong?")
+                    text: crashReport.manual ? qsTr("What went wrong?")
+                                             : qsTr("What were you doing? (optional)")
                     color: theme.text
                     font.pixelSize: theme.fontSize
                     font.bold: true
@@ -68,11 +68,13 @@ Rectangle {
                     id: descriptionArea
                     objectName: "crashReportDescription"
                     Layout.fillWidth: true
-                    Layout.preferredHeight: crashReport.manual ? 96 : 0
-                    visible: crashReport.manual
+                    Layout.preferredHeight: 96
+                    visible: true
                     enabled: !crashReport.busy && !crashReport.sent
                     readOnly: crashReport.busy || crashReport.sent
-                    placeholderText: qsTr("Describe what you saw, for example where and when the visual problem happens...")
+                    placeholderText: crashReport.manual
+                                     ? qsTr("Describe what you saw, for example where and when the visual problem happens...")
+                                     : qsTr("Optionally describe what the game was doing when the problem happened...")
                     text: crashReport.description
                     selectByMouse: true
                     wrapMode: TextEdit.Wrap
@@ -92,6 +94,14 @@ Rectangle {
                             crashReport.description = text
                         }
                     }
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    text: qsTr("Free text is optional and is not redacted. It can identify you, so do not include names, file paths, accounts or other private details.")
+                    color: theme.disabledText
+                    font.pixelSize: Math.max(10, theme.fontSize - 1)
+                    wrapMode: Text.Wrap
                 }
 
                 RowLayout {

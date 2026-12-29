@@ -264,7 +264,7 @@ void TranslatorVisitor::TLD4(const Instruction& insn, u32 index) {
     }
     const bool bindless = opcode == 0xf63U;
     const bool array = insn.Bits(61, 3) == 5U;
-    const bool f16 = !bindless && insn.Bits(79, 2) == 1U;
+    const bool f16 = insn.Bits(79, 2) == 1U;
     const u32 mask = insn.Bits(72, 4);
     const u32 dest = insn.Bits(16, 8);
     const u32 second_dest = insn.Bits(64, 8);
@@ -497,18 +497,19 @@ void TranslatorVisitor::TMML(const Instruction& insn) {
 
 void TranslatorVisitor::TXD(const Instruction& insn) {
     const u32 opcode = insn.Bits(0, 12);
-    const bool bindless = opcode == 0xf6cU;
     const u32 dimension = insn.Bits(61, 3);
     const bool array = dimension == 5U;
-    const u32 coords_base = insn.Bits(24, 8);
+    const u32 handle_register = insn.Bits(24, 8);
+    const u32 coords_base = opcode == 0x36dU ? handle_register + 1U : handle_register;
     const u32 deriv_base = insn.Bits(32, 8);
     const u32 dest = insn.Bits(16, 8);
     const u32 high = insn.Bits(64, 8);
     const u32 mask = insn.Bits(72, 4);
 
-    const IR::Value handle = bindless
-                                 ? IR::Value{UR(insn.Bits(40, 6))}
-                                 : TextureDescriptorHandle(insn.Bits(54, 5), insn.Bits(40, 14));
+    const IR::Value handle = opcode == 0x36dU   ? IR::Value{R(handle_register)}
+                             : opcode == 0xf6cU ? IR::Value{UR(insn.Bits(40, 6))}
+                                                : TextureDescriptorHandle(insn.Bits(54, 5),
+                                                                          insn.Bits(40, 14));
 
     const IR::Value coords = [&]() -> IR::Value {
         if (!array) {
@@ -537,9 +538,10 @@ void TranslatorVisitor::TXQ(const Instruction& insn) {
     const u32 ra = insn.Bits(24, 8);
     const u32 mask = insn.Bits(72, 4);
 
-    const IR::Value handle = bindless
-                                 ? IR::Value{R(ra)}
-                                 : TextureDescriptorHandle(insn.Bits(54, 5), insn.Bits(40, 14));
+    const IR::Value handle = bindless           ? IR::Value{R(ra)}
+                             : opcode == 0xf6fU ? IR::Value{UR(insn.Bits(40, 6))}
+                                                : TextureDescriptorHandle(insn.Bits(54, 5),
+                                                                          insn.Bits(40, 14));
     const IR::U32 lod = R(bindless ? ra + 1U : ra);
     const IR::U1 skip_mips = ir.Imm1(((mask >> 3) & 1U) == 0U);
     const IR::Value query = ir.ImageQueryDimension(handle, lod, skip_mips);

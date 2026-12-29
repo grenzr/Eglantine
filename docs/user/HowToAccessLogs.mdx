@@ -28,7 +28,7 @@ Android users can use **Settings > Share Debug Logs** to save or share logs with
 
 ## Logging options
 
-In the Qt app, open **Emulation > Configure... > Debug** to access the logging controls. The Debug tab also has **Censor username in logs**, which replaces the local username in file logs when enabled.
+In the Qt app, open **Emulation > Configure... > Debug** to access the logging controls. The Debug tab also has **Censor username in logs**, which replaces the local username in log lines before they are written to the file or shared ring when enabled.
 
 | Control             | Effect                                                                     |
 | ------------------- | -------------------------------------------------------------------------- |
@@ -36,7 +36,9 @@ In the Qt app, open **Emulation > Configure... > Debug** to access the logging c
 | Show Log in Console | Enables console output; it does not change which messages pass the filter. |
 | GPU Logging/Level   | Controls separate GPU logs: Off, Errors, Standard, Verbose, or All.        |
 
-The main log is rotated on startup to `eglantine_log.txt.old.txt`. The GPU log, when enabled, is `eden_gpu.log` in the same directory.
+The main log is rotated on startup to `eglantine_log.txt.old.txt`. The GPU log, when enabled, is `eden_gpu.log` in the same directory. If an automatic crash report is recorded, Eglantine also saves the most recent in-memory log lines beside that failure record so the report contains the log from the failing run rather than a later session.
+
+Log lines are formatted into a shared-memory ring and a background thread writes them to `eglantine_log.txt`. The ring holds up to 1024 recent lines and each running instance has a discovery file `eglantine_log_<pid>.meta` beside the log. On Linux and macOS the ring remains readable after an unexpected exit until the next startup; on Windows it is readable while the process is running or hung. Use the `Common::Log::SharedLogReader` API in `common/log_shm.h` to attach from another tool.
 
 :::warning[Before sharing logs]
 Review logs before posting them publicly. Logs may contain keys, personal data, or other sensitive information; remove those details before sharing.

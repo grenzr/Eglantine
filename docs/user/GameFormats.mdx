@@ -76,6 +76,8 @@ Extraction checks every file against the SHA-256 recorded in the archive. If a f
 
 Eglantine reads large compressed files inside a NUP in place when at most about a quarter of their data is compressed, which is the case for most big game archives. The first launch builds a small index for each such file while the game already reads it, and keeps it in `nup/` inside its cache folder (`~/.cache/eglantine/nup` on Linux). When a game reads only the first part of a compressed file, for example the headers of all its archives, only that part is unpacked.
 
+Compressed files of up to 64 MiB are unpacked in memory. The game can read the start of such a file while the rest is still being read from the drive.
+
 Large files that are mostly compressed are unpacked into the same folder on the first launch. Unpacking runs in the background with low priority, the game can read the finished part, and closing the game stops it. Progress is written to the log. Later launches reuse the copy, and a copy made by an older build is used as well. The folder holds at most 32 GiB, and the copies used longest ago are removed first. A file is kept only if at least its own size stays free on the drive and it fits the limit; otherwise nothing is kept and every launch unpacks again. You can delete the folder while no game is running. To avoid the extra space, extract the NUP to a loose dump.
 
 A dump that uses `program/<index>/` folders packs with the same commands: the programs are grouped by NPDM program ID, the Switch 2 program gets the launch flag and names the application, and add-ons pack only their newest tree. This needs a build newer than `daily-20261130`.

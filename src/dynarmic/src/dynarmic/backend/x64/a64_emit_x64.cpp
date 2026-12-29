@@ -150,8 +150,7 @@ finish_this_inst:
     EmitTerminal(block.terminal, ctx.Location().SetSingleStepping(false), ctx.IsSingleStep());
     const size_t size = size_t(code.getCurr() - entrypoint);
     code.SwitchToFarCode();
-    for (auto& deferred_emit : ctx.deferred_emits)
-        deferred_emit();
+    ctx.deferred_emits.Run();
     code.SwitchToNearCode();
 
     const A64::LocationDescriptor descriptor{block.Location()};

@@ -17,8 +17,12 @@
 #include "video_core/fsr.h"
 #include "video_core/host_shaders/fsr3_upscaler_accumulate_comp_spv.h"
 #include "video_core/host_shaders/fsr3_upscaler_accumulate_ldr_comp_spv.h"
+#include "video_core/host_shaders/fsr3_upscaler_accumulate_output_motion_comp_spv.h"
+#include "video_core/host_shaders/fsr3_upscaler_accumulate_output_motion_ldr_comp_spv.h"
 #include "video_core/host_shaders/fsr3_upscaler_accumulate_sharpen_comp_spv.h"
 #include "video_core/host_shaders/fsr3_upscaler_accumulate_sharpen_ldr_comp_spv.h"
+#include "video_core/host_shaders/fsr3_upscaler_accumulate_sharpen_output_motion_comp_spv.h"
+#include "video_core/host_shaders/fsr3_upscaler_accumulate_sharpen_output_motion_ldr_comp_spv.h"
 #include "video_core/host_shaders/fsr3_upscaler_luma_instability_comp_spv.h"
 #include "video_core/host_shaders/fsr3_upscaler_luma_instability_ldr_comp_spv.h"
 #include "video_core/host_shaders/fsr3_upscaler_luma_pyramid_comp_spv.h"
@@ -27,6 +31,8 @@
 #include "video_core/host_shaders/fsr3_upscaler_luma_pyramid_nowave_ldr_comp_spv.h"
 #include "video_core/host_shaders/fsr3_upscaler_prepare_inputs_comp_spv.h"
 #include "video_core/host_shaders/fsr3_upscaler_prepare_inputs_ldr_comp_spv.h"
+#include "video_core/host_shaders/fsr3_upscaler_prepare_inputs_output_motion_comp_spv.h"
+#include "video_core/host_shaders/fsr3_upscaler_prepare_inputs_output_motion_ldr_comp_spv.h"
 #include "video_core/host_shaders/fsr3_upscaler_prepare_reactivity_comp_spv.h"
 #include "video_core/host_shaders/fsr3_upscaler_prepare_reactivity_ldr_comp_spv.h"
 #include "video_core/host_shaders/fsr3_upscaler_rcas_comp_spv.h"
@@ -96,6 +102,12 @@ constexpr std::array LUMA_INSTABILITY{T, T, T, T, T, T, T, I, I, U};
 constexpr std::array ACCUMULATE{T, T, T, T, T, T, T, T, T, I, I, I, U};
 constexpr std::array RCAS{T, T, I, U, U};
 
+constexpr f32 NO_PREVIOUS_LUMA = 1e8f;
+
+constexpr u32 StorageImages(std::span<const Kind> kinds) {
+    return static_cast<u32>(std::ranges::count(kinds, Kind::Image));
+}
+
 enum PassId : size_t {
     PassPrepareInputs,
     PassLumaPyramid,
@@ -106,6 +118,9 @@ enum PassId : size_t {
     PassAccumulate,
     PassAccumulateSharpen,
     PassRcas,
+    PassPrepareInputsOutputMotion,
+    PassAccumulateOutputMotion,
+    PassAccumulateSharpenOutputMotion,
     PassCount,
 };
 
@@ -146,11 +161,6 @@ constexpr VkMemoryBarrier MemoryBarrier(VkAccessFlags src, VkAccessFlags dst) {
         .srcAccessMask = src,
         .dstAccessMask = dst,
     };
-}
-
-s32 JitterPhaseCount(u32 render_width, u32 display_width) {
-    const f32 ratio = static_cast<f32>(display_width) / static_cast<f32>(render_width);
-    return static_cast<s32>(8.0f * ratio * ratio);
 }
 
 Texture MakeTexture(const Device& device, MemoryAllocator& allocator, VkFormat format, u32 width,
@@ -318,7 +328,14 @@ struct Fsr3Gpu::Resources {
 };
 
 bool Fsr3Gpu::Supported(const Device& device) {
-    if (!device.IsStorageImageExtendedFormatsSupported()) {
+    constexpr u32 storage_images =
+        (std::max)({StorageImages(PREPARE_INPUTS), StorageImages(LUMA_PYRAMID),
+                    StorageImages(SHADING_CHANGE_PYRAMID), StorageImages(SHADING_CHANGE),
+                    StorageImages(PREPARE_REACTIVITY), StorageImages(LUMA_INSTABILITY),
+                    StorageImages(ACCUMULATE), StorageImages(RCAS)});
+    if (!device.IsStorageImageExtendedFormatsSupported() ||
+        device.GetPhysical().GetProperties().limits.maxPerStageDescriptorStorageImages <
+            storage_images) {
         return false;
     }
     constexpr VkFormatFeatureFlags storage =
@@ -401,6 +418,12 @@ void Fsr3Gpu::EnsureProfile(Profile profile) {
         passes[PassAccumulateSharpen] =
             pass(ACCUMULATE, FSR3_UPSCALER_ACCUMULATE_SHARPEN_LDR_COMP_SPV);
         passes[PassRcas] = pass(RCAS, FSR3_UPSCALER_RCAS_LDR_COMP_SPV);
+        passes[PassPrepareInputsOutputMotion] =
+            pass(PREPARE_INPUTS, FSR3_UPSCALER_PREPARE_INPUTS_OUTPUT_MOTION_LDR_COMP_SPV);
+        passes[PassAccumulateOutputMotion] =
+            pass(ACCUMULATE, FSR3_UPSCALER_ACCUMULATE_OUTPUT_MOTION_LDR_COMP_SPV);
+        passes[PassAccumulateSharpenOutputMotion] =
+            pass(ACCUMULATE, FSR3_UPSCALER_ACCUMULATE_SHARPEN_OUTPUT_MOTION_LDR_COMP_SPV);
         return;
     }
     passes[PassPrepareInputs] = pass(PREPARE_INPUTS, FSR3_UPSCALER_PREPARE_INPUTS_COMP_SPV);
@@ -418,6 +441,12 @@ void Fsr3Gpu::EnsureProfile(Profile profile) {
     passes[PassAccumulate] = pass(ACCUMULATE, FSR3_UPSCALER_ACCUMULATE_COMP_SPV);
     passes[PassAccumulateSharpen] = pass(ACCUMULATE, FSR3_UPSCALER_ACCUMULATE_SHARPEN_COMP_SPV);
     passes[PassRcas] = pass(RCAS, FSR3_UPSCALER_RCAS_COMP_SPV);
+    passes[PassPrepareInputsOutputMotion] =
+        pass(PREPARE_INPUTS, FSR3_UPSCALER_PREPARE_INPUTS_OUTPUT_MOTION_COMP_SPV);
+    passes[PassAccumulateOutputMotion] =
+        pass(ACCUMULATE, FSR3_UPSCALER_ACCUMULATE_OUTPUT_MOTION_COMP_SPV);
+    passes[PassAccumulateSharpenOutputMotion] =
+        pass(ACCUMULATE, FSR3_UPSCALER_ACCUMULATE_SHARPEN_OUTPUT_MOTION_COMP_SPV);
 }
 
 std::shared_ptr<Fsr3Gpu::Resources> Fsr3Gpu::CreateResources(VkExtent2D render_capacity,
@@ -437,8 +466,9 @@ std::shared_ptr<Fsr3Gpu::Resources> Fsr3Gpu::CreateResources(VkExtent2D render_c
     res->farthest_depth = MakeTexture(device, allocator, VK_FORMAT_R16_SFLOAT, rw, rh);
     res->shading_change = MakeTexture(device, allocator, VK_FORMAT_R8_UNORM, rw / 2, rh / 2);
     res->new_locks = MakeTexture(device, allocator, VK_FORMAT_R8_UNORM, uw, uh);
-    res->spd_mips = MakeTexture(device, allocator, VK_FORMAT_R16G16_SFLOAT, rw / 2, rh / 2,
-                                PyramidLevels(render_capacity));
+    const VkExtent2D pyramid = PyramidExtent(render_capacity);
+    res->spd_mips = MakeTexture(device, allocator, VK_FORMAT_R16G16_SFLOAT, pyramid.width,
+                                pyramid.height, PyramidLevels(render_capacity));
     res->farthest_depth_mip1 = MakeTexture(device, allocator, VK_FORMAT_R16_SFLOAT, rw / 2, rh / 2);
     res->dilated_motion_vectors = MakeTexture(device, allocator, VK_FORMAT_R16G16_SFLOAT, rw, rh);
     res->dilated_depth = MakeTexture(device, allocator, VK_FORMAT_R32_SFLOAT, rw, rh);
@@ -548,8 +578,8 @@ VkImage Fsr3Gpu::Record(vk::CommandBuffer cmd, Profile profile, Viewport& viewpo
     viewport.previous_jitter = in.jitter;
     viewport.previous_pre_exposure = pre_exposure;
 
-    const u32 spd_groups_x = (in.render_size.width - 1) / 64 + 1;
-    const u32 spd_groups_y = (in.render_size.height - 1) / 64 + 1;
+    const u32 spd_groups_x = (in.render_size.width - 1) / PYRAMID_TILE + 1;
+    const u32 spd_groups_y = (in.render_size.height - 1) / PYRAMID_TILE + 1;
     const SpdConstants spd{
         .mips = static_cast<u32>((std::min)(
             std::floor(std::log2(static_cast<f32>(
@@ -622,9 +652,14 @@ VkImage Fsr3Gpu::Record(vk::CommandBuffer cmd, Profile profile, Viewport& viewpo
         .poolSizeCount = static_cast<u32>(pool_sizes.size()),
         .pPoolSizes = pool_sizes.data(),
     });
-    const PassId accum_pass = in.sharpen ? PassAccumulateSharpen : PassAccumulate;
+    const PassId prepare_pass =
+        in.output_size_motion ? PassPrepareInputsOutputMotion : PassPrepareInputs;
+    const PassId accum_pass =
+        in.output_size_motion
+            ? (in.sharpen ? PassAccumulateSharpenOutputMotion : PassAccumulateOutputMotion)
+            : (in.sharpen ? PassAccumulateSharpen : PassAccumulate);
     std::array<VkDescriptorSetLayout, 8> set_layouts{
-        *passes[PassPrepareInputs]->set_layout,
+        *passes[prepare_pass]->set_layout,
         *passes[PassLumaPyramid]->set_layout,
         *passes[PassShadingChangePyramid]->set_layout,
         *passes[PassShadingChange]->set_layout,
@@ -738,7 +773,7 @@ VkImage Fsr3Gpu::Record(vk::CommandBuffer cmd, Profile profile, Viewport& viewpo
     for (const VkImage image : clear_frame_info) {
         VkClearColorValue value{};
         value.float32[0] = -1.0f;
-        value.float32[1] = 1.0f;
+        value.float32[1] = NO_PREVIOUS_LUMA;
         cmd.ClearColorImage(image, VK_IMAGE_LAYOUT_GENERAL, value, ALL_LEVELS);
     }
     cmd.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
@@ -817,7 +852,7 @@ VkImage Fsr3Gpu::Record(vk::CommandBuffer cmd, Profile profile, Viewport& viewpo
                                           VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT));
     };
 
-    run_pass(0, PassPrepareInputs,
+    run_pass(0, prepare_pass,
              std::array{motion, depth, color, tex(res->dilated_motion_vectors),
                         tex(res->dilated_depth), tex(res->previous_nearest_depth),
                         tex(res->farthest_depth), current_luma, cb_fsr},
@@ -850,7 +885,8 @@ VkImage Fsr3Gpu::Record(vk::CommandBuffer cmd, Profile profile, Viewport& viewpo
              groups(rw, 8), groups(rh, 8));
     run_pass(6, accum_pass,
              std::array{exposure, tex(res->dilated_reactive_masks),
-                        tex(res->dilated_motion_vectors), tex(res->internal_upscaled[p]),
+                        in.output_size_motion ? motion : tex(res->dilated_motion_vectors),
+                        tex(res->internal_upscaled[p]),
                         tex(res->lanczos_lut), tex(res->farthest_depth_mip1), current_luma,
                         tex(res->farthest_depth), color, tex(res->internal_upscaled[q]),
                         tex(res->output), tex(res->new_locks), cb_fsr},

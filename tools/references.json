@@ -1,0 +1,162 @@
+[
+  {
+    "name": "mesa",
+    "dirs": [
+      "mesa"
+    ],
+    "upstream": "https://gitlab.freedesktop.org/mesa/mesa",
+    "kind": "git",
+    "answers": "ANV and RADV driver source and the shared Vulkan runtime for vendor claims about subgroup size, mesh/task shaders, pipeline caches and extensions.",
+    "key_paths": {
+      "src/intel/vulkan/anv_physical_device.c": "ANV device limits: minSubgroupSize, maxSubgroupSize and requiredSubgroupSizeStages",
+      "src/amd/vulkan/radv_physical_device.c": "RADV device limits: subgroup sizes, requiredSubgroupSizeStages, radv_taskmesh_enabled and taskmesh_stages",
+      "src/amd/vulkan/radv_shader.c": "RADV subgroup size selection; radv_shader_stage_key_init accepts only 0, 32 or 64",
+      "src/amd/vulkan/radv_pipeline.c": "RADV pipeline creation and shader stage setup",
+      "src/vulkan/runtime/vk_pipeline.c": "Shared vk_set_subgroup_size lowering for required subgroup sizes",
+      "docs/license.rst": "Mesa's per-component licence explanation; most code is MIT and the rest is listed in licenses/"
+    },
+    "spdx": "not one licence: most files MIT, per-file headers vary; see docs/license.rst and licenses/",
+    "copy": "reference only unless the individual file's licence and copyright permit it (most files are MIT)",
+    "checked": {
+      "commit": "6bdce2d3e53f35b3bed209688bffe83c0757b272",
+      "date": "2026-12-27"
+    }
+  },
+  {
+    "name": "vulkan-docs",
+    "dirs": [
+      "Vulkan-Docs"
+    ],
+    "upstream": "https://github.com/KhronosGroup/Vulkan-Docs",
+    "kind": "git",
+    "answers": "Vulkan specification prose, valid usage statements, thread-safety rules and generated reference text.",
+    "key_paths": {
+      "chapters/pipelines.adoc": "Pipeline creation, subgroup size VUIDs 02755-02762 and pipeline cache flags and commands",
+      "chapters/limits.adoc": "Subgroup and workgroup limit definitions",
+      "xml/vk.xml": "Registry of commands, structures, enums and feature flags",
+      "appendices/extensions.adoc": "Extension support text"
+    },
+    "spdx": "CC-BY-4.0 for specification prose; Apache-2.0 for scripts; Apache-2.0 OR MIT for xml/vk.xml (COPYING.adoc, LICENSE.adoc)",
+    "copy": "reference only",
+    "checked": {
+      "commit": "768c9c7221ea8d70b5239baab0d5aef0cdaf6002",
+      "date": "2026-12-27"
+    }
+  },
+  {
+    "name": "scarletnx",
+    "dirs": [
+      "ScarletNX"
+    ],
+    "upstream": "https://github.com/scarletnx/ScarletNX",
+    "kind": "git",
+    "answers": "Reference Switch 2 HLE runtime and native recompiler: Horizon SVC and service behaviour, NVN hook declarations and handlers, and the driver quirks list.",
+    "key_paths": {
+      "src/nx/hle/svc/hos.svc": "Horizon SVC declarations, numbers and flags",
+      "src/nx/hle/svc/svc.c": "Horizon SVC dispatch implementation",
+      "src/nx/gpu/nvn/nvn.hook": "NVN function prototypes, families and handler names",
+      "src/nx/gpu/nvn/nvn_driver.c": "NVN driver implementation for the hook handlers",
+      "docs/layers/gpu/driver-quirks.md": "Driver bugs, quirks and workarounds across AMD, NVIDIA, Intel and others",
+      "docs/dev/architecture.md": "Runtime boundaries and ownership"
+    },
+    "spdx": "GPL-3.0-or-later (LICENSE; SPDX headers in source)",
+    "copy": "allowed under GPL-3.0-or-later; keep copyright and SPDX notices",
+    "checked": null
+  },
+  {
+    "name": "xspe",
+    "dirs": [
+      "xspe"
+    ],
+    "upstream": "https://github.com/scarletnx/xspe",
+    "kind": "git",
+    "answers": "Meta-recompiler descriptions behind the ScarletNX hook documentation: Horizon SVC declarations, shared hook semantics and the NVN machine model.",
+    "key_paths": {
+      "src/os/horizon/svcdef.lisp": "Horizon SVC declarations and flags",
+      "src/os/horizon/svc.lisp": "Horizon runtime SVC name and stub lookup",
+      "src/os/horizon/README.md": "Horizon HLE layout",
+      "src/core/hook.lisp": "Shared HLE hook declaration semantics",
+      "src/sys/nx/nvn/hooks.lisp": "NVN hook descriptions",
+      "src/sys/nx/nvn/README.md": "NVN machine model notes"
+    },
+    "spdx": "GPL-3.0-or-later (COPYING; SPDX headers in source)",
+    "copy": "allowed under GPL-3.0-or-later; keep copyright and SPDX notices",
+    "checked": null
+  },
+  {
+    "name": "ucas",
+    "dirs": [
+      "ucas"
+    ],
+    "upstream": "https://github.com/scarletnx/ucas",
+    "kind": "git",
+    "answers": "Computer algebra for proving integer and float formulas, cost checks and the simplify/spirv_simplify workflows for generated SPIR-V and GLSL.",
+    "key_paths": {
+      "README.md": "Language, commands, exit status and MCP interface",
+      ".claude/skills/ucas/SKILL.md": "Short way in through MCP or the shell, including spirv_simplify",
+      ".claude/skills/ucas/ucas.sh": "Locates the ucas binary for the shell workflow",
+      "src/spirv.c": "SPIR-V simplifier implementation",
+      "tests/spirv.ucas": "SPIR-V simplifier examples"
+    },
+    "spdx": "GPL-3.0-or-later (COPYING; README licence section)",
+    "copy": "allowed under GPL-3.0-or-later; keep copyright and SPDX notices",
+    "checked": null
+  },
+  {
+    "name": "amberlith",
+    "dirs": [
+      "amberlith"
+    ],
+    "upstream": "https://github.com/scarletnx/amberlith",
+    "kind": "git",
+    "answers": "Hardware-probe suite and expectations for the emulated GPU and the NVN layer, including hooks mode and NVN API coverage.",
+    "key_paths": {
+      "amberlith.nro": "Probe program for the emulated GPU",
+      "docs/NvnCoverage.md": "NVN probe coverage by object and command group",
+      "docs/Hooks.md": "Hooks-mode nn SDK probes",
+      "docs/NvnLayer.md": "NVN layer implementation and API-version notes",
+      "docs/cases.tsv": "Probe case list",
+      "README.md": "Suite overview and licence"
+    },
+    "spdx": "GPL-3.0-or-later (LICENSE; README licence section)",
+    "copy": "allowed under GPL-3.0-or-later; keep copyright and SPDX notices",
+    "checked": null
+  },
+  {
+    "name": "nx2-cleanup",
+    "dirs": [
+      "nx2-cleanup"
+    ],
+    "upstream": null,
+    "kind": "notes",
+    "answers": "The project's own survey of the NX2 GPU core, its game-specific paths, switches, bottlenecks and cleanup plan, plus the PR #684 vendor-impact note next to it.",
+    "key_paths": {
+      "README.md": "Index and ground rules for the cleanup survey",
+      "00-baseline-and-method.md": "Baselines, trees, evidence labels and how measurements were made",
+      "01-architecture-map.md": "Architecture map of the NX2 GPU core",
+      "02-threads-commands-engines.md": "GPU threads, command processing and engines",
+      "03-memory-sparse-buffers.md": "GPU memory, sparse residency and the buffer cache",
+      "04-texture-vulkan-resources.md": "Texture cache, images and Vulkan resources",
+      "05-pipelines-async-compile.md": "Pipelines, pipeline cache and asynchronous shader compilation",
+      "06-shader-recompiler.md": "NX2 shader recompiler, lowering, IR and SPIR-V",
+      "07-game-specific-paths.md": "Game-specific paths and how they are gated",
+      "08-switches-and-diagnostics.md": "NX2 environment switches, diagnostics and upstream divergence",
+      "09-issues-and-bottlenecks.md": "Issues and bottlenecks ranked across subsystems",
+      "10-cleanup-plan.md": "Cleanup plan and phases",
+      "appendix/A-upstream-divergence.md": "Divergence and merge brief",
+      "appendix/B-local-commits.md": "The local commits grouped by purpose",
+      "appendix/C-file-inventory.md": "File inventory and scope",
+      "_drafts/02-threads-commands-engines.md": "Unedited draft behind document 02",
+      "_drafts/03-memory-sparse-buffers.md": "Unedited draft behind document 03",
+      "_drafts/04-texture-vulkan-resources.md": "Unedited draft behind document 04",
+      "_drafts/05-pipelines-async-compile.md": "Unedited draft behind document 05",
+      "_drafts/06-shader-recompiler.md": "Unedited draft behind document 06",
+      "_drafts/07-game-specific-paths.md": "Unedited draft behind document 07",
+      "_drafts/08-switches-and-divergence.md": "Unedited draft behind document 08",
+      "../PR684-intel-arc-fixes-vendor-impact.md": "PR #684 Intel Arc fixes: which vendors each change reaches, verified claims and review guards"
+    },
+    "spdx": "not checked",
+    "copy": "reference only",
+    "checked": null
+  }
+]

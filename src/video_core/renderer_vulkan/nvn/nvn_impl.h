@@ -57,6 +57,7 @@
 #include "video_core/renderer_vulkan/nvn/nvn_context.h"
 #include "video_core/renderer_vulkan/nvn/nvn_counters.h"
 #include "video_core/renderer_vulkan/nvn/nvn_costsplit.h"
+#include "video_core/renderer_vulkan/nvn/nvn_fault_ranges.h"
 #include "video_core/renderer_vulkan/nvn/nvn_format.h"
 #include "video_core/renderer_vulkan/nvn/nvn_gpu_writes.h"
 #include "video_core/renderer_vulkan/nvn/nvn_gpu_profile.h"
@@ -77,6 +78,7 @@
 #include "video_core/renderer_vulkan/nvn/nvn_uniform_snapshot.h"
 #include "video_core/renderer_vulkan/nvn/nvn_vr.h"
 #include "video_core/renderer_vulkan/nvn/nvn_untile_staging.h"
+#include "video_core/vulkan_common/vulkan_address_log.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_memory_allocator.h"
 #include "video_core/buffer_cache/raw_coverage.h"
@@ -259,6 +261,7 @@ struct Pool {
     struct SplitRun {
         u64 offset{};
         u64 size{};
+        std::shared_ptr<ImportedChunk> window;
         ImportedBuffer imported;
         u64 device_address{};
         Common::HostMemory* pin_memory{};
@@ -309,6 +312,10 @@ struct Pool {
     u64 split_raw_epoch_seen{};
     u64 next_pool_address{};
     u64 next_pool_generation{~u64{0}};
+    bool resolved{false};
+    bool end_resolved{false};
+    bool in_raw_table{false};
+    bool raw_wanted{false};
 
     [[nodiscard]] VkBuffer Handle() const noexcept {
         return backing == Backing::Imported ? *imported.buffer : *buffer;
@@ -441,6 +448,10 @@ struct Storage : std::enable_shared_from_this<Storage> {
     u32 unchanged_checks{0};
     u64 next_check_tick{0};
     u64 next_full_tick{0};
+    u64 created_present{0};
+    u32 recreations{0};
+    u32 upload_log_gen{0};
+    const char* upload_cause{"none"};
     u64 cpu_trusted_pool{0};
     u32 cpu_trusted_gen{0};
     u64 cpu_probe_epoch{0};
@@ -577,6 +588,7 @@ struct InFlight {
     std::vector<vk::Buffer> staging;
     vk::Buffer download;
     std::vector<Readback> readbacks;
+    u64 readback_order{};
     std::vector<std::shared_ptr<Pool>> dirty_pools;
     std::vector<VkCommandBuffer> command_buffers;
     std::vector<VkCommandBuffer> eye_command_buffers; ///< secondary: right-eye passes (nvn_vr.h)
@@ -1017,6 +1029,7 @@ struct Context::Impl {
         std::atomic<u64> ops_unsupported{};
         std::atomic<u64> ops_failed{};
         std::atomic<u64> dropped_after_device_loss{};
+        std::atomic<u64> device_fault_lookups{};
         std::atomic<u64> submissions{};
         std::atomic<u64> presents{};
         std::atomic<u64> early_submits{};
@@ -1066,6 +1079,7 @@ struct Context::Impl {
     std::atomic<u64> pool_bytes{0};
     std::atomic<u64> pool_slow_logged{0};
     std::vector<std::shared_ptr<ImportedChunk>> import_chunks;
+    ImportedChunkIndex import_chunk_index;
     std::atomic<bool> has_imported_guest_ranges{false};
     mutable std::mutex imported_ranges_mutex;
     std::vector<std::pair<u64, u64>> imported_guest_ranges;
@@ -1077,6 +1091,17 @@ struct Context::Impl {
     std::deque<std::shared_ptr<Pool>> backing_queue;
     std::deque<std::shared_ptr<Pool>> warm_queue;
     std::vector<Pool::SplitRun> warm_retired;
+    struct WindowRequest {
+        u64 address{};
+        u64 size{};
+    };
+    std::deque<WindowRequest> window_queue;
+    std::mutex host_windows_mutex;
+    std::vector<std::shared_ptr<ImportedChunk>> host_windows;
+    std::atomic<u64> host_window_imports{0};
+    [[nodiscard]] std::shared_ptr<ImportedChunk> AcquireHostWindow(u8* host, u64 size);
+    void PrepareHostWindows(u64 address, u64 size);
+    void RequestHostWindows(const VC::PoolDesc& desc);
     std::atomic<u64> warm_bytes{0};
     std::atomic<u64> pools_warmed{0};
     size_t backing_active{0};
@@ -1206,6 +1231,7 @@ struct Context::Impl {
     std::unordered_map<u64, std::shared_ptr<Pool>> pools;
     std::map<u64, std::shared_ptr<Pool>> pools_by_address;
     std::atomic<u64> pool_generation{0};
+    std::atomic<u64> raw_generation{0};
     std::atomic<u64> split_alias_generation{0};
     u64 texture_epoch{1};
     u64 texture_change_epoch{1};
@@ -1217,7 +1243,6 @@ struct Context::Impl {
         std::vector<u64> pool_serials;
         std::vector<Pool*> pools;
         std::vector<Pool*> mirror_pools;
-        Pool* imported_pool{nullptr};
     } raw_table;
     struct RawWriteThroughTable {
         u64 generation{0};
@@ -1236,16 +1261,32 @@ struct Context::Impl {
     [[nodiscard]] std::shared_ptr<RawTableBuffer> UploadRawTable(
         std::span<const RawGlobalRange> entries);
     [[nodiscard]] const RawGlobalTable& RawGlobalMemoryTable();
+    void RawMemoryChanged() noexcept {
+        raw_generation.fetch_add(1, std::memory_order_release);
+        pool_generation.fetch_add(1, std::memory_order_release);
+    }
     std::optional<::Vulkan::RawCoverageRings> raw_coverage;
     VideoCommon::RawCoverageReport raw_coverage_report{"hle"};
     VideoCommon::RawCoverageRing raw_coverage_window;
     u64 mirror_raw_write_epoch{0};
+    u64 readback_order{0};
     std::chrono::steady_clock::time_point raw_miss_next_swap{
         std::chrono::steady_clock::time_point::min()};
     u64 raw_mirror_promoted_pools{0};
     u64 raw_mirror_promoted_bytes{0};
     [[nodiscard]] u32 PromoteMissedRawPools(const VideoCommon::RawCoverageRing& window);
     [[nodiscard]] bool PromoteRawMirrorPool(Pool& pool, u64 miss_address);
+    struct RawPoolSpan {
+        Pool* pool{};
+        u64 begin{};
+        u64 end{};
+    };
+    [[nodiscard]] RawPoolSpan FindRawPool(u64 address);
+    [[nodiscard]] bool ReachRawPool(Pool& pool, u64 address);
+    std::array<RawPoolSpan, 16> raw_pointer_spans{};
+    u64 raw_pointer_spans_generation{~u64{0}};
+    u64 raw_pointer_spans_mappings{~u64{0}};
+    void PrepareRawPointer(u64 address);
     [[nodiscard]] u64 RawCoverageRingFor(u64 seq);
     std::unordered_map<u64, std::shared_ptr<Texture>> textures;
     std::unordered_map<u64, VC::SamplerDesc> samplers;
@@ -1463,6 +1504,8 @@ struct Context::Impl {
     u64 poll_cached_presents{0};
     bool poll_cached_valid{false};
     u64 pools_epoch{1};
+    u64 mkw_mapping_generation{};
+    u64 ro_alias_generation{0};
     u64 full_hash_tick{~u64{0}};
     u64 full_hash_bytes{0};
     [[nodiscard]] u64 PollTick();
@@ -1745,15 +1788,10 @@ struct Context::Impl {
     void NoteDeviceLost(const char* where);
     void NoteIfDeviceLost(const char* where);
     void DescribeDeviceFault();
-    struct RetiredAddress {
-        u64 serial;
-        u64 guest;
-        u64 device;
-        u64 size;
-        u64 last_use_seq;
-        u64 destroyed_in_seq;
-    };
-    std::array<RetiredAddress, 64> retired_addresses{};
+    void DescribePendingFault();
+    [[nodiscard]] std::vector<FaultRange> DeviceRanges() const;
+    std::atomic<bool> fault_pending{false};
+    std::array<FaultRange, 64> retired_addresses{};
     u64 retired_address_count{0};
 
     QueueState& GetQueue(u32 index);
@@ -1804,6 +1842,13 @@ struct Context::Impl {
     u64 deferred_upload_bytes{};
     [[nodiscard]] const u8* GuestPointer(u64 address, u64 size) const;
     void CountHostRuns(u64 address, u64 size, u64& runs, u64& first_break) const;
+    struct HostRun {
+        u64 offset{};
+        u64 size{};
+        u8* host{};
+    };
+    [[nodiscard]] std::vector<HostRun> FindHostRuns(u64 address, u64 size,
+                                                    std::string& error) const;
     bool ImportSplitRuns(Pool& pool, std::string& error);
 
     void ProcessSubmit(CmdSubmit&& submit);

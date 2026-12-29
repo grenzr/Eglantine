@@ -37,6 +37,7 @@ constexpr std::size_t FarGap = 64;
 constexpr std::size_t FirstProbeBatch = 8;
 constexpr std::size_t ProbeBatch = 64;
 constexpr std::size_t MergedChunks = 8;
+constexpr u32 MaxShiftedChunks = 64;
 constexpr u64 NearRead = 256 * 1024 * 1024;
 
 enum TableKind : std::size_t {
@@ -449,6 +450,34 @@ private:
     std::size_t finished{};
     std::vector<std::jthread> workers;
 };
+
+bool IsChunk(const ZstdSeekReader::ReadFn& read, const WindowReader::Range& range, u64 stride) {
+    if (!range.valid) {
+        return false;
+    }
+    u64 at = 0;
+    u64 output = 0;
+    while (output < MaxBlockSize) {
+        std::array<u8, BlockHeaderSize> header{};
+        if (at + BlockHeaderSize > stride) {
+            return false;
+        }
+        if (at + BlockHeaderSize <= range.data.size()) {
+            std::copy_n(range.data.begin() + static_cast<std::ptrdiff_t>(at), header.size(),
+                        header.begin());
+        } else if (!read(range.position + at, header)) {
+            return false;
+        }
+        const u32 word = ReadU24(header.data());
+        const u32 field = word >> 3;
+        if ((word & 7) != 0 || field == 0 || field > MaxBlockSize - output) {
+            return false;
+        }
+        output += field;
+        at += BlockHeaderSize + field;
+    }
+    return at == stride;
+}
 
 template <typename T>
 void Put(std::vector<u8>& out, const T& value) {
@@ -865,7 +894,6 @@ public:
     WalkResult Walk(std::stop_token stop, u64 position, bool limit_compressed, bool may_probe);
 
 private:
-    bool IsChunk(const WindowReader::Range& range, u64 stride);
     u64 SkipChunks(std::stop_token stop, u64 position, u64 stride);
 
     ZstdSeekReader& owner;
@@ -873,34 +901,6 @@ private:
     const u64 extent_size;
     WindowReader reader;
 };
-
-bool ZstdSeekReader::Walker::IsChunk(const WindowReader::Range& range, u64 stride) {
-    if (!range.valid) {
-        return false;
-    }
-    u64 at = 0;
-    u64 output = 0;
-    while (output < MaxBlockSize) {
-        std::array<u8, BlockHeaderSize> header{};
-        if (at + BlockHeaderSize > stride) {
-            return false;
-        }
-        if (at + BlockHeaderSize <= range.data.size()) {
-            std::copy_n(range.data.begin() + static_cast<std::ptrdiff_t>(at), header.size(),
-                        header.begin());
-        } else if (!read(range.position + at, header)) {
-            return false;
-        }
-        const u32 word = ReadU24(header.data());
-        const u32 field = word >> 3;
-        if ((word & 7) != 0 || field == 0 || field > MaxBlockSize - output) {
-            return false;
-        }
-        output += field;
-        at += BlockHeaderSize + field;
-    }
-    return at == stride;
-}
 
 u64 ZstdSeekReader::Walker::SkipChunks(std::stop_token stop, u64 position, u64 stride) {
     std::vector<WindowReader::Range> probes;
@@ -921,7 +921,7 @@ u64 ZstdSeekReader::Walker::SkipChunks(std::stop_token stop, u64 position, u64 s
             reader.Fetch(probes);
         }
         const auto miss = std::ranges::find_if(
-            probes, [&](const auto& probe) { return !IsChunk(probe, stride); });
+            probes, [&](const auto& probe) { return !IsChunk(read, probe, stride); });
         const auto found = static_cast<std::size_t>(miss - probes.begin());
         if (found != 0) {
             owner.AppendChunks(position, stride, found * gap);
@@ -1264,14 +1264,117 @@ bool ZstdSeekReader::ParseStored(u32 compressed_index, Parsed& out, bool want_li
            Parse(payload, info.repeats, &inherited, out, want_literals) && out.size == block.size;
 }
 
-ZstdSeekReader::Bytes ZstdSeekReader::LoadPlain(const Block& block) {
+std::shared_ptr<const ZstdSeekReader::ShiftedChunks> ZstdSeekReader::WalkShifted(u32 first,
+                                                                               u32 index) {
+    Block next = BlockAt(first);
+    auto run = std::make_shared<ShiftedChunks>();
+    u64 position = next.position - BlockHeaderSize;
+    u64 output = next.output;
+    while (true) {
+        while (next.output < output) {
+            if (next.type != BlockType::Chunk || run->count >= MaxShiftedChunks) {
+                return nullptr;
+            }
+            ++run->count;
+            next = BlockAt(first + run->count);
+        }
+        if (first + run->count > index && next.output == output &&
+            next.position - BlockHeaderSize == position) {
+            return run;
+        }
+        std::array<u8, BlockHeaderSize> header{};
+        if (extent_size - position < BlockHeaderSize || !read(position, header)) {
+            return nullptr;
+        }
+        const u32 word = ReadU24(header.data());
+        const auto type = static_cast<BlockType>((word >> 1) & 3);
+        const u32 field = word >> 3;
+        const u32 stored = type == BlockType::Rle ? 1 : field;
+        if ((word & 1) != 0 || (type != BlockType::Raw && type != BlockType::Rle) || field == 0 ||
+            field > block_limit || stored > extent_size - position - BlockHeaderSize) {
+            return nullptr;
+        }
+        run->parts.push_back({
+            .position = position + BlockHeaderSize,
+            .output = output,
+            .stored = stored,
+            .size = field,
+            .type = type,
+        });
+        position += BlockHeaderSize + stored;
+        output += field;
+    }
+}
+
+std::shared_ptr<const ZstdSeekReader::ShiftedChunks> ZstdSeekReader::FindShifted(u32 index) {
+    {
+        std::scoped_lock lock{cache_mutex};
+        const auto it = shifted.upper_bound(index);
+        if (it != shifted.begin()) {
+            const auto& [first, run] = *std::prev(it);
+            if (index < first + run->count) {
+                return run;
+            }
+        }
+    }
+    bool more = true;
+    for (u32 back = 0; more && back < MaxShiftedChunks; ++back) {
+        const u32 first = index - back;
+        const auto previous = first != 0 ? BlockAt(first - 1) : Block{};
+        more = previous.type == BlockType::Chunk;
+        if (more && !IsChunk(read, {previous.position - BlockHeaderSize, {}, true},
+                             previous.stored + BlockHeaderSize)) {
+            continue;
+        }
+        if (const auto run = WalkShifted(first, index)) {
+            std::scoped_lock lock{cache_mutex};
+            shifted.insert_or_assign(first, run);
+            return run;
+        }
+    }
+    return nullptr;
+}
+
+ZstdSeekReader::Bytes ZstdSeekReader::LoadShifted(u32 index) {
+    const auto run = FindShifted(index);
+    if (!run) {
+        return nullptr;
+    }
+    const auto block = BlockAt(index);
+    const u64 end = block.output + block.size;
+    auto data = std::make_shared<std::vector<u8>>(block.size);
+    u64 filled = 0;
+    for (const auto& part : run->parts) {
+        const u64 from = std::max(part.output, block.output);
+        const u64 to = std::min(part.output + part.size, end);
+        if (from >= to) {
+            continue;
+        }
+        filled += to - from;
+        const auto target = std::span<u8>{*data}.subspan(
+            static_cast<std::size_t>(from - block.output), static_cast<std::size_t>(to - from));
+        if (part.type == BlockType::Rle) {
+            std::array<u8, 1> value{};
+            if (!read(part.position, value)) {
+                return nullptr;
+            }
+            std::ranges::fill(target, value[0]);
+        } else if (!read(part.position + (from - part.output), target)) {
+            return nullptr;
+        }
+    }
+    return filled == block.size ? data : nullptr;
+}
+
+ZstdSeekReader::Bytes ZstdSeekReader::LoadPlain(u32 index) {
+    const auto block = BlockAt(index);
     auto data = std::make_shared<std::vector<u8>>(block.size);
     if (block.type == BlockType::Chunk) {
         std::vector<u8> stored(block.stored + BlockHeaderSize);
-        if (!read(block.position - BlockHeaderSize, stored) || !CopyChunk(stored, *data)) {
+        if (!read(block.position - BlockHeaderSize, stored)) {
             return nullptr;
         }
-        return data;
+        return CopyChunk(stored, *data) ? data : LoadShifted(index);
     }
     if (block.type == BlockType::Raw) {
         if (!read(block.position, *data)) {
@@ -1401,7 +1504,7 @@ ZstdSeekReader::Bytes ZstdSeekReader::GetBlock(u32 index) {
     for (const u32 current : pending) {
         const auto block = BlockAt(current);
         result = block.type == BlockType::Compressed ? DecodeCompressed(current, local)
-                                                     : LoadPlain(block);
+                                                     : LoadPlain(current);
         if (!result) {
             return nullptr;
         }
@@ -1444,7 +1547,8 @@ std::optional<std::size_t> ZstdSeekReader::ReadChunks(u32 index, u64 offset, std
     }
     std::vector<u8> partial;
     std::size_t done = 0;
-    for (const auto& chunk : chunks) {
+    for (std::size_t i = 0; i < chunks.size(); ++i) {
+        const auto& chunk = chunks[i];
         const auto skip = static_cast<std::size_t>(offset + done - chunk.output);
         const std::size_t part = std::min<std::size_t>(chunk.size - skip, out.size() - done);
         const auto target = out.subspan(done, part);
@@ -1452,17 +1556,19 @@ std::optional<std::size_t> ZstdSeekReader::ReadChunks(u32 index, u64 offset, std
             static_cast<std::size_t>(chunk.position - BlockHeaderSize - start),
             chunk.stored + BlockHeaderSize);
         done += part;
-        if (part == chunk.size) {
-            if (!CopyChunk(source, target)) {
-                return std::nullopt;
-            }
+        if (part == chunk.size && CopyChunk(source, target)) {
             continue;
         }
         partial.resize(chunk.size);
-        if (!CopyChunk(source, partial)) {
+        if (part != chunk.size && CopyChunk(source, partial)) {
+            std::memcpy(target.data(), partial.data() + skip, part);
+            continue;
+        }
+        const auto data = GetBlock(index + static_cast<u32>(i));
+        if (!data) {
             return std::nullopt;
         }
-        std::memcpy(target.data(), partial.data() + skip, part);
+        std::memcpy(target.data(), data->data() + skip, part);
     }
     return done;
 }
@@ -1625,7 +1731,8 @@ bool ZstdSeekReader::LoadIndex(std::span<const u8> data) {
         position += BlockHeaderSize + block.stored;
         output += block.size;
     }
-    if (position != extent_size || output != size || seen != compressed_count) {
+    if (loaded.empty() || loaded.back().type == BlockType::Chunk || position != extent_size ||
+        output != size || seen != compressed_count) {
         return false;
     }
     for (u32 i = 0; i < compressed_count; ++i) {

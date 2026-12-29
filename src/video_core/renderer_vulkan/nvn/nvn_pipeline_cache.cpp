@@ -47,7 +47,6 @@
 #include "video_core/renderer_vulkan/nvn/nvn_pipeline_state.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
-#include "video_core/buffer_cache/raw_global_table.h"
 #include "video_core/renderer_vulkan/nvn/nvn_pipeline_impl.h"
 #include "video_core/renderer_vulkan/legends_za_padding.h"
 #include "video_core/shader_environment.h"
@@ -1038,7 +1037,6 @@ Shader::RuntimeInfo PipelineCache::Impl::MakeRuntimeInfo(
     info.input_topology = nvn_stage == STAGE_GEOMETRY && tessellation
                               ? VC::TessellatedTopology(tessellation->primitive)
                               : topology;
-    info.force_early_z = false;
     info.y_negate = false;
     return info;
 }
@@ -1057,7 +1055,6 @@ bool PipelineCache::Impl::Translate(const TranslateInput& in, TranslateOutput& o
         }
     } guard{ThreadPools()};
     Shader::HostTranslateInfo current_host_info = host_info;
-    current_host_info.raw_global_last_hit = VideoCommon::RawGlobalFastEnabled();
     current_host_info.raw_global_store_alias =
         Common::DiagRequest::TrySwitchEnabled("TRY_RO_MIRROR_EXACT") ||
         Common::DiagRequest::TrySwitchEnabled("TRY_STORAGE_RAW_WRITE_THROUGH");
@@ -1113,6 +1110,13 @@ bool PipelineCache::Impl::Translate(const TranslateInput& in, TranslateOutput& o
         lowered_programs[stage] = GetLowered(source, stage);
         const auto& lowered_program = lowered_programs[stage].program;
         if (!lowered_program || !lowered_program->error.empty()) {
+            if (lowered_program && lowered_program->failed_instruction != ~0U) {
+                const auto& words = lowered_program->error_words;
+                LOG_ERROR(Render_Vulkan,
+                          "[nvn] shader {:016x} instruction {}: {:08x} {:08x} {:08x} {:08x}",
+                          source.hash, lowered_program->failed_instruction, words[0], words[1],
+                          words[2], words[3]);
+            }
             reject(source.hash, stage, "lower",
                    lowered_program ? lowered_program->error : std::string{"no result"});
             return false;
@@ -1197,9 +1201,10 @@ bool PipelineCache::Impl::Translate(const TranslateInput& in, TranslateOutput& o
     for (const u32 stage : order) {
         const StageProgram& source = *in.programs[stage];
         Shader::IR::Program& program = programs[stage];
-        const Shader::RuntimeInfo runtime_info =
+        Shader::RuntimeInfo runtime_info =
             MakeRuntimeInfo(stage, program, previous, in.translation, has_geometry, tessellation,
                             !is_compute && in.programs[STAGE_TASK] != nullptr);
+        runtime_info.force_early_z = ForceEarlyFragmentTests(stage, *source.control);
         auto runtime = RuntimeKey(stage, runtime_info, bindings, in.extra_key, mesh_registers);
         const bool emits_vertices =
             stage == STAGE_GEOMETRY && !(program.is_geometry_passthrough &&

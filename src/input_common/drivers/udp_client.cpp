@@ -49,7 +49,8 @@ public:
         send_endpoint = {udp::endpoint(ipv4, port)};
         socket.open(udp::v4(), ec);
         if (!ec) {
-            socket.bind(udp::endpoint(udp::v4(), 0), ec);
+            const auto local = ipv4.is_loopback() ? ipv4 : boost::asio::ip::address_v4::any();
+            socket.bind(udp::endpoint(local, 0), ec);
         }
         if (ec) {
             LOG_ERROR(Input, "Could not open UDP input socket for {}:{}: {}", host, port,

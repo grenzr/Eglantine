@@ -4,13 +4,20 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <optional>
 #include <thread>
 #include <vector>
 
+#include <SDL3/SDL_audio.h>
+#include <SDL3/SDL_hints.h>
+#include <SDL3/SDL_init.h>
 #include <catch2/catch_test_macros.hpp>
 #include <cubeb/cubeb.h>
 
+#include "audio_core/common/common.h"
 #include "audio_core/sink/cubeb_sink.h"
+#include "audio_core/sink/sink.h"
+#include "audio_core/sink/sink_details.h"
 #include "audio_core/sink/sink_stream.h"
 #include "core/core.h"
 
@@ -23,6 +30,9 @@ struct Device {
     std::atomic<unsigned> starts{};
     std::atomic<unsigned> destroys{};
     std::atomic<bool> available{true};
+    std::atomic<unsigned> context_inits{};
+    std::atomic<int> context_init_result{CUBEB_OK};
+    std::atomic<uint32_t> minimum_latency{960};
     cubeb_state_callback callback{};
     cubeb_data_callback data_callback{};
     void* user{};
@@ -40,6 +50,22 @@ struct Fixture {
         device = nullptr;
     }
     Device mock;
+};
+
+class DummySdlAudio {
+public:
+    DummySdlAudio() : was_initialized{SDL_WasInit(SDL_INIT_AUDIO) != 0} {
+        SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
+    }
+    ~DummySdlAudio() {
+        if (!was_initialized && SDL_WasInit(SDL_INIT_AUDIO)) {
+            SDL_QuitSubSystem(SDL_INIT_AUDIO);
+        }
+        SDL_ResetHint(SDL_HINT_AUDIO_DRIVER);
+    }
+
+private:
+    bool was_initialized;
 };
 
 template <typename Predicate>
@@ -68,6 +94,10 @@ int __wrap_cubeb_init(cubeb** context, const char* name, const char* backend) {
     if (!device) {
         return __real_cubeb_init(context, name, backend);
     }
+    ++device->context_inits;
+    if (device->context_init_result != CUBEB_OK) {
+        return device->context_init_result;
+    }
     *context = fake_context;
     return CUBEB_OK;
 }
@@ -90,7 +120,7 @@ int __wrap_cubeb_get_min_latency(cubeb* context, cubeb_stream_params* params, ui
     if (context != fake_context) {
         return __real_cubeb_get_min_latency(context, params, latency);
     }
-    *latency = 960;
+    *latency = device->minimum_latency;
     return CUBEB_OK;
 }
 
@@ -217,5 +247,48 @@ TEST_CASE("Cubeb preroll preserves paused output and ignores paused capture",
         REQUIRE(fixture.mock.data_callback);
         CHECK(fixture.mock.data_callback(fake_stream, fixture.mock.user, pcm.data(), nullptr, 1) == 1);
         CHECK(stream->PopSamples(2) == std::vector<s16>{0, 0});
+    }
+}
+
+TEST_CASE("Cubeb latency probe reports a failed initialization as no latency",
+          "[audio_core][cubeb_latency]") {
+    Fixture fixture;
+    SECTION("a working context reports the device latency") {
+        CHECK(AudioCore::Sink::GetCubebLatency() == std::optional<u32>{960});
+    }
+    SECTION("a latency below two sample blocks is raised to two sample blocks") {
+        fixture.mock.minimum_latency = 1;
+        CHECK(AudioCore::Sink::GetCubebLatency() ==
+              std::optional<u32>{AudioCore::TargetSampleCount * 2});
+    }
+    SECTION("a failed context reports nothing") {
+        fixture.mock.context_init_result = CUBEB_ERROR;
+        CHECK_FALSE(AudioCore::Sink::GetCubebLatency().has_value());
+    }
+}
+
+TEST_CASE("Automatic audio engine only opens Cubeb when its latency probe succeeds",
+          "[audio_core][cubeb_latency]") {
+    Fixture fixture;
+    DummySdlAudio sdl_audio;
+    constexpr unsigned probe_only = 1;
+    constexpr unsigned probe_and_sink = 2;
+    const auto count_inits = [&] {
+        const auto sink =
+            AudioCore::Sink::CreateSinkFromID(Settings::AudioEngine::Auto, "auto");
+        REQUIRE(sink);
+        return fixture.mock.context_inits.load();
+    };
+    SECTION("low latency selects Cubeb") {
+        fixture.mock.minimum_latency = AudioCore::TargetSampleCount * 3;
+        CHECK(count_inits() == probe_and_sink);
+    }
+    SECTION("high latency selects another engine") {
+        fixture.mock.minimum_latency = AudioCore::TargetSampleCount * 3 + 1;
+        CHECK(count_inits() == probe_only);
+    }
+    SECTION("a failed probe selects another engine") {
+        fixture.mock.context_init_result = CUBEB_ERROR;
+        CHECK(count_inits() == probe_only);
     }
 }

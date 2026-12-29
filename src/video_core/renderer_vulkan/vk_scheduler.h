@@ -377,7 +377,7 @@ public:
     }
 
     void Wait(u64 tick, double target_fps = 0.0, bool may_flush = true) {
-        vk::Check(TryWait(tick, target_fps, may_flush));
+        master_semaphore->CheckWait(TryWait(tick, target_fps, may_flush));
     }
 
     [[nodiscard]] VkResult TryWait(u64 tick, double target_fps = 0.0, bool may_flush = true) {

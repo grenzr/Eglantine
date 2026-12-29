@@ -27,9 +27,11 @@ class QWindow;
 
 namespace VkDeviceInfo {
 Record::Record(std::string_view name_, const std::vector<VkPresentModeKHR>& vsync_modes_,
-               bool has_broken_compute_, Capabilities capabilities_)
+               bool has_broken_compute_, Capabilities capabilities_, u64 device_local_memory_,
+               bool integrated_, bool software_)
     : name{name_}, vsync_support{vsync_modes_}, has_broken_compute{has_broken_compute_},
-      capabilities{std::move(capabilities_)} {}
+      capabilities{std::move(capabilities_)}, device_local_memory{device_local_memory_},
+      integrated{integrated_}, software{software_} {}
 
 Record::~Record() = default;
 
@@ -112,8 +114,20 @@ void PopulateRecords(std::vector<Record>& records, QWindow* window) {
                         string_VkResult(result));
         }
 
-        records.push_back(
-            VkDeviceInfo::Record(name, present_modes, has_broken_compute, std::move(capabilities)));
+        const auto memory_properties = physical_device.GetMemoryProperties().memoryProperties;
+        u64 device_local_memory = 0;
+        for (u32 heap = 0; heap < memory_properties.memoryHeapCount; ++heap) {
+            if ((memory_properties.memoryHeaps[heap].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0) {
+                device_local_memory += memory_properties.memoryHeaps[heap].size;
+            }
+        }
+        const VkPhysicalDeviceType device_type = properties.properties.deviceType;
+        const bool integrated = device_type == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+        const bool software = device_type == VK_PHYSICAL_DEVICE_TYPE_CPU;
+
+        records.push_back(VkDeviceInfo::Record(name, present_modes, has_broken_compute,
+                                               std::move(capabilities), device_local_memory,
+                                               integrated, software));
     }
 }
 

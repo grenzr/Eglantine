@@ -1147,6 +1147,35 @@ void HostMemory::MarkUsed(size_t physical_offset, size_t length) {
     }
 }
 
+std::span<u8> HostMemory::UsedSpanAround(const void* host, size_t length, size_t block) const {
+    const uintptr_t base = reinterpret_cast<uintptr_t>(backing_base);
+    const uintptr_t address = reinterpret_cast<uintptr_t>(host);
+    if (backing_base == nullptr || length == 0 || block == 0 || address < base ||
+        address - base >= backing_size || length > backing_size - (address - base)) {
+        return {};
+    }
+    const size_t offset = address - base;
+    const size_t last = (offset + length - 1) / block * block;
+    const size_t low = (offset / block * block) >> GranuleShift;
+    const size_t high = (std::min)(((std::min)(block, backing_size - last) + last +
+                                    (size_t{1} << GranuleShift) - 1) >>
+                                       GranuleShift,
+                                   num_granules);
+    const auto used = [this](size_t index) {
+        return (granules[index].load(std::memory_order_acquire) & GranuleUsed) != 0;
+    };
+    size_t first = offset >> GranuleShift;
+    size_t end = ((offset + length - 1) >> GranuleShift) + 1;
+    while (first > low && used(first - 1)) {
+        --first;
+    }
+    while (end < high && used(end)) {
+        ++end;
+    }
+    const size_t begin = first << GranuleShift;
+    return {backing_base + begin, (std::min)(end << GranuleShift, backing_size) - begin};
+}
+
 void HostMemory::MarkDirty(size_t physical_offset, size_t length) {
     if (length == 0) {
         return;

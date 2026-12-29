@@ -1,0 +1,69 @@
+---
+title: "0039 Logging uses an asynchronous shared-memory ring"
+---
+
+# 0039 Logging uses an asynchronous shared-memory ring
+
+**Status:** Accepted
+
+## Context
+
+Log lines were staged in an in-memory string queue and written by a background
+writer. Under a slow or stuck disk that queue dropped lines, and the buffered
+tail could not be inspected while the process was stopped or hung; there was no
+external attachment point for the most recent diagnostics.
+
+## Decision
+
+Every accepted log line is formatted into one fixed 4096-byte packet slot of a
+named shared-memory ring (`Common::Log::SharedLogWriter`). The ring has 1024
+slots. Its shared state is just the next `write_sequence` and the consumer's
+`released_sequence`; there is no magic/version header or per-slot partial
+state. Packet bytes are published through 8-byte atomic operations and readers
+copy them atomically before validating the slot sequence again, so readers can
+race with slot reuse without a C++ data race or torn packet.
+
+A producer clears a slot's sequence, writes the complete packet, sets its
+length, then publishes the slot sequence and advances `write_sequence`. A slot
+therefore never advertises a partial packet, and a consumer only reads packet
+sequences up to the published `write_sequence`. While the file writer is active,
+the producer waits when `write_sequence - released_sequence` reaches 1024, so it
+does not reuse a slot before the consumer finishes writing it. The formatted
+line is censored before it is truncated to a packet when username censoring is
+enabled, so a username can never be cut at the packet boundary.
+
+The process creates a PID-specific object (`/eglantine_log_<pid>` on Linux and
+macOS, `Local\EglantineLog_<pid>` on Windows, and `eglantine_log_<pid>.shm` in
+the log directory on Android, where bionic has no `shm_open`) and advertises it
+in the log directory as `eglantine_log_<pid>.meta` with the line
+`v1 <object> <pid> <size>`. Each instance has its own discovery file, so
+multiple instances can run in the same log directory. Normal shutdown removes
+the object and discovery file; a POSIX crash leaves the segment for an external
+listener to dump, and the next startup removes metadata and objects for dead
+PIDs, including a recycled PID equal to the current process. External listeners
+attach through `Common::Log::SharedLogReader`, which reads only published packet
+sequences and checks the slot sequence again after copying to reject concurrent
+reuse.
+
+The file backend rotates and opens the log file synchronously during
+`Initialize()`, then starts a dedicated writer thread. The writer reads
+completed packets and writes them directly from mapped memory with the
+operating-system file write path, without an intermediate string buffer. That
+thread applies the size limit, slow-write note, and shut-down draining, then
+advances `released_sequence`. Startup rotation and file opening remain on the
+initialization thread. `Common::Log::Stop()` flushes pending packets to disk
+without stopping the writer or closing the file, so snapshots and soft asserts
+can continue logging afterwards.
+
+## Consequences
+
+Log calls perform memory formatting and packet publication only; disk I/O is
+asynchronous. The log file format and path stay the same, and `flush_line` is
+redundant because each line is handed to the file backend directly.
+
+The ring retains the last 1024 lines across a hanging process and, on POSIX,
+after a crash. On Windows a pagefile-backed mapping ends with the process, so
+only a running or hung process can be inspected. If logging outpaces the
+file-writer thread, emitting threads wait rather than drop lines. A line longer
+than 4096 bytes is truncated to one full packet and still terminated with a
+newline.

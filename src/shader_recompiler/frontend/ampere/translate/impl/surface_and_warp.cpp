@@ -133,11 +133,27 @@ enum class ShuffleMode : u32 {
 
 }
 
+IR::Value TranslatorVisitor::SurfaceHandle(const Instruction& insn) {
+    switch (insn.Bits(0, 12)) {
+    case 0x394U:
+    case 0x3a0U:
+    case 0x998U:
+    case 0x99cU:
+        return R(insn.Bits(64, 8));
+    case 0xf97U:
+    case 0xf9bU:
+    case 0xf9fU:
+        return UR(insn.Bits(40, 6));
+    default:
+        return TextureDescriptorHandle(insn.Bits(54, 5), insn.Bits(40, 14));
+    }
+}
+
 void TranslatorVisitor::SULD(const Instruction& insn) {
     const u32 channels = insn.Bits(72, 4);
     const u32 dimension = insn.Bits(61, 3);
     const IR::Value coords = MakeSurfaceCoords(*this, insn.Bits(24, 8), dimension);
-    const IR::Value handle = TextureDescriptorHandle(insn.Bits(54, 5), insn.Bits(40, 14));
+    const IR::Value handle = SurfaceHandle(insn);
 
     IR::TextureInstInfo info{};
     info.type.Assign(SurfaceDimensionToType(dimension));
@@ -165,13 +181,11 @@ void TranslatorVisitor::SUST(const Instruction& insn) {
     const u32 channels = insn.Bits(72, 4);
     const u32 dimension = insn.Bits(61, 3);
     const u32 data = insn.Bits(32, 8);
-    const bool strong = (insn.words[2] & ~0xfffU) == 0x0010a000U;
+    const u32 uniform_handle = insn.Bits(0, 12) == 0xf9bU ? 0x08000000U : 0U;
+    const bool strong = (insn.words[2] & ~(uniform_handle | 0xfffU)) == 0x0010a000U;
 
     const IR::Value coords = MakeSurfaceCoords(*this, insn.Bits(24, 8), dimension);
-    const IR::Value handle =
-        insn.Bits(0, 12) == 0x99cU
-            ? IR::Value{R(insn.Bits(64, 8))}
-            : TextureDescriptorHandle(insn.Bits(54, 5), insn.Bits(40, 14));
+    const IR::Value handle = SurfaceHandle(insn);
 
     IR::TextureInstInfo info{};
     info.type.Assign(SurfaceDimensionToType(dimension));
@@ -270,10 +284,7 @@ void TranslatorVisitor::SUATOM(const Instruction& insn) {
     const u32 dimension = insn.Bits(61, 3);
     const u32 operation = insn.Bits(87, 4);
     const IR::Value coords = MakeSurfaceCoords(*this, insn.Bits(24, 8), dimension);
-    const IR::Value handle =
-        insn.Bits(0, 12) == 0x394U
-            ? IR::Value{R(insn.Bits(64, 8))}
-            : TextureDescriptorHandle(insn.Bits(54, 5), insn.Bits(40, 14));
+    const IR::Value handle = SurfaceHandle(insn);
 
     IR::TextureInstInfo info{};
     info.type.Assign(SurfaceDimensionToType(dimension));
@@ -298,7 +309,7 @@ void TranslatorVisitor::SURED(const Instruction& insn) {
     const bool is_signed = insn.Bits(73, 3) == 1U;
     const u32 operation = insn.Bits(87, 4);
     const IR::Value coords = MakeSurfaceCoords(*this, insn.Bits(24, 8), dimension);
-    const IR::Value handle = TextureDescriptorHandle(insn.Bits(54, 5), insn.Bits(40, 14));
+    const IR::Value handle = SurfaceHandle(insn);
 
     IR::TextureInstInfo info{};
     info.type.Assign(SurfaceDimensionToType(dimension));

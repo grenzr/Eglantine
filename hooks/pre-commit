@@ -58,3 +58,35 @@ if ! "$PYTHON" -I tools/knowledge.py check; then
     echo "Error: a document names something that no longer exists. See docs/developer/knowledge-check.mdx."
     exit 1
 fi
+
+top="$(git rev-parse --show-toplevel)"
+catalogue="$top/tools/nx2/catalog.py"
+if [ -z "${CI:-}" ] && [ -f "$catalogue" ]; then
+    status=0
+    output=$("$PYTHON" -I "$catalogue" status 2>&1) || status=$?
+    if [ "$status" -ne 0 ]; then
+        case "$output" in
+            *"Traceback (most recent call last):"*) crash=1 ;;
+            *) crash=0 ;;
+        esac
+        if [ "$status" -eq 1 ] && [ "$crash" -eq 0 ]; then
+            if [ -n "$output" ]; then
+                printf '%s\n' "$output"
+            fi
+            cat<<'EOF'
+Error: the local shader catalogue has entries the repo copy lacks.
+Run 'python3 -I tools/nx2/catalog.py merge', then commit tools/nx2/catalog/*.json as its own commit.
+EOF
+            exit 1
+        fi
+        if [ -n "$output" ]; then
+            printf '%s\n' "$output" >&2
+        fi
+        echo "Warning: NOT checked, the shader catalogue status could not run (exit $status)." >&2
+    fi
+fi
+
+guard="$top/tools/todo-guard.py"
+if [ -f "$guard" ]; then
+    "$PYTHON" -I "$guard" staged || true
+fi

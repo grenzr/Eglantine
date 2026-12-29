@@ -31,6 +31,7 @@ constexpr size_t KEY_TAG_DIGITS = 16;
 constexpr std::string_view FILE_STEM = "nvn_pipelines";
 constexpr u32 MAX_ISSUE_BYTES = 4096;
 constexpr u32 MAX_BINDINGS = 1u << 16;
+constexpr u32 MAX_RAW_POINTERS = 1u << 16;
 constexpr u32 MAX_QUERIES = 1u << 20;
 constexpr u32 MAX_WORDS = 1u << 24;
 constexpr u32 MAX_HANDLE_PROGRAM_WORDS = 1u << 16;
@@ -166,6 +167,8 @@ void WriteHandleRef(Writer& w, const VC::HandleRef& ref) {
     w.U32(ref.slot);
     w.U32(ref.bank);
     w.U32(ref.byte_offset);
+    w.U32(ref.element_stride);
+    w.U8(ref.per_element ? 1 : 0);
 }
 
 VC::HandleRef ReadHandleRef(Reader& r) {
@@ -174,6 +177,8 @@ VC::HandleRef ReadHandleRef(Reader& r) {
     ref.slot = r.U32();
     ref.bank = r.U32();
     ref.byte_offset = r.U32();
+    ref.element_stride = r.U32();
+    ref.per_element = r.U8() != 0;
     return ref;
 }
 
@@ -214,6 +219,13 @@ void WriteLayout(Writer& w, const VC::DescriptorLayout& layout) {
         w.U8(flags);
         w.Str(b.issue);
     }
+    w.U32(static_cast<u32>(layout.raw_pointers.size()));
+    for (const VC::RawPointerSource& source : layout.raw_pointers) {
+        w.U32(static_cast<u32>(source.stage));
+        w.U32(source.pointer.cbuf_index);
+        w.U32(source.pointer.cbuf_offset);
+        w.U32(static_cast<u32>(source.pointer.load_offset));
+    }
 }
 
 bool ReadLayout(Reader& r, VC::DescriptorLayout& out) {
@@ -235,7 +247,7 @@ bool ReadLayout(Reader& r, VC::DescriptorLayout& out) {
     }
     out.unsupported_count = r.U32();
     const u32 count = r.U32();
-    if (!r.Ok() || count > MAX_BINDINGS || size_t{count} * 78 > r.Remaining()) {
+    if (!r.Ok() || count > MAX_BINDINGS || size_t{count} * 88 > r.Remaining()) {
         return false;
     }
     out.bindings.reserve(count);
@@ -274,6 +286,19 @@ bool ReadLayout(Reader& r, VC::DescriptorLayout& out) {
         b.is_raw_global_table = (flags & 128) != 0;
         b.issue = r.Str(MAX_ISSUE_BYTES);
         out.bindings.push_back(std::move(b));
+    }
+    const u32 raw_pointers = r.U32();
+    if (!r.Ok() || raw_pointers > MAX_RAW_POINTERS || size_t{raw_pointers} * 16 > r.Remaining()) {
+        return false;
+    }
+    out.raw_pointers.reserve(raw_pointers);
+    for (u32 i = 0; i < raw_pointers && r.Ok(); ++i) {
+        VC::RawPointerSource source;
+        source.stage = r.Enum<VC::ShaderStage>(static_cast<u32>(VC::ShaderStage::Mesh));
+        source.pointer.cbuf_index = r.U32();
+        source.pointer.cbuf_offset = r.U32();
+        source.pointer.load_offset = static_cast<s32>(r.U32());
+        out.raw_pointers.push_back(source);
     }
     return r.Ok();
 }

@@ -60,7 +60,8 @@ HandleResult ResolveHandles(bool has_secondary, u32 index, u32 offset, u32 shift
     }
     if (has_secondary && (secondary_index != index || secondary_offset != offset)) {
         const auto secondary = ClassifyHandleWord(secondary_index, secondary_offset, want, compute);
-        const HandleRef secondary_ref = MakeRef(secondary, secondary_index, secondary_offset);
+        HandleRef secondary_ref = MakeRef(secondary, secondary_index, secondary_offset);
+        secondary_ref.per_element = count <= 1;
         if (secondary.source == HandleSource::Unsupported) {
             return fail(fmt::format("{} (c{}[{:#x}])", secondary.reason, secondary_index,
                                     secondary_offset));
@@ -94,30 +95,21 @@ HandleResult ResolveHandles(bool has_secondary, u32 index, u32 offset, u32 shift
         result.texture = primary_ref;
     }
     if (count > 1) {
-        bool uniform_array{};
-        if (result.texture.source == HandleSource::UniformBuffer) {
-            result.texture.element_stride = 1U << size_shift;
-            uniform_array = true;
-        }
-        if (result.sampler.source == HandleSource::UniformBuffer) {
-            result.sampler.element_stride = 1U << size_shift;
-            uniform_array = true;
-        }
-        if (!uniform_array && size_shift != 3) {
+        HandleRef& array =
+            primary.source == HandleSource::SeparateSampler ? result.sampler : result.texture;
+        if (array.source == HandleSource::UniformBuffer) {
+            array.element_stride = 1U << size_shift;
+        } else if (size_shift != 3) {
             return fail(fmt::format("handle array element size {} is not {}", 1U << size_shift,
                                     HandleStride));
-        }
-        if (result.texture.source == HandleSource::UniformBuffer &&
-            (result.sampler.source == HandleSource::SeparateSampler ||
-             result.sampler.source == HandleSource::UniformBuffer)) {
-            result.sampler.per_element = false;
         }
         for (const HandleRef* ref : {&result.texture, &result.sampler}) {
             if (ref->source == HandleSource::None) {
                 continue;
             }
             const u32 capacity = TableCapacity(*ref, compute);
-            const u32 slots = ref->per_element ? count : 1;
+            const bool exact = compute != nullptr && ref->bank == DriverBank;
+            const u32 slots = exact && ref->per_element ? count : 1;
             if (capacity != ~0U && (ref->slot >= capacity || slots > capacity - ref->slot)) {
                 return fail(fmt::format("handle array {} slots from slot {} overflows its table",
                                         slots, ref->slot));
@@ -155,17 +147,6 @@ void ApplyHandles(DescriptorBinding& binding, HandleResult&& handles) {
     }
 }
 
-void RejectIntegerUniformPair(DescriptorBinding& binding) {
-    if (binding.supported && binding.is_integer &&
-        binding.texture.source == HandleSource::UniformBuffer &&
-        binding.sampler.source == HandleSource::UniformBuffer) {
-        binding.supported = false;
-        binding.issue = "two uniform-buffer handle words with an integer sampled type";
-        binding.texture = {};
-        binding.sampler = {};
-    }
-}
-
 void ApplyHandleProgram(DescriptorBinding& binding, const Shader::Info& info, u32 program) {
     if (program >= info.handle_programs.size()) {
         binding.supported = false;
@@ -193,6 +174,9 @@ DescriptorLayout BuildDescriptorLayout(std::span<const StageInfo> stages,
         layout.uses_raw_global_memory |= info.uses_raw_global_memory;
         layout.stores_raw_global_memory |= info.stores_raw_global_memory;
         raw_stores_not_through |= info.stores_raw_global_memory && !RawStoresWrittenThrough(info);
+        for (const Shader::RawPointerDescriptor& pointer : info.raw_pointers) {
+            layout.raw_pointers.push_back({stage.stage, pointer});
+        }
 
         u32 running = binding;
         for (const Shader::ConstantBufferDescriptor& desc : info.constant_buffer_descriptors) {
@@ -341,7 +325,6 @@ DescriptorLayout BuildDescriptorLayout(std::span<const StageInfo> stages,
                                                    desc.secondary_shift_left, desc.count,
                                                    desc.size_shift, HandleWant::Texture, compute));
             }
-            RejectIntegerUniformPair(entry);
             Finish(layout, std::move(entry));
             ++binding;
         }

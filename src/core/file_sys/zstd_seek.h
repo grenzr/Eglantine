@@ -7,6 +7,7 @@
 #include <condition_variable>
 #include <functional>
 #include <list>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -81,6 +82,11 @@ private:
         std::array<u32, 4> tables{};
     };
 
+    struct ShiftedChunks {
+        std::vector<Block> parts;
+        u32 count{};
+    };
+
     struct Tables;
     struct TableSet;
     struct Parsed;
@@ -111,7 +117,10 @@ private:
     Bytes CachedBlock(u32 index);
     void InsertBlock(u32 index, const Bytes& data);
     Bytes GetBlock(u32 index);
-    Bytes LoadPlain(const Block& block);
+    Bytes LoadPlain(u32 index);
+    Bytes LoadShifted(u32 index);
+    std::shared_ptr<const ShiftedChunks> FindShifted(u32 index);
+    std::shared_ptr<const ShiftedChunks> WalkShifted(u32 first, u32 index);
     std::optional<std::size_t> ReadChunks(u32 index, u64 offset, std::span<u8> out);
     Bytes DecodeCompressed(u32 index, const LocalBlocks& local);
 
@@ -146,6 +155,7 @@ private:
     std::list<std::pair<u32, std::shared_ptr<const Tables>>> table_lru;
     u64 decoded_blocks{};
     u64 largest_closure{};
+    std::map<u32, std::shared_ptr<const ShiftedChunks>> shifted;
 };
 
 }

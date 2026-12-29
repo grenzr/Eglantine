@@ -117,6 +117,7 @@ public:
     boost::container::static_vector<Inst, 30> inlined_inst;
     instruction_list_type instructions;
     std::vector<std::unique_ptr<boost::container::static_vector<Inst, 32>>> pooled_inst;
+    size_t pooled_used = 0;
     std::optional<LocationDescriptor> cond_failed = {};
     LocationDescriptor location;
     LocationDescriptor end_location;

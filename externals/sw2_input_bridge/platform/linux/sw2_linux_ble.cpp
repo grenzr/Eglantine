@@ -171,18 +171,6 @@ bool SendCommandWait(int fd, uint16_t cmd_handle, uint16_t resp_handle, const ui
     return false;
 }
 
-bool SendAttWriteReq(int fd, uint16_t handle, const uint8_t* data, size_t len) noexcept {
-    if (fd < 0 || !data || len == 0 || len > 240) {
-        return false;
-    }
-    std::array<uint8_t, 256> pdu{};
-    pdu[0] = 0x12u;
-    pdu[1] = static_cast<uint8_t>(handle & 0xFFu);
-    pdu[2] = static_cast<uint8_t>((handle >> 8) & 0xFFu);
-    std::memcpy(pdu.data() + 3, data, len);
-    return ::send(fd, pdu.data(), 3 + len, MSG_NOSIGNAL) == static_cast<ssize_t>(3 + len);
-}
-
 std::vector<uint8_t> AttRequest(int fd, const std::vector<uint8_t>& request, int timeout_ms) {
     if (fd < 0) {
         return {};

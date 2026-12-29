@@ -5,9 +5,9 @@ sidebar_label: Crash Reports
 
 # Crash Reports
 
-Eglantine can offer to send a small anonymous diagnostic report when something goes wrong with a
-game, and you can send a manual bug report at any time. Reporting is strictly opt-in: nothing
-leaves your computer until you choose **Send report**.
+Eglantine can offer to send a small diagnostic report when something goes wrong with a game, and
+you can send a manual bug report at any time. Reporting is strictly opt-in: nothing leaves your
+computer until you choose **Send report**.
 
 ## When Eglantine offers a report
 
@@ -33,8 +33,10 @@ shows what was recorded in a **Crash Reporter** dialog headed **Sorry, something
 wrong...**. The dialog has **Show report details**, a **Privacy** link, **Don't send**, and **Send
 report**. Closing the dialog without
 choosing leaves the pending report for the next start. Choosing **Don't send** deletes it from
-your computer. When a log was captured, **Include recent log** is checked by default; you can
-uncheck it or review the redacted text in **Show report details** before sending.
+your computer. The dialog also offers an optional **What were you doing?** description box; text
+you enter is sent as written and is not redacted, and the dialog warns that it can identify you.
+When a log was captured, **Include recent log** is checked by default; you can uncheck it or
+review the redacted text in **Show report details** before sending.
 
 ## Reporting a bug at any time
 
@@ -63,27 +65,39 @@ fields or malformed values.
 ### Automatic reports
 
 - the failure kind, a fixed failure code, an optional Eglantine source file name, a fixed thread
-  category, and up to 64 stack frames with fixed module categories and address offsets;
+  category, and up to 64 stack frames with fixed module categories and address offsets. Crash
+  reports also carry fixed fault categories: access is `read`, `write`, `execute` or `unknown`,
+  and error is `access_violation`, `bus_error`, `illegal_instruction`, `arithmetic`,
+  `stack_overflow`, `breakpoint`, `abort` or `other`. Device-loss reports carry a fixed GPU fault
+  category when the Vulkan driver reports one. Freeze reports also include up to 16 other
+  emulator thread stacks, each with a fixed thread category and up to 32 frames. Raw fault
+  addresses and vendor binaries are never sent;
 - Eglantine's build tag/channel and commit hash when known;
 - the game's 16-digit program ID and version, when it is a Switch title;
 - operating system and version, architecture, processor or a coarse fallback, rounded physical
-  memory size, graphics card or a coarse fallback, driver version, and graphics API;
+  memory size, rounded available memory, swap/pagefile size, graphics card or a coarse fallback,
+  driver version, and graphics API;
 - only changed, game-affecting boolean and numeric settings;
 - whether the game was in the menu, loading, or running, and the UTC date;
-- optionally, the last 256 KiB of `eglantine_log.txt` from the failed session, with your home
+- optionally, a description of up to 4,000 characters, sent as written and not redacted;
+- optionally, the last 256 KiB of the failing session's saved log snapshot, with your home
   folder, user name and IP addresses redacted. Logs can still mention game titles, mod names or
   other text written by the program, so review the preview or turn the checkbox off;
 - a consent marker and the privacy policy version.
 
-Automatic reports never contain your name, user name, PC name, file paths, screenshots, saves,
-keys, game files, accounts, IP address, or a persistent identifier. Each report gets a fresh
-random report ID and a fresh deletion key; the server stores only a hash of the deletion key.
+Automatic reports without a description never contain your name, user name, PC name, file paths,
+screenshots, saves, keys, game files, accounts, IP address, or a persistent identifier. Free
+text you type is not redacted and can identify you. Each report gets a fresh random report ID
+and a fresh deletion key; the server stores only a hash of the deletion key.
 
 ### Manual bug reports
 
-A manual report carries the same build, game, platform, hardware, settings, state, date, consent
-and optional redacted log fields, plus `kind: manual`, an empty failure field, and:
+A manual report carries the same build, game, platform, hardware, settings, state, date, consent,
+optional description and optional redacted log fields, plus `kind: manual`, an empty failure
+field, and:
 
+- optionally, the last 256 KiB of the current `eglantine_log.txt`, with the same redaction as
+  automatic reports;
 - the description you type, up to 4,000 characters, sent as written and not redacted;
 - optionally, the current frame's screenshot and color attachment images (up to 32 images in
   total, each at most about 1.5 MiB and 7.5 MiB together, encoded as PNG or JPEG).
@@ -91,7 +105,7 @@ and optional redacted log fields, plus `kind: manual`, an empty failure field, a
 A manual report is **not anonymous**. Frame images are game content and can show names, text,
 scenes or other private details, and the text you type is sent as written. Previews and
 per-image checkboxes let you decide what to include before pressing **Send report**. The server
-accepts descriptions and attachments only for `kind: manual`.
+accepts descriptions for all report kinds, but accepts attachments only for `kind: manual`.
 
 The current privacy notice is at [reports.eglantine-emu.org/privacy](https://reports.eglantine-emu.org/privacy).
 The server keeps reports, descriptions and attachments for 90 days and does not log or store IP
@@ -113,6 +127,11 @@ report or forget it locally.
 
 - **Turn offers off:** open **Emulation → Configure → General → Debug** and turn off **Offer to
   send crash reports**. Turning it off also deletes pending reports on this PC.
+- **Read and reply to messages:** open **Help → Sent Crash Reports...** and select a report.
+  Messages from Eglantine maintainers appear in the messages panel, and opening it marks them
+  read. Type a reply and choose **Send reply** to send a message back. When a new message is
+  waiting, Eglantine shows a notice on startup and a **Messages** badge in the status bar or a
+  count next to **Help → Sent Crash Reports...**.
 - **Delete a sent report:** open **Help → Sent Crash Reports...**, select the report, and choose
   **Delete from server**. Eglantine uses the report ID and its private deletion key to remove it
   and its attachments from the server and then forgets it locally.

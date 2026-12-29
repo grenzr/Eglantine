@@ -189,7 +189,7 @@ struct System::Impl {
         device_memory.emplace();
 
         is_multicore = Settings::values.use_multi_core.GetValue();
-        extended_memory_layout = Settings::values.memory_layout_mode.GetValue() != Settings::MemoryLayout::Memory_4Gb;
+        memory_layout = Settings::values.memory_layout_mode.GetValue();
 
         core_timing.SetMulticore(is_multicore);
         core_timing.Initialize([&system]() { system.RegisterHostThread(); });
@@ -214,18 +214,13 @@ struct System::Impl {
         const bool must_reinitialize =
             !device_memory.has_value() ||
             is_multicore != Settings::values.use_multi_core.GetValue() ||
-            extended_memory_layout != (Settings::values.memory_layout_mode.GetValue() !=
-                                       Settings::MemoryLayout::Memory_4Gb);
+            memory_layout != Settings::values.memory_layout_mode.GetValue();
 
         if (!must_reinitialize) {
             return;
         }
 
         LOG_DEBUG(Kernel, "Re-initializing");
-
-        is_multicore = Settings::values.use_multi_core.GetValue();
-        extended_memory_layout =
-            Settings::values.memory_layout_mode.GetValue() != Settings::MemoryLayout::Memory_4Gb;
 
         Initialize(system);
     }
@@ -331,7 +326,7 @@ struct System::Impl {
         debugger.emplace(system, port);
     }
 
-    void InitializeKernel(System& system) {
+    bool InitializeKernel(System& system) {
         LOG_DEBUG(Core, "initialized OK");
 
         if (!device_memory.has_value()) {
@@ -339,7 +334,13 @@ struct System::Impl {
         }
 
         ReinitializeIfNecessary(system);
+        if (device_memory->buffer.BackingBasePointer() == nullptr) {
+            LOG_CRITICAL(Core, "Failed to obtain the memory of the emulated console");
+            device_memory.reset();
+            return false;
+        }
         kernel.Initialize();
+        return true;
     }
 
     SystemResultStatus SetupForApplicationProcess(System& system, Frontend::EmuWindow& emu_window) {
@@ -398,7 +399,9 @@ struct System::Impl {
 
         Core::SaveState::LatchEnabled();
 
-        InitializeKernel(system);
+        if (!InitializeKernel(system)) {
+            return SystemResultStatus::ErrorNotInitialized;
+        }
 
         if (params.applet_type == Service::AM::AppletType::Application) {
             current_application_filepath = filepath;
@@ -417,6 +420,7 @@ struct System::Impl {
 
         if (!app_loader) {
             LOG_CRITICAL(Core, "Failed to obtain loader for {}!", filepath);
+            process.reset();
             ShutdownMainProcess();
             return SystemResultStatus::ErrorGetLoader;
         }
@@ -441,6 +445,7 @@ struct System::Impl {
         SystemResultStatus init_result{SetupForApplicationProcess(system, emu_window)};
         if (init_result != SystemResultStatus::Success) {
             LOG_CRITICAL(Core, "Failed to initialize system (Error {})!", int(init_result));
+            process.reset();
             ShutdownMainProcess();
             return init_result;
         }
@@ -516,11 +521,11 @@ struct System::Impl {
         kernel.SuspendEmulation(true);
         kernel.CloseServices();
         kernel.ShutdownCores();
+        cheat_engine.reset();
         services.reset();
         service_manager.reset();
         fs_controller.Reset();
         FileSys::SetLooseAOC({});
-        cheat_engine.reset();
         core_timing.ClearPendingEvents();
         if (content_provider) {
             content_provider->SetGameArchive(nullptr);
@@ -645,7 +650,7 @@ struct System::Impl {
     std::atomic_bool is_powered_on{};
     std::atomic_bool is_stop_requested{};
     bool is_multicore : 1 = false;
-    bool extended_memory_layout : 1 = false;
+    Settings::MemoryLayout memory_layout{};
     bool exit_locked : 1 = false;
     bool exit_requested : 1 = false;
     bool nvdec_active : 1 = false;

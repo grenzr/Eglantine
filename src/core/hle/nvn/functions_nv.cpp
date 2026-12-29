@@ -5,6 +5,7 @@
 #include "common/logging.h"
 #include "core/hle/nvn/hle_call.h"
 #include "core/hle/nvn/hle_runtime.h"
+#include "core/hle/service/nx2_display_rate.h"
 
 namespace Core::NvnHle::Hle {
 namespace {
@@ -23,11 +24,29 @@ void nvFinalizeGraphics(Call& c) {
     c.runtime.nv_pool_size = 0;
 }
 
+void viSetLayerExtendedSwapInterval(Call& c) {
+    static_cast<void>(c.args.NextPointer());
+    const s32 interval = c.args.NextS32();
+    const s32 hz = c.args.NextS32();
+    const u32 word = Service::Nx2DisplayRate::SwapWord(interval, hz);
+    if (Service::Nx2DisplayRate::g_state.layer_swap_word.exchange(word) != word) {
+        LOG_INFO(Core, "[nvn] the game shows each frame for {} / {} s", interval, hz);
+    }
+}
+
+void viClearLayerExtendedSwapInterval(Call&) {
+    Service::Nx2DisplayRate::g_state.layer_swap_word = 0;
+}
+
 }
 
 void RegisterNvFunctions(Registry& registry) {
     registry.ObserveNv<&nvInitializeGraphics>("_ZN2nv18InitializeGraphicsEPvm");
     registry.ObserveNv<&nvFinalizeGraphics>("_ZN2nv16FinalizeGraphicsEv");
+    registry.ObserveNv<&viSetLayerExtendedSwapInterval>(
+        "_ZN2nn2vi28SetLayerExtendedSwapIntervalEPNS0_5LayerEii");
+    registry.ObserveNv<&viClearLayerExtendedSwapInterval>(
+        "_ZN2nn2vi30ClearLayerExtendedSwapIntervalEPNS0_5LayerE");
 }
 
 }

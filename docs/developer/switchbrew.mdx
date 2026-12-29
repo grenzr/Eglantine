@@ -132,7 +132,9 @@ the source; line numbers are left out because they move.
   `InitializeNmouse2`, `SetNmousePointerPosition`, `EnableNmousePointer`)
   manage Switch 2 `Nmouse` pointer transfer memory (`NmouseInfo` `0x1c` at
   `0x8c40`, `Lifo<NmouseDevState, 17>` `0x70` stride `0x818` at `0x220`,
-  `ShowCursorOffset` `0x8e68`). [HID_services](https://switchbrew.org/wiki/HID_services)
+  `ShowCursorOffset` `0x8e68`). A game that places the pointer itself with
+  `SetNmousePointerPosition` reads its motion as the distance from that place, so the
+  pointer then follows the movement of the host mouse instead of its position. [HID_services](https://switchbrew.org/wiki/HID_services)
 
 ### NS, NVDRV, GSV, SM, SSL and VI
 

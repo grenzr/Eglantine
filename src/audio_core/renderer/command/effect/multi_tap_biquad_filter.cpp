@@ -41,6 +41,7 @@ void MultiTapBiquadFilterCommand::Process(const AudioRenderer::CommandListProces
             ApplyBiquadFilterFloat(output_buffer, input_buffer, biquads[i].b, biquads[i].a, *state,
                                    processor.sample_count);
         }
+        input_buffer = output_buffer;
     }
 }
 

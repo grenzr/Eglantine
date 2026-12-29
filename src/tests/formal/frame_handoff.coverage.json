@@ -1,5 +1,5 @@
 {
-  "synced_commit": "f092d1f6ce7942e9f3ca20be8a8dc508e43d8f7c",
+  "synced_commit": "4e8859cc2f6e361a1ad4151128cc9712edc533f9",
   "covered": [
     {
       "file": "src/core/hle/service/nvdrv/devices/nvhost_gpu.cpp",
@@ -97,7 +97,7 @@
       "what": "QueueRelease and its timer",
       "from": "std::array<u32, 4> QueueRelease(",
       "to": "u32 m_release_syncpoint{~0U};",
-      "hash": "8d71cf6da95fea9d"
+      "hash": "0037eb5bb89ab169"
     }
   ]
 }
