@@ -4322,13 +4322,23 @@ bool DrawContext::PushEyePlan(PipelineBase& pipe, VkPipelineBindPoint bind_point
     }
     vk::CommandBuffer cmd = host->HostCmdMain();
     BuildEyeWrites();
-    if (use_template && pipe.push_descriptors) {
-        // As PushPlan: a layout with an update template has its descriptors pushed through it,
-        // and BuildDescriptors then made no writes. (Taken for "nothing to push", the dispatch
+    if (use_template) {
+        // As PushPlan: a layout with an update template has its descriptors set through it, and
+        // BuildDescriptors then made no writes. (Taken for "nothing to push", the dispatch
         // ran a second time on the left eye's cameras and targets, and the right eye went on
         // reading what its twins held when they were made.)
         const void* const eye_data = pipe.shared_layout->descriptor_scratch.Pack(
             eye_buffers, eye_images, scratch_views, eye_template_data);
+        if (eye_data != nullptr && !pipe.push_descriptors) {
+            // (Too many descriptors to push.)
+            const VkDescriptorSet set = AllocateSet(pipe.set_layout);
+            if (!set) {
+                return false;
+            }
+            impl.device.GetLogical().UpdateDescriptorSet(set, pipe.update_template, eye_data);
+            cmd.BindDescriptorSets(bind_point, pipe.layout, 0, std::span{&set, 1}, {});
+            return true;
+        }
         if (eye_data != nullptr) {
             const size_t bytes = scratch_buffers.size() * sizeof(VkDescriptorBufferInfo) +
                                  scratch_images.size() * sizeof(VkDescriptorImageInfo) +
@@ -4659,11 +4669,21 @@ bool DrawContext::PushPlan(PipelineBase& pipe, DrawPlan& plan, VkPipelineBindPoi
             return false;
         }
         BuildEyeWrites();
-        for (VkWriteDescriptorSet& write : eye_writes) {
-            write.dstSet = eye_set;
+        if (template_data) {
+            // As the left eye's set above: with an update template BuildDescriptors makes no
+            // writes, and a set filled from them is never written at all (black trees, hills and
+            // boost effects in the right eye: the pipelines with too many descriptors to push).
+            impl.device.GetLogical().UpdateDescriptorSet(
+                eye_set, pipe.update_template,
+                pipe.shared_layout->descriptor_scratch.Pack(eye_buffers, eye_images, scratch_views,
+                                                            eye_template_data));
+        } else {
+            for (VkWriteDescriptorSet& write : eye_writes) {
+                write.dstSet = eye_set;
+            }
+            impl.dld.vkUpdateDescriptorSets(impl.logical, static_cast<u32>(eye_writes.size()),
+                                            eye_writes.data(), 0, nullptr);
         }
-        impl.dld.vkUpdateDescriptorSets(impl.logical, static_cast<u32>(eye_writes.size()),
-                                        eye_writes.data(), 0, nullptr);
     }
     if (cache_slot != nullptr) {
         cache_slot->seq = flight_seq;
