@@ -309,7 +309,7 @@ constexpr inline auto NumArchitectureDeviceRegions = 0;
 static_assert(NumArchitectureDeviceRegions >= 0);
 
 #if defined(BOARD_NINTENDO_NX)
-#include "core/hle/kernel/board/nintendo/nx/k_memory_region_device_types.inc"
+#include "core/hle/kernel/k_memory_region_device_types.inc"
 #else
 constexpr inline auto NumBoardDeviceRegions = 0;
 #endif

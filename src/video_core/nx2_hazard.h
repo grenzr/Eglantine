@@ -12,6 +12,7 @@
 
 #include "common/common_types.h"
 #include "common/logging.h"
+#include "common/switches.h"
 
 namespace Core {
 extern std::atomic<u64> g_nx2_present_count;
@@ -37,15 +38,21 @@ inline constexpr const char* SiteNames[] = {
     "buffer immediate upload", "buffer mapped upload", "claim of GPU-modified range",
     "write over GPU-modified range", "texture upload"};
 
-inline const bool g_hazard_enabled = [] {
-    const char* value = std::getenv("EDEN_NX2_HAZARD");
-    return value != nullptr && (value[0] == '1' || value[0] == '2');
-}();
+inline bool g_hazard_enabled{};
+inline const Common::Switch::Latch g_hazard_enabled_latch{[] {
+    g_hazard_enabled = [] {
+        const char* value = Common::Switch::Get("EDEN_NX2_HAZARD");
+        return value != nullptr && (value[0] == '1' || value[0] == '2');
+    }();
+}};
 
-inline const bool g_hazard_verbose = [] {
-    const char* value = std::getenv("EDEN_NX2_HAZARD");
-    return value != nullptr && value[0] == '2';
-}();
+inline bool g_hazard_verbose{};
+inline const Common::Switch::Latch g_hazard_verbose_latch{[] {
+    g_hazard_verbose = [] {
+        const char* value = Common::Switch::Get("EDEN_NX2_HAZARD");
+        return value != nullptr && value[0] == '2';
+    }();
+}};
 
 [[nodiscard]] inline bool Enabled() {
     return g_hazard_enabled;

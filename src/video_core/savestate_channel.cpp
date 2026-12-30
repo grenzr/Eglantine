@@ -10,7 +10,7 @@
 #include <fmt/format.h>
 
 #include "common/savestate/archive.h"
-#include "video_core/control/channel_state.h"
+#include "video_core/control.h"
 #include "video_core/dma_pusher.h"
 #include "video_core/engines/fermi_2d.h"
 #include "video_core/engines/kepler_compute.h"
@@ -161,6 +161,7 @@ struct SaveStateAccess {
         std::array<u32, 0x1000> native_registers{};
         u32 bind_pointer = 0;
         u8 uploaded_byte = 0;
+        NativeMacroStarts starts{};
         std::unique_ptr<Engines::Fermi2D::Regs> fermi_2d_regs =
             std::make_unique<Engines::Fermi2D::Regs>();
         std::unique_ptr<Engines::MaxwellDMA::Regs> maxwell_dma_regs =
@@ -207,7 +208,8 @@ struct SaveStateAccess {
         std::array<u32, 0x1000> native_registers{};
         u32 bind_pointer = 0;
         bool uploaded = false;
-        if (!compute.SaveStateNative(native_registers, bind_pointer, uploaded)) {
+        NativeMacroStarts starts{};
+        if (!compute.SaveStateNative(native_registers, bind_pointer, uploaded, starts)) {
             error = "a compute macro call is in progress";
             return false;
         }
@@ -215,6 +217,8 @@ struct SaveStateAccess {
         ar.Do(bind_pointer);
         u8 uploaded_byte = uploaded ? 1 : 0;
         ar.Do(uploaded_byte);
+        DoArray(ar, starts.starts);
+        DoArray(ar, starts.bound);
 
         DoArray(ar, payload.fermi_2d.regs.reg_array);
         DoArray(ar, payload.maxwell_dma.regs.reg_array);
@@ -268,6 +272,10 @@ struct SaveStateAccess {
         DoArray(ar, decoded.native_registers);
         ar.Do(decoded.bind_pointer);
         ar.Do(decoded.uploaded_byte);
+        if (version >= 5) {
+            DoArray(ar, decoded.starts.starts);
+            DoArray(ar, decoded.starts.bound);
+        }
 
         DoArray(ar, decoded.fermi_2d_regs->reg_array);
         DoArray(ar, decoded.maxwell_dma_regs->reg_array);
@@ -359,6 +367,7 @@ struct SaveStateAccess {
         compute.native_registers = decoded.native_registers;
         compute.native_bind_pointer = decoded.bind_pointer;
         compute.native_compute_uploaded = decoded.uploaded_byte != 0;
+        compute.native_starts = decoded.starts;
         if (compute.native_context) {
             compute.native_macro = compute.native_compute_uploaded
                                        ? &compute.native_context->compute_engine

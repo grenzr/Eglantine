@@ -326,9 +326,7 @@ bool System::FlushAudioOutBuffers() {
     }
 
     u32 buffers_released{};
-    u64 unregistered_frames{};
-    buffers.FlushBuffers(buffers_released, unregistered_frames);
-    session->SkipUnregisteredFrames(unregistered_frames);
+    buffers.FlushBuffers(buffers_released);
 
     if (buffers_released > 0) {
         buffer_event->Signal(system.Kernel());

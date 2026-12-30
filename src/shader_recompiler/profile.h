@@ -53,16 +53,8 @@ struct Profile {
     bool support_demote_to_helper_invocation{};
     bool support_int64_atomics{};
     bool support_shared_int64_atomics{};
-    bool support_derivative_control{};
     bool support_geometry_shader_passthrough{};
     bool support_native_ndc{};
-    bool support_gl_nv_gpu_shader_5{};
-    bool support_gl_amd_gpu_shader_half_float{};
-    bool support_gl_texture_shadow_lod{};
-    bool support_gl_warp_intrinsics{};
-    bool support_gl_variable_aoffi{};
-    bool support_gl_sparse_textures{};
-    bool support_gl_derivative_control{};
     bool support_scaled_attributes{};
     bool support_multi_viewport{};
     bool support_geometry_streams{};
@@ -76,29 +68,21 @@ struct Profile {
 
     bool lower_left_origin_mode{};
     bool need_declared_frag_colors{};
-    bool need_fastmath_off{};
     bool need_gather_subpixel_offset{};
 
     bool has_broken_spirv_clamp{};
     bool has_broken_spirv_position_input{};
-    bool has_broken_unsigned_image_offsets{};
     bool has_broken_signed_operations{};
     bool has_broken_fp16_float_controls{};
     bool has_broken_fp32_denorm_flush{};
     bool has_broken_mesh_global_memory_calls{};
     bool mesh_global_load_output_parameters{};
-    bool has_gl_component_indexing_bug{};
-    bool has_gl_precise_bug{};
-    bool has_gl_cbuf_ftou_bug{};
-    bool has_gl_bool_ref_bug{};
     bool ignore_nan_fp_comparisons{};
     bool has_broken_spirv_subgroup_mask_vector_extract_dynamic{};
     bool has_broken_spirv_subgroup_shuffle{};
     bool support_cooperative_hmma{};
     bool has_broken_spirv_fragment_shuffle{};
     u32 max_subgroup_size{};
-
-    u32 gl_max_compute_smem_size{};
 
     bool has_broken_robust{};
 

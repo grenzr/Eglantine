@@ -157,13 +157,6 @@
         "repo": "eden-emu/llvm-mingw",
         "version": "20250828"
     },
-    "lz4": {
-        "hash": "35c21a5d9cfb5bbf314a5321d02b36819491d2ee3cf8007030ca09d13ca4dae672247b7aeab553e973093604fc48221cb03dc92197c6efe8fc3746891363fdab",
-        "name": "lz4",
-        "repo": "lz4/lz4",
-        "source_subdir": "build/cmake",
-        "version": "ebb370ca83"
-    },
     "moltenvk": {
         "artifact": "MoltenVK-macOS.tar",
         "bundled": true,
@@ -181,6 +174,9 @@
     "oaknut": {
         "hash": "9697e80a7d5d9bcb3ce51051a9a24962fb90ca79d215f1f03ae6b58da8ba13a63b5dda1b4dde3d26ac6445029696b8ef2883f4e5a777b342bba01283ed293856",
         "min_version": "2.0.1",
+        "patches": [
+            "0001-abort-instead-of-throw.patch"
+        ],
         "repo": "eden-emulator/oaknut",
         "version": "v2.0.3"
     },
@@ -222,7 +218,8 @@
         "hash": "9506147b0de35befda8633ff272981cc2575c860874791bd455b752f797fd7dbd1079f0ba42ccdd7bb1fe6773fa5e84b3d75667c2883dd1fb2d0e4a5fa4f8387",
         "min_version": "1.3",
         "options": [
-            "OPUS_PRESUME_NEON ON"
+            "OPUS_PRESUME_NEON ON",
+            "OPUS_PACKAGE_VERSION 1.6.1+ga3f0ec02b3"
         ],
         "package": "Opus",
         "patches": [
@@ -323,13 +320,6 @@
         "repo": "eden-emu/tzdb_to_nx",
         "version": "230326"
     },
-    "vulkan-headers": {
-        "hash": "d2846ea228415772645eea4b52a9efd33e6a563043dd3de059e798be6391a8f0ca089f455ae420ff22574939ed0f48ed7c6ff3d5a9987d5231dbf3b3f89b484b",
-        "min_version": "1.4.317",
-        "package": "VulkanHeaders",
-        "repo": "KhronosGroup/Vulkan-Headers",
-        "version": "v1.4.345"
-    },
     "vulkan-memory-allocator": {
         "find_args": "CONFIG",
         "hash": "deb5902ef8db0e329fbd5f3f4385eb0e26bdd9f14f3a2334823fb3fe18f36bc5d235d620d6e5f6fe3551ec3ea7038638899db8778c09f6d5c278f5ff95c3344b",
@@ -339,12 +329,6 @@
         ],
         "repo": "GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator",
         "version": "v3.3.0"
-    },
-    "vulkan-utility-libraries": {
-        "hash": "114f6b237a6dcba923ccc576befb5dea3f1c9b3a30de7dc741f234a831d1c2d52d8a224afb37dd57dffca67ac0df461eaaab6a5ab5e503b393f91c166680c3e1",
-        "package": "VulkanUtilityLibraries",
-        "repo": "KhronosGroup/Vulkan-Utility-Libraries",
-        "version": "v1.4.345"
     },
     "vulkan-validation-layers": {
         "artifact": "android-binaries-%NUMERIC_VERSION%.zip",
@@ -359,10 +343,21 @@
         "repo": "herumi/xbyak",
         "version": "v7.40.1"
     },
-    "zbic": {
-        "hash": "fbe2f37986377d7f0d96ae3224c80b5971df6e8b6961f68061f1975ebb2e8cb78f07b90f014b007be4023dbf5513581504e7f7d61a5237cb2a8a7a61ae11e482",
-        "repo": "kinnay/zbic",
-        "version": "11b08f2712264bbed731545085cbd9702096ceb7"
+    "xspe": {
+        "hash": "e3fdcefe86c58d61e3b18e5c28dce2b9d150db1a0a3a707d10128ebe0facc4d86efbb10c986ce141c89a97bd16c4a37caa04e0ff93f98e9755575828159850ac",
+        "patches": [
+            "0001-svc-arbiter-value-is-64-bit.patch",
+            "0002-eglantine-ipc-commands.patch",
+            "0003-kernel-types.patch",
+            "0004-results.patch",
+            "0005-vulkan-registry-complete.patch",
+            "0006-nvsass-shader-recompiler.patch",
+            "0007-nvsass-ir-emission.patch",
+            "0008-btil-isolate-windows-bool-macro.patch",
+            "0009-ctil-clang-msvc-linker.patch"
+        ],
+        "repo": "scarletnx/xspe",
+        "version": "6f99783ce80ee6a765ff1608460987b2a04a1653"
     },
     "zlib": {
         "hash": "16fea4df307a68cf0035858abe2fd550250618a97590e202037acd18a666f57afc10f8836cbbd472d54a0e76539d0e558cb26f059d53de52ff90634bbf4f47d4",

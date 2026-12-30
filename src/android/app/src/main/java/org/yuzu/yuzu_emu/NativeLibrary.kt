@@ -149,6 +149,8 @@ object NativeLibrary {
 
     external fun initializeSystem(reload: Boolean)
 
+    external fun setRunSwitches(assignments: Array<String>)
+
     external fun run(path: String?, programIndex: Int, frontendInitiated: Boolean)
 
     external fun surfaceChanged(surf: Surface?)
@@ -194,6 +196,7 @@ object NativeLibrary {
     external fun isTurboMode(): Boolean
     external fun isSlowMode(): Boolean
 
+    external fun isVulkanAvailable(): Boolean
     external fun getVulkanDriverVersion(): String
     external fun getVulkanApiVersion(): String
     external fun getGpuModel(): String

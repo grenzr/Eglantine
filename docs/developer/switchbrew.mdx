@@ -20,22 +20,22 @@ https://switchbrew.org/wiki/<service page>#<interface or command name>
 ```
 
 For example `IAsyncValue` and `ListApplicationTitle` in
-`src/core/hle/service/ns/` are under
+`src/core/hle/service/ns.{h,cpp}` are under
 [NS_services#ListApplicationTitle](https://switchbrew.org/wiki/NS_services#ListApplicationTitle).
 
 | Source | Switchbrew page |
 | --- | --- |
-| `src/core/hle/service/acc/` | [Account_services](https://switchbrew.org/wiki/Account_services) |
-| `src/core/hle/service/am/` | [Applet_Manager_services](https://switchbrew.org/wiki/Applet_Manager_services) |
-| `src/core/hle/service/am/frontend/applet_web_browser.cpp` | [Internet_Browser](https://switchbrew.org/wiki/Internet_Browser) |
-| `src/core/hle/service/filesystem/`, `src/core/file_sys/` | [Filesystem_services](https://switchbrew.org/wiki/Filesystem_services) |
-| `src/core/hle/service/hid/` | [HID_services](https://switchbrew.org/wiki/HID_services) |
-| `src/core/hle/service/ns/` | [NS_services](https://switchbrew.org/wiki/NS_services) |
-| `src/core/hle/service/nvdrv/` | [NV_services](https://switchbrew.org/wiki/NV_services) |
-| `src/core/hle/service/sm/` | [IPC_Marshalling](https://switchbrew.org/wiki/IPC_Marshalling) |
-| `src/core/hle/service/sockets/` | [Sockets_services](https://switchbrew.org/wiki/Sockets_services) |
-| `src/core/hle/service/ssl/` | [SSL_services](https://switchbrew.org/wiki/SSL_services) |
-| `src/core/hle/service/vi/` | [Display_services](https://switchbrew.org/wiki/Display_services) |
+| `src/core/hle/service/acc.{h,cpp}` | [Account_services](https://switchbrew.org/wiki/Account_services) |
+| `src/core/hle/service/am.{h,cpp}` | [Applet_Manager_services](https://switchbrew.org/wiki/Applet_Manager_services) |
+| `src/core/hle/service/am.cpp` | [Internet_Browser](https://switchbrew.org/wiki/Internet_Browser) |
+| `src/core/hle/service/filesystem.{h,cpp}`, `src/core/file_sys/` | [Filesystem_services](https://switchbrew.org/wiki/Filesystem_services) |
+| `src/core/hle/service/hid.{h,cpp}` | [HID_services](https://switchbrew.org/wiki/HID_services) |
+| `src/core/hle/service/ns.{h,cpp}` | [NS_services](https://switchbrew.org/wiki/NS_services) |
+| `src/core/hle/service/nvdrv.{h,cpp}` | [NV_services](https://switchbrew.org/wiki/NV_services) |
+| `src/core/hle/service/sm.{h,cpp}` | [IPC_Marshalling](https://switchbrew.org/wiki/IPC_Marshalling) |
+| `src/core/hle/service/sockets.{h,cpp}` | [Sockets_services](https://switchbrew.org/wiki/Sockets_services) |
+| `src/core/hle/service/ssl.{h,cpp}` | [SSL_services](https://switchbrew.org/wiki/SSL_services) |
+| `src/core/hle/service/vi.{h,cpp}` | [Display_services](https://switchbrew.org/wiki/Display_services) |
 | `src/core/hle/kernel/svc/` | [SVC](https://switchbrew.org/wiki/SVC) |
 | `src/core/hle/result.h` | [Error_codes](https://switchbrew.org/wiki/Error_codes) |
 
@@ -69,29 +69,29 @@ the source; line numbers are left out because they move.
 
 ### Account
 
-- `acc` command 11 (`src/core/hle/service/acc/acc.cpp`) existed in 1.0.0 to
+- `acc` command 11 (`src/core/hle/service/acc.cpp`) existed in 1.0.0 to
   2.3.0 and has no name on Switchbrew, so it is registered as `"Unknown"`.
   [Account_services](https://switchbrew.org/wiki/Account_services)
 
 ### Applet manager
 
-- Controller support arguments (`src/core/hle/service/am/applet_manager.cpp`):
+- Controller support arguments (`src/core/hle/service/am.cpp`):
   `caller` is always zero except for `ShowControllerFirmwareUpdateForSystem`
   and `ShowControllerKeyRemappingForSystem`, which set it to the input
   parameter.
 - `IApplicationFunctions::CreateApplicationAndRequestToStart`
-  (`src/core/hle/service/am/service/application_functions.cpp`).
+  (`src/core/hle/service/am.cpp`).
   [Applet_Manager_services#CreateApplicationAndRequestToStart](https://switchbrew.org/wiki/Applet_Manager_services#CreateApplicationAndRequestToStart)
 - `IApplicationProxy` commands 40 and 60
-  (`src/core/hle/service/am/service/application_proxy.cpp`) are Switch 2 only
+  (`src/core/hle/service/am.cpp`) are Switch 2 only
   and unnamed on Switchbrew. Their names follow the interfaces they return; see
   `nx2_stub_interface.h`.
 - Web browser TLV output
-  (`src/core/hle/service/am/frontend/applet_web_browser.cpp`): the TLV storage
+  (`src/core/hle/service/am.cpp`): the TLV storage
   is `0x2000` bytes (`TLV_STORAGE_SIZE`).
   [Internet_Browser#TLVs](https://switchbrew.org/wiki/Internet_Browser#TLVs)
 
-### Friends and GameChat (`chat:u`, `src/core/hle/service/friend/friend.cpp`)
+### Friends and GameChat (`chat:u`, `src/core/hle/service/friend.cpp`)
 
 - `IChatService` (`nn::chat::IUserService`): commands 0 and 1 open the session
   the title keeps using, 2 returns the layout customization object, 3 and 4
@@ -123,7 +123,7 @@ the source; line numbers are left out because they move.
   and queries whether an Ounce (Switch 2) HD Rumble 2 actuator is mounted for
   the given `VibrationDeviceHandle`.
 - `IHidServer` commands 3110-3113 (`InitializeJcms`, `FinalizeJcms`,
-  `StartJcms`, `StopJcms`, implemented in `src/hid_core/resources/mouse/nmouse.cpp`)
+  `StartJcms`, `StopJcms`, implemented in `src/hid_core/resources/nmouse.cpp`)
   manage Joy-Con 2 optical mouse sensor (`Jcms`) transfer memory: 16 device
   rings (8 players x left/right, `Lifo<JcmsState, 17>`, stride `0x2c8`,
   entry size `0x20`).
@@ -138,7 +138,7 @@ the source; line numbers are left out because they move.
 
 ### NS, NVDRV, GSV, SM, SSL and VI
 
-- `IAsyncValue` (`src/core/hle/service/ns/read_only_application_control_data_interface.cpp`)
+- `IAsyncValue` (`src/core/hle/service/ns.cpp`)
   is the async value returned by `ListApplicationTitle`.
   [NS_services#ListApplicationTitle](https://switchbrew.org/wiki/NS_services#ListApplicationTitle)
 - `NVDRV::DumpGraphicsMemoryInfo` has no inputs and no outputs and does
@@ -146,18 +146,18 @@ the source; line numbers are left out because they move.
 - `INx2GraphicsSystemSession` (`src/core/hle/service/nx2_gsv.h`): commands
   without their own handler get zeroed replies. Most command names are
   Switchbrew's, unofficial ones included.
-- `Controller` (`src/core/hle/service/sm/sm_controller.cpp`) implements the
+- `Controller` (`src/core/hle/service/sm.cpp`) implements the
   IPC control commands.
   [IPC_Marshalling](https://switchbrew.org/wiki/IPC_Marshalling)
-- `CertStore` (`src/core/hle/service/ssl/cert_store.cpp`).
+- `CertStore` (`src/core/hle/service/ssl.cpp`).
   [SSL_services#CertStore](https://switchbrew.org/wiki/SSL_services#CertStore)
-- Display names (`src/core/hle/service/vi/application_display_service.cpp`):
+- Display names (`src/core/hle/service/vi.cpp`):
   only `Default`, `External`, `Edid`, `Internal` and `Null` are valid.
   [Display_services](https://switchbrew.org/wiki/Display_services)
 
 ## Code adapted from libnx
 
-- The DNS reply serializer in `src/core/hle/service/sockets/sfdnsres.cpp` is
+- The DNS reply serializer in `src/core/hle/service/sockets.cpp` is
   adapted from libnx
   [`nx/source/runtime/resolver.c`](https://github.com/switchbrew/libnx/blob/c5a9a909a91657a9818a3b7e18c9b91ff0cbb6e3/nx/source/runtime/resolver.c#L190)
   at commit `c5a9a909a9`. The file carries the libnx copyright and ISC

@@ -8,7 +8,6 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <utility>
 
 #include "common/common_types.h"
 
@@ -22,9 +21,9 @@ class KThread;
 
 namespace Core::Det {
 
-extern const bool g_enabled;
+extern bool g_enabled;
 
-extern const bool g_slices_requested;
+extern bool g_slices_requested;
 
 extern std::atomic<u64> g_exclusive_fails;
 extern std::atomic<u64> g_exclusive_fail_addr;
@@ -49,26 +48,14 @@ void OnIpc(Core::System& system, const Kernel::KThread& requester, std::string_v
            u32 command, u32 type, u32 result, std::span<const u32> request,
            std::span<const u32> response, u64 buffers = 0);
 
-void BeginLogRun(bool deterministic);
+void BeginLogRun();
 
 void OnPresent(Core::System& system);
 
-void OnGpuPublish(Core::System& system, u64 window, std::string_view site, u64 work,
-                  std::span<const std::pair<u32, u32>> changed, bool pending);
-
-void OnHostWake(Core::System& system, std::size_t core, const char* from);
-
-void OnHostSchedule(Core::System& system, std::string_view name, s64 at_ns, const char* from);
-
 bool SliceTraceWanted(s64 now_ns);
 
-void OnSlice(Core::System& system, std::size_t core, u64 thread_id, u64 cycles, u64 pc, u64 lr,
-             u64 halt, s64 downcount);
-
-void OnSkip(Core::System& system, std::string_view name, s64 to_ns);
+void OnSlice(Core::System& system, std::size_t core, u64 thread_id, u64 pc, u64 lr, u64 halt);
 
 void OnSched(Core::System& system, std::string&& text);
-
-void OnHostGpuWindow(Core::System& system, std::string&& text);
 
 }

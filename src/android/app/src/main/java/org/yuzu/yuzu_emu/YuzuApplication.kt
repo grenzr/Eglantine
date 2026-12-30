@@ -10,6 +10,7 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import android.system.Os
 import org.yuzu.yuzu_emu.features.input.NativeInput
 import java.io.File
 import java.io.FileOutputStream
@@ -58,6 +59,7 @@ class YuzuApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         application = this
+        Os.setenv("TMPDIR", codeCacheDir.absolutePath, true)
         documentsTree = DocumentsTree()
         DirectoryInitialization.start()
 

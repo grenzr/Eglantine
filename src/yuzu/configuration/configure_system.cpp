@@ -11,7 +11,7 @@
 
 #include <array>
 #include <chrono>
-#include <map>
+#include <unordered_map>
 #include <utility>
 
 #include <QQuickWidget>
@@ -42,15 +42,6 @@ bool IsValidLocale(u32 region_index, u32 language_index) {
     return ((LOCALE_BLOCKLIST.at(region_index) >> language_index) & 1) == 0;
 }
 
-QVariantList ToVariantList(const std::vector<ConfigurationShared::SettingRow*>& rows) {
-    QVariantList list;
-    list.reserve(static_cast<qsizetype>(rows.size()));
-    for (auto* row : rows) {
-        list.push_back(QVariant::fromValue(static_cast<QObject*>(row)));
-    }
-    return list;
-}
-
 }
 
 ConfigureSystem::ConfigureSystem(Core::System& system_,
@@ -75,8 +66,8 @@ ConfigureSystem::ConfigureSystem(Core::System& system_,
 ConfigureSystem::~ConfigureSystem() = default;
 
 void ConfigureSystem::Setup(const ConfigurationShared::Builder& builder) {
-    std::map<u32, ConfigurationShared::SettingRow*> core_hold{};
-    std::map<u32, ConfigurationShared::SettingRow*> system_hold{};
+    std::unordered_map<u32, ConfigurationShared::SettingRow*> built;
+    std::vector<u32> remaining_ids;
 
     std::vector<Settings::BasicSetting*> settings;
     const auto push = [&settings](const auto& list) {
@@ -92,7 +83,10 @@ void ConfigureSystem::Setup(const ConfigurationShared::Builder& builder) {
             Settings::IsConfiguringGlobal()) {
             continue;
         }
-        if (setting->Id() == Settings::values.custom_rtc_offset.Id()) {
+        if (setting->Id() == Settings::values.custom_rtc_offset.Id() ||
+            setting->Id() == Settings::values.cpu_clock.Id() ||
+            setting->Id() == Settings::values.gpu_clock.Id() ||
+            setting->Id() == Settings::values.memory_layout_mode.Id()) {
             continue;
         }
 
@@ -119,26 +113,46 @@ void ConfigureSystem::Setup(const ConfigurationShared::Builder& builder) {
             rtc_row_ = row;
         }
 
-        switch (setting->GetCategory()) {
-        case Settings::Category::Core:
-            row->SetSearchGroup(tr("Core"));
-            core_hold.emplace(setting->Id(), row);
-            break;
-        case Settings::Category::System:
-            row->SetSearchGroup(tr("System"));
-            system_hold.emplace(setting->Id(), row);
-            break;
-        default:
-            row->deleteLater();
-            break;
-        }
+        built.emplace(setting->Id(), row);
+        remaining_ids.push_back(setting->Id());
     }
 
-    for (const auto& [id, row] : system_hold) {
-        system_rows_.push_back(row);
+    const QString console_group = tr("Console");
+    const std::array console_order{
+        Settings::values.device_name.Id(),
+        Settings::values.language_index.Id(),
+        Settings::values.region_index.Id(),
+        Settings::values.time_zone_index.Id(),
+        Settings::values.custom_rtc.Id(),
+        Settings::values.use_docked_mode.Id(),
+    };
+    for (const u32 id : console_order) {
+        ConfigurationShared::TakeSettingRow(built, id, system_rows_, console_group);
     }
-    for (const auto& [id, row] : core_hold) {
-        core_rows_.push_back(row);
+
+    const QString emulation_group = tr("Emulation & Speed");
+    const std::array emulation_order{
+        Settings::values.speed_limit.Id(),
+        Settings::values.slow_speed_limit.Id(),
+        Settings::values.turbo_speed_limit.Id(),
+        Settings::values.sync_core_speed.Id(),
+        Settings::values.save_states.Id(),
+        Settings::values.rng_seed.Id(),
+    };
+    for (const u32 id : emulation_order) {
+        ConfigurationShared::TakeSettingRow(built, id, core_rows_, emulation_group);
+    }
+
+    for (const u32 id : remaining_ids) {
+        const auto it = built.find(id);
+        if (it == built.end()) {
+            continue;
+        }
+        if (it->second->Setting()->GetCategory() == Settings::Category::Core) {
+            ConfigurationShared::TakeSettingRow(built, id, core_rows_, emulation_group);
+        } else {
+            ConfigurationShared::TakeSettingRow(built, id, system_rows_, console_group);
+        }
     }
 
     if (rtc_row_ != nullptr) {
@@ -254,9 +268,9 @@ void ConfigureSystem::ApplyConfiguration() {
 }
 
 QVariantList ConfigureSystem::systemRows() const {
-    return ToVariantList(system_rows_);
+    return ConfigurationShared::ToVariantList(system_rows_);
 }
 
 QVariantList ConfigureSystem::coreRows() const {
-    return ToVariantList(core_rows_);
+    return ConfigurationShared::ToVariantList(core_rows_);
 }

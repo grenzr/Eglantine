@@ -14,7 +14,7 @@
 #include <tuple>
 #include <vector>
 
-#include <openssl/evp.h>
+#include <openssl/bn.h>
 
 #include "common/fs/file.h"
 #include "common/fs/fs.h"
@@ -26,6 +26,8 @@
 #include "core/crypto/aes_util.h"
 #include "core/crypto/key_manager.h"
 #include "core/crypto/partition_data_manager.h"
+#include "core/crypto/sha_util.h"
+#include "core/crypto/xspe_crypto.h"
 #include "core/file_sys/content_archive.h"
 #include "core/file_sys/registered_cache.h"
 #include "core/loader/loader.h"
@@ -432,9 +434,6 @@ static std::array<u8, target_size> MGF1(const std::array<u8, in_size>& seed) {
     std::array<u8, in_size + 4> seed_exp{};
     std::memcpy(seed_exp.data(), seed.data(), in_size);
 
-    EVP_MD_CTX* ctx = EVP_MD_CTX_new();
-    const EVP_MD* sha256 = EVP_sha256();
-
     std::vector<u8> out;
     size_t i = 0;
     while (out.size() < target_size) {
@@ -442,16 +441,11 @@ static std::array<u8, target_size> MGF1(const std::array<u8, in_size>& seed) {
         out.resize(offset + 0x20);
         seed_exp[in_size + 3] = u8(i);
 
-        u32 hash_len = 0;
-
-        EVP_DigestInit_ex(ctx, sha256, nullptr);
-        EVP_DigestUpdate(ctx, seed_exp.data(), seed_exp.size());
-        EVP_DigestFinal_ex(ctx, out.data() + offset, &hash_len);
+        const auto digest = Sha256::Hash(seed_exp.data(), seed_exp.size());
+        std::memcpy(out.data() + offset, digest.data(), digest.size());
 
         ++i;
     }
-
-    EVP_MD_CTX_free(ctx);
 
     std::array<u8, target_size> target;
     std::memcpy(target.data(), out.data(), target_size);
@@ -850,24 +844,6 @@ void KeyManager::DeriveSDSeedLazy() {
     }
 }
 
-static Key128 CalculateCMAC(const u8* source, size_t size, const Key128& key) {
-    Key128 out{};
-
-    static EVP_MAC* mac = EVP_MAC_fetch(nullptr, "cmac", nullptr);
-    if (!mac) return out;
-
-    static EVP_MAC_CTX* ctx = EVP_MAC_CTX_new(mac);
-    if (!ctx) return out;
-
-    EVP_MAC_init(ctx, key.data(), key.size() * CHAR_BIT, NULL);
-    EVP_MAC_update(ctx, source, size);
-
-    size_t len;
-    EVP_MAC_final(ctx, out.data(), &len, out.size());
-
-    return out;
-}
-
 void KeyManager::DeriveBase() {
     if (!BaseDeriveNecessary()) {
         return;
@@ -930,7 +906,7 @@ void KeyManager::DeriveBase() {
             key, GetKey(S128KeyType::Source, u64(SourceKeyType::KeyblobMAC)));
         SetKey(S128KeyType::KeyblobMAC, mac_key, i);
 
-        Key128 cmac = CalculateCMAC(encrypted_keyblobs[i].data() + 0x10, 0xA0, mac_key);
+        const Key128 cmac = Xspe::AesCmac(mac_key, {encrypted_keyblobs[i].data() + 0x10, 0xA0});
         if (std::memcmp(cmac.data(), encrypted_keyblobs[i].data(), cmac.size()) != 0) {
             continue;
         }

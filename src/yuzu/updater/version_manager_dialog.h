@@ -7,21 +7,113 @@
 #include <optional>
 #include <string>
 #include <vector>
-#include <QDialog>
 #include <QFutureWatcher>
+#include <QString>
+#include <QStringList>
+#include <QVariantList>
+#include <QVariantMap>
 #include "common/net/net.h"
 #include "frontend_common/tester_build.h"
+#include "yuzu/util/qml_dialog.h"
 
-class QLabel;
-class QListWidget;
-class QPushButton;
-
-class VersionManagerDialog : public QDialog {
+class AddBranchDialog : public QmlDialog {
     Q_OBJECT
+
+    Q_PROPERTY(QString searchText READ searchText WRITE setSearchText NOTIFY matchesChanged)
+    Q_PROPERTY(QStringList matches READ matches NOTIFY matchesChanged)
+    Q_PROPERTY(int matchIndex READ matchIndex WRITE setMatchIndex NOTIFY matchIndexChanged)
+    Q_PROPERTY(QString statusText READ statusText NOTIFY matchesChanged)
+
+public:
+    AddBranchDialog(QStringList& branch_names, QWidget* parent);
+    ~AddBranchDialog() override;
+
+    [[nodiscard]] std::optional<TesterBuild::Source> Selected() const;
+
+    [[nodiscard]] QString searchText() const {
+        return search_text;
+    }
+    void setSearchText(const QString& value);
+    [[nodiscard]] QStringList matches() const;
+    [[nodiscard]] int matchIndex() const {
+        return match_index;
+    }
+    void setMatchIndex(int value);
+    [[nodiscard]] QString statusText() const {
+        return status_text;
+    }
+
+    Q_INVOKABLE void confirm();
+
+signals:
+    void matchesChanged();
+    void matchIndexChanged();
+
+private:
+    void Fill();
+
+    QStringList& branch_names;
+    QString search_text;
+    std::vector<std::pair<QString, TesterBuild::Source>> match_list;
+    int match_index{-1};
+    QString status_text;
+    QString load_error;
+    bool loading{};
+    QFutureWatcher<Common::Net::BranchList> watcher;
+};
+
+class VersionManagerDialog : public QmlDialog {
+    Q_OBJECT
+
+    Q_PROPERTY(bool available READ available CONSTANT)
+    Q_PROPERTY(QVariantList branches READ branches NOTIFY branchesChanged)
+    Q_PROPERTY(int branchIndex READ branchIndex WRITE setBranchIndex NOTIFY branchIndexChanged)
+    Q_PROPERTY(QVariantList commits READ commits NOTIFY commitsChanged)
+    Q_PROPERTY(int commitIndex READ commitIndex WRITE setCommitIndex NOTIFY commitIndexChanged)
+    Q_PROPERTY(QString statusText READ statusText NOTIFY statusChanged)
+    Q_PROPERTY(QVariantMap buttons READ buttons NOTIFY buttonsChanged)
 
 public:
     explicit VersionManagerDialog(QWidget* parent = nullptr);
     ~VersionManagerDialog() override;
+
+    [[nodiscard]] bool available() const {
+        return is_available;
+    }
+    [[nodiscard]] QVariantList branches() const {
+        return branch_rows;
+    }
+    [[nodiscard]] int branchIndex() const {
+        return m_branch_index;
+    }
+    void setBranchIndex(int value);
+    [[nodiscard]] QVariantList commits() const {
+        return commit_rows;
+    }
+    [[nodiscard]] int commitIndex() const {
+        return m_commit_index;
+    }
+    void setCommitIndex(int value);
+    [[nodiscard]] QString statusText() const {
+        return status_text;
+    }
+    [[nodiscard]] QVariantMap buttons() const {
+        return button_state;
+    }
+
+    Q_INVOKABLE void addBranch();
+    Q_INVOKABLE void removeBranch(int index);
+    Q_INVOKABLE void build();
+    Q_INVOKABLE void deleteInstance();
+    Q_INVOKABLE void launch();
+
+signals:
+    void branchesChanged();
+    void branchIndexChanged();
+    void commitsChanged();
+    void commitIndexChanged();
+    void statusChanged();
+    void buttonsChanged();
 
 private:
     struct CommitList {
@@ -46,16 +138,12 @@ private:
     void LaunchRelease();
     void OnBranchSelected();
     void ShowCommits(const CommitList& list);
+    void ClearCommits();
+    void SetStatus(const QString& text);
     void UpdateButtons();
 
-    void AddBranch();
-    void ShowBranchMenu(const QPoint& pos);
     void SelectSource(const TesterBuild::Source& source);
     void SaveSources();
-
-    void BuildSelected();
-    void DeleteSelected();
-    void LaunchSelected();
 
     const Branch* SelectedBranch() const;
     std::optional<Common::Net::Commit> SelectedCommit() const;
@@ -72,13 +160,13 @@ private:
     std::map<std::string, CommitList> m_cache;
     std::vector<Common::Net::Commit> m_shown;
     bool m_first_is_latest{};
+    int m_branch_index{-1};
+    int m_commit_index{-1};
 
-    QListWidget* m_branch_list;
-    QPushButton* m_add_branch;
-    QListWidget* m_commit_list;
-    QLabel* m_status;
-    QPushButton* m_build;
-    QPushButton* m_delete;
-    QPushButton* m_launch;
+    bool is_available{};
+    QVariantList branch_rows;
+    QVariantList commit_rows;
+    QString status_text;
+    QVariantMap button_state;
     QFutureWatcher<CommitList> m_watcher;
 };

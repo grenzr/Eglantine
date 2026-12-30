@@ -10,6 +10,7 @@
 #include <cstring>
 #include <limits>
 #include <optional>
+#include "common/switches.h"
 #include "video_core/engines/maxwell_3d.h"
 
 namespace Vulkan {
@@ -29,7 +30,7 @@ inline bool StaticVertexRepackSelected(const char* override_value, u32 stride_al
 }
 
 inline bool StaticVertexRepackEnabled(u32 stride_alignment) {
-    return StaticVertexRepackSelected(std::getenv("EGLANTINE_EXPERIMENTAL_STATIC_VERTEX_REPACK"),
+    return StaticVertexRepackSelected(Common::Switch::Get("EGLANTINE_EXPERIMENTAL_STATIC_VERTEX_REPACK"),
                                       stride_alignment);
 }
 
@@ -69,7 +70,7 @@ inline std::optional<VertexRepackParameters> MakeVertexRepackParameters(u32 offs
 
 inline bool VertexRepackEnabled() {
     static const bool enabled = [] {
-        const char* value = std::getenv("EGLANTINE_TEST_VERTEX_REPACK");
+        const char* value = Common::Switch::Get("EGLANTINE_TEST_VERTEX_REPACK");
         return !value || std::strcmp(value, "0") != 0;
     }();
     return enabled;
@@ -80,11 +81,21 @@ inline u32 VertexRepackMask(const Tegra::Engines::Maxwell3D::Regs& regs) {
     if (!VertexRepackEnabled()) {
         return 0;
     }
+    u32 stride69 = 0;
+    for (u32 binding = 0; binding < regs.vertex_streams.size(); ++binding) {
+        if (regs.vertex_streams[binding].stride != 69) {
+            continue;
+        }
+        stride69 |= 1U << binding;
+    }
+    if (stride69 == 0) {
+        return 0;
+    }
     u32 candidates = 0;
     u32 excluded = 0;
     for (const auto& attribute : regs.vertex_attrib_format) {
         const u32 binding = attribute.buffer;
-        if (attribute.constant || regs.vertex_streams[binding].stride != 69) {
+        if (attribute.constant || (stride69 & (1U << binding)) == 0) {
             continue;
         }
         if (attribute.size == Attribute::Size::Invalid) {

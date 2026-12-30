@@ -4,6 +4,13 @@ Most of the controls should work out of the box. For native Nintendo Switch 2 co
 
 - https://github.com/dkosmari/calibrate-joystick
 
+In the **Handheld** preview, the attached Joy-Cons start in neon blue and red. The two circles on the console screen show the left and right sticks' range, deadzone and movement. Select the badge beside a stick to adjust it.
+
+The front, top and side views of a Joy-Con highlight the same button together. Where two buttons overlap in a side view, either press lights the shared shape. The front view shows which button you pressed. On a pair, each Joy-Con has its own SL and SR indicators. The native Switch 2 driver also shows C presses before any assigned action runs.
+
+Ring-Con and player mappings use the same button names and axis labels.
+An unassigned keyboard binding appears as **[not set]**.
+
 ## Using two Joy-Cons as separate players
 
 In **Controls**, connect Player 1 as **Left Joycon** and Player 2 as **Right Joycon**. Select the matching physical controller on each tab. Check SL and SR on each controller and test motion on its own side. When a game temporarily excludes single controllers, Eglantine restores each connected Joy-Con when the game accepts its style again.
@@ -22,9 +29,17 @@ Turn off controller then go to gaming mode. Try not to touch any buttons on the 
 
 Basically the Steamdeck or the external controller is fighting for position 0 and it depends on what is touched first after waking from sleep.
 
-## Configuring controller profiles
+## Configuring controllers
 
-The player tabs in **Controls** use compact binding buttons, tighter spacing, and a controller preview that scales to fit. Scroll the page to reach mappings that extend beyond the settings window.
+Open **Emulation > Configure > Controls** to set up player controllers.
+
+- **Controllers** shows player tabs across the top. Use **+** to add up to four players; Players 2–4 can be removed with their **×** button. The connection switch turns a player on or off, and the Device, Type and Profile controls sit beside it.
+- Choose the controller **Type** for the player (Switch 2 models appear when Switch 2 controller support is built in). The centre preview draws the selected controller and lets you test it: click buttons, drag the sticks, or press keys and controller buttons. Stick Range and Deadzone are tuned from the badge on each stick. The **Vibration** and **Gyro** pills toggle those features and open their configuration dialogs; the **Colors** pill shows the colours used by the active player and updates the preview live. Each controller model starts with its common colour (Joy-Con 2 and Pro Controllers in black, GameCube in indigo, NES/SNES/N64 in their classic greys, Genesis in black, Poke Ball Plus in red and white, and Switch 1 Joy-Con in neon blue and red). Switch 1 native Joy-Con/Pro hardware colours are read from the controller when available.
+- **Keybinds** slides open from the right (closed by default). Select **Remap**, then a row or a control on the preview, and press the new key or button. Duplicate bindings are allowed; any bindings that share the same key, button, or hotkey are highlighted in the panel so you can spot the overlap. Each changed row can be reset individually, and **Reset buttons** / **Clear buttons** act on the whole player. The shared global hotkeys are listed below the player’s bindings.
+- **Setup Wizard** steps through choosing a controller, pairing it (Switch 2 models use the live BLE/USB scan; classic controllers show sync/player-LED guidance) and testing its inputs. When a Switch 2 controller connects, the wizard shows it as paired and switches to its matching Switch 2 model. **Use this controller** applies the choice to the current player. Entering the pairing step restarts the Switch 2 scan so the timer starts fresh, and a controller that connects while the wizard is open is picked up without reopening the window.
+- **Advanced** contains the remaining device settings, the Switch 2 controller card with Find Controllers, Join / Split Joy-Con, Find Controller (HD Rumble 2 locator), mouse and gyro options, the **PC Mouse, Trackpad & Hybrid** card, the opt-in **Bond controllers to this PC** checkbox, and the related dialogs. Legacy controller types appear in the Type list after **Enable all controllers** is turned on.
+
+**OK** applies the settings and **Cancel** closes without saving. Profiles store the player’s controller type, vibration, motion, stick range/deadzone and bindings; use the profile buttons next to the profile selector to save, create or delete a profile. The **Default** profile cannot be deleted.
 
 Use this guide for when you want to configure specific controller settings to be reused.
 
@@ -78,7 +93,7 @@ Per-game profile selections override the global configuration for the selected p
 
 ## HD rumble and DualSense haptics
 
-HD rumble for Pro Controller and Joy-Con, and haptics on a DualSense, are played through RenHDrum. Open **Emulation > Configure > Controls**, go to the vibration settings, and press **HD Rumble...**. The dialog has a master switch, **Test rumble**, an intensity control, a speaker level for the DualSense, and one card per controller family (Switch, DualSense, Xbox). While HD Rumble is on, the emulator's **Enable Accurate Vibration** filter is bypassed: RenHDrum paces the 5 ms rumble packets itself, and the 15 ms filter would drop the short ticks Switch 2 games send. The intensity setting is per game when a game has its own value.
+HD rumble for Pro Controller and Joy-Con, and haptics on a DualSense, are played through RenHDrum. Open **Emulation > Configure > Controls**, open the configure button inside the **Vibration** pill on the Controllers view, and press **HD Rumble...** in the vibration dialog. That dialog has a master switch, **Test rumble**, an intensity control, a speaker level for the DualSense, and one card per controller family (Switch, DualSense, Xbox). While HD Rumble is on, the emulator's **Enable Accurate Vibration** filter is bypassed: RenHDrum paces the 5 ms rumble packets itself, and the 15 ms filter would drop the short ticks Switch 2 games send. The intensity setting is per game when a game has its own value.
 
 The engine is loaded at runtime as `renhdrum.dll` (Windows), `librenhdrum.dylib` (macOS), or `librenhdrum.so` (Linux). Windows packages include it, and the Nix package references it. Other builds fall back to standard rumble until the library is found next to the executable or named by `RENHDRUM_LIBRARY`; the dialog says when it is missing and links to the [RenHDrum releases](https://github.com/trzz1214/RenHDrum/releases). Use a build from the same RenHDrum release as the emulator, or the settings may not line up. The CMake option `ENABLE_RENHDRUM` (default `ON`) controls whether the transport is compiled in.
 

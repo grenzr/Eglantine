@@ -173,6 +173,8 @@ public:
 
     bool InvalidateNCE(Common::ProcessAddress vaddr, size_t size);
 
+    u64 ReadFastmemPageEntry(const Common::PageTable& table, u64 page) const;
+
     bool InvalidateSeparateHeap(void* fault_address);
 
     void EnablePageTracker();

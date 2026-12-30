@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <cstdint>
 #include <cstdlib>
@@ -151,6 +152,12 @@ public:
         std::uint8_t completed;
         std::uint8_t reserved[5];
     };
+    static u64 StateEpoch() noexcept {
+        return state_epoch.load(std::memory_order_acquire);
+    }
+    static bool RestoredMirrorUnknown() noexcept {
+        return restored_nonempty.load(std::memory_order_acquire);
+    }
     static std::vector<SavedState> SnapshotStates() {
         std::vector<SavedState> out;
         out.reserve(states.size());
@@ -164,10 +171,15 @@ public:
     static void RestoreStates(const std::vector<SavedState>& saved) {
         state_cache.fill({});
         states.clear();
+        bool relevant = false;
         for (const auto& s : saved) {
             states[s.address] = {s.descriptor, s.dependencies, s.deferred, s.loaded != 0,
                                  s.scheduled != 0, s.completed != 0};
+            relevant |= s.loaded != 0 || s.scheduled != 0 || s.completed != 0 ||
+                        s.deferred != 0 || s.dependencies != 0;
         }
+        restored_nonempty.store(relevant, std::memory_order_release);
+        state_epoch.fetch_add(1, std::memory_order_release);
     }
     static std::size_t PendingStates(const std::vector<SavedState>& saved) {
         return std::size_t(std::count_if(saved.begin(), saved.end(), [](const SavedState& s) {
@@ -191,5 +203,7 @@ private:
         State* state;
     };
     static inline std::array<CachedState, 64> state_cache{};
+    static inline std::atomic<u64> state_epoch{0};
+    static inline std::atomic<bool> restored_nonempty{false};
 };
 }

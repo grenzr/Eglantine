@@ -990,6 +990,18 @@ void Recorder::UpdateUniformBuffer(u64 cmd_va, u64 buffer_address, u64 offset, u
     }
 }
 
+void Recorder::WriteBuffer(u64 cmd_va, u64 address, std::span<const u8> data) {
+    RECORDING(cb)
+    if (data.empty() || data.size() > MAX_UNIFORM_UPDATE) {
+        BAD_ARGUMENT();
+    }
+    auto* payload = impl->Emit<UpdateUniformBufferPayload>(*cb, Op::UpdateUniformBuffer, 0,
+                                                           static_cast<u32>(data.size()));
+    payload->address = address;
+    payload->size = data.size();
+    std::memcpy(payload + 1, data.data(), data.size());
+}
+
 void Recorder::FenceSync(u64 cmd_va, u64 sync_va, u32 condition, u32 flags) {
     RECORDING(cb)
     const SyncObject* sync = impl->Lookup(impl->syncs, ObjectKind::Sync, sync_va, __func__);

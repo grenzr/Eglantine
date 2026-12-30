@@ -479,7 +479,7 @@ TEST_CASE("nvn hle texture: the replay lays textures out in the size the SDK rep
                                                     {1024, 1024, 1},
                                                     {1280, 25, 5},
                                                     {1920, 1080, 3}}};
-    for (const s32 flags : {0, FLAG_SPARSE}) {
+    for (const s32 flags : {0, FLAG_SPARSE, 0x200, 0x2000, 0x2200, FLAG_SPARSE | 0x2000}) {
         for (const s32 target : {NVN_TARGET_2D, NVN_TARGET_2D_ARRAY, NVN_TARGET_CUBEMAP, NVN_TARGET_3D}) {
             for (const s32 format : formats) {
                 for (const auto& [width, height, depth] : sizes) {
@@ -497,6 +497,39 @@ TEST_CASE("nvn hle texture: the replay lays textures out in the size the SDK rep
                         CHECK(layout.size == reported);
                     }
                 }
+            }
+        }
+    }
+}
+
+TEST_CASE("nvn hle texture: a single GOB layout keeps every level at the SDK's offset", "[nvn]") {
+    Rig rig;
+    constexpr s32 SingleGob = Vulkan::Nvn::TexFlag::SingleGobLayout;
+    const TexSpec atlas{.format = 0x86, .flags = SingleGob, .width = 2048, .height = 1024};
+    REQUIRE(Vulkan::Nvn::FormatBlockInfo(atlas.format).width == 12);
+    CHECK(Vulkan::Nvn::ComputeTextureLayout(LayoutOf(atlas)).tile_h == 0);
+    CHECK(Vulkan::Nvn::ComputeTextureLayout(LayoutOf(atlas)).size == 43 * 11 * 0x200);
+
+    for (const s32 format : {0x01, 0x25, 0x2E, 0x45, NVN_FORMAT_BPTC_UNORM, NVN_FORMAT_ASTC_4x4,
+                             NVN_FORMAT_ASTC_8x8, 0x86}) {
+        for (const auto& [width, height] : {std::array{2048, 1024}, std::array{1024, 1024},
+                                            std::array{512, 512}, std::array{300, 200},
+                                            std::array{128, 128}, std::array{32, 32}}) {
+            const TexSpec spec{.format = format, .flags = SingleGob, .width = width,
+                               .height = height, .levels = 6};
+            const auto desc = LayoutOf(spec);
+            for (u32 level = 1; level < 6; ++level) {
+                TexSpec shorter = spec;
+                shorter.levels = static_cast<s32>(level);
+                Build(rig, BUILDER, shorter);
+                CAPTURE(format, width, height, level);
+                CHECK(Vulkan::Nvn::TextureLevelOffset(desc, level) ==
+                      rig.Call("nvnTextureBuilderGetStorageSize", {I(BUILDER)}));
+                u32 tile_h = 1;
+                u32 tile_d = 1;
+                Vulkan::Nvn::TextureLevelTiles(desc, level, tile_h, tile_d);
+                CHECK(tile_h == 0);
+                CHECK(tile_d == 0);
             }
         }
     }

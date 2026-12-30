@@ -7,7 +7,7 @@
 #include <memory>
 #include <span>
 
-#include "audio_core/common/audio_renderer_parameter.h"
+#include "audio_core/audio_renderer_parameter.h"
 #include "audio_core/renderer/performance/performance_detail.h"
 #include "audio_core/renderer/performance/performance_entry.h"
 #include "audio_core/renderer/performance/performance_entry_addresses.h"

@@ -87,6 +87,8 @@ TEST_CASE("Dynarmic compiles short blocks after long ones", "[dynarmic]") {
 }
 
 namespace {
+constexpr std::size_t AheadCodeCacheSize = 32 * 1024 * 1024;
+
 class JournalEnv final : public A64TestEnv {
 public:
     void BlockCompiled(u64 descriptor) override {
@@ -123,7 +125,7 @@ TEST_CASE("Dynarmic runs blocks compiled ahead without compiling on demand", "[d
     PushProgram(first);
     Dynarmic::A64::UserConfig config{};
     config.callbacks = &first;
-    config.code_cache_size = 8 * 1024 * 1024;
+    config.code_cache_size = AheadCodeCacheSize;
     Dynarmic::A64::Jit recorder{config};
     first.ticks_left = 6;
     recorder.Run();
@@ -241,7 +243,7 @@ TEST_CASE("A helping core compiles the block another core is compiling into its 
         PushProgram(compiling);
         PushProgram(waiting);
         Dynarmic::A64::UserConfig config{};
-        config.code_cache_size = 8 * 1024 * 1024;
+        config.code_cache_size = AheadCodeCacheSize;
         config.callbacks = &compiling;
         Dynarmic::A64::Jit compiler{config};
         config.callbacks = &waiting;

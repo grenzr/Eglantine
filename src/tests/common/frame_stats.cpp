@@ -3,12 +3,16 @@
 
 #include <array>
 #include <chrono>
+#include <optional>
+#include <string>
 #include <string_view>
 #include <thread>
 
 #include <catch2/catch_test_macros.hpp>
 
 #include "common/frame_stats.h"
+#include "common/scope_exit.h"
+#include "common/switches.h"
 #include "common/thread_cpu_clock.h"
 
 #ifdef _WIN32
@@ -195,6 +199,49 @@ TEST_CASE("Frame stats: times go to the CSV in microseconds and counts unchanged
     using Common::FrameStats::Counter;
     CHECK(Common::FrameStats::CounterForCsv(Counter::Draws, 3'000) == 3'000);
     CHECK(Common::FrameStats::CounterForCsv(Counter::GpuBusy, 15'500'000) == 15'500);
+}
+
+TEST_CASE("Frame stats: the switch turns them on after static initialisation",
+          "[common][frame-stats]") {
+    using namespace std::chrono_literals;
+    static constexpr std::string_view name{"EDEN_NX2_FRAME_STATS"};
+    const char* const current = Common::Switch::Find(name);
+    const std::optional<std::string> previous =
+        current != nullptr ? std::optional<std::string>{current} : std::nullopt;
+    SCOPE_EXIT {
+        Common::Switch::Set(name, previous);
+    };
+    const auto total = [](Cause cause) {
+        return Common::FrameStats::Detail::g_stall_ns[static_cast<size_t>(cause)].load();
+    };
+    const auto timed = [&total](Cause cause, std::string_view at_end) {
+        const u64 before = total(cause);
+        const auto begin = std::chrono::steady_clock::now();
+        {
+            Common::FrameStats::Scope scope{cause};
+            std::this_thread::sleep_for(20ms);
+            Common::Switch::Set(name, at_end);
+        }
+        const auto elapsed = std::chrono::steady_clock::now() - begin;
+        const u64 counted = total(cause) - before;
+        CHECK(counted >= 15'000'000);
+        CHECK(std::chrono::nanoseconds{counted} <= elapsed + 5ms);
+    };
+
+    Common::Switch::Set(name, "0");
+    CHECK_FALSE(Common::FrameStats::Enabled());
+    const u64 off = total(Cause::DrawPipeline);
+    {
+        Common::FrameStats::Scope scope{Cause::DrawPipeline};
+        std::this_thread::sleep_for(1ms);
+    }
+    CHECK(total(Cause::DrawPipeline) == off);
+    timed(Cause::PoolBacking, "1");
+
+    CHECK(Common::FrameStats::Enabled());
+    timed(Cause::DrawPipeline, "1");
+    timed(Cause::PoolBacking, "0");
+    CHECK_FALSE(Common::FrameStats::Enabled());
 }
 
 TEST_CASE("Frame stats: coarse causes are counted without the environment variable",

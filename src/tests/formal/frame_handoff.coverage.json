@@ -1,15 +1,15 @@
 {
-  "synced_commit": "4e8859cc2f6e361a1ad4151128cc9712edc533f9",
+  "synced_commit": "5acdedb8ae6283fcb7c2fbf509b7aaff6029f671",
   "covered": [
     {
-      "file": "src/core/hle/service/nvdrv/devices/nvhost_gpu.cpp",
+      "file": "src/core/hle/service/nvdrv.cpp",
       "what": "submit: load the suspension count, copy the words",
       "from": "entries.snapshot_suspensions =",
       "to": "offset += entry.size;",
       "hash": "e058cefabd5f8781"
     },
     {
-      "file": "src/core/hle/service/nvdrv/devices/nvhost_gpu.cpp",
+      "file": "src/core/hle/service/nvdrv.cpp",
       "what": "submit: queue the list, then its fence increment",
       "from": "params.fence.id = channel_syncpoint;",
       "to": "flags.raw = 0;",
@@ -55,10 +55,10 @@
       "what": "suspend on an unmet acquire",
       "from": "PendingAcquire acquire{\n            .address = regs.semaphore_address",
       "to": "void Puller::ProcessSemaphoreRelease(",
-      "hash": "13729379320e3e4d"
+      "hash": "51122f5b5eec9695"
     },
     {
-      "file": "src/video_core/control/scheduler.cpp",
+      "file": "src/video_core/control.cpp",
       "what": "push a list, resume waiting channels",
       "from": "void Scheduler::Push(",
       "to": "void Scheduler::DeclareChannel(",
@@ -66,7 +66,7 @@
     },
     {
       "file": "src/core/hle/service/nx2_gsv.h",
-      "what": "present: choose the policy from the environment and debug knob",
+      "what": "present: choose the policy from the switch and debug knob",
       "from": "int frames_ahead = Settings::GetDebugKnobAt(1)",
       "to": "if (frames_ahead == -1 &&",
       "hash": "383fcb5713d9633d"
@@ -76,7 +76,7 @@
       "what": "present: wait for this frame or the previous one",
       "from": "const auto entered = std::chrono::steady_clock::now();\n        m_host_while_suspended",
       "to": "const auto waited =",
-      "hash": "f7888c834108518d"
+      "hash": "682ac1daf89f7e4d"
     },
     {
       "file": "src/core/hle/service/nx2_gsv.h",
@@ -89,8 +89,8 @@
       "file": "src/core/hle/service/nx2_gsv.h",
       "what": "WaitForFrame",
       "from": "bool WaitForFrame(u32",
-      "to": "bool WaitForFrameDeterministic(u32",
-      "hash": "79c5b3d09d991651"
+      "to": "static bool GuestFenceWait() {",
+      "hash": "762b094970d6a387"
     },
     {
       "file": "src/core/hle/service/nx2_gsv.h",

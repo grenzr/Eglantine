@@ -1,0 +1,69 @@
+---
+title: "ADR 0033: AES, SHA and CMAC come from xspe"
+sidebar_label: "0033 xspe crypto"
+---
+
+# ADR 0033: AES, SHA and CMAC come from xspe
+
+- Status: Accepted
+- Date: 2026-12-24
+
+## Context
+
+OpenSSL supplied every cipher and hash. xspe has AES and SHA generators that
+emit native kernels (`cmake/aesctr.lisp`, `cmake/shahw.lisp`) and a Lisp AES key
+schedule and CMAC.
+
+## Decision
+
+- `AESCipher` runs CTR, XTS and ECB on xspe's AES kernels.
+- SHA-1 and SHA-256 go through `Core::Crypto::Sha1` and `Sha256`
+  (`src/core/crypto/sha_util.h`), which compress with xspe's kernels. The
+  padding is ours.
+- The AES key schedule and the keyblob CMAC are compiled from xspe's Lisp
+  through `src/core/crypto/aes_engine.lisp`.
+- `tools/codegen/cryptohw.py` generates the kernel plan while CMake configures,
+  for x86-64 and AArch64.
+- `AESCipher` and the hashes use OpenSSL when no kernel can run: MSVC `cl`
+  builds, Windows on Arm, other architectures, a CPU without AES-NI (or without
+  SHA-NI for the hashes), or a host that refuses executable pages. xspe's
+  portable C would be much slower on the game read path.
+
+These stay on OpenSSL:
+
+- TLS.
+- RSA modular exponentiation: xspe has no general big-number code.
+- HMAC-SHA256: xspe has HMAC-SHA1 only.
+- MD5 (`bcat`) and base64.
+
+Key and keyfile handling stays ours. xspe's `loader/keys.lisp` derives only what
+loading an NCA needs. It has no keyblob, SD, BIS, package2 or personalized
+ticket derivation and writes no key files, and `lib/keyfile.lisp` takes the
+first matching line where we take the last.
+
+xspe's NCZ reader also stays out. It has three NCA slots held in globals, reads
+host file handles and stages at most 64 MiB, including a whole solid stream. Ours
+reads any `VfsFile` and streams solid NCZ of any size during installation.
+
+## Consequences
+
+- The AES key schedule and CMAC index tables with secret bytes, so their timing
+  depends on the key. OpenSSL with AES-NI does not have this. Block encryption
+  and hashing run on the CPU's AES and SHA instructions.
+- OpenSSL rejects XTS encryption with two equal half keys. xspe's kernels do not.
+- Ciphertext stealing is not implemented: an XTS length must be a multiple of 16.
+- Key setup and CMAC hold one lock, because the compiled Lisp uses globals.
+
+## NCZ blocks
+
+NCZBLOCK blocks are decoded by xspe's Zstandard decoder
+(`DecompressDataZSTDWithXspe`), with libzstd as the fallback when it refuses a
+block: one above 1 GiB, or more than one frame. Solid NCZ streams stay on
+libzstd. In the measurements of ADR 0032 the compiled xspe decoder reaches about
+three quarters of libzstd's speed, and it decodes one block at a time.
+
+This is a known slowdown, accepted to keep NCZ decoding on xspe. A later
+benchmark with 1 MiB blocks measured 0.47 GB/s against libzstd's 0.67 GB/s at
+level 3, and 0.40 against 0.53 at level 19. The decoder also shares a lock with
+ZBIC decoding, so NCZ reads and NSO loading wait for each other. Removing the
+`DecompressDataZSTDWithXspe` call restores libzstd's speed.

@@ -76,8 +76,6 @@
 
     <string name="use_sync_core">Sinkronisasi Kecepatan Inti</string>
     <string name="use_sync_core_description">Sinkronkan kecepatan inti dengan persentase kecepatan maksimum untuk meningkatkan performa tanpa mengubah kecepatan sebenarnya dari permainan.</string>
-    <string name="cpuopt_unsafe_host_mmu">Aktifkan Emulasi MMU Host</string>
-    <string name="cpuopt_unsafe_host_mmu_description">Optimasi ini mempercepat akses memori oleh program tamu. Mengaktifkannya menyebabkan pembacaan/penulisan memori tamu dilakukan langsung ke memori dan memanfaatkan MMU Host. Menonaktifkan ini memaksa semua akses memori menggunakan Emulasi MMU Perangkat Lunak.</string>
     <!-- NVDEC Emulation -->
     <string name="nvdec_emulation">Emulasi NVDEC</string>
     <string name="nvdec_emulation_none">Tidak Ada</string>
@@ -344,7 +342,6 @@
     <string name="frame_limit_slider">Batas persentase kecepatan</string>
     <string name="frame_limit_slider_description">Menentukan persentase untuk membatasi kecepatan emulasi. 100% adalah kecepatan normal. Nilai yang lebih tinggi atau lebih rendah akan menambah atau mengurangi batas kecepatan</string>
     <string name="cpu_backend">Backend CPU</string>
-    <string name="cpu_accuracy">Akurasi CPU</string>
     <string name="value_with_units">%1$s%2$s</string>
 
     <!-- System settings strings -->
@@ -359,9 +356,6 @@
     <string name="use_custom_rtc_description">Memungkinkan Anda untuk mengatur jam waktu nyata kustom yang terpisah dari waktu sistem saat ini Anda.</string>
     <string name="set_custom_rtc">Setel RTC Kustom</string>
 
-    <string name="custom_cpu_ticks">Ticks CPU Kustom</string>
-    <string name="custom_cpu_ticks_description">Atur nilai ticks CPU kustom. Nilai yang lebih tinggi dapat meningkatkan kinerja, tetapi juga dapat menyebabkan game membeku. Kisaran 77–21000 direkomendasikan.</string>
-    <string name="cpu_ticks">Ticks</string>
     <string name="memory_layout">Tata Letak Memori</string>
     <string name="memory_layout_description">(EKSPERIMENTAL) Ubah tata letak memori emulasi. Pengaturan ini tidak meningkatkan kinerja, tetapi dapat membantu game yang menggunakan resolusi tinggi melalui mod. Jangan gunakan pada ponsel dengan RAM 8GB atau kurang.</string>
 
@@ -423,7 +417,6 @@
     <string name="renderer_api">API</string>
     <string name="renderer_debug">Debugging Grafis</string>
     <string name="renderer_debug_description">Menyetel grafis API ke mode lambat</string>
-    <string name="fastmem">Fastmem</string>
 
     <string name="log">Pencatatan</string>
     <string name="flush_by_line">Buang log debug per baris</string>
@@ -762,9 +755,6 @@
     <string name="ratio_stretch">Merentangkan</string>
 
     <!-- CPU Accuracy -->
-    <string name="cpu_accuracy_accurate">Akurat</string>
-    <string name="cpu_accuracy_unsafe">Berbahaya</string>
-    <string name="cpu_accuracy_paranoid">Paranoid</string>
     <!-- Gamepad Buttons -->
     <string name="gamepad_d_pad">D Pad</string>
     <string name="gamepad_left_stick">Left Stick</string>

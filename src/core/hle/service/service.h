@@ -15,6 +15,7 @@
 #include "common/container/unordered_map.h"
 #include "common/common_types.h"
 #include "core/hle/service/hle_ipc.h"
+#include "core/hle/service/xspe_interface.h"
 
 
 namespace Core {
@@ -97,13 +98,16 @@ private:
                                   u32 max_sessions_, InvokerFn* handler_invoker_);
     ~ServiceFrameworkBase() override;
 
-    void RegisterHandlersBase(const FunctionInfoBase* functions, std::size_t n);
-    void RegisterHandlersBaseTipc(const FunctionInfoBase* functions, std::size_t n);
+    using HandlerTable = ::Common::unordered_map<u32, FunctionInfoBase>;
+
+    static void DeclareCommands(HandlerTable& table, const Xspe::Interface& interface);
+    static void BindHandler(HandlerTable& table, u32 command,
+                            HandlerFnP<ServiceFrameworkBase> callback);
     void ReportUnimplementedFunction(HLERequestContext& ctx, const FunctionInfoBase* info);
 
 protected:
-    ::Common::unordered_map<u32, FunctionInfoBase> handlers;
-    ::Common::unordered_map<u32, FunctionInfoBase> handlers_tipc;
+    HandlerTable handlers;
+    HandlerTable handlers_tipc;
     std::mutex lock_service;
     Core::System& system;
     const char* service_name;
@@ -116,34 +120,41 @@ template <typename Self>
 class ServiceFramework : public ServiceFrameworkBase {
 protected:
     template <typename T>
-    struct FunctionInfoTyped : FunctionInfoBase {
-
-        FunctionInfoTyped(u32 expected_header_, HandlerFnP<T> handler_callback_, const char* name_)
-            : FunctionInfoBase{expected_header_, HandlerFnP<ServiceFrameworkBase>(handler_callback_), name_} {}
+    struct HandlerBindingTyped {
+        u32 command;
+        HandlerFnP<T> callback;
     };
-    using FunctionInfo = FunctionInfoTyped<Self>;
+    using HandlerBinding = HandlerBindingTyped<Self>;
 
     explicit ServiceFramework(Core::System& system_, const char* service_name_, u32 max_sessions_ = ServerSessionCountMax)
         : ServiceFrameworkBase(system_, service_name_, max_sessions_, Invoker) {}
 
-    template <typename T = Self, std::size_t N>
-    void RegisterHandlers(const FunctionInfoTyped<T> (&functions)[N]) {
-        RegisterHandlers(functions, N);
-    }
-
-    template <typename T = Self>
-    void RegisterHandlers(const FunctionInfoTyped<T>* functions, std::size_t n) {
-        RegisterHandlersBase(functions, n);
+    void RegisterHandlers(const Xspe::Interface& interface) {
+        DeclareCommands(handlers, interface);
     }
 
     template <typename T = Self, std::size_t N>
-    void RegisterHandlersTipc(const FunctionInfoTyped<T> (&functions)[N]) {
-        RegisterHandlersTipc(functions, N);
+    void RegisterHandlers(const Xspe::Interface& interface,
+                          const HandlerBindingTyped<T> (&bindings)[N]) {
+        RegisterHandlers(interface);
+        for (const auto& binding : bindings) {
+            BindHandler(handlers, binding.command,
+                        HandlerFnP<ServiceFrameworkBase>(binding.callback));
+        }
     }
 
-    template <typename T = Self>
-    void RegisterHandlersTipc(const FunctionInfoTyped<T>* functions, std::size_t n) {
-        RegisterHandlersBaseTipc(functions, n);
+    void RegisterHandlersTipc(const Xspe::Interface& interface) {
+        DeclareCommands(handlers_tipc, interface);
+    }
+
+    template <typename T = Self, std::size_t N>
+    void RegisterHandlersTipc(const Xspe::Interface& interface,
+                              const HandlerBindingTyped<T> (&bindings)[N]) {
+        RegisterHandlersTipc(interface);
+        for (const auto& binding : bindings) {
+            BindHandler(handlers_tipc, binding.command,
+                        HandlerFnP<ServiceFrameworkBase>(binding.callback));
+        }
     }
 
 protected:

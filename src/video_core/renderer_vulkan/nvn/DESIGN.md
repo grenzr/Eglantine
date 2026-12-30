@@ -480,6 +480,17 @@ The guest memory stays the CPU truth.
   the per-frame round trip of large compute storage buffers (Kirby Air Riders writes a 64 MiB
   buffer in a 64 MiB+4 KiB two-run pool every frame) while keeping raw-global memory on the
   same imported runs.
+- **Vertices and indices of split-imported pools** are read many times per frame, and a run is
+  system memory. When the pool already has its device-local buffer, `SplitVertexServes` binds that
+  buffer if `HostSplitMirror` finds every page of the range current. A stale range is bound to its
+  run as before and noted; the next `BeginPass` copies the noted ranges, up to
+  `VTX_MIRROR_COPY_BYTES`, ahead of the pass (`KeepSplitVertexRanges`), so the copy never ends one.
+  A page copied for the fourth time with at most 8 presents between copies stays in guest memory for 240
+  presents (`MirrorPageHeat`). A direct GPU write makes its pages stale, raw global stores that are not
+  followed page by page turn the copies off until their submission has completed, and a page the CPU
+  wrote is copied again without looking at its hash: the copy runs on the GPU timeline and may have
+  read bytes newer than the ones hashed at record time. No buffer is allocated for this
+  (Hyrule Warriors: Age of Imprisonment: one 4.5 GiB pool in 12 runs).
 - **After** an op that writes a range (copy destination, clear), the range is recorded as
   GPU-dirty and, at the end of the submission, copied into a download buffer.
 - **At completion** the completion thread copies the download buffer into the guest bytes (host
@@ -510,7 +521,11 @@ The film itself first passes a tensor network of the game that removes coding st
 frames, so the game's own programs run (`MovieNetwork`, `nvn_movie_network.h`). Their programs
 (tensor maths, 32 threads in x) are compiled before other warm-up work, when the game creates them.
 Until every program of the chain is ready, the replay skips the chain and runs FSR1; it never waits
-for a film shader. The programs compile on their own low-priority threads (2, or 1 with fewer than
+for a film shader. The film is a texture of the first program: one that a recent dispatch wrote, or
+else the first one with at least the area of 640x360, whatever its shape (the menu film of Mario Kart
+8 Deluxe is 512x608); a smaller film counts only if a dispatch wrote it (`ChooseMovieInput`). Up to
+eight dispatches without tensor maths may stand between the network and the program that writes the
+picture; they run as they are, and a draw ends the wait. The programs compile on their own low-priority threads (2, or 1 with fewer than
 8 hardware threads), so a draw's pipeline does not queue behind them. FSR1 also stays when the device has no cooperative matrices, when a resolution
 scale is active, or when the median of nine film frames takes more than 8 ms of GPU time, about half
 of a 60 fps frame.
@@ -998,7 +1013,9 @@ host heaps' usage is the Vulkan memory that sits in system RAM); the spills: all
 for device-local memory (images, DeviceLocal and Stream buffers) and got a memory type without
 DEVICE_LOCAL, count and MiB per kind (storage images, pool buffers, shadows, mirrors, arenas,
 staging, other; cumulative, `MemoryAllocator::TrackSpills`); the strict mode's counters; the
-storage cache, imported chunks, pipelines and lowered programs.
+storage cache, imported chunks, pipelines and lowered programs, the lower cache's native and
+emitted bytes, the translated shader sets, shader modules and unique record bytes, and the driver
+pipeline cache bytes.
 
 **Texture holders.** Set `EDEN_NX2_NVN_MEMORY_LOG=1` or enable the storage census to include the
 detailed breakdown of texture ownership. This walks the recorder's lists and the replay's textures
@@ -1268,7 +1285,9 @@ waits, it does not limit the frame rate, so no code change was made and the defa
   before, and in every mode the display's slot period is scaled by 100 / limit
   (`ScaledDisplayPeriodNs`, used where `QueuePresentTexture` frees the previous texture), so the
   game gets its next texture, and with it its next frame, at the limited rate (as the VI conductor
-  scales its vsync event). Limit off or 0: the 60 Hz slots as before.
+  scales its vsync event). Limit off or 0: the 60 Hz slots as before, except under Immediate VSync
+  with Auto cap, no video and no speed limit, where `WindowSlotPeriodNs` releases each slot as soon
+  as its GPU present completes so the unlocked benchmark measures the real frame cost.
 - *Sync to framerate of video playback* (`use_video_framerate`): while the guest has NVDEC open
   (`System::GetNVDECActive`) the present is paced at the swap interval's period at 100%, whatever
   the speed limit (turbo, slow motion or off) says, as the VI conductor does for its vsync event.
@@ -1292,6 +1311,11 @@ waits, it does not limit the frame rate, so no code change was made and the defa
   Tears of the Kingdom and Super Mario Bros. Wonder time the CPU part of a frame around the acquire
   but not around the sync wait: with the wait inside the acquire every frame measured longer than
   one display period and they chose present interval 2 (30 FPS).
+- *Fence wait limits* (`Runtime::WaitUntil`, `common/host_compile_clock.h`): games give
+  `nvnSyncWait` a limit of seconds (Kirby Air Riders 4 s) and treat its end as a failed GPU: they
+  go on and reuse memory the replay still reads. The console has its shaders compiled already, so
+  the time the replay waits for the driver to compile one is added to every limit of 1 s or more.
+  Shorter waits are polls and keep their limit.
 - *Force maximum clocks* (`renderer_force_max_clock`): `RendererVulkan` creates `TurboMode`; the
   scheduler's submit hook never fires for the replay's work, so the context's
   `ContextOptions::on_queue_submit` calls `TurboMode::QueueSubmitted` after every replay queue
@@ -2530,7 +2554,11 @@ graphics pipeline create info), `nvn_pipeline_disk.*` (file format), `nvn_pipeli
     decides which shaders it gets, so a wrong guess costs background time only. The
     pass only matters through its colour output types: on NVIDIA the parts of one shader pair for
     another render pass cost under 5 us once the first are built. When other output or attribute
-    types turn up, up to 3 different recipes are prepared per program. Mesh programs go first:
+    types turn up, up to 3 different recipes are prepared per program. A program with a stage of
+    more than 128 KiB of code gets one recipe, and only one such program is prepared at a time; the
+    others wait in `waiting_large` and the remaining workers go on with the ordinary programs. In
+    Splatoon Raiders eight fragment shaders of 216 to 672 KiB took up to 138 s each and held all
+    workers for minutes. Mesh programs go first:
     their parts take the driver longest (up to 2.7 s). The lock of a running translation includes the
     guessed state, so no draw waits for a wrong guess. Draws and program creation only leave a note
     (`ProgramWarmup::Inbox`); the workers read the notes and choose the next program under their own
@@ -2540,7 +2568,10 @@ graphics pipeline create info), `nvn_pipeline_disk.*` (file format), `nvn_pipeli
     long draws waited for work the warmup had started. It handles up to 16384 programs and queues each
     of them once, with the last copy the game created; a former queue limit of 4096 entries dropped the
     programs that OoT creates first. An earlier limit of 2048 programs was reached 130 s into an OoT session, and programs
-    loaded later compiled their parts at the first draw.
+    loaded later compiled their parts at the first draw. Speculative preparation is bounded to
+    `MAX_WARMED_PROGRAM_SETS` (512) attempted recipes per shader generation, because the OoT programs
+    created ahead of use otherwise keep thousands of pipeline parts and driver host memory alive;
+    later programs still lower on the prepare worker and compile their parts at the first draw.
     Creating a program wakes a worker, so loading screens without presents are used too. A new
     compute program goes straight to an idle thread of `prompt_workers`, otherwise to this queue.
     `CompileClaims` keeps one driver compile per compute shader in flight: a dispatch waits for it
@@ -2782,6 +2813,9 @@ texture/buffer a draw bound, by reason.
   LOWER_LEFT the Vulkan front face is inverted. Without it, every back-face culled draw of a
   LOWER_LEFT game (the NVN default, e.g. Kirby and the Forgotten Land Switch 2 Edition) kept
   only its back faces: its full-screen lighting and post-processing quads were all culled.
+- **Viewport swizzle.** The swizzle acts on the clip-space position before the viewport transform, so
+  the winding follows it. {+X, -Y, +Z, +W} (Stardew Valley) is a viewport of the opposite height with
+  the front face left as it is. Other swizzles are still reported as unsupported.
 - **Handles of the wrong dimensionality.** DK binds 1x1 / 4x4 2D placeholder textures to slots a
   shader samples as 3D / cube / cube array; they stay a counted dummy fallback (3 draws per frame in
   the cave, DK's head light). Handle words read from a uniform buffer are rebased with the bound
@@ -3209,6 +3243,14 @@ Sets with storage images, feedback copies, stand-ins for missing textures, resca
 yet are resolved in full every time. Counters: `texture sets: draws served from a remembered set / that looked their
 textures up`.
 
+## Texture tables in uniform memory (`HandleTableMemo`, test `[texture-tables]`)
+
+A shader that picks a texture by a computed index into a uniform buffer gets a table of up to 1,024 handles, of which most
+are usually empty: Welcome Tour binds two or three such tables in about 60 draws per frame. `FilledTableEntries` keeps
+the bytes of the last 16 tables and the entries that name a texture. When the bytes, the submission and
+`texture_change_epoch` are unchanged, `BuildDescriptors` writes the empty stretches in one go and resolves only the
+other entries. A table with an inline update waiting is read entry by entry as before.
+
 ## Feedback copies per target epoch (`PruneFreshFeedback`)
 
 City measurement (DK Ingot Isle, main 6c5f2bfec8, whole run): 14.2 M draws, 1.25 M passes, of which 972 k
@@ -3225,3 +3267,14 @@ that EARLIER DRAWS OF THE SAME EPOCH wrote: the hardware gives no order for that
 texture cache is not coherent with ROP writes), and a game that needs it issues a Barrier, which bumps
 the epoch. Counters: `feedback_copy: skipped (...)`, `...overlaps an attached subresource` / `disjoint`
 (EDEN_NX2_NVN_FEEDBACK_LOG=1 logs the first 40 with the sampled view and the attached levels).
+
+`PruneUnchangedFeedback` also keeps a copy across epochs and submissions when the source is not a target of
+the draw and nothing wrote it since the copy. `Storage::content_gen` counts possible writes: it is raised
+when an image goes to a layout that allows writes (transfer destination, attachment, general), when its
+image is replaced, and when a submission is dropped. Sparse textures are always copied again. Age of
+Imprisonment binds one 8x8 2D texture where its shaders read a cube, a 3D and a 1D texture: it was copied
+about 30 times per frame, and each copy split a pass (tests `[feedback-contents]`).
+
+A depth target that a draw samples stays attached read-only when the draw writes neither depth nor
+stencil. An enabled stencil test counts as a write only if a face has a write mask and an operation other
+than keep (`DynamicFixedState::WritesStencil`).

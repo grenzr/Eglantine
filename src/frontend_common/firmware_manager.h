@@ -8,15 +8,14 @@
 #include "core/file_sys/nca_metadata.h"
 #include "core/file_sys/content_archive.h"
 #include "core/file_sys/registered_cache.h"
-#include "core/hle/service/filesystem/filesystem.h"
+#include "core/hle/service/filesystem_types.h"
 #include <algorithm>
 #include <array>
-#include <core/hle/service/am/frontend/applet_mii_edit.h>
+#include "core/hle/service/am.h"
 #include <string>
 
 #include "core/hle/result.h"
-#include "core/hle/service/set/settings_types.h"
-#include "core/hle/service/set/system_settings_server.h"
+#include "core/hle/service/set.h"
 
 namespace FirmwareManager {
 

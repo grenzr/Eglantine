@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "core/core.h"
-#include "core/hle/service/hid/hid_server.h"
-#include "core/hle/service/sm/sm.h"
+#include "core/hle/service/hid.h"
+#include "core/hle/service/sm.h"
 #include "hid_core/frontend/input_interpreter.h"
 #include "hid_core/hid_types.h"
 #include "hid_core/resource_manager.h"

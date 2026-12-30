@@ -299,7 +299,7 @@ Loader::ResultStatus XCI::AddNCAFromPartition(XCIPartition part) {
         if (nca->IsUpdate()) {
             continue;
         }
-        if (nca->GetType() == NCAContentType::Program) {
+        if (nca->HasParsedHeader() && nca->GetType() == NCAContentType::Program) {
             program_nca_status = nca->GetStatus();
         }
         if (nca->GetStatus() == Loader::ResultStatus::Success) {

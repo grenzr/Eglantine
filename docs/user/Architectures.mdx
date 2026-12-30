@@ -99,7 +99,7 @@ Windows/arm64 is experimental and has no NCE support in the current build config
 
 macOS builds are currently arm64. Compatibility may suffer due to the MoltenVK layer.
 
-Do note that building the GUI version with Qt versions higher than 6.7.3 will cause mysterious bugs, Vulkan errors, and crashes, alongside the cool feature of freezing the entire system UI randomly; we recommend you build with 6.7.3 (via aqtinstall) or earlier as the CI does.
+The GUI requires Qt 6.8 or newer; CI and release builds use Qt 6.8.3. Building with much newer Qt releases has caused mysterious bugs, Vulkan errors, and crashes, alongside the cool feature of freezing the entire system UI randomly, so prefer Qt 6.8.3 (via aqtinstall) when possible.
 
 </TabItem>
 </Tabs>
@@ -152,13 +152,13 @@ Eden is currently unavailable on F-Droid or the Play Store. Check back occasiona
 
 ## *BSD, Solaris
 
-BSD and Solaris distributions tend to lag behind Linux in terms of Vulkan and ports. For example, OpenIndiana (Solaris) does not properly package Qt, meaning the recommended method of usage is to use `eden-cli` for now. Solaris also generally works better with OpenGL.
+BSD and Solaris distributions tend to lag behind Linux in terms of Vulkan and ports. For example, OpenIndiana (Solaris) does not properly package Qt, meaning the recommended method of usage is to use `eden-cli` for now.
 
 AMD GPU support on these platforms is limited or nonexistent, bar for OpenBSD which has a dedicated AMD GPU stack.
 
 ## HaikuOS
 
-HaikuOS supports (see below) Vulkan 1.3 and has Mesa 24.0. Because OpenGL ES is used instead of the desktop flavour of OpenGL the OpenGL backend is actually worse than the Vulkan one in terms of stability and system support. OpenGL is highly not recommended due to it being out of tree builds of Mesa and generally unstable ones at that. Users are advised to use Vulkan instead.
+HaikuOS supports (see below) Vulkan 1.3 and has Mesa 24.0.
 
 - Additionally system drivers for NVIDIA and Intel iGPUs exist and provide a native Vulkan ICD with the `Xcb` interface as opposed to the native `BView`
 - In order to obtain Vulkan 1.3 support with native `BView` support; Swiftshader can be compiled from source [see this thread](https://discuss.haiku-os.org/t/swiftshader-vulkan-software-renderer-on-haiku/11526/6).

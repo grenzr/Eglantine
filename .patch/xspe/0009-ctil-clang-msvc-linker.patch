@@ -1,0 +1,14 @@
+--- a/tools/ctil/CMakeLists.txt
++++ b/tools/ctil/CMakeLists.txt
+@@ -81,3 +81,11 @@
+         if(MSVC)
+             target_link_options(${name} PRIVATE /STACK:8388608)
++        elseif(CMAKE_C_SIMULATE_ID STREQUAL "MSVC")
++            target_link_options(${name} PRIVATE "LINKER:/STACK:8388608")
++            execute_process(
++                COMMAND "${CMAKE_C_COMPILER}" --rtlib=compiler-rt --print-libgcc-file-name
++                OUTPUT_VARIABLE ctil_builtins
++                OUTPUT_STRIP_TRAILING_WHITESPACE
++                COMMAND_ERROR_IS_FATAL ANY)
++            target_link_libraries(${name} PRIVATE "${ctil_builtins}")
+         else()

@@ -31,6 +31,8 @@ jobs:
           python3 -I tools/test_run_tests.py
           python3 -I tools/test_formal_coverage.py
           python3 -I tools/test_knowledge.py
+          python3 -I tools/test_ui_map.py
+          python3 -I tools/test_configure.py
           python3 -I tools/test_portability_check.py
           python3 -I tools/test_agent_guard.py
           python3 -I tools/test_git_hooks.py

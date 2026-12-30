@@ -7,9 +7,8 @@
 #pragma once
 
 #include <array>
-#include <QImage>
-#include <QQuickImageProvider>
-#include <QWidget>
+#include <QQuickPaintedItem>
+#include <QVariantMap>
 
 #include "common/input.h"
 #include "common/settings_input.h"
@@ -17,16 +16,14 @@
 #include "hid_core/frontend/emulated_controller.h"
 #include "hid_core/hid_types.h"
 
-class QLabel;
-
 using AnalogParam = std::array<Common::ParamPackage, Settings::NativeAnalog::NumAnalogs>;
 using ButtonParam = std::array<Common::ParamPackage, Settings::NativeButton::NumButtons>;
 
-class PlayerControlPreview : public QWidget {
+class PlayerControlPreview : public QQuickPaintedItem {
     Q_OBJECT
 
 public:
-    explicit PlayerControlPreview(QWidget* parent = nullptr);
+    explicit PlayerControlPreview(QQuickItem* parent = nullptr);
     ~PlayerControlPreview() override;
 
     void SetController(Core::HID::EmulatedController* controller);
@@ -43,13 +40,12 @@ public:
 
     void UpdateInput();
 
-    [[nodiscard]] QImage RenderImage(const QSize& size);
+    void paint(QPainter* painter) override;
+
+    [[nodiscard]] QVariantMap GetLiveState() const;
 
 signals:
     void frameUpdated();
-
-protected:
-    void paintEvent(QPaintEvent* event) override;
 
 private:
     enum class Direction : std::size_t {
@@ -219,14 +215,4 @@ private:
     Core::HID::TriggerValues trigger_values{};
     Core::HID::BatteryValues battery_values{};
     Core::HID::MotionState motion_values{};
-};
-
-class PlayerPreviewImageProvider : public QQuickImageProvider {
-public:
-    explicit PlayerPreviewImageProvider(PlayerControlPreview* preview_) : QQuickImageProvider(QQuickImageProvider::Image), preview(preview_) {}
-
-    QImage requestImage(const QString& id, QSize* size, const QSize& requestedSize) override;
-
-private:
-    PlayerControlPreview* preview;
 };

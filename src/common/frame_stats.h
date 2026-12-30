@@ -158,9 +158,9 @@ constexpr std::array<const char*, static_cast<size_t>(Counter::Count)> CounterNa
 
 namespace Detail {
 extern std::array<std::atomic<u64>, static_cast<size_t>(Counter::Count)> g_counters;
-extern const bool g_enabled;
+extern std::atomic<bool> g_enabled;
 extern std::array<std::atomic<u64>, static_cast<size_t>(Cause::Count)> g_stall_ns;
-extern const double g_ns_per_tick;
+extern std::atomic<double> g_ns_per_tick;
 
 [[nodiscard]] inline u64 Ticks() {
 #if defined(__x86_64__) || defined(_M_X64)
@@ -174,7 +174,7 @@ extern const double g_ns_per_tick;
 }
 
 [[nodiscard]] inline bool Enabled() {
-    return Detail::g_enabled;
+    return Detail::g_enabled.load(std::memory_order_relaxed);
 }
 
 [[nodiscard]] constexpr bool AlwaysCounted(Cause cause) {
@@ -226,13 +226,13 @@ extern const double g_ns_per_tick;
 }
 
 inline void AddStall(Cause cause, u64 ns) {
-    if (Detail::g_enabled || AlwaysCounted(cause)) {
+    if (Enabled() || AlwaysCounted(cause)) {
         Detail::g_stall_ns[static_cast<size_t>(cause)].fetch_add(ns, std::memory_order_relaxed);
     }
 }
 
 inline void Count(Counter counter, u64 amount) {
-    if (Detail::g_enabled) {
+    if (Enabled()) {
         Detail::g_counters[static_cast<size_t>(counter)].fetch_add(amount,
                                                                    std::memory_order_relaxed);
     }
@@ -252,12 +252,12 @@ inline void Count(Counter counter, u64 amount) {
 class CountedTime {
 public:
     explicit CountedTime(Counter counter_) : counter{counter_} {
-        if (Detail::g_enabled) {
+        if (active) {
             start = std::chrono::steady_clock::now();
         }
     }
     ~CountedTime() {
-        if (Detail::g_enabled) {
+        if (active) {
             Count(counter, static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                                 std::chrono::steady_clock::now() - start)
                                                 .count()));
@@ -268,6 +268,7 @@ public:
 
 private:
     Counter counter;
+    bool active{Enabled()};
     std::chrono::steady_clock::time_point start{};
 };
 
@@ -309,14 +310,15 @@ private:
 class Scope {
 public:
     explicit Scope(Cause cause_)
-        : cause{cause_}, active{Detail::g_enabled || AlwaysCounted(cause_)} {
+        : cause{cause_}, ticks{Enabled()}, active{ticks || AlwaysCounted(cause_)} {
         if (active) {
             start = Now();
         }
     }
     ~Scope() {
         if (active) {
-            const double scale = Detail::g_enabled ? Detail::g_ns_per_tick : 1.0;
+            const double scale =
+                ticks ? Detail::g_ns_per_tick.load(std::memory_order_relaxed) : 1.0;
             AddStall(cause, static_cast<u64>(static_cast<double>(Now() - start) * scale));
         }
     }
@@ -324,8 +326,8 @@ public:
     Scope& operator=(const Scope&) = delete;
 
 private:
-    [[nodiscard]] static u64 Now() {
-        return Detail::g_enabled
+    [[nodiscard]] u64 Now() const {
+        return ticks
                    ? Detail::Ticks()
                    : static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                           std::chrono::steady_clock::now().time_since_epoch())
@@ -333,6 +335,7 @@ private:
     }
 
     Cause cause;
+    bool ticks;
     bool active;
     u64 start{};
 };
@@ -341,7 +344,7 @@ class AlwaysOnStall {
 public:
     explicit AlwaysOnStall(Cause cause_) : cause{cause_} {}
     ~AlwaysOnStall() {
-        if (!Detail::g_enabled) {
+        if (!Enabled()) {
             AddStall(cause, static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                                  std::chrono::steady_clock::now() - start)
                                                  .count()));

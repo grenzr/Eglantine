@@ -36,11 +36,12 @@
 
 #include "common/common_types.h"
 #include "common/logging.h"
+#include "common/switches.h"
 
 namespace VideoCommon::Nx2Diag {
 
 inline const char* Env(const char* name) {
-    const char* value = std::getenv(name);
+    const char* value = Common::Switch::Find(name);
     return value && *value ? value : nullptr;
 }
 

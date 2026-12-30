@@ -36,8 +36,6 @@ cmake --build build --target tests --parallel
 ctest --test-dir build --output-on-failure
 ```
 
-Configure with `-DDYNARMIC_TESTS=ON` to include the Dynarmic tests and replay tools in the default build.
-
 To run every unit test faster, split them over four processes:
 
 ```sh
@@ -51,6 +49,8 @@ differently in each process, so the parts overlap and skip tests. For a failed p
 prints the command that reruns only that part. On Linux with systemd each part has a memory limit
 (`--memory-gib`, 3 GiB by default). `--parts` changes the number of processes, and a tag such as
 `"[nvn]"` limits the run to matching tests.
+
+Configure with `-DDYNARMIC_TESTS=ON` to include the Dynarmic tests and replay tools in the default build.
 
 To run a Catch2 test by tag directly:
 
@@ -76,6 +76,10 @@ QT_QPA_PLATFORM=offscreen ./build/bin/qt-ui-tests
 The target uses `Qt6::Test` with the offscreen platform and isolated temporary
 config/data paths. See [Qt UI verification](./developer/qt-ui-verification)
 for evidence, selectors, and the verification skill.
+Use the [desktop UI source map](./developer/ui-map) to locate the QML,
+page models and settings behind a visible control. The generated
+[desktop UI file index](./developer/ui-file-index) lists individual files,
+their roles, extracted UI text and related sources.
 
 For NVN HLE, recorder, emulated GPU lowering and Vulkan replay changes, use
 the `tests` target with tag expressions such as `./build/bin/tests "[nvn]"`.
@@ -154,7 +158,7 @@ Render-pass creation uses attachment arrays sized for the color and depth/stenci
 
 If the driver rejects the optional packed depth/stencil conversion shader, the texture cache logs the reason once and uses its direct copy path for the rest of the session.
 
-The NCZ loader rejects invalid extents and block tables at open time. A failed block read returns a short read through the VFS and logs the block index and source offset when decoding or reading the payload fails.
+The NCZ loader rejects invalid extents and block tables at open time. A failed block read returns a short read through the VFS and logs the block index and source offset when decoding or reading the payload fails. Compressed NCZBLOCK blocks are decoded by xspe, then by libzstd if xspe refuses them (ADR 0033).
 
 Dynarmic's portable decode, IR, arithmetic, and selected host backend support compile without C++ exceptions. The x64 emitter catches Xbyak errors at block emission and cache invalidation and returns their status. The host x64 exclusive-monitor lock uses atomics without generating startup code. A failed block lookup halts execution and prevents reuse of the partially modified code cache. Xbyak remains exception-enabled because its status-mode byte emitter can continue after automatic buffer growth fails.
 
@@ -162,7 +166,7 @@ Dynarmic catches initialization failures while creating its code cache and start
 
 The capture service skips screenshot filenames it cannot parse, and NvMap lookups return their usual missing-handle values directly. Firmware key copy failures return the frontend's copy error and log the filesystem error.
 
-On Clang, the core target defaults to `-fno-exceptions`. Its CMake source list records the exception-enabled adapters for debugger transport and RPC handlers, archive writing and journaling, release-note dependencies, JSON reports, and launch-cache serialization. The NX loader still compiles with exceptions because the vendored header-only reader catches allocation and worker startup failures internally. The loader maps host path errors to NX I/O results, and a catalog source allocation failure yields no catalog. Save-profile cleanup skips a profile when it cannot verify that the directory is empty.
+On Clang, the core target defaults to `-fno-exceptions`. Its CMake source list records the exception-enabled adapters for debugger transport and RPC handlers, archive writing and journaling, release-note dependencies, JSON reports, and launch-cache serialization. The NX loader still compiles with exceptions because the vendored header-only reader catches allocation and worker startup failures internally. The loader maps host path errors to NX I/O results, and a catalog source allocation failure yields no catalog. No file under `core/hle/service` is built with exceptions: allocation failure there aborts. `oaknut` is always bundled and patched to abort where it threw, so `ro.cpp` can use the NCE patcher. Save-profile cleanup skips a profile when it cannot verify that the directory is empty.
 
 Music and NUP extraction use status codes for cancellation and file errors. The progress adapter turns a callback exception into an I/O failure. NUP extraction removes partial output on failure and preserves a pre-existing empty output directory. Failed NUP metadata edits remove their temporary archive and preserve the original.
 
@@ -170,7 +174,7 @@ The GDB transport reports failed socket operations through status codes. The pac
 
 The shared frontend target defaults to `-fno-exceptions` and uses filesystem error codes for data directory operations. Vulkan instance creation returns the driver status to the Qt startup and device probes, while the renderer constructor retains its compatibility adapter.
 
-Qt's device probe handles Vulkan enumeration failures with result codes. If one device cannot report its present modes, the probe logs the error and continues querying the other devices. The Qt Ryujinx save-link utility uses filesystem error codes and reports a failed unlink or copy to the user.
+Qt's device probe handles Vulkan enumeration failures with result codes. If one device cannot report its present modes, the probe logs the error and continues querying the other devices.
 
 Web-service JSON adapters handle malformed room replies, profiles, and JWT claims locally. A room registration updates local room state only after the full reply has decoded. HTTP client exceptions map to the existing web-service error result. The MCP game-state store uses the parser's status mode and treats malformed JSON as an empty store.
 

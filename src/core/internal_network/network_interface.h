@@ -30,6 +30,8 @@ struct NetworkInterface {
 
 std::vector<NetworkInterface> GetAvailableNetworkInterfaces();
 std::optional<NetworkInterface> GetSelectedNetworkInterface();
+std::optional<NetworkInterface> GetSelectedNetworkInterfaceBounded();
+void PrefetchNetworkInterfaces();
 void SelectFirstNetworkInterface();
 
 struct HostAdapter {

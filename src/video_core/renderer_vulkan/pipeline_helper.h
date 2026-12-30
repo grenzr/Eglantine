@@ -29,6 +29,7 @@
 #include "common/cityhash.h"
 #include "common/common_types.h"
 #include "common/logging.h"
+#include "common/switches.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/shader_info.h"
 #include "video_core/renderer_vulkan/vk_descriptor_pool.h"
@@ -251,7 +252,7 @@ inline void WriteDescriptorBuffer(const Device& device, const DescriptorBufferLa
 
 [[nodiscard]] inline bool UsesSeparateTextureArrays(const Device& device) {
     static const bool disabled = [] {
-        const char* const value = std::getenv("EDEN_NX2_NO_SEPARATE_ARRAYS");
+        const char* const value = Common::Switch::Get("EDEN_NX2_NO_SEPARATE_ARRAYS");
         return value != nullptr && value[0] != '\0' && value[0] != '0';
     }();
     (void)device;

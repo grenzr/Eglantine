@@ -6,17 +6,11 @@
 #include <cstring>
 #include <string_view>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
-#include <sys/mman.h>
-#endif
-
 #include "common/assert.h"
 #include "common/cpu_features.h"
-#include "common/literals.h"
 #include "common/logging.h"
 #include "common/settings.h"
+#include "common/switches.h"
 #include "core/arm/scarletnx/arm_scarletnx_64.h"
 #include "core/core.h"
 #include "core/device_memory.h"
@@ -31,11 +25,7 @@ namespace Core {
 
 namespace {
 
-using namespace Common::Literals;
 namespace ctx = boost::context::detail;
-
-constexpr std::size_t StackSize = 32_MiB;
-constexpr std::size_t GuardSize = 64_KiB;
 
 bool SameContext(const Kernel::Svc::ThreadContext& a, const Kernel::Svc::ThreadContext& b,
                  bool in_svc) {
@@ -78,6 +68,10 @@ std::string_view FaultAccess(const ScarletNxFault& fault) {
 
 }
 
+void ArmScarletNx64::PrepareCode(u64 address, std::size_t size) {
+    m_process->PrepareCode(address, size);
+}
+
 const RtAPI* ArmScarletNx64::Runtime() {
     static const RtAPI rt = [] {
         RtAPI api;
@@ -96,7 +90,7 @@ const RtAPI* ArmScarletNx64::Runtime() {
 
 ArmScarletNx64::ArmScarletNx64(std::shared_ptr<ScarletNxProcess> process)
     : ArmInterface{true}, m_process{std::move(process)} {
-    const char* value = std::getenv("EDEN_SCARLETNX_DISPATCH_CACHE");
+    const char* value = Common::Switch::Get("EDEN_SCARLETNX_DISPATCH_CACHE");
 #if defined(_WIN32) || defined(__linux__)
     const bool use_cache = !value || std::string_view{value} != "0";
 #else
@@ -106,42 +100,30 @@ ArmScarletNx64::ArmScarletNx64(std::shared_ptr<ScarletNxProcess> process)
         m_dispatch_cache = std::make_unique<ScarletNxDispatchCache>();
     }
 #ifdef _WIN32
-    m_stack = static_cast<u8*>(VirtualAlloc(nullptr, StackSize, MEM_RESERVE, PAGE_NOACCESS));
-    const auto stack = m_stack ? VirtualAlloc(m_stack + GuardSize, StackSize - GuardSize,
-                                              MEM_COMMIT, PAGE_READWRITE)
-                               : nullptr;
-    ASSERT_MSG(stack, "cannot allocate a guest stack");
     m_fault_scope.guest = this;
     m_fault_scope.abort_guest = [](void* guest) {
         static_cast<ArmScarletNx64*>(guest)->YieldToHost(HaltReason::PrefetchAbort, false, false);
         UNREACHABLE();
     };
-#else
-    void* const stack = mmap(nullptr, StackSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    ASSERT_MSG(stack != MAP_FAILED, "cannot allocate a guest stack");
-    m_stack = static_cast<u8*>(stack);
-    mprotect(m_stack, GuardSize, PROT_NONE);
 #endif
 
     m_cpu.mem = m_process->m_arena;
     m_cpu.rt = Runtime();
     m_cpu.thread = this;
     m_cpu.cntfrq = static_cast<u32>(Common::g_wall_clock.GetGuestCNTFRQ());
+    m_cpu.fastmem_mask = SNX_FASTMEM_MASK;
+    m_cpu.fastmem_limit = SNX_FASTMEM_LIMIT;
+    m_cpu.fastmem_zero = 0;
 
     m_fault_scope.memory = &m_process->m_process.GetMemory();
     m_fault_scope.timing = &m_process->m_system.CoreTiming();
     m_fault_scope.page_table = &m_process->m_process.GetPageTable().GetImpl();
     m_fault_scope.arena = m_process->m_arena;
-    m_fault_scope.arena_size = ScarletNxProcess::ArenaSize;
+    m_fault_scope.arena_size = m_process->m_system.DeviceMemory().buffer.VirtualSize();
+    m_shared_dispatch = m_process->SharedDispatch();
 }
 
-ArmScarletNx64::~ArmScarletNx64() {
-#ifdef _WIN32
-    VirtualFree(m_stack, 0, MEM_RELEASE);
-#else
-    munmap(m_stack, StackSize);
-#endif
-}
+ArmScarletNx64::~ArmScarletNx64() = default;
 
 void ArmScarletNx64::Svc(CPU* cpu, u32 imm) {
     auto& self = From(cpu);
@@ -153,7 +135,7 @@ void ArmScarletNx64::Svc(CPU* cpu, u32 imm) {
 }
 
 bool ArmScarletNx64::TryScalarSvc(u32 svc) {
-    auto* bridge = NvnHle::Bridge::ScalarCandidate(svc);
+    auto* bridge = NvnHle::Bridge::FastCandidate(svc);
     if (!bridge || m_interrupt.load(std::memory_order_acquire)) {
         return false;
     }
@@ -174,10 +156,38 @@ bool ArmScarletNx64::TryScalarSvc(u32 svc) {
     }
     u64 x0 = m_cpu.x[0];
     const std::array<u64, 4> args{m_cpu.x[1], m_cpu.x[2], m_cpu.x[3], m_cpu.x[4]};
-    if (!bridge->TryHandleScalar(system, &process, svc, pc, x0, args)) {
+    if (bridge->TryHandleScalar(system, &process, svc, pc, x0, args)) {
+        m_cpu.x[0] = x0;
+        m_cpu.excl_on = 0;
+        return true;
+    }
+    if (!bridge->DirectCallsOn()) {
         return false;
     }
-    m_cpu.x[0] = x0;
+    Kernel::Svc::ThreadContext ctx{};
+    for (std::size_t i = 0; i < ctx.r.size(); ++i) {
+        ctx.r[i] = m_cpu.x[i];
+    }
+    ctx.fp = m_cpu.x[29];
+    ctx.lr = m_cpu.x[30];
+    ctx.sp = m_cpu.x[31];
+    ctx.pc = pc;
+    ctx.pstate = get_nzcv(&m_cpu);
+    std::memcpy(ctx.v.data(), m_cpu.v, sizeof(m_cpu.v));
+    ctx.fpcr = m_cpu.fpcr;
+    ctx.fpsr = m_cpu.fpsr;
+    ctx.tpidr = m_cpu.tpidr;
+    if (!bridge->TryHandleDirect(system, &process, svc, ctx)) {
+        return false;
+    }
+    constexpr std::size_t DirectIntegerRegisters = 9;
+    constexpr std::size_t DirectVectorRegisters = 8;
+    for (std::size_t i = 0; i < DirectIntegerRegisters; ++i) {
+        m_cpu.x[i] = ctx.r[i];
+    }
+    for (std::size_t i = 0; i < DirectVectorRegisters; ++i) {
+        std::memcpy(&m_cpu.v[i], &ctx.v[i], sizeof(ctx.v[i]));
+    }
     m_cpu.excl_on = 0;
     return true;
 }
@@ -199,7 +209,11 @@ void ArmScarletNx64::Breakpoint(CPU* cpu, u64 pc, u32 imm) {
 
 void ArmScarletNx64::Poll(CPU* cpu) {
     auto& self = From(cpu);
+#if defined(__cpp_lib_atomic_ref)
     std::atomic_ref{cpu->poll}.store(0, std::memory_order_relaxed);
+#else
+    __atomic_store_n(&cpu->poll, 0u, __ATOMIC_RELAXED);
+#endif
     if (self.m_interrupt.exchange(false))
         self.YieldToHost(HaltReason::BreakLoop, true, false);
 }
@@ -222,8 +236,8 @@ void ArmScarletNx64::Miss(CPU* cpu, u64 pc) {
         self.m_process->CountDispatchMiss(function);
     }
     if (function.entry) {
-        if (self.m_nvn_dispatch && self.m_nvn_dispatch->Contains(pc)) {
-            self.m_nvn_dispatch->Bind(*cpu);
+        if (self.m_shared_dispatch && self.m_shared_dispatch->Contains(pc)) {
+            self.m_shared_dispatch->Bind(*cpu);
         } else {
             snx_recompiled_bind(function.module, cpu);
         }
@@ -276,12 +290,12 @@ void ArmScarletNx64::YieldToHost(HaltReason reason, bool resumable, bool in_svc)
 }
 
 void ArmScarletNx64::ResetGuest() {
-    m_guest = ctx::make_fcontext(m_stack + StackSize, StackSize - GuardSize, &Entry);
-    if (m_nvn_dispatch) {
-        m_nvn_dispatch->Bind(m_cpu);
+    m_guest = ctx::make_fcontext(m_stack.Top(), ScarletNxStack::Usable, &Entry);
+    if (m_shared_dispatch) {
+        m_shared_dispatch->Bind(m_cpu);
     } else {
         m_cpu.disp = nullptr;
-        m_cpu.code_lo = m_cpu.code_hi = 0;
+        m_cpu.code_lo = m_cpu.code_hi = m_cpu.code_span = 0;
     }
 }
 
@@ -301,6 +315,8 @@ HaltReason ArmScarletNx64::RunThread(Kernel::KThread* thread) {
     m_resumable = false;
     m_fault_scope.fault.exception = 0;
     m_fault_scope.last_attempt.exception = 0;
+    m_fault_scope.protection_retries = 0;
+    m_fault_scope.last_protection_retry_ns = 0;
     m_suspended_generation = generation;
     m_scalar_thread = m_process->m_process.IsSwitch2() && ScarletNxDispatchCache::IsStable(generation)
                           ? thread
@@ -318,7 +334,7 @@ HaltReason ArmScarletNx64::RunThread(Kernel::KThread* thread) {
             m_dispatch_cache = std::make_unique<ScarletNxDispatchCache>();
         }
         m_dispatch_cache->EnableNvnCache();
-        m_nvn_dispatch = m_process->EnableNvnDispatch();
+        m_shared_dispatch = m_process->EnableNvnDispatch();
     }
     if (m_resumable) {
         m_suspended_thread_id = thread->GetThreadId();
@@ -359,7 +375,9 @@ void ArmScarletNx64::ReportMemoryFault() {
                      "handler_returned={} (true requests replay, not proof of success)",
                      attempt.address, attempt.host_pc, FaultAccess(attempt),
                      static_cast<u8>(attempt.page_type), attempt.backing, physical_address(attempt),
-                     attempt.IsWrite() ? "InvalidateNCE" : "ReadBlock",
+                     attempt.page_type == Common::PageType::Memory
+                         ? "RetryProtection"
+                         : attempt.IsWrite() ? "InvalidateNCE" : "ReadBlock",
                      m_fault_scope.last_attempt_returned);
     }
 
@@ -443,7 +461,11 @@ u32 ArmScarletNx64::GetSvcNumber() const {
 
 void ArmScarletNx64::SignalInterrupt(Kernel::KThread*) {
     m_interrupt.store(true);
+#if defined(__cpp_lib_atomic_ref)
     std::atomic_ref{m_cpu.poll}.store(1, std::memory_order_relaxed);
+#else
+    __atomic_store_n(&m_cpu.poll, 1u, __ATOMIC_RELAXED);
+#endif
 }
 
 void ArmScarletNx64::ClearInstructionCache() {

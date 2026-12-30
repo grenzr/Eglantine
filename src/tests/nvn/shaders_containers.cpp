@@ -16,7 +16,6 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "common/lz4_compression.h"
 #include "nvn_shader_containers.h"
 #include "tests/temp_path.h"
 
@@ -93,15 +92,26 @@ Blob Sarc(const Members& members, bool be = false) {
     return MakeSarc(members, be);
 }
 
+Blob Lz4Literals(const Blob& raw) {
+    Blob block{static_cast<u8>(std::min<size_t>(raw.size(), 15) << 4)};
+    if (raw.size() >= 15) {
+        size_t rest = raw.size() - 15;
+        for (; rest >= 255; rest -= 255) {
+            block.push_back(255);
+        }
+        block.push_back(static_cast<u8>(rest));
+    }
+    block.insert(block.end(), raw.begin(), raw.end());
+    return block;
+}
+
 Blob MakeNso(const std::array<Blob, 3>& segments, const std::array<bool, 3>& compress) {
     Blob nso(0x100);
     std::memcpy(nso.data(), "NSO0", 4);
     u32 flags = 0;
     u32 mem = 0;
     for (u32 i = 0; i < 3; ++i) {
-        const Blob stored = compress[i] ? Common::Compression::CompressDataLZ4(
-                                              segments[i].data(), segments[i].size())
-                                        : segments[i];
+        const Blob stored = compress[i] ? Lz4Literals(segments[i]) : segments[i];
         flags |= compress[i] ? (1u << i) : 0u;
         Wr32(nso, 0x10 + 0x10 * i, static_cast<u32>(nso.size()));
         Wr32(nso, 0x14 + 0x10 * i, mem);

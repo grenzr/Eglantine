@@ -9,69 +9,138 @@
 #pragma once
 
 #include <memory>
-#include <QDialog>
-#include <QSortFilterProxyModel>
-#include <QStandardItemModel>
-#include <QVariant>
-#include "network/network.h"
-#include "yuzu/multiplayer/chat_room.h"
+#include <vector>
+#include <QString>
+#include <QVariantList>
+#include "yuzu/multiplayer/multiplayer_common.h"
 #include "yuzu/multiplayer/validation.h"
+#include "yuzu/util/qml_dialog.h"
 
-namespace Ui {
-class HostRoom;
-}
+class MultiplayerState;
+class QStandardItemModel;
+class QValidator;
 
 namespace Core {
 class System;
 class AnnounceMultiplayerSession;
 }
 
-class ConnectionError;
-class ComboBoxProxyModel;
-
-class ChatMessage;
-
 namespace Network::VerifyUser {
 class Backend;
 };
 
-class HostRoomWindow : public QDialog {
+class HostRoomWindow : public QmlDialog {
     Q_OBJECT
 
+    Q_PROPERTY(QString roomName READ roomName WRITE setRoomName NOTIFY fieldsChanged)
+    Q_PROPERTY(QString username READ username WRITE setUsername NOTIFY fieldsChanged)
+    Q_PROPERTY(QString password READ password WRITE setPassword NOTIFY fieldsChanged)
+    Q_PROPERTY(QString port READ port WRITE setPort NOTIFY fieldsChanged)
+    Q_PROPERTY(QString description READ description WRITE setDescription NOTIFY fieldsChanged)
+    Q_PROPERTY(int maxPlayers READ maxPlayers WRITE setMaxPlayers NOTIFY fieldsChanged)
+    Q_PROPERTY(int hostType READ hostType WRITE setHostType NOTIFY fieldsChanged)
+    Q_PROPERTY(bool loadBanList READ loadBanList WRITE setLoadBanList NOTIFY fieldsChanged)
+    Q_PROPERTY(int gameIndex READ gameIndex WRITE setGameIndex NOTIFY fieldsChanged)
+    Q_PROPERTY(QVariantList gameOptions READ gameOptions NOTIFY gamesChanged)
+    Q_PROPERTY(bool hosting READ hosting NOTIFY hostingChanged)
+    Q_PROPERTY(int defaultPort READ defaultPort CONSTANT)
+    Q_PROPERTY(QValidator* roomNameValidator READ roomNameValidator CONSTANT)
+    Q_PROPERTY(QValidator* nicknameValidator READ nicknameValidator CONSTANT)
+    Q_PROPERTY(QValidator* portValidator READ portValidator CONSTANT)
+
 public:
-    explicit HostRoomWindow(QWidget* parent, QStandardItemModel* list,
+    static constexpr int MinPlayers = 2;
+    static constexpr int MaxPlayers = 16;
+
+    explicit HostRoomWindow(QWidget* parent, MultiplayerState& state, QStandardItemModel* list,
                             std::shared_ptr<Core::AnnounceMultiplayerSession> session,
                             Core::System& system_);
-    ~HostRoomWindow();
+    ~HostRoomWindow() override;
 
     void UpdateGameList(QStandardItemModel* list);
     void RetranslateUi();
 
+    [[nodiscard]] QString roomName() const {
+        return room_name;
+    }
+    [[nodiscard]] QString username() const {
+        return username_;
+    }
+    [[nodiscard]] QString password() const {
+        return password_;
+    }
+    [[nodiscard]] QString port() const {
+        return port_;
+    }
+    [[nodiscard]] QString description() const {
+        return description_;
+    }
+    [[nodiscard]] int maxPlayers() const {
+        return max_players;
+    }
+    [[nodiscard]] int hostType() const {
+        return host_type;
+    }
+    [[nodiscard]] bool loadBanList() const {
+        return load_ban_list;
+    }
+    [[nodiscard]] int gameIndex() const {
+        return game_index;
+    }
+    [[nodiscard]] QVariantList gameOptions() const;
+    [[nodiscard]] bool hosting() const {
+        return hosting_;
+    }
+    [[nodiscard]] int defaultPort() const;
+    [[nodiscard]] QValidator* roomNameValidator() {
+        return validation.GetRoomName();
+    }
+    [[nodiscard]] QValidator* nicknameValidator() {
+        return validation.GetNickname();
+    }
+    [[nodiscard]] QValidator* portValidator() {
+        return validation.GetPort();
+    }
+
+    void setRoomName(const QString& value);
+    void setUsername(const QString& value);
+    void setPassword(const QString& value);
+    void setPort(const QString& value);
+    void setDescription(const QString& value);
+    void setMaxPlayers(int value);
+    void setHostType(int value);
+    void setLoadBanList(bool value);
+    void setGameIndex(int value);
+
+    Q_INVOKABLE void portEdited(const QString& value);
+    Q_INVOKABLE void host();
+
 signals:
     void SaveConfig();
     void RequestProfileConfiguration();
+    void fieldsChanged();
+    void gamesChanged();
+    void hostingChanged();
+    void focusUsername();
 
 private:
-    void Host();
+    void SetHosting(bool value);
     std::unique_ptr<Network::VerifyUser::Backend> CreateVerifyBackend(bool use_validation) const;
 
-    std::unique_ptr<Ui::HostRoom> ui;
+    MultiplayerState& state;
     std::weak_ptr<Core::AnnounceMultiplayerSession> announce_multiplayer_session;
-    QStandardItemModel* game_list;
-    ComboBoxProxyModel* proxy;
+    std::vector<MultiplayerGame> games;
     Validation validation;
     Core::System& system;
-};
-
-class ComboBoxProxyModel : public QSortFilterProxyModel {
-    Q_OBJECT
-
-public:
-    int columnCount(const QModelIndex& idx) const override {
-        return 1;
-    }
-
-    QVariant data(const QModelIndex& idx, int role) const override;
-
-    bool lessThan(const QModelIndex& left, const QModelIndex& right) const override;
+    QString room_name;
+    QString username_;
+    QString password_;
+    QString port_;
+    QString description_;
+    int max_players{8};
+    int host_type{};
+    int game_index{-1};
+    bool load_ban_list{true};
+    bool port_modified{};
+    bool hosting_{};
 };

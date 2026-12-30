@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "common/switches.h"
 #include "tests/nvn/vulkan_fixture.h"
 
 #include <algorithm>
@@ -31,18 +32,6 @@ constexpr const char* DeviceEnv = "EDEN_TEST_VK_DEVICE";
 constexpr const char* RequireEnv = "EDEN_TEST_REQUIRE_GPU";
 constexpr const char* ReportEnv = "EDEN_TEST_VK_REPORT";
 constexpr const char* NvnHleEnv = "EDEN_NX2_NVN_HLE";
-
-void SetEnvironment(const char* name, const char* value) {
-#ifdef _WIN32
-    _putenv_s(name, value != nullptr ? value : "");
-#else
-    if (value != nullptr) {
-        setenv(name, value, 1);
-    } else {
-        unsetenv(name);
-    }
-#endif
-}
 
 std::string GetEnv(const char* name) {
     const char* value = std::getenv(name);
@@ -283,7 +272,7 @@ struct HeadlessVulkanState {
 
     ~HeadlessVulkanState() {
         if (cleared_env) {
-            SetEnvironment(NvnHleEnv, env ? env->c_str() : nullptr);
+            Common::Switch::Set(NvnHleEnv, env);
         }
         if (saved_pipeline_library) {
             Settings::values.nvn_pipeline_library.SetValue(pipeline_library);
@@ -367,10 +356,10 @@ std::unique_ptr<HeadlessVulkan> MakeHeadlessVulkan(HeadlessVulkanOptions options
                             : Settings::GraphicsPath::Hle);
                 Settings::values.graphics_path.SetValue(path);
                 result->state->cleared_env = true;
-                if (const char* env = std::getenv(NvnHleEnv)) {
+                if (const char* env = Common::Switch::Find(NvnHleEnv)) {
                     result->state->env = std::string{env};
                 }
-                SetEnvironment(NvnHleEnv, nullptr);
+                Common::Switch::Set(NvnHleEnv, std::nullopt);
             }
             if (options.nvn_pipeline_library) {
                 result->state->saved_pipeline_library = true;

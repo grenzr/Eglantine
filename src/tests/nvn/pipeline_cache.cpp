@@ -2320,7 +2320,7 @@ TEST_CASE("Disk cache files are pruned oldest first, earlier naming schemes incl
     REQUIRE(fs::exists(files[3]));
     REQUIRE(fs::exists(files[4]));
     REQUIRE(fs::exists(vkcache));
-    REQUIRE(fs::last_write_time(files[0]) > now - std::chrono::hours(1));
+    REQUIRE((fs::last_write_time(files[0]) > now - std::chrono::hours(1)));
 
     Disk::PruneCacheFiles(directory.path, files[0], 6);
     REQUIRE(fs::exists(files[3]));
@@ -3054,6 +3054,7 @@ TEST_CASE("Async compile: the shader notifier counts queued and running compiles
     not_ready = false;
     [[maybe_unused]] const auto again = cache.GetGraphics(request, &not_ready);
     REQUIRE(notify.NumBuildingNoReport() == 1);
+    REQUIRE(notify.ShadersBuilding() == 1);
 
     oracle.SetGate(true);
     cache.Flush();
@@ -5323,6 +5324,66 @@ TEST_CASE("NVN program hints keep every waiting program and follow the last copy
         CHECK(warmup.Uses().released == 1);
         warmup.Enqueue(MakeGraphicsRequest((*second)[0], (*second)[1], nullptr).stages, second);
         CHECK(warmup.Next());
+    }
+}
+
+TEST_CASE("NVN program hints prepare one very large program at a time and once",
+          "[nvn][nvn-shader-parts][pipeline-lookahead]") {
+    using namespace Vulkan::Nvn;
+    CHECK_FALSE(Detail::IsLargeStage(128 * 1024));
+    CHECK(Detail::IsLargeStage(128 * 1024 + 1));
+    using Programs = std::array<TestProgram, 3>;
+    const auto program = std::make_shared<Programs>(
+        Programs{MakeAddProgram(0, 2), MakeTexturedFragment(), MakeTexturedFragment()});
+    (*program)[1].code[72] = 0x0f;
+    (*program)[2].code[72] = 0x0f;
+    (*program)[2].code.resize(200 * 1024);
+    const auto small = MakeGraphicsRequest((*program)[0], (*program)[1], nullptr).stages;
+    const auto large = MakeGraphicsRequest((*program)[0], (*program)[2], nullptr).stages;
+    constexpr u64 count = 100;
+    Detail::ProgramWarmup warmup;
+    for (u64 i = 1; i <= count; ++i) {
+        auto stages = i % 2 == 0 ? large : small;
+        stages[STAGE_VERTEX].hash = i;
+        warmup.Enqueue(stages, program);
+    }
+    const auto observe = [&](u64 hash, VkFormat format) {
+        auto request = MakeGraphicsRequest((*program)[0], (*program)[1], nullptr);
+        request.stages[STAGE_VERTEX].hash = hash;
+        request.targets.color[0] = format;
+        warmup.Observe(request);
+    };
+    observe(1000, VK_FORMAT_R8G8B8A8_UNORM);
+    observe(1001, VK_FORMAT_R8G8B8A8_UINT);
+
+    std::map<u64, u32> prepared;
+    u32 running = 0;
+    const auto drain = [&] {
+        while (warmup.Ready()) {
+            if (const auto work = warmup.Next()) {
+                ++prepared[work->stages[STAGE_VERTEX].hash];
+                CHECK(work->large == (work->stages[STAGE_VERTEX].hash % 2 == 0));
+                running += work->large ? 1 : 0;
+            }
+        }
+    };
+    drain();
+    CHECK(running == 1);
+    CHECK(prepared.size() == count / 2 + 1);
+    CHECK(prepared[1] == 2);
+    CHECK(warmup.Backlog().large == count / 2 - 1);
+    for (u64 done = 1; done < count / 2; ++done) {
+        warmup.FinishLarge();
+        REQUIRE(warmup.Ready());
+        drain();
+        REQUIRE(running == done + 1);
+    }
+    warmup.FinishLarge();
+    drain();
+    CHECK(warmup.Backlog().large == 0);
+    CHECK(prepared.size() == count);
+    for (u64 i = 2; i <= count; i += 2) {
+        CHECK(prepared[i] == 1);
     }
 }
 

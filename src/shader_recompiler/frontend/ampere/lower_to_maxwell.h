@@ -17,6 +17,7 @@
 #include <string_view>
 #include <vector>
 #include "common/common_types.h"
+#include "common/switches.h"
 #include "shader_recompiler/frontend/ampere/instruction.h"
 #include "shader_recompiler/frontend/ampere/program_address_map.h"
 
@@ -1582,7 +1583,7 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
             break;
         }
         case 0x23c: {
-            static const char* const forced_mode = std::getenv("EDEN_NX2_TENSOR");
+            static const char* const forced_mode = Common::Switch::Get("EDEN_NX2_TENSOR");
             const char* const mode = forced_mode      ? forced_mode
                                      : !tensor        ? nullptr
                                      : compact_tensor ? "compact"
@@ -2879,6 +2880,12 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
             const u32 source = opcode == 0xd06 ? uniform_register(insn.Bits(32, 8)) : insn.Bits(32, 8);
             const u64 is_signed = insn.Bits(74, 1);
             const bool uniform = opcode == 0xd06;
+            if (!uniform && (insn.words[2] & ~0x400U) == 0x00100800U &&
+                !(insn.words[1] & ~0xffU)) {
+                emit(base(0x5cb8000000000000ULL) | (u64{1} << 8) | (u64{1} << 10) |
+                     (is_signed << 13) | (u64{source} << 20));
+                break;
+            }
             if ((insn.words[2] & ~0x400U) == (uniform ? 0x08101000U : 0x00101000U) &&
                 !(insn.words[1] & 0xefffff00U) && source != ~0U) {
                 emit(base(0x5cb8000000000000ULL) | (u64{2} << 8) | (u64{1} << 10) | (is_signed << 13) |

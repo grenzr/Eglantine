@@ -213,6 +213,7 @@ Result IndirectStorage::OperatePerEntry(s64 offset, s64 size, F func) {
                 const auto cur_entry_phys_offset = cur_entry.GetPhysicalOffset();
                 const auto cur_size = static_cast<s64>(cr_info.GetReadSize());
 
+                R_UNLESS(m_data_storage[0], ResultIndirectStorageCorrupted);
                 if constexpr (RangeCheck) {
                     s64 cur_data_storage_size = m_data_storage[0]->GetSize();
 
@@ -261,8 +262,10 @@ Result IndirectStorage::OperatePerEntry(s64 offset, s64 size, F func) {
 
             if (cur_entry.storage_index == 0 && m_original_missing) {
                 this->ReportMissingOriginal(cur_offset, cur_size);
+                R_RETURN(ResultIndirectStorageCorrupted);
             }
 
+            R_UNLESS(m_data_storage[cur_entry.storage_index], ResultIndirectStorageCorrupted);
             if constexpr (RangeCheck) {
                 s64 cur_data_storage_size = m_data_storage[cur_entry.storage_index]->GetSize();
 

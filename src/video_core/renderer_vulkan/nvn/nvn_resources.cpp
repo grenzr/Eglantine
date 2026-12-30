@@ -204,7 +204,7 @@ HostWindow::~HostWindow() {
 }
 
 std::shared_ptr<ImportedChunk> Context::Impl::AcquireHostWindow(u8* host, u64 size) {
-    constexpr u64 BLOCK = u64{4} << 20;
+    const u64 block = (std::max)(u64{2} << 20, importer->Alignment());
     constexpr u64 LARGEST_RUN = u64{16} << 20;
     constexpr u64 KEPT_UNUSED = u64{512} << 20;
     if (auto chunk = import_chunk_index.Find(host, size)) {
@@ -224,7 +224,7 @@ std::shared_ptr<ImportedChunk> Context::Impl::AcquireHostWindow(u8* host, u64 si
         std::rotate(found, found + 1, host_windows.end());
         return host_windows.back();
     }
-    const std::span<u8> range = backing->UsedSpanAround(host, size, BLOCK);
+    const std::span<u8> range = backing->UsedSpanAround(host, size, block);
     if (range.empty() || !importer->IsAligned(range.data(), range.size())) {
         return nullptr;
     }
@@ -634,7 +634,7 @@ void Context::Impl::CreatePoolNow(const VC::PoolDesc& desc) {
 
 std::optional<Context::Impl::ChunkWindow> Context::Impl::ImportWindow(u64 address, u64 size,
                                                                       u8* host) const {
-    constexpr u64 ChunkSize = u64{16} << 20;
+    constexpr u64 ChunkSize = u64{4} << 20;
     const u64 align = importer->Alignment();
     VC::GuestMemory* memory = guest.load(std::memory_order_acquire);
     if (!memory || (reinterpret_cast<uintptr_t>(host) - address) % align != 0) {
@@ -802,6 +802,13 @@ void Context::Impl::EnsureBacking(Pool& pool) {
                 pool.buffer = CreatePoolMirrorBuffer(pool.address, pool.size);
                 pool.InitMirrorPages(
                     static_cast<size_t>((pool.size + Pool::MIRROR_PAGE - 1) / Pool::MIRROR_PAGE));
+                const VkPhysicalDeviceMemoryProperties memory =
+                    device.GetPhysical().GetMemoryProperties().memoryProperties;
+                const u32 type = pool.buffer.Location().memory_type;
+                pool.buffer_in_vram =
+                    type < memory.memoryTypeCount &&
+                    (memory.memoryTypes[type].propertyFlags &
+                     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
                 RawMemoryChanged();
                 if (!pool.split_runs.empty()) {
                     split_alias_generation.fetch_add(1, std::memory_order_release);
@@ -1520,7 +1527,7 @@ std::shared_ptr<Texture> Context::Impl::BuildTexture(const VC::TextureDesc& d) {
         .levels = d.levels,
         .samples = d.samples,
         .flags_class = d.flags & (TexFlag::Sparse | TexFlag::Linear | TexFlag::LinearRenderTarget |
-                                   TexFlag::MinimalLayout),
+                                   TexFlag::MinimalLayout | TexFlag::SingleGobLayout),
         .stride = d.stride,
         .pkg_block_h = d.pkg_block_h,
         .bytes_per_block = layout.bytes_per_block,

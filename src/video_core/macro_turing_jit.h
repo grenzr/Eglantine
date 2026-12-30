@@ -6,11 +6,13 @@
 #pragma once
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <span>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 #include "common/x64/xbyak.h"
@@ -23,6 +25,8 @@ class TuringMacroJit {
 public:
     using Word = std::uint32_t;
     using Result = TuringMacroInterpreter::Result;
+
+    enum class EmitResult { Rejected, Accepted, FifoChanged };
 
     static constexpr Word EmitBatch = 32;
 
@@ -52,15 +56,33 @@ public:
         bool (*emit)(State*, Word method, Word value);
         Word (*read)(State*, Word address);
         const std::vector<Word>* fifo;
+        const Word* fast_regs;
+        const Word* fast_shadow;
+        const std::uint8_t* fast_skip_mask;
+        const std::uint8_t* fast_read_mask;
+        Word fast_regs_limit;
+        Word control_method;
         Word emit_count;
         Word emit_capacity;
         std::uint8_t borrowed;
+        bool (*raw_emit)(State*, Word method, Word value);
+        Word (*raw_read)(State*, Word address);
+        void (*raw_batch)(State*, const Word* pairs, Word count);
         std::array<Word, 2 * EmitBatch> emit_buffer;
     };
 
     struct Options {
         bool batch_emits{};
         bool keep_state{};
+    };
+
+    struct FastAccess {
+        const Word* regs{};
+        const Word* shadow{};
+        const std::uint8_t* skip_mask{};
+        const std::uint8_t* read_mask{};
+        Word regs_limit{};
+        Word control_method{~0U};
     };
 
     enum Error : Word {
@@ -111,7 +133,13 @@ public:
     template <typename Read, typename Emit>
     Result Execute(Word start, std::vector<Word>& parameters, std::span<Word> data_ram, Read read,
                    Emit emit) {
-        return Execute(start, parameters, {}, data_ram, read, emit, Options{});
+        return Execute(start, parameters, {}, data_ram, read, emit, Options{}, FastAccess{});
+    }
+
+    template <typename Read, typename Emit>
+    Result Execute(Word start, std::vector<Word>& parameters, std::span<Word> data_ram, Read read,
+                   Emit emit, const FastAccess& fast) {
+        return Execute(start, parameters, {}, data_ram, read, emit, Options{}, fast);
     }
 
     template <typename Read, typename Emit>
@@ -119,6 +147,15 @@ public:
                                                       std::span<const Word> borrowed,
                                                       std::span<Word> data_ram, Read read,
                                                       Emit emit, Options options) {
+        return Execute(start, fifo, borrowed, data_ram, read, emit, options, FastAccess{});
+    }
+
+    template <typename Read, typename Emit>
+    [[clang::no_sanitize("function")]] Result Execute(Word start, std::vector<Word>& fifo,
+                                                      std::span<const Word> borrowed,
+                                                      std::span<Word> data_ram, Read read,
+                                                      Emit emit, Options options,
+                                                      const FastAccess& fast) {
         State local;
         const bool keep = options.keep_state && !kept_busy;
         if (keep && !kept) {
@@ -143,8 +180,17 @@ public:
         state.borrowed = borrow ? 1 : 0;
         state.dram = data_ram.data();
         state.fifo = &fifo;
+        state.fast_regs = fast.regs;
+        state.fast_shadow = fast.shadow;
+        state.fast_skip_mask = fast.skip_mask;
+        state.fast_read_mask = fast.read_mask;
+        state.fast_regs_limit = fast.regs_limit;
+        state.control_method = fast.control_method;
         state.emit_count = 0;
         state.emit_capacity = options.batch_emits && compiled_batch ? EmitBatch : 0;
+        state.raw_emit = nullptr;
+        state.raw_read = nullptr;
+        state.raw_batch = nullptr;
         Thunks<Read, Emit> thunks{read, emit};
         state.user = &thunks;
         state.emit = &Thunks<Read, Emit>::CallEmit;
@@ -153,6 +199,79 @@ public:
         const Word error = program->entry(&state);
         if (state.emit_count != 0) {
             Thunks<Read, Emit>::Flush(&state);
+        }
+        if (keep) {
+            kept_busy = false;
+        }
+        if (error == None) {
+            return {true, state.fail_pc, state.consumed, {}};
+        }
+        return {false, state.fail_pc, state.consumed, ErrorText(error)};
+    }
+
+    Result ExecuteRaw(Word start, std::span<const Word> initial_params, std::vector<Word>& fifo,
+                      std::span<Word> data_ram, void* user,
+                      bool (*emit_fn)(State*, Word, Word), Word (*read_fn)(State*, Word),
+                      const FastAccess& fast) {
+        return ExecuteRaw(start, fifo, initial_params, data_ram, user, emit_fn, read_fn, nullptr,
+                          fast, Options{});
+    }
+
+    Result ExecuteRaw(Word start, std::vector<Word>& fifo, std::span<const Word> borrowed,
+                      std::span<Word> data_ram, void* user,
+                      bool (*emit_fn)(State*, Word, Word), Word (*read_fn)(State*, Word),
+                      void (*batch_fn)(State*, const Word*, Word), const FastAccess& fast) {
+        return ExecuteRaw(start, fifo, borrowed, data_ram, user, emit_fn, read_fn, batch_fn, fast,
+                          Options{});
+    }
+
+    Result ExecuteRaw(Word start, std::vector<Word>& fifo, std::span<const Word> borrowed,
+                      std::span<Word> data_ram, void* user,
+                      bool (*emit_fn)(State*, Word, Word), Word (*read_fn)(State*, Word),
+                      void (*batch_fn)(State*, const Word*, Word), const FastAccess& fast,
+                      Options options) {
+        State local;
+        const bool keep = options.keep_state && !kept_busy;
+        if (keep && !kept) {
+            kept = std::make_unique<State>();
+        }
+        State& state = keep ? *kept : local;
+        state.regs.fill(0);
+        state.carry = state.method = state.increment = 0;
+        state.loop_count = 0;
+        state.consumed = 0;
+        state.end_next = state.stopped = 0;
+        if (!keep) {
+            state.loop_start = state.loop_end = 0;
+            state.fail_pc = 0;
+            state.cancel_end = 0;
+        }
+        state.start = start;
+        state.steps = 1000000;
+        const bool borrow = !borrowed.empty() && fifo.empty();
+        state.params = borrow ? borrowed.data() : fifo.data();
+        state.params_size = static_cast<Word>(borrow ? borrowed.size() : fifo.size());
+        state.borrowed = borrow ? 1 : 0;
+        state.dram = data_ram.data();
+        state.fifo = &fifo;
+        state.fast_regs = fast.regs;
+        state.fast_shadow = fast.shadow;
+        state.fast_skip_mask = fast.skip_mask;
+        state.fast_read_mask = fast.read_mask;
+        state.fast_regs_limit = fast.regs_limit;
+        state.control_method = fast.control_method;
+        state.emit_count = 0;
+        state.emit_capacity = options.batch_emits && compiled_batch ? EmitBatch : 0;
+        state.raw_emit = emit_fn;
+        state.raw_read = read_fn;
+        state.raw_batch = batch_fn;
+        state.user = user;
+        state.emit = &RawCallEmit;
+        state.read = &RawCallRead;
+        kept_busy |= keep;
+        const Word error = program->entry(&state);
+        if (state.emit_count != 0) {
+            FlushRaw(&state);
         }
         if (keep) {
             kept_busy = false;
@@ -184,12 +303,25 @@ private:
             if (state->emit_count != 0) {
                 Flush(state);
             }
-            const bool ok = static_cast<Thunks*>(state->user)->emit(method, value);
+            auto result = static_cast<Thunks*>(state->user)->emit(method, value);
+            if (method == state->control_method) [[unlikely]] {
+                state->fast_skip_mask = nullptr;
+                state->fast_shadow = nullptr;
+            }
+            if constexpr (std::is_same_v<decltype(result), EmitResult>) {
+                if (result != EmitResult::FifoChanged) [[likely]] {
+                    return result == EmitResult::Accepted;
+                }
+            }
             if (!state->borrowed || !state->fifo->empty()) {
                 state->params = state->fifo->data();
                 state->params_size = static_cast<Word>(state->fifo->size());
             }
-            return ok;
+            if constexpr (std::is_same_v<decltype(result), EmitResult>) {
+                return true;
+            } else {
+                return result;
+            }
         }
         static Word CallRead(State* state, Word address) {
             if (state->emit_count != 0) {
@@ -199,12 +331,47 @@ private:
         }
     };
 
+    static void FlushRaw(State* state) {
+        const Word count = state->emit_count;
+        state->emit_count = 0;
+        if (state->raw_batch != nullptr) {
+            state->raw_batch(state, state->emit_buffer.data(), count);
+            return;
+        }
+        for (Word i = 0; i < count; ++i) {
+            state->raw_emit(state, state->emit_buffer[i * 2], state->emit_buffer[i * 2 + 1]);
+        }
+    }
+    static bool RawCallEmit(State* state, Word method, Word value) {
+        if (state->emit_count != 0) {
+            FlushRaw(state);
+        }
+        const bool ok = state->raw_emit(state, method, value);
+        if (method == state->control_method) [[unlikely]] {
+            state->fast_skip_mask = nullptr;
+            state->fast_shadow = nullptr;
+        }
+        if (!state->borrowed || !state->fifo->empty()) {
+            state->params = state->fifo->data();
+            state->params_size = static_cast<Word>(state->fifo->size());
+        }
+        return ok;
+    }
+    static Word RawCallRead(State* state, Word address) {
+        if (state->emit_count != 0) {
+            FlushRaw(state);
+        }
+        return state->raw_read(state, address);
+    }
+
     struct Program : Xbyak::CodeGenerator {
         explicit Program(std::span<const Word> code, bool batch_emits_)
             : Xbyak::CodeGenerator(1 << 20, Xbyak::AutoGrow), batch_emits{batch_emits_} {
+            constexpr std::size_t EntryPadding = 16;
+            nop(EntryPadding);
             Generate(code);
             ready();
-            entry = getCode<Word (*)(State*)>();
+            entry = std::bit_cast<decltype(entry)>(getCode() + EntryPadding);
         }
 
         Word (*entry)(State*) = nullptr;
@@ -451,7 +618,28 @@ private:
                 }
                 if (d.out_emit[lane]) {
                     Output(eax, d, d.out_emit[lane]);
-                    Xbyak::Label call_emit, emitted;
+                    Xbyak::Label slow_emit, done_emit, call_emit, emitted;
+                    mov(rcx, qword[st + offsetof(State, fast_skip_mask)]);
+                    test(rcx, rcx);
+                    jz(slow_emit);
+                    if (batch_emits) {
+                        cmp(dword[st + offsetof(State, emit_count)], 0);
+                        jne(slow_emit);
+                    }
+                    mov(r9d, dword[st + offsetof(State, method)]);
+                    cmp(r9d, dword[st + offsetof(State, fast_regs_limit)]);
+                    jae(slow_emit);
+                    cmp(byte[rcx + r9], 0);
+                    je(slow_emit);
+                    mov(rcx, qword[st + offsetof(State, fast_regs)]);
+                    cmp(dword[rcx + r9 * 4], eax);
+                    jne(slow_emit);
+                    mov(rcx, qword[st + offsetof(State, fast_shadow)]);
+                    test(rcx, rcx);
+                    jz(done_emit);
+                    cmp(dword[rcx + r9 * 4], eax);
+                    je(done_emit);
+                    L(slow_emit);
                     if (batch_emits) {
                         mov(ecx, dword[st + offsetof(State, method)]);
                         mov(edx, dword[st + offsetof(State, emit_count)]);
@@ -459,9 +647,11 @@ private:
                         jae(call_emit);
                         cmp(ecx, 0xe00);
                         jae(call_emit);
+                        cmp(ecx, dword[st + offsetof(State, control_method)]);
+                        je(call_emit);
                         mov(r8d, ecx);
                         sub(r8d, 0x157);
-                        cmp(r8d, 1);
+                        cmp(r8d, 0x15c - 0x157);
                         jbe(call_emit);
                         mov(dword[st + rdx * 8 + offsetof(State, emit_buffer)], ecx);
                         mov(dword[st + rdx * 8 + (offsetof(State, emit_buffer) + 4)], eax);
@@ -479,6 +669,7 @@ private:
                     if (batch_emits) {
                         L(emitted);
                     }
+                    L(done_emit);
                     mov(eax, dword[st + offsetof(State, increment)]);
                     add(dword[st + offsetof(State, method)], eax);
                 }
@@ -661,13 +852,32 @@ private:
                 Compare(op);
                 neg(eax);
                 return;
-            case 22:
+            case 22: {
                 lea(eax, ptr[rcx + rdx]);
                 and_(eax, 0xffff);
-                mov(arg1.cvt32(), eax);
+                Xbyak::Label slow_read, done_read;
+                mov(r9d, eax);
+                mov(rax, qword[st + offsetof(State, fast_read_mask)]);
+                test(rax, rax);
+                jz(slow_read);
+                if (batch_emits) {
+                    cmp(dword[st + offsetof(State, emit_count)], 0);
+                    jne(slow_read);
+                }
+                cmp(r9d, dword[st + offsetof(State, fast_regs_limit)]);
+                jae(slow_read);
+                cmp(byte[rax + r9], 0);
+                je(slow_read);
+                mov(rax, qword[st + offsetof(State, fast_regs)]);
+                mov(eax, dword[rax + r9 * 4]);
+                jmp(done_read);
+                L(slow_read);
+                mov(arg1.cvt32(), r9d);
                 mov(arg0, st);
                 call(ptr[st + offsetof(State, read)]);
+                L(done_read);
                 return;
+            }
             case 23: {
                 if (imm < 2) {
                     jmp(fail_loop, T_NEAR);

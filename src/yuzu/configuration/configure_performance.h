@@ -168,6 +168,7 @@ class ConfigureShaders : public ConfigurationShared::QmlTab {
 
 public:
     explicit ConfigureShaders(const Core::System& system_,
+                              std::shared_ptr<std::vector<ConfigurationShared::Tab*>> group,
                               const ConfigurationShared::Builder& builder,
                               const std::vector<VkDeviceInfo::Record>& records,
                               QWidget* parent = nullptr);
@@ -181,9 +182,6 @@ public:
 
     static bool IsShaderSetting(u32 id);
 
-    static void SetUpMeshShaderMode(ConfigurationShared::Widget* widget,
-                                    const std::vector<VkDeviceInfo::Record>& records,
-                                    std::vector<std::function<void(bool)>>& apply_funcs);
     static void SetUpMeshShaderMode(ConfigurationShared::SettingRow* row,
                                     const std::vector<VkDeviceInfo::Record>& records,
                                     std::vector<std::function<void(bool)>>& apply_funcs);
@@ -193,74 +191,4 @@ private:
     std::vector<std::function<void(bool)>> apply_funcs;
     std::vector<ConfigurationShared::SettingRow*> compilation_rows;
     std::vector<ConfigurationShared::SettingRow*> cache_rows;
-};
-
-class ConfigureRam : public ConfigurationShared::QmlTab {
-    Q_OBJECT
-
-    Q_PROPERTY(QVariantList generalRows READ generalRows CONSTANT)
-    Q_PROPERTY(bool canConfigureJit READ canConfigureJit CONSTANT)
-    Q_PROPERTY(QVariantList jitPresetOptions READ jitPresetOptions CONSTANT)
-    Q_PROPERTY(int jitPresetIndex READ jitPresetIndex WRITE setJitPresetIndex NOTIFY jitPreviewChanged)
-    Q_PROPERTY(int jitCustomSize READ jitCustomSize WRITE setJitCustomSize NOTIFY jitPreviewChanged)
-    Q_PROPERTY(bool jitCustomVisible READ jitCustomVisible NOTIFY jitPreviewChanged)
-    Q_PROPERTY(int jitCustomMinimum READ jitCustomMinimum CONSTANT)
-    Q_PROPERTY(int jitCustomMaximum READ jitCustomMaximum CONSTANT)
-    Q_PROPERTY(bool jitEditable READ jitEditable CONSTANT)
-    Q_PROPERTY(QString jitBudgetText READ jitBudgetText NOTIFY jitPreviewChanged)
-    Q_PROPERTY(QString jitBudgetToolTip READ jitBudgetToolTip NOTIFY jitPreviewChanged)
-    Q_PROPERTY(QString jitPresetToolTip READ jitPresetToolTip CONSTANT)
-
-public:
-    explicit ConfigureRam(const Core::System& system_, const ConfigurationShared::Builder& builder,
-                          QWidget* parent = nullptr);
-    ~ConfigureRam() override;
-
-    void ApplyConfiguration() override;
-    void SetConfiguration() override;
-
-    [[nodiscard]] QVariantList generalRows() const;
-    [[nodiscard]] bool canConfigureJit() const;
-    [[nodiscard]] QVariantList jitPresetOptions() const {
-        return jit_preset_options_;
-    }
-    [[nodiscard]] int jitPresetIndex() const {
-        return jit_preset_index_;
-    }
-    void setJitPresetIndex(int index);
-    [[nodiscard]] int jitCustomSize() const {
-        return jit_custom_size_;
-    }
-    void setJitCustomSize(int size);
-    [[nodiscard]] bool jitCustomVisible() const {
-        return jit_custom_visible_;
-    }
-    [[nodiscard]] int jitCustomMinimum() const;
-    [[nodiscard]] int jitCustomMaximum() const;
-    [[nodiscard]] bool jitEditable() const;
-    [[nodiscard]] QString jitBudgetText() const {
-        return jit_budget_text_;
-    }
-    [[nodiscard]] QString jitBudgetToolTip() const {
-        return jit_budget_tooltip_;
-    }
-    [[nodiscard]] QString jitPresetToolTip() const;
-
-signals:
-    void jitPreviewChanged();
-
-private:
-    [[nodiscard]] u32 SelectedJitSizeMiB() const;
-    void UpdateJitPreview();
-
-    const Core::System& system;
-    std::vector<std::function<void(bool)>> apply_funcs;
-    std::vector<ConfigurationShared::SettingRow*> general_rows;
-    QVariantList jit_preset_options_;
-    std::vector<u32> jit_preset_values_;
-    int jit_preset_index_{};
-    int jit_custom_size_{512};
-    bool jit_custom_visible_{};
-    QString jit_budget_text_;
-    QString jit_budget_tooltip_;
 };

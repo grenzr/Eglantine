@@ -3,28 +3,13 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <limits>
-#include <memory>
+#include <string>
 
-#include <QApplication>
-#include <QCheckBox>
-#include <QComboBox>
-#include <QDialogButtonBox>
-#include <QFont>
-#include <QFrame>
-#include <QHBoxLayout>
-#include <QHeaderView>
-#include <QLabel>
-#include <QMessageBox>
-#include <QPushButton>
-#include <QScrollArea>
-#include <QSlider>
-#include <QSpinBox>
-#include <QStyle>
-#include <QTableWidget>
 #include <QTimer>
-#include <QToolButton>
-#include <QVBoxLayout>
+#include <QUrl>
+#include <QVariantMap>
 
 #include "common/settings.h"
 #include "hid_core/frontend/emulated_controller.h"
@@ -33,169 +18,20 @@
 #include "input_common/drivers/renhdrum_pad.h"
 #ifdef ENABLE_SW2_NATIVE_CONTROLLERS
 #include "input_common/drivers/switch2_native.h"
+#include "sw2_input_bridge.h"
 #endif
 #include "yuzu/configuration/configure_hd_rumble.h"
+#include "yuzu/util/qml_message_box.h"
 
 namespace {
 
-class MutedNote final : public QLabel {
-public:
-    explicit MutedNote(const QString& text) : QLabel(text) {
-        setWordWrap(true);
-        setTextInteractionFlags(Qt::TextSelectableByMouse);
-        reblend();
-    }
+#include "yuzu/configuration/hd_rumble_options.inc"
 
-protected:
-    bool event(QEvent* event) override {
-        if (event->type() == QEvent::PaletteChange || event->type() == QEvent::StyleChange) {
-            reblend();
-        }
-        return QLabel::event(event);
-    }
-
-private:
-    void reblend() {
-        if (reblending) {
-            return;
-        }
-        reblending = true;
-        const QColor text_c = palette().color(QPalette::WindowText);
-        const QColor back_c = palette().color(QPalette::Window);
-        setStyleSheet(QStringLiteral("color: %1;")
-                          .arg(QColor((text_c.red() * 3 + back_c.red()) / 4,
-                                      (text_c.green() * 3 + back_c.green()) / 4,
-                                      (text_c.blue() * 3 + back_c.blue()) / 4)
-                                   .name(QColor::HexArgb)));
-        reblending = false;
-    }
-
-    bool reblending{false};
-};
-
-QLabel* MakeNote(const QString& text) {
-    return new MutedNote(text);
+const std::vector<InputCommon::RenHDrumOption>& Options() {
+    static const std::vector<InputCommon::RenHDrumOption> options =
+        InputCommon::GetRenHDrumOptions();
+    return options;
 }
-
-QFrame* MakeCallout(QMessageBox::Icon kind, const QString& text) {
-    const QStyle* style = QApplication::style();
-    const QIcon icon =
-        style->standardIcon(kind == QMessageBox::Warning    ? QStyle::SP_MessageBoxWarning
-                            : kind == QMessageBox::Critical ? QStyle::SP_MessageBoxCritical
-                                                            : QStyle::SP_MessageBoxInformation);
-    const QPalette pal = QApplication::palette();
-    const QColor window_c = pal.color(QPalette::Window);
-    const QColor base_c = pal.color(QPalette::Base);
-    const QColor tint((window_c.red() + base_c.red()) / 2, (window_c.green() + base_c.green()) / 2,
-                      (window_c.blue() + base_c.blue()) / 2);
-    auto* frame = new QFrame;
-    frame->setFrameShape(QFrame::StyledPanel);
-    frame->setStyleSheet(QStringLiteral("QFrame { background: %1; border: 1px solid %2; "
-                                        "border-radius: 4px; }")
-                             .arg(tint.name(), pal.color(QPalette::Mid).name(QColor::HexArgb)));
-    auto* row = new QHBoxLayout(frame);
-    row->setContentsMargins(8, 6, 8, 6);
-    row->setSpacing(8);
-    auto* icon_label = new QLabel;
-    icon_label->setPixmap(icon.pixmap(16, 16));
-    icon_label->setFixedWidth(16);
-    icon_label->setAlignment(Qt::AlignTop | Qt::AlignHCenter);
-    row->addWidget(icon_label, 0, Qt::AlignTop);
-    auto* label = new QLabel(text);
-    label->setWordWrap(true);
-    label->setStyleSheet(QStringLiteral("background: transparent; border: none;"));
-    row->addWidget(label, 1);
-    return frame;
-}
-
-QFrame* MakeDivider() {
-    auto* divider = new QFrame;
-    divider->setFrameShape(QFrame::HLine);
-    divider->setFrameShadow(QFrame::Sunken);
-    return divider;
-}
-
-QWidget* MakeCollapsible(const QString& title, QWidget* content, bool open) {
-    auto* holder = new QWidget;
-    auto* col = new QVBoxLayout(holder);
-    col->setContentsMargins(0, 0, 0, 0);
-    col->setSpacing(6);
-    auto* head = new QToolButton;
-    head->setText(title);
-    head->setCheckable(true);
-    head->setChecked(open);
-    head->setAutoRaise(true);
-    head->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    head->setArrowType(open ? Qt::DownArrow : Qt::RightArrow);
-    head->setCursor(Qt::PointingHandCursor);
-    content->setVisible(open);
-    QObject::connect(head, &QToolButton::toggled, head, [head, content](bool on) {
-        head->setArrowType(on ? Qt::DownArrow : Qt::RightArrow);
-        content->setVisible(on);
-    });
-    col->addWidget(head);
-    col->addWidget(content);
-    return holder;
-}
-
-void ShowSupportedHardware(QWidget* parent) {
-    QDialog dialog(parent);
-    dialog.setWindowTitle(QObject::tr("Supported Hardware"));
-    auto* layout = new QVBoxLayout(&dialog);
-    const auto& devices = InputCommon::RenHDrumDeviceList();
-    auto* table = new QTableWidget(static_cast<int>(devices.size()) + 1, 3, &dialog);
-    table->setHorizontalHeaderLabels(
-        {QObject::tr("VID:PID"), QObject::tr("Controller"), QObject::tr("Supported features")});
-    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    table->setSelectionMode(QAbstractItemView::NoSelection);
-    table->verticalHeader()->setVisible(false);
-    table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    table->horizontalHeader()->setStretchLastSection(true);
-    table->setAlternatingRowColors(true);
-    for (int i = 0; i < static_cast<int>(devices.size()); ++i) {
-        const auto& device = devices[static_cast<std::size_t>(i)];
-        table->setItem(i, 0,
-                       new QTableWidgetItem(QStringLiteral("%1:%2")
-                                                .arg(device.vendor_id, 4, 16, QLatin1Char('0'))
-                                                .arg(device.product_id, 4, 16, QLatin1Char('0'))));
-        table->setItem(i, 1, new QTableWidgetItem(QString::fromUtf8(device.official_name)));
-        table->setItem(i, 2, new QTableWidgetItem(QString::fromUtf8(device.features)));
-    }
-    const int last_row = static_cast<int>(devices.size());
-    table->setItem(last_row, 0, new QTableWidgetItem(QObject::tr("any")));
-    table->setItem(last_row, 1,
-                   new QTableWidgetItem(QObject::tr("Xbox-style controllers (XInput)")));
-    table->setItem(
-        last_row, 2,
-        new QTableWidgetItem(QObject::tr("Motor drive (Direct or the RenHDrum translation)")));
-    layout->addWidget(table);
-    auto* note = new QLabel(QObject::tr(
-        "Third-party controllers that advertise a compatible mode still need the appropriate "
-        "hardware inside: the compatible mode makes the emulator try, it does not give the "
-        "controller the motors."));
-    note->setWordWrap(true);
-    layout->addWidget(note);
-    auto* asterisk = MakeNote(
-        QObject::tr("<i>* Nintendo Switch 2 controllers (Joy-Con 2 L/R 057e:2067/2066 and Pro "
-                    "Controller 2 057e:2069) are driven directly by the built-in native "
-                    "switch2_native HD Rumble 2 engine (BLE + wired USB 5 ms).</i>"));
-    asterisk->setContentsMargins(0, 4, 0, 0);
-    layout->addWidget(asterisk);
-    auto* close = new QPushButton(QObject::tr("Close"));
-    QObject::connect(close, &QPushButton::clicked, &dialog, &QDialog::accept);
-    layout->addWidget(close, 0, Qt::AlignRight);
-    dialog.resize(620, 340);
-    dialog.exec();
-}
-
-class ConfirmOnlyDialog final : public QDialog {
-public:
-    using QDialog::QDialog;
-
-protected:
-    void reject() override {}
-};
 
 QString DeviceTitle(unsigned device) {
     switch (device) {
@@ -210,582 +46,66 @@ QString DeviceTitle(unsigned device) {
 
 }
 
-ConfigureHdRumble::ConfigureHdRumble(Core::HID::HIDCore& hid_core_, QWidget* parent)
-    : QDialog(parent), hid_core{hid_core_} {
-    setWindowTitle(tr("HD Rumble (RenHDrum)"));
-    setMinimumSize(560, 480);
+RenHDrumHardwareDialog::RenHDrumHardwareDialog(QWidget* parent) : QmlDialog(parent) {
+    setObjectName(QStringLiteral("RenHDrumHardwareDialog"));
+    setWindowTitle(tr("Supported Hardware"));
+    Expose(QStringLiteral("hardware"), this);
+    LoadQml(QUrl{QStringLiteral("qrc:/qml/RenHDrumHardware.qml")});
+}
 
-    auto* root = new QVBoxLayout(this);
-    root->setContentsMargins(16, 12, 16, 12);
-    root->setSpacing(10);
+RenHDrumHardwareDialog::~RenHDrumHardwareDialog() = default;
 
-    auto* header = new QHBoxLayout;
-    header->setSpacing(10);
-    auto* title = new QLabel(tr("HD Rumble"));
-    QFont title_font = title->font();
-    title_font.setPointSizeF(title_font.pointSizeF() * 1.2);
-    title_font.setWeight(QFont::DemiBold);
-    title->setFont(title_font);
-    header->addWidget(title);
-    header->addStretch(1);
-    auto* defaults_button = new QPushButton(tr("Defaults"));
-    defaults_button->setIcon(QApplication::style()->standardIcon(QStyle::SP_DialogResetButton));
-    connect(defaults_button, &QPushButton::clicked, this, &ConfigureHdRumble::RestoreDefaults);
-    header->addWidget(defaults_button, 0, Qt::AlignVCenter);
-    auto* test = new QPushButton(tr("Test rumble"));
-    QIcon test_icon = QApplication::style()->standardIcon(QStyle::SP_DialogApplyButton);
-    for (const auto* name :
-         {"input-gamepad-symbolic", "input-gaming-symbolic", "input-gamepad", "input-gaming"}) {
-        if (QIcon::hasThemeIcon(QString::fromUtf8(name))) {
-            test_icon = QIcon::fromTheme(QString::fromUtf8(name));
-            break;
-        }
+QVariantList RenHDrumHardwareDialog::devices() const {
+    QVariantList list;
+    for (const auto& device : InputCommon::RenHDrumDeviceList()) {
+        list.append(QVariantMap{
+            {QStringLiteral("id"), QStringLiteral("%1:%2")
+                                       .arg(device.vendor_id, 4, 16, QLatin1Char('0'))
+                                       .arg(device.product_id, 4, 16, QLatin1Char('0'))},
+            {QStringLiteral("name"), QString::fromUtf8(device.official_name)},
+            {QStringLiteral("features"), QString::fromUtf8(device.features)},
+        });
     }
-    test->setIcon(test_icon);
-    connect(test, &QPushButton::clicked, this, &ConfigureHdRumble::TestRumble);
-    header->addWidget(test, 0, Qt::AlignVCenter);
-    root->addLayout(header);
-    if (!InputCommon::IsRenHDrumLoaded()) {
-        auto* missing = new QLabel(
-            tr("renhdrum.dll was not found next to the emulator, so the controllers use the "
-               "standard rumble. Get it from <a href=\"https://github.com/trzz1214/RenHDrum/"
-               "releases\">the RenHDrum releases</a> and restart the emulator."));
-        missing->setWordWrap(true);
-        missing->setOpenExternalLinks(true);
-        root->addWidget(missing);
-    }
-    root->addWidget(MakeDivider());
+    list.append(QVariantMap{
+        {QStringLiteral("id"), tr("any")},
+        {QStringLiteral("name"), tr("Xbox-style controllers (XInput)")},
+        {QStringLiteral("features"), tr("Motor drive (Direct or the RenHDrum translation)")},
+    });
+    return list;
+}
 
-    const int connected = InputCommon::GetRenHDrumConnectedKind();
-    const unsigned active = (connected >= 0 && connected <= 2) ? (1u << connected) : 0u;
-#ifdef ENABLE_SW2_NATIVE_CONTROLLERS
-    const bool sw2_connected = InputCommon::IsSwitch2NativeConnected();
-#else
-    const bool sw2_connected = false;
-#endif
-    body = new QWidget;
-    auto* body_col = new QVBoxLayout(body);
-    body_col->setContentsMargins(0, 0, 0, 0);
-    body_col->setSpacing(10);
-
-#ifdef ENABLE_SW2_NATIVE_CONTROLLERS
-    if (sw2_connected) {
-        const std::string summary = InputCommon::GetSwitch2NativeStatusSummary();
-        body_col->addWidget(MakeCallout(
-            QMessageBox::Information,
-            tr("<b>Native Switch 2 HD Rumble 2 Ready (<code>switch2_native</code>)</b><br>%1")
-                .arg(QString::fromStdString(summary))));
-    }
-    {
-        auto* sw2_diag_row = new QHBoxLayout;
-        sw2_diag_row->setSpacing(6);
-        auto add_sw2_btn = [&](const QString& label, InputCommon::Sw2RumbleTestKind kind) {
-            auto* btn = new QPushButton(label);
-            connect(btn, &QPushButton::clicked, this, [kind] {
-                InputCommon::RunSwitch2RumbleTest(kind);
-            });
-            sw2_diag_row->addWidget(btn);
-        };
-        add_sw2_btn(tr("5-Part Check"), InputCommon::Sw2RumbleTestKind::Checkup5Part);
-        add_sw2_btn(tr("Test Left"), InputCommon::Sw2RumbleTestKind::LeftSweep);
-        add_sw2_btn(tr("Test Right"), InputCommon::Sw2RumbleTestKind::RightSweep);
-        add_sw2_btn(tr("Test Pro 2"), InputCommon::Sw2RumbleTestKind::Pro2Sweep);
-        add_sw2_btn(tr("Test Both (Sync)"), InputCommon::Sw2RumbleTestKind::BothSyncSweep);
-        add_sw2_btn(tr("Test 1-Up"), InputCommon::Sw2RumbleTestKind::Chime1Up);
-        add_sw2_btn(tr("Test Coin"), InputCommon::Sw2RumbleTestKind::ChimeCoin);
-        body_col->addLayout(sw2_diag_row);
-
-        auto add_sw2_slider_row = [&](const QString& label_text, QSlider*& slider, QSpinBox*& spin,
-                                      int max_val, int initial, auto setter) {
-            auto* row = new QHBoxLayout;
-            row->setSpacing(8);
-            auto* lbl = new QLabel(label_text);
-            slider = new QSlider(Qt::Horizontal);
-            slider->setRange(0, max_val);
-            spin = new QSpinBox;
-            spin->setRange(0, max_val);
-            spin->setSuffix(QStringLiteral("%"));
-            const int clamped = std::clamp(initial, 0, max_val);
-            slider->setValue(clamped);
-            spin->setValue(clamped);
-            connect(slider, &QSlider::valueChanged, spin, &QSpinBox::setValue);
-            connect(spin, qOverload<int>(&QSpinBox::valueChanged), slider, &QSlider::setValue);
-            connect(spin, qOverload<int>(&QSpinBox::valueChanged), this,
-                    [setter, max_val](int v) {
-                        setter(std::clamp(v, 0, max_val));
-                        InputCommon::ApplySwitch2LiveSettings();
-                    });
-            row->addWidget(lbl);
-            row->addWidget(slider, 1);
-            row->addWidget(spin);
-            body_col->addLayout(row);
-        };
-        add_sw2_slider_row(tr("HD Rumble 2 Weak Boost:"), sw2_weak_boost_slider,
-                           sw2_weak_boost_spin, 100,
-                           Settings::values.switch2_rumble_weak_boost.GetValue(),
-                           [](int v) { Settings::values.switch2_rumble_weak_boost.SetValue(v); });
-        add_sw2_slider_row(tr("Joy-Con 2 HD Rumble 2 Strength:"), sw2_jc2_gain_slider,
-                           sw2_jc2_gain_spin, 150,
-                           Settings::values.switch2_jc2_rumble_strength.GetValue(),
-                           [](int v) { Settings::values.switch2_jc2_rumble_strength.SetValue(v); });
-        add_sw2_slider_row(
-            tr("Pro Controller 2 HD Rumble 2 Strength:"), sw2_pro2_gain_slider, sw2_pro2_gain_spin,
-            150, Settings::values.switch2_pro2_rumble_strength.GetValue(),
-            [](int v) { Settings::values.switch2_pro2_rumble_strength.SetValue(v); });
-    }
-#endif
-    body_col->addWidget(MakeCallout(
-        QMessageBox::Warning,
-        tr("A third-party controller's PS5 / Switch / Xbox mode only says which protocol it "
-           "speaks: it does not mean the pad carries the hardware this feature drives. The "
-           "mode makes the emulator try; the motors have to be there.")));
-#ifdef _WIN32
-    const QString library_names =
-        tr("<b>renhdrum.dll</b> (Linux: librenhdrum.so, macOS: librenhdrum.dylib)");
-#elif defined(__APPLE__)
-    const QString library_names =
-        tr("<b>librenhdrum.dylib</b> (inside the app bundle; Windows: renhdrum.dll, "
-           "Linux: librenhdrum.so)");
-#else
-    const QString library_names =
-        tr("<b>librenhdrum.so</b> (Windows: renhdrum.dll, macOS: librenhdrum.dylib)");
-#endif
-    if (active != 0u) {
-        body_col->addWidget(CreateDeviceCard(active, true));
-    } else if (!sw2_connected) {
-        body_col->addWidget(MakeCallout(
-            QMessageBox::Information,
-            tr("No compatible controller detected. Connect a compatible controller to use "
-               "this feature.")));
-        ShowRenHDrumNoControllerWarningOnce(this);
-    }
-
-    auto* others_host = new QWidget;
-    auto* others = new QVBoxLayout(others_host);
-    others->setContentsMargins(0, 0, 0, 0);
-    others->setSpacing(10);
-    for (unsigned bit : {1u, 2u, 4u}) {
-        if (bit != active) {
-            others->addWidget(CreateDeviceCard(bit, false));
-        }
-    }
-    body_col->addWidget(MakeCollapsible(tr("Other controllers"), others_host, false));
-    body_col->addWidget(MakeNote(
-        tr("Eglantine bundles RenHDrum on its own. You can supply your own build by pointing the "
-           "<code>RENHDRUM_LIBRARY</code> environment variable at it, or by dropping it next to the "
-           "emulator as %1. Using a different version of the library may make the settings not "
-           "line up.")
-            .arg(library_names)));
-    body_col->addStretch(1);
-
-    auto* scroll = new QScrollArea;
-    scroll->setWidget(body);
-    scroll->setWidgetResizable(true);
-    scroll->setFrameShape(QFrame::NoFrame);
-    root->addWidget(scroll, 1);
-
-    root->addWidget(MakeDivider());
-    auto* footer = new QHBoxLayout;
-    auto* credit =
-        new QLabel(tr("<a href=\"https://github.com/trzz1214/RenHDrum\">Powered by RenHDrum</a>"));
-    credit->setOpenExternalLinks(true);
-    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
-    connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
-    auto* hardware_button =
-        new QPushButton(QApplication::style()->standardIcon(QStyle::SP_MessageBoxInformation),
-                        tr("Supported hardware"));
-    connect(hardware_button, &QPushButton::clicked, this, [this] { ShowSupportedHardware(this); });
-    footer->addWidget(hardware_button);
-    footer->addWidget(credit);
-    footer->addStretch();
-    footer->addWidget(buttons);
-    root->addLayout(footer);
-
-    for (const auto& row : rows) {
-        if (row.check != nullptr) {
-            connect(row.check, &QCheckBox::toggled, this, &ConfigureHdRumble::UpdateEnabledState);
-        } else if (row.combo != nullptr) {
-            connect(row.combo, qOverload<int>(&QComboBox::currentIndexChanged), this,
-                    &ConfigureHdRumble::UpdateEnabledState);
-        } else if (row.spin != nullptr) {
-            connect(row.spin, qOverload<int>(&QSpinBox::valueChanged), this,
-                    &ConfigureHdRumble::UpdateEnabledState);
-        }
-    }
-
-    for (std::size_t i = 0; i < rows.size(); ++i) {
-        for (std::size_t j = i + 1; j < rows.size(); ++j) {
-            if (rows[i].key != rows[j].key) {
-                continue;
+RenHDrumWarningDialog::RenHDrumWarningDialog(QWidget* parent, int countdown_)
+    : QmlDialog(parent), remaining{countdown_} {
+    setObjectName(QStringLiteral("RenHDrumWarningDialog"));
+    setWindowTitle(tr("No HD Rumble compatible controller detected"));
+    setWindowFlag(Qt::WindowCloseButtonHint, false);
+    if (remaining > 0) {
+        auto* timer = new QTimer(this);
+        connect(timer, &QTimer::timeout, this, [this, timer] {
+            if (--remaining <= 0) {
+                remaining = 0;
+                timer->stop();
             }
-            if (rows[i].check != nullptr && rows[j].check != nullptr) {
-                connect(rows[i].check, &QCheckBox::toggled, rows[j].check, &QCheckBox::setChecked);
-                connect(rows[j].check, &QCheckBox::toggled, rows[i].check, &QCheckBox::setChecked);
-            } else if (rows[i].combo != nullptr && rows[j].combo != nullptr) {
-                connect(rows[i].combo, qOverload<int>(&QComboBox::currentIndexChanged),
-                        rows[j].combo, &QComboBox::setCurrentIndex);
-                connect(rows[j].combo, qOverload<int>(&QComboBox::currentIndexChanged),
-                        rows[i].combo, &QComboBox::setCurrentIndex);
-            } else if (rows[i].spin != nullptr && rows[i].slider != nullptr &&
-                       rows[j].spin != nullptr && rows[j].slider != nullptr) {
-                const auto link_spin = [](QSpinBox* from, QSlider* slider, QSpinBox* to) {
-                    QObject::connect(from, qOverload<int>(&QSpinBox::valueChanged), slider,
-                                     &QSlider::setValue);
-                    QObject::connect(from, qOverload<int>(&QSpinBox::valueChanged), to,
-                                     &QSpinBox::setValue);
-                };
-                link_spin(rows[i].spin, rows[j].slider, rows[j].spin);
-                link_spin(rows[j].spin, rows[i].slider, rows[i].spin);
-            }
-        }
+            emit countdownChanged();
+        });
+        timer->start(1000);
     }
-
-    LoadConfiguration();
+    Expose(QStringLiteral("warning"), this);
+    LoadQml(QUrl{QStringLiteral("qrc:/qml/RenHDrumWarning.qml")});
 }
 
-ConfigureHdRumble::~ConfigureHdRumble() = default;
+RenHDrumWarningDialog::~RenHDrumWarningDialog() = default;
 
-namespace {
-
-const std::vector<InputCommon::RenHDrumOption>& Options() {
-    static const std::vector<InputCommon::RenHDrumOption> options =
-        InputCommon::GetRenHDrumOptions();
-    return options;
+void RenHDrumWarningDialog::showSupportedHardware() {
+    RenHDrumHardwareDialog dialog(this);
+    dialog.exec();
 }
 
-int OptionValue(const std::string& key) {
-    auto& s = Settings::values;
-    if (key == "switch_bt_mode") {
-        return std::clamp(s.hd_rumble_bt_mode.GetValue(), 0, 1);
+void RenHDrumWarningDialog::confirm() {
+    if (remaining > 0) {
+        return;
     }
-    if (key == "dualsense_haptics") {
-        return s.dualsense_haptics_enabled.GetValue() ? 1 : 0;
-    }
-    if (key == "dualsense_hd_haptics") {
-        return s.dualsense_hd_haptics.GetValue() ? 1 : 0;
-    }
-    if (key == "dualsense_volume") {
-        return std::clamp(s.dualsense_haptics_volume.GetValue(), 10, 100);
-    }
-    if (key == "xbox_enabled") {
-        return s.xbox_rumble_enabled.GetValue() ? 1 : 0;
-    }
-    if (key == "gain") {
-        return std::clamp(s.hd_rumble_gain.GetValue(), 25, 1000);
-    }
-    if (key == "low_boost") {
-        return std::clamp(s.hd_rumble_low_boost.GetValue(), 0, 100);
-    }
-    if (key == "usb_no_queue") {
-        return s.hd_rumble_usb_no_queue.GetValue() ? 1 : 0;
-    }
-    if (key == "envelope_5ms") {
-        return s.hd_rumble_envelope_5ms.GetValue() ? 1 : 0;
-    }
-    if (key == "frequency_in_packet") {
-        return s.hd_rumble_frequency_in_packet.GetValue() ? 1 : 0;
-    }
-    if (key == "frequency_both_bands") {
-        return s.hd_rumble_frequency_both_bands.GetValue() ? 1 : 0;
-    }
-    if (key == "crisp_notes") {
-        return s.hd_rumble_crisp_notes.GetValue() ? 1 : 0;
-    }
-    if (key == "usb_interval_ms") {
-        static constexpr std::array<int, 4> ms{10, 15, 20, 30};
-        const int stored = s.hd_rumble_usb_interval_ms.GetValue();
-        int index = 1;
-        int best = std::numeric_limits<int>::max();
-        for (int i = 0; i < 4; ++i) {
-            const int distance = std::abs(stored - ms[i]);
-            if (distance < best) {
-                best = distance;
-                index = i;
-            }
-        }
-        return index;
-    }
-    if (key == "usb_auto_slow") {
-        return s.hd_rumble_usb_auto_slow.GetValue() ? 1 : 0;
-    }
-    if (key == "bt_after_input") {
-        return s.hd_rumble_bt_after_input.GetValue() ? 1 : 0;
-    }
-    if (key == "bt_crisp_notes") {
-        return s.hd_rumble_bt_crisp_notes.GetValue() ? 1 : 0;
-    }
-    if (key == "dualsense_crisp_notes") {
-        return s.dualsense_crisp_notes.GetValue() ? 1 : 0;
-    }
-    if (key == "xbox_mode") {
-        return std::clamp(s.xbox_rumble_mode.GetValue(), 0, 1);
-    }
-    if (key == "xbox_strength") {
-        return std::clamp(s.xbox_motor_strength.GetValue(), 0, 1000);
-    }
-    if (key == "xbox_detail") {
-        return std::clamp(s.xbox_detail_mix.GetValue(), 0, 100);
-    }
-    if (key == "xbox_accents") {
-        return std::clamp(s.xbox_hit_accents.GetValue(), 0, 100);
-    }
-    if (key == "xbox_trigger_mix") {
-        return std::clamp(s.xbox_trigger_mix.GetValue(), 0, 100);
-    }
-    if (key == "speaker_volume") {
-        return std::clamp(s.dualsense_speaker_volume.GetValue(), 0, 100);
-    }
-    return -1;
-}
-
-void SetOptionValue(const std::string& key, int value) {
-    auto& s = Settings::values;
-    if (key == "switch_bt_mode") {
-        s.hd_rumble_bt_mode.SetValue(std::clamp(value, 0, 1));
-    } else if (key == "dualsense_haptics") {
-        s.dualsense_haptics_enabled.SetValue(value != 0);
-    } else if (key == "dualsense_hd_haptics") {
-        s.dualsense_hd_haptics.SetValue(value != 0);
-    } else if (key == "dualsense_volume") {
-        s.dualsense_haptics_volume.SetValue(std::clamp(value, 10, 100));
-    } else if (key == "xbox_enabled") {
-        s.xbox_rumble_enabled.SetValue(value != 0);
-    } else if (key == "gain") {
-        s.hd_rumble_gain.SetValue(std::clamp(value, 25, 1000));
-    } else if (key == "low_boost") {
-        s.hd_rumble_low_boost.SetValue(std::clamp(value, 0, 100));
-    } else if (key == "usb_no_queue") {
-        s.hd_rumble_usb_no_queue.SetValue(value != 0);
-    } else if (key == "envelope_5ms") {
-        s.hd_rumble_envelope_5ms.SetValue(value != 0);
-    } else if (key == "frequency_in_packet") {
-        s.hd_rumble_frequency_in_packet.SetValue(value != 0);
-    } else if (key == "frequency_both_bands") {
-        s.hd_rumble_frequency_both_bands.SetValue(value != 0);
-    } else if (key == "crisp_notes") {
-        s.hd_rumble_crisp_notes.SetValue(value != 0);
-    } else if (key == "usb_interval_ms") {
-        static constexpr std::array<int, 4> ms{10, 15, 20, 30};
-        s.hd_rumble_usb_interval_ms.SetValue(
-            ms[std::clamp(value, 0, 3)]);
-    } else if (key == "usb_auto_slow") {
-        s.hd_rumble_usb_auto_slow.SetValue(value != 0);
-    } else if (key == "bt_after_input") {
-        s.hd_rumble_bt_after_input.SetValue(value != 0);
-    } else if (key == "bt_crisp_notes") {
-        s.hd_rumble_bt_crisp_notes.SetValue(value != 0);
-    } else if (key == "dualsense_crisp_notes") {
-        s.dualsense_crisp_notes.SetValue(value != 0);
-    } else if (key == "xbox_mode") {
-        s.xbox_rumble_mode.SetValue(std::clamp(value, 0, 1));
-    } else if (key == "xbox_strength") {
-        s.xbox_motor_strength.SetValue(std::clamp(value, 0, 1000));
-    } else if (key == "xbox_detail") {
-        s.xbox_detail_mix.SetValue(std::clamp(value, 0, 100));
-    } else if (key == "xbox_accents") {
-        s.xbox_hit_accents.SetValue(std::clamp(value, 0, 100));
-    } else if (key == "xbox_trigger_mix") {
-        s.xbox_trigger_mix.SetValue(std::clamp(value, 0, 100));
-    } else if (key == "speaker_volume") {
-        s.dualsense_speaker_volume.SetValue(std::clamp(value, 0, 100));
-    }
-}
-
-}
-
-void ConfigureHdRumble::AddRow(QVBoxLayout* col, bool& first,
-                               const InputCommon::RenHDrumOption& opt, int table_index, int def) {
-    OptionRow row;
-    row.key = opt.key;
-    row.table_index = table_index;
-    row.def = def;
-
-    QString help = QString::fromStdString(opt.help);
-    if (opt.link == 1) {
-        help += help.isEmpty() ? QStringLiteral("(wired only)") : QStringLiteral(" (wired only)");
-    } else if (opt.link == 2) {
-        help += help.isEmpty() ? QStringLiteral("(Bluetooth only)")
-                               : QStringLiteral(" (Bluetooth only)");
-    }
-
-    if (!first) {
-        col->addWidget(MakeDivider());
-    }
-    first = false;
-
-    auto* row_box = new QWidget;
-    auto* row_layout = new QHBoxLayout(row_box);
-    row_layout->setContentsMargins(0, 6, 0, 6);
-    row_layout->setSpacing(12);
-    auto* left = new QVBoxLayout;
-    left->setSpacing(3);
-    auto* title_label = new QLabel(QString::fromStdString(opt.label));
-    title_label->setWordWrap(true);
-    left->addWidget(title_label);
-    if (!help.isEmpty()) {
-        left->addWidget(MakeNote(help));
-    }
-    row_layout->addLayout(left, 1);
-
-    if (opt.kind == 0) {
-        row.check = new QCheckBox;
-        row.check->setChecked(def != 0);
-        row.check->setAccessibleName(QString::fromStdString(opt.label));
-        if (!help.isEmpty()) {
-            row.check->setToolTip(help);
-        }
-        row_layout->addWidget(row.check, 0, Qt::AlignVCenter);
-    } else if (opt.kind == 2) {
-        row.combo = new QComboBox;
-        for (const std::string& choice : opt.choices) {
-            row.combo->addItem(QString::fromStdString(choice));
-        }
-        row.combo->setCurrentIndex(std::clamp(def, 0, row.combo->count() - 1));
-        if (!help.isEmpty()) {
-            row.combo->setToolTip(help);
-        }
-        row_layout->addWidget(row.combo, 0, Qt::AlignVCenter);
-    } else {
-        auto* controls = new QHBoxLayout;
-        controls->setContentsMargins(0, 0, 0, 0);
-        controls->setSpacing(8);
-        row.slider = new QSlider(Qt::Horizontal);
-        row.slider->setMinimumWidth(120);
-        row.slider->setRange(opt.min, opt.max);
-        row.slider->setSingleStep(std::max(1, opt.step));
-        row.slider->setPageStep(std::max(1, opt.step) * 4);
-        row.slider->setValue(std::clamp(def, opt.min, opt.max));
-        row.spin = new QSpinBox;
-        row.spin->setRange(opt.min, opt.max);
-        row.spin->setSingleStep(std::max(1, opt.step));
-        row.spin->setSuffix(QStringLiteral(" %"));
-        row.spin->setValue(std::clamp(def, opt.min, opt.max));
-        if (!help.isEmpty()) {
-            row.spin->setToolTip(help);
-            row.slider->setToolTip(help);
-        }
-        connect(row.slider, &QSlider::valueChanged, row.spin, &QSpinBox::setValue);
-        connect(row.spin, qOverload<int>(&QSpinBox::valueChanged), row.slider, &QSlider::setValue);
-        controls->addWidget(row.slider);
-        controls->addWidget(row.spin);
-        auto* controls_host = new QWidget;
-        controls_host->setLayout(controls);
-        row_layout->addWidget(controls_host, 0, Qt::AlignVCenter);
-    }
-    row.container = row_box;
-    col->addWidget(row_box);
-    rows.push_back(row);
-}
-
-QWidget* ConfigureHdRumble::CreateDeviceCard(unsigned device, bool connected) {
-    auto* card = new QFrame;
-    card->setFrameShape(QFrame::StyledPanel);
-    auto* col = new QVBoxLayout(card);
-    col->setContentsMargins(14, 10, 14, 12);
-    col->setSpacing(6);
-    auto* header = new QHBoxLayout;
-    header->setSpacing(10);
-    auto* title = new QLabel(DeviceTitle(device));
-    QFont bold = title->font();
-    bold.setWeight(QFont::DemiBold);
-    title->setFont(bold);
-    header->addWidget(title);
-    header->addStretch(1);
-    if (connected) {
-        const QString transport =
-            InputCommon::GetRenHDrumConnectedTransport() == 1 ? tr("Bluetooth") : tr("wired");
-        auto* pill = new QLabel(tr("connected (%1)").arg(transport));
-        pill->setStyleSheet(
-            QStringLiteral("border: 1px solid palette(midlight); border-radius: 9px; "
-                           "padding: 1px 8px;"));
-        header->addWidget(pill, 0, Qt::AlignVCenter);
-    }
-    col->addLayout(header);
-    col->addWidget(MakeDivider());
-
-    bool first = false;
-    const auto& options = Options();
-    for (int i = 0; i < static_cast<int>(options.size()); ++i) {
-        const auto& opt = options[i];
-        if (opt.key == "enable_hd_rumble") {
-            continue;
-        }
-        if ((opt.devices & device) == 0 || opt.tier != 0) {
-            continue;
-        }
-        AddRow(col, first, opt, i, opt.def);
-    }
-
-    if (device == 2u) {
-        InputCommon::RenHDrumOption extra{};
-        extra.key = "speaker_volume";
-        extra.label = "Speaker volume";
-        extra.help = "How loud the DualSense speaker taps while HD Haptics is on. 0 = off.";
-        extra.kind = 1;
-        extra.min = 0;
-        extra.max = 100;
-        extra.step = 5;
-        AddRow(col, first, extra, -1, 60);
-    }
-
-    if (device == 4u) {
-        xbox_triggers_state = InputCommon::GetRenHDrumXboxTriggers();
-        xbox_no_triggers = MakeNote(tr("This controller has no trigger motors."));
-        xbox_no_triggers->setVisible(xbox_triggers_state == 0);
-        col->addWidget(xbox_no_triggers);
-        if (InputCommon::GetRenHDrumXboxNeedsRawInput() &&
-            !Settings::values.enable_raw_input.GetValue()) {
-            auto* raw_box = new QWidget;
-            auto* raw_row = new QHBoxLayout(raw_box);
-            raw_row->setContentsMargins(0, 0, 0, 0);
-            auto* raw_note = new QLabel(tr("Trigger rumble needs \"XInput 8 player support\"."));
-            raw_note->setWordWrap(true);
-            auto* raw_button = new QPushButton(tr("Turn it on"));
-            raw_row->addWidget(raw_note, 1);
-            raw_row->addWidget(raw_button);
-            col->addWidget(raw_box);
-            connect(raw_button, &QPushButton::clicked, this, [this, raw_box] {
-                Settings::values.enable_raw_input.SetValue(true);
-                for (QWidget* top : QApplication::topLevelWidgets()) {
-                    if (auto* box =
-                            top->findChild<QCheckBox*>(QStringLiteral("enable_raw_input"))) {
-                        box->setChecked(true);
-                    }
-                }
-                raw_box->setVisible(false);
-                QMessageBox::information(
-                    this, tr("HD Rumble"),
-                    tr("Turned on. Restart the emulator to feel the triggers.\n\nWhile this is "
-                       "on, games can't open their web pages (some manuals and logins). You can "
-                       "turn it off in Controls > Advanced."));
-            });
-        }
-        col->addWidget(MakeNote(tr("Trigger rumble works only with official Xbox "
-                                   "controllers. Most wireless receivers drive just the "
-                                   "grip motors.")));
-    }
-
-    col->addWidget(MakeDivider());
-    col->addWidget(MakeCollapsible(tr("Advanced"), CreateAdvancedRows(device), false));
-    return card;
-}
-
-QWidget* ConfigureHdRumble::CreateAdvancedRows(unsigned device) {
-    auto* host = new QWidget;
-    auto* col = new QVBoxLayout(host);
-    col->setContentsMargins(0, 0, 0, 0);
-    col->setSpacing(6);
-    const auto& options = Options();
-    bool first = true;
-    for (int i = 0; i < static_cast<int>(options.size()); ++i) {
-        const auto& opt = options[i];
-        if (opt.key == "enable_hd_rumble" || opt.tier != 1 || (opt.devices & device) == 0) {
-            continue;
-        }
-        AddRow(col, first, opt, i, opt.def);
-    }
-    return host;
+    accept();
 }
 
 void ShowRenHDrumNoControllerWarningOnce(QWidget* parent) {
@@ -803,70 +123,406 @@ void ShowRenHDrumNoControllerWarningOnce(QWidget* parent) {
     const int seen = std::clamp(Settings::values.hd_rumble_warn_count.GetValue(), 0, 2);
     const int countdown = seen == 0 ? 10 : seen == 1 ? 5 : 0;
 
-    ConfirmOnlyDialog warning(parent);
-    warning.setWindowTitle(QObject::tr("No HD Rumble compatible controller detected"));
-    warning.setWindowFlag(Qt::WindowCloseButtonHint, false);
-    auto* outer = new QVBoxLayout(&warning);
-    auto* top = new QHBoxLayout;
-    top->setSpacing(12);
-    auto* icon_label = new QLabel;
-    icon_label->setPixmap(
-        warning.style()->standardIcon(QStyle::SP_MessageBoxWarning).pixmap(32, 32));
-    icon_label->setAlignment(Qt::AlignTop | Qt::AlignHCenter);
-    top->addWidget(icon_label, 0, Qt::AlignTop);
-    auto* text =
-        new QLabel(QObject::tr("No compatible controller was detected. HD Rumble needs a controller with "
-                      "the appropriate HD Rumble (or equivalent) hardware to work. 3rd-party "
-                      "controllers may work if you switch them to the correct mode, but may still "
-                      "lack the ability to reproduce accurate fidelity."
-                      "\n"
-                      "This is a hardware-dependent feature! Check with your controller's "
-                      "manufacturer to see if it supports HD Rumble or one of its equivalents. "
-                      "Only 1st-party hardware is officially supported."));
-    text->setWordWrap(true);
-    text->setMinimumWidth(360);
-    top->addWidget(text, 1);
-    outer->addLayout(top);
-
-    auto* bottom = new QHBoxLayout;
-    auto* hardware_button = new QPushButton(
-        warning.style()->standardIcon(QStyle::SP_MessageBoxInformation), QObject::tr("Supported hardware"));
-    QObject::connect(hardware_button, &QPushButton::clicked, &warning,
-            [parent = &warning]() { ShowSupportedHardware(parent); });
-    bottom->addWidget(hardware_button);
-    bottom->addStretch();
-    auto* button = new QPushButton(QObject::tr("I understand"));
-    button->setEnabled(countdown == 0);
-    if (countdown > 0) {
-        button->setText(QObject::tr("I understand (%1)").arg(countdown));
-    }
-    bottom->addWidget(button);
-    outer->addLayout(bottom);
-    QObject::connect(button, &QPushButton::clicked, &warning, &QDialog::accept);
-    warning.resize(480, 220);
-
-    if (countdown > 0) {
-        auto remaining = std::make_shared<int>(countdown);
-        auto* timer = new QTimer(&warning);
-        QObject::connect(timer, &QTimer::timeout, &warning, [button, remaining, timer]() {
-            if (--*remaining > 0) {
-                button->setText(QObject::tr("I understand (%1)").arg(*remaining));
-                return;
-            }
-            timer->stop();
-            button->setText(QObject::tr("I understand"));
-            button->setEnabled(true);
-        });
-        timer->start(1000);
-    }
-
+    RenHDrumWarningDialog warning(parent, countdown);
     if (warning.exec() == QDialog::Accepted) {
         Settings::values.hd_rumble_warn_count.SetValue(
             std::clamp(Settings::values.hd_rumble_warn_count.GetValue() + 1, 0, 2));
     }
 }
 
-void ConfigureHdRumble::TestRumble() {
+ConfigureHdRumble::ConfigureHdRumble(Core::HID::HIDCore& hid_core_, QWidget* parent)
+    : QmlDialog(parent), hid_core{hid_core_} {
+    setObjectName(QStringLiteral("ConfigureHdRumble"));
+    setWindowTitle(tr("HD Rumble (RenHDrum)"));
+    setMinimumSize(560, 480);
+
+    const int connected = InputCommon::GetRenHDrumConnectedKind();
+    active_device = (connected >= 0 && connected <= 2) ? (1u << connected) : 0u;
+#ifdef ENABLE_SW2_NATIVE_CONTROLLERS
+    sw2_connected_ = InputCommon::IsSwitch2NativeConnected();
+    if (sw2_connected_) {
+        sw2_status_summary_ =
+            QString::fromStdString(InputCommon::GetSwitch2NativeStatusSummary());
+    }
+    sw2_tests_ = {
+        QVariantMap{{QStringLiteral("label"), tr("5-Part Check")},
+                    {QStringLiteral("kind"),
+                     static_cast<int>(InputCommon::Sw2RumbleTestKind::Checkup5Part)}},
+        QVariantMap{{QStringLiteral("label"), tr("Test Left")},
+                    {QStringLiteral("kind"),
+                     static_cast<int>(InputCommon::Sw2RumbleTestKind::LeftSweep)}},
+        QVariantMap{{QStringLiteral("label"), tr("Test Right")},
+                    {QStringLiteral("kind"),
+                     static_cast<int>(InputCommon::Sw2RumbleTestKind::RightSweep)}},
+        QVariantMap{{QStringLiteral("label"), tr("Test Pro 2")},
+                    {QStringLiteral("kind"),
+                     static_cast<int>(InputCommon::Sw2RumbleTestKind::Pro2Sweep)}},
+        QVariantMap{{QStringLiteral("label"), tr("Test Both (Sync)")},
+                    {QStringLiteral("kind"),
+                     static_cast<int>(InputCommon::Sw2RumbleTestKind::BothSyncSweep)}},
+        QVariantMap{{QStringLiteral("label"), tr("Test 1-Up")},
+                    {QStringLiteral("kind"),
+                     static_cast<int>(InputCommon::Sw2RumbleTestKind::Chime1Up)}},
+        QVariantMap{{QStringLiteral("label"), tr("Test Coin")},
+                    {QStringLiteral("kind"),
+                     static_cast<int>(InputCommon::Sw2RumbleTestKind::ChimeCoin)}},
+    };
+#endif
+    sw2_finder_timer_ = new QTimer(this);
+    connect(sw2_finder_timer_, &QTimer::timeout, this, &ConfigureHdRumble::RefreshSw2Finders);
+    sw2_finder_timer_->start(500);
+    RefreshSw2Finders();
+
+    BuildCards();
+    LoadConfiguration();
+
+    if (active_device == 0u) {
+        ShowRenHDrumNoControllerWarningOnce(this);
+    }
+
+    Expose(QStringLiteral("hdRumble"), this);
+    LoadQml(QUrl{QStringLiteral("qrc:/qml/ConfigureHdRumble.qml")});
+    resize(640, 640);
+}
+
+ConfigureHdRumble::~ConfigureHdRumble() {
+#ifdef ENABLE_SW2_NATIVE_CONTROLLERS
+    InputCommon::StopSwitch2Finder();
+#endif
+}
+
+bool ConfigureHdRumble::libraryLoaded() const {
+    return InputCommon::IsRenHDrumLoaded();
+}
+
+QString ConfigureHdRumble::libraryNames() const {
+#ifdef _WIN32
+    return tr("<b>renhdrum.dll</b> (Linux: librenhdrum.so, macOS: librenhdrum.dylib)");
+#elif defined(__APPLE__)
+    return tr("<b>librenhdrum.dylib</b> (inside the app bundle; Windows: renhdrum.dll, "
+              "Linux: librenhdrum.so)");
+#else
+    return tr("<b>librenhdrum.so</b> (Windows: renhdrum.dll, macOS: librenhdrum.dylib)");
+#endif
+}
+
+bool ConfigureHdRumble::sw2Available() const {
+#ifdef ENABLE_SW2_NATIVE_CONTROLLERS
+    return true;
+#else
+    return false;
+#endif
+}
+
+QVariantMap ConfigureHdRumble::sw2Settings() const {
+    return {
+        {QStringLiteral("weakBoost"),
+         std::clamp(Settings::values.switch2_rumble_weak_boost.GetValue(), 0, 100)},
+        {QStringLiteral("jc2Strength"),
+         std::clamp(Settings::values.switch2_jc2_rumble_strength.GetValue(), 0, 150)},
+        {QStringLiteral("pro2Strength"),
+         std::clamp(Settings::values.switch2_pro2_rumble_strength.GetValue(), 0, 150)},
+    };
+}
+
+void ConfigureHdRumble::setSw2Setting(const QString& key, int value) {
+    if (key == QStringLiteral("weakBoost")) {
+        Settings::values.switch2_rumble_weak_boost.SetValue(std::clamp(value, 0, 100));
+    } else if (key == QStringLiteral("jc2Strength")) {
+        Settings::values.switch2_jc2_rumble_strength.SetValue(std::clamp(value, 0, 150));
+    } else if (key == QStringLiteral("pro2Strength")) {
+        Settings::values.switch2_pro2_rumble_strength.SetValue(std::clamp(value, 0, 150));
+    } else {
+        return;
+    }
+#ifdef ENABLE_SW2_NATIVE_CONTROLLERS
+    InputCommon::ApplySwitch2LiveSettings();
+#endif
+    emit sw2SettingsChanged();
+}
+
+void ConfigureHdRumble::runSw2RumbleTest(int kind) {
+#ifdef ENABLE_SW2_NATIVE_CONTROLLERS
+    if (kind < static_cast<int>(InputCommon::Sw2RumbleTestKind::LeftSweep) ||
+        kind > static_cast<int>(InputCommon::Sw2RumbleTestKind::Checkup5Part)) {
+        return;
+    }
+    InputCommon::RunSwitch2RumbleTest(static_cast<InputCommon::Sw2RumbleTestKind>(kind));
+#else
+    (void)kind;
+#endif
+}
+
+void ConfigureHdRumble::RefreshSw2Finders() {
+    QVariantList list;
+#ifdef ENABLE_SW2_NATIVE_CONTROLLERS
+    const auto infos = InputCommon::GetSwitch2DeviceInfos();
+    struct FinderEntry {
+        QString label;
+        bool online{};
+        std::uint32_t slot{};
+    };
+    std::array<FinderEntry, 3> entries{{
+        {tr("Pro Controller 2"), false, 0},
+        {tr("Joy-Con 2 (L)"), false, 0},
+        {tr("Joy-Con 2 (R)"), false, 0},
+    }};
+    for (const auto& info : infos) {
+        if ((info.kind == SW2_KIND_PRO_CONTROLLER2 || info.kind == SW2_KIND_THIRD_PARTY_SW2) &&
+            !entries[0].online) {
+            entries[0].online = true;
+            entries[0].slot = info.slot;
+        } else if (info.kind == SW2_KIND_JOYCON2_LEFT && !entries[1].online) {
+            entries[1].online = true;
+            entries[1].slot = info.slot;
+        } else if (info.kind == SW2_KIND_JOYCON2_RIGHT && !entries[2].online) {
+            entries[2].online = true;
+            entries[2].slot = info.slot;
+        }
+    }
+    const bool finder_active = InputCommon::IsSwitch2FinderActive();
+    const std::uint32_t finder_slot = InputCommon::GetSwitch2FinderTargetSlot();
+    for (const auto& entry : entries) {
+        list.append(QVariantMap{
+            {QStringLiteral("label"), entry.label},
+            {QStringLiteral("online"), entry.online},
+            {QStringLiteral("slot"), static_cast<int>(entry.slot)},
+            {QStringLiteral("active"), finder_active && finder_slot == entry.slot},
+        });
+    }
+#endif
+    if (list == sw2_finders_) {
+        return;
+    }
+    sw2_finders_ = std::move(list);
+    emit sw2FindersChanged();
+}
+
+void ConfigureHdRumble::sw2FinderTap(int slot) {
+#ifdef ENABLE_SW2_NATIVE_CONTROLLERS
+    InputCommon::StartSwitch2FinderTap(static_cast<std::uint32_t>(slot));
+#endif
+    RefreshSw2Finders();
+}
+
+void ConfigureHdRumble::sw2FinderHold(int slot) {
+#ifdef ENABLE_SW2_NATIVE_CONTROLLERS
+    InputCommon::StartSwitch2FinderHold(static_cast<std::uint32_t>(slot));
+#endif
+    RefreshSw2Finders();
+}
+
+void ConfigureHdRumble::sw2FinderRing(int slot) {
+#ifdef ENABLE_SW2_NATIVE_CONTROLLERS
+    if (InputCommon::IsSwitch2FinderActive() &&
+        InputCommon::GetSwitch2FinderTargetSlot() == static_cast<std::uint32_t>(slot)) {
+        InputCommon::StopSwitch2Finder();
+    } else {
+        InputCommon::StartSwitch2FinderRing(static_cast<std::uint32_t>(slot), 5000u);
+    }
+#else
+    (void)slot;
+#endif
+    RefreshSw2Finders();
+}
+
+void ConfigureHdRumble::sw2FinderStop() {
+#ifdef ENABLE_SW2_NATIVE_CONTROLLERS
+    InputCommon::StopSwitch2Finder();
+#endif
+    RefreshSw2Finders();
+}
+
+int ConfigureHdRumble::AddRow(const OptionRow& row) {
+    option_rows.push_back(row);
+    return static_cast<int>(option_rows.size()) - 1;
+}
+
+QVariantList ConfigureHdRumble::AddRows(unsigned device, int tier) {
+    QVariantList indices;
+    const auto& options = Options();
+    for (int i = 0; i < static_cast<int>(options.size()); ++i) {
+        const auto& opt = options[static_cast<std::size_t>(i)];
+        if (opt.key == "enable_hd_rumble" || opt.tier != tier || (opt.devices & device) == 0) {
+            continue;
+        }
+        OptionRow row;
+        row.key = opt.key;
+        row.label = QString::fromStdString(opt.label);
+        row.help = QString::fromStdString(opt.help);
+        if (opt.link == 1) {
+            row.help += row.help.isEmpty() ? QStringLiteral("(wired only)")
+                                           : QStringLiteral(" (wired only)");
+        } else if (opt.link == 2) {
+            row.help += row.help.isEmpty() ? QStringLiteral("(Bluetooth only)")
+                                           : QStringLiteral(" (Bluetooth only)");
+        }
+        for (const std::string& choice : opt.choices) {
+            row.choices.append(QString::fromStdString(choice));
+        }
+        row.kind = opt.kind;
+        row.min = opt.min;
+        row.max = opt.max;
+        row.step = std::max(1, opt.step);
+        row.def = opt.def;
+        row.table_index = i;
+        indices.append(AddRow(row));
+    }
+    return indices;
+}
+
+void ConfigureHdRumble::BuildCards() {
+    xbox_triggers_state = InputCommon::GetRenHDrumXboxTriggers();
+    raw_input_offered = InputCommon::GetRenHDrumXboxNeedsRawInput() &&
+                        !Settings::values.enable_raw_input.GetValue();
+
+    const auto make_card = [this](unsigned device, bool connected) {
+        QVariantList basic = AddRows(device, 0);
+        if (device == 2u) {
+            OptionRow extra;
+            extra.key = "speaker_volume";
+            extra.label = QStringLiteral("Speaker volume");
+            extra.help = QStringLiteral(
+                "How loud the DualSense speaker taps while HD Haptics is on. 0 = off.");
+            extra.kind = 1;
+            extra.min = 0;
+            extra.max = 100;
+            extra.step = 5;
+            extra.def = 60;
+            basic.append(AddRow(extra));
+        }
+        QString status;
+        if (connected) {
+            const QString transport = InputCommon::GetRenHDrumConnectedTransport() == 1
+                                          ? tr("Bluetooth")
+                                          : tr("wired");
+            status = tr("connected (%1)").arg(transport);
+        }
+        return QVariantMap{
+            {QStringLiteral("device"), device},
+            {QStringLiteral("title"), DeviceTitle(device)},
+            {QStringLiteral("connected"), connected},
+            {QStringLiteral("status"), status},
+            {QStringLiteral("rows"), basic},
+            {QStringLiteral("advancedRows"), AddRows(device, 1)},
+        };
+    };
+
+    if (active_device != 0u) {
+        card_list.append(make_card(active_device, true));
+    }
+    for (unsigned bit : {1u, 2u, 4u}) {
+        if (bit != active_device) {
+            card_list.append(make_card(bit, false));
+        }
+    }
+}
+
+int ConfigureHdRumble::Normalize(const OptionRow& row, int value) const {
+    if (row.kind == 0) {
+        return value != 0 ? 1 : 0;
+    }
+    if (row.kind == 2) {
+        return std::clamp(value, 0, std::max(0, static_cast<int>(row.choices.size()) - 1));
+    }
+    return std::clamp(value, row.min, row.max);
+}
+
+int ConfigureHdRumble::RowValue(const std::string& key) const {
+    if (key == "enable_hd_rumble") {
+        return Settings::values.hd_rumble_enabled.GetValue() ? 1 : 0;
+    }
+    if (const auto it = values.find(key); it != values.end()) {
+        return it->second;
+    }
+    return HdRumbleOptionValue(key);
+}
+
+bool ConfigureHdRumble::RowEnabled(const OptionRow& row) const {
+    bool parent_on = true;
+    if (row.table_index >= 0) {
+        const auto& options = Options();
+        const int parent_index = options[static_cast<std::size_t>(row.table_index)].requires_row;
+        if (parent_index >= 0 && parent_index < static_cast<int>(options.size())) {
+            parent_on = RowValue(options[static_cast<std::size_t>(parent_index)].key) != 0;
+        }
+    }
+    const bool triggers_ok = row.key != "xbox_trigger_mix" || xbox_triggers_state != 0;
+    return parent_on && triggers_ok;
+}
+
+QVariantList ConfigureHdRumble::rows() const {
+    QVariantList list;
+    for (const auto& row : option_rows) {
+        list.append(QVariantMap{
+            {QStringLiteral("key"), QString::fromStdString(row.key)},
+            {QStringLiteral("label"), row.label},
+            {QStringLiteral("help"), row.help},
+            {QStringLiteral("choices"), row.choices},
+            {QStringLiteral("kind"), row.kind},
+            {QStringLiteral("min"), row.min},
+            {QStringLiteral("max"), row.max},
+            {QStringLiteral("step"), row.step},
+            {QStringLiteral("value"), RowValue(row.key)},
+            {QStringLiteral("enabled"), RowEnabled(row)},
+        });
+    }
+    return list;
+}
+
+void ConfigureHdRumble::setValue(const QString& key, int value) {
+    const std::string name = key.toStdString();
+    const auto row = std::find_if(option_rows.begin(), option_rows.end(),
+                                  [&name](const OptionRow& entry) { return entry.key == name; });
+    if (row == option_rows.end()) {
+        return;
+    }
+    value = Normalize(*row, value);
+    if (values[name] == value) {
+        return;
+    }
+    values[name] = value;
+    emit valuesChanged();
+}
+
+void ConfigureHdRumble::LoadConfiguration() {
+    values.clear();
+    for (const auto& row : option_rows) {
+        values[row.key] = Normalize(row, HdRumbleOptionValue(row.key));
+    }
+}
+
+void ConfigureHdRumble::restoreDefaults() {
+    for (const auto& row : option_rows) {
+        values[row.key] = Normalize(row, row.def);
+    }
+    Settings::values.switch2_rumble_weak_boost.SetValue(0);
+    Settings::values.switch2_jc2_rumble_strength.SetValue(100);
+    Settings::values.switch2_pro2_rumble_strength.SetValue(100);
+#ifdef ENABLE_SW2_NATIVE_CONTROLLERS
+    InputCommon::ApplySwitch2LiveSettings();
+#endif
+    emit valuesChanged();
+    emit sw2SettingsChanged();
+}
+
+void ConfigureHdRumble::showSupportedHardware() {
+    RenHDrumHardwareDialog dialog(this);
+    dialog.exec();
+}
+
+void ConfigureHdRumble::enableRawInput() {
+    Settings::values.enable_raw_input.SetValue(true);
+    raw_input_offered = false;
+    emit rawInputOfferedChanged();
+    QmlMessageBox::information(
+        this, tr("HD Rumble"),
+        tr("Turned on. Restart the emulator to feel the triggers.\n\nWhile this is "
+           "on, games can't open their web pages (some manuals and logins). You can "
+           "turn it off in Controls > Advanced."));
+}
+
+void ConfigureHdRumble::testRumble() {
     struct Step {
         Core::HID::VibrationValue value;
         int at_ms;
@@ -943,122 +599,9 @@ void ConfigureHdRumble::TestRumble() {
     });
 }
 
-void ConfigureHdRumble::LoadConfiguration() {
-    for (const auto& row : rows) {
-        const int value = OptionValue(row.key);
-        if (row.check != nullptr) {
-            row.check->setChecked(value != 0);
-        } else if (row.combo != nullptr) {
-            row.combo->setCurrentIndex(std::clamp(value, 0, row.combo->count() - 1));
-        } else if (row.spin != nullptr) {
-            row.spin->setValue(std::clamp(value, row.spin->minimum(), row.spin->maximum()));
-        }
-    }
-    if (sw2_weak_boost_spin != nullptr) {
-        sw2_weak_boost_spin->setValue(
-            std::clamp(Settings::values.switch2_rumble_weak_boost.GetValue(), 0, 100));
-    }
-    if (sw2_jc2_gain_spin != nullptr) {
-        sw2_jc2_gain_spin->setValue(
-            std::clamp(Settings::values.switch2_jc2_rumble_strength.GetValue(), 0, 150));
-    }
-    if (sw2_pro2_gain_spin != nullptr) {
-        sw2_pro2_gain_spin->setValue(
-            std::clamp(Settings::values.switch2_pro2_rumble_strength.GetValue(), 0, 150));
-    }
-    UpdateEnabledState();
-}
-
-void ConfigureHdRumble::RestoreDefaults() {
-    for (const auto& row : rows) {
-        if (row.check != nullptr) {
-            row.check->setChecked(row.def != 0);
-        } else if (row.combo != nullptr) {
-            row.combo->setCurrentIndex(std::clamp(row.def, 0, row.combo->count() - 1));
-        } else if (row.spin != nullptr) {
-            row.spin->setValue(std::clamp(row.def, row.spin->minimum(), row.spin->maximum()));
-        }
-    }
-    if (sw2_weak_boost_spin != nullptr) {
-        sw2_weak_boost_spin->setValue(0);
-    }
-    if (sw2_jc2_gain_spin != nullptr) {
-        sw2_jc2_gain_spin->setValue(100);
-    }
-    if (sw2_pro2_gain_spin != nullptr) {
-        sw2_pro2_gain_spin->setValue(100);
-    }
-    UpdateEnabledState();
-}
-
-void ConfigureHdRumble::UpdateEnabledState() {
-
-    auto row_value = [this](const std::string& key) -> int {
-        if (key == "enable_hd_rumble") {
-            return Settings::values.hd_rumble_enabled.GetValue() ? 1 : 0;
-        }
-        for (const auto& row : rows) {
-            if (row.key != key) {
-                continue;
-            }
-            if (row.check != nullptr) {
-                return row.check->isChecked() ? 1 : 0;
-            }
-            if (row.combo != nullptr) {
-                return row.combo->currentIndex();
-            }
-            if (row.spin != nullptr) {
-                return row.spin->value();
-            }
-        }
-        return OptionValue(key);
-    };
-    for (auto& row : rows) {
-        bool parent_on = true;
-        if (row.table_index >= 0) {
-            const auto& options = Options();
-            const int parent_index = options[row.table_index].requires_row;
-            if (parent_index >= 0 && parent_index < static_cast<int>(options.size())) {
-                const std::string& parent_key = options[parent_index].key;
-                parent_on = row_value(parent_key) != 0;
-            }
-        }
-        const bool triggers_ok = row.key != "xbox_trigger_mix" || xbox_triggers_state != 0;
-        const bool enabled = parent_on && triggers_ok;
-        if (row.check != nullptr) {
-            row.check->setEnabled(enabled);
-        }
-        if (row.combo != nullptr) {
-            row.combo->setEnabled(enabled);
-        }
-        if (row.slider != nullptr && row.spin != nullptr) {
-            row.slider->setEnabled(enabled);
-            row.spin->setEnabled(enabled);
-        }
-    }
-}
-
 void ConfigureHdRumble::ApplyConfiguration() {
-    for (const auto& row : rows) {
-        if (row.check != nullptr) {
-            SetOptionValue(row.key, row.check->isChecked() ? 1 : 0);
-        } else if (row.combo != nullptr) {
-            SetOptionValue(row.key, row.combo->currentIndex());
-        } else if (row.spin != nullptr) {
-            SetOptionValue(row.key, row.spin->value());
-        }
-    }
-    if (sw2_weak_boost_spin != nullptr) {
-        Settings::values.switch2_rumble_weak_boost.SetValue(
-            std::clamp(sw2_weak_boost_spin->value(), 0, 100));
-    }
-    if (sw2_jc2_gain_spin != nullptr) {
-        Settings::values.switch2_jc2_rumble_strength.SetValue(
-            std::clamp(sw2_jc2_gain_spin->value(), 0, 150));
-    }
-    if (sw2_pro2_gain_spin != nullptr) {
-        Settings::values.switch2_pro2_rumble_strength.SetValue(
-            std::clamp(sw2_pro2_gain_spin->value(), 0, 150));
+    for (const auto& [key, value] : values) {
+        SetHdRumbleOptionValue(key, value);
     }
 #ifdef ENABLE_SW2_NATIVE_CONTROLLERS
     InputCommon::ApplySwitch2LiveSettings();

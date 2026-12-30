@@ -15,7 +15,6 @@
 
 #include "common/logging.h"
 #include "common/scm_rev.h"
-#include "video_core/renderer_null/renderer_null.h"
 #include "yuzu_cmd/emu_window/emu_window_sdl3_null.h"
 
 #ifdef YUZU_USE_EXTERNAL_SDL3

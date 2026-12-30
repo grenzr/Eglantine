@@ -30,6 +30,7 @@
 #include "common/fs/path_util.h"
 #include "common/logging.h"
 #include "common/settings.h"
+#include "common/switches.h"
 #include <ranges>
 #include "shader_recompiler/environment.h"
 #include "shader_recompiler/exception.h"
@@ -59,7 +60,7 @@ void SetNativeGeometryAllowed(bool allowed) {
 
 bool NativeGeometryAllowed() {
     static const int forced = [] {
-        const char* value = std::getenv("EDEN_NX2_EXPERIMENTAL_GEOMETRY");
+        const char* value = Common::Switch::Get("EDEN_NX2_EXPERIMENTAL_GEOMETRY");
         if (value == nullptr) {
             return -1;
         }
@@ -622,7 +623,7 @@ std::shared_ptr<const LoweredNativeCode> GenericEnvironment::LowerNativeCode(u32
             break;
         }
         if (status == Shader::Ampere::ProgramCaptureState::Result::InvalidTarget) {
-            if (const char* dir = std::getenv("EDEN_NX2_SHADER_DUMP")) {
+            if (const char* dir = Common::Switch::Get("EDEN_NX2_SHADER_DUMP")) {
                 const auto path = fmt::format("{}/rejected-{:x}.bin", dir, program_base + native_header_size);
                 if (std::FILE* file = std::fopen(path.c_str(), "wb")) {
                     std::fwrite(native.data(), sizeof(Instruction), std::min<size_t>(native.size(), 4096), file);
@@ -651,7 +652,7 @@ std::shared_ptr<const LoweredNativeCode> GenericEnvironment::LowerNativeCode(u32
     };
     auto analysis = Shader::Ampere::AnalyzeProgram(native, opts);
     if (static const std::string reject_list = [] {
-            const char* text = std::getenv("EDEN_NX2_REJECT");
+            const char* text = Common::Switch::Get("EDEN_NX2_REJECT");
             return text ? "," + std::string{text} + "," : std::string{};
         }();
         !reject_list.empty() &&
@@ -662,7 +663,7 @@ std::shared_ptr<const LoweredNativeCode> GenericEnvironment::LowerNativeCode(u32
         VideoCommon::Nx2Diag::Diagnostics::Get().RegisterProgram(
             program_base, Shader::Ampere::NativeProgramKey(native));
     }
-    if (static const char* const dump_directory = std::getenv("EDEN_NX2_SHADER_DUMP");
+    if (static const char* const dump_directory = Common::Switch::Get("EDEN_NX2_SHADER_DUMP");
         dump_directory != nullptr) {
         const auto folder = std::filesystem::path{dump_directory};
         const auto path = folder / fmt::format("{:016x}-{}-{:x}.bin", Shader::Ampere::NativeProgramKey(native),
@@ -688,7 +689,7 @@ std::shared_ptr<const LoweredNativeCode> GenericEnvironment::LowerNativeCode(u32
     auto result = std::make_shared<LoweredNativeCode>();
     result->native_program_key = Shader::Ampere::NativeProgramKey(native);
     static const bool hash_for_indirect_reset = [] {
-        const char* value = std::getenv("EDEN_NX2_RESETFIX");
+        const char* value = Common::Switch::Get("EDEN_NX2_RESETFIX");
         return !value || std::string_view{value} != "0";
     }();
     if (hash_for_indirect_reset) {
@@ -722,7 +723,7 @@ std::shared_ptr<const LoweredNativeCode> GenericEnvironment::LowerNativeCode(u32
     }
     if (static const std::string reject_hashes =
             [] {
-                const char* text = std::getenv("EDEN_NX2_REJECT_HASH");
+                const char* text = Common::Switch::Get("EDEN_NX2_REJECT_HASH");
                 std::string list = text ? "," + std::string{text} + "," : std::string{};
                 std::ranges::transform(list, list.begin(), [](unsigned char c) {
                     return static_cast<char>(std::tolower(c));
@@ -778,7 +779,7 @@ GraphicsEnvironment::GraphicsEnvironment(Tegra::Engines::Maxwell3D& maxwell3d_,
             !mesh_slot && !geometry && !tessellation) {
             throw Shader::RuntimeError("Unsupported native graphics shader stage {}", static_cast<u32>(program));
         }
-        if (std::getenv("EDEN_NATIVE_DRAW_DIAGNOSTICS")) {
+        if (Common::Switch::Get("EDEN_NATIVE_DRAW_DIAGNOSTICS")) {
             const u32 native_stage = program == Maxwell::ShaderType::Pixel ? 4 : 0;
             const auto& table = maxwell3d->state.shader_stages[native_stage].const_buffers[1];
             if (table.enabled && table.size && table.size <= Tegra::Engines::Maxwell3D::Regs::MaxConstBufferSize) {

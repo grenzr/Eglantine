@@ -4,23 +4,26 @@
 #pragma once
 
 #include <array>
-#include <memory>
-#include <QDialog>
+#include <atomic>
 
-class QGroupBox;
-class QSpinBox;
+#include <QVariantList>
 
-namespace Ui {
-class ConfigureVibration;
-}
+#include "yuzu/util/qml_dialog.h"
 
 namespace Core::HID {
 enum class ControllerTriggerType;
 class HIDCore;
 }
 
-class ConfigureVibration : public QDialog {
+class ConfigureVibration : public QmlDialog {
     Q_OBJECT
+
+    Q_PROPERTY(QVariantList players READ players NOTIFY playersChanged)
+    Q_PROPERTY(bool accurateVibration READ accurateVibration WRITE setAccurateVibration NOTIFY
+                   settingsChanged)
+    Q_PROPERTY(bool accurateVibrationEditable READ accurateVibrationEditable CONSTANT)
+    Q_PROPERTY(bool hdRumbleBuilt READ hdRumbleBuilt CONSTANT)
+    Q_PROPERTY(bool hdRumble READ hdRumble WRITE setHdRumble NOTIFY settingsChanged)
 
 public:
     explicit ConfigureVibration(QWidget* parent, Core::HID::HIDCore& hid_core_);
@@ -28,21 +31,39 @@ public:
 
     void ApplyConfiguration();
 
+    [[nodiscard]] QVariantList players() const;
+    [[nodiscard]] bool accurateVibration() const {
+        return accurate_vibration;
+    }
+    void setAccurateVibration(bool value);
+    [[nodiscard]] bool accurateVibrationEditable() const;
+    [[nodiscard]] bool hdRumbleBuilt() const;
+    [[nodiscard]] bool hdRumble() const {
+        return hd_rumble;
+    }
+    void setHdRumble(bool value);
+
+    Q_INVOKABLE void setPlayerEnabled(int player_index, bool enabled);
+    Q_INVOKABLE void setPlayerStrength(int player_index, int strength);
+    Q_INVOKABLE void openHdRumbleSettings();
+
+signals:
+    void playersChanged();
+    void settingsChanged();
+
 private:
     void changeEvent(QEvent* event) override;
-    void RetranslateUI();
     void VibrateController(Core::HID::ControllerTriggerType type, std::size_t player_index);
     void StopVibrations();
 
-    std::unique_ptr<Ui::ConfigureVibration> ui;
-
     static constexpr std::size_t NUM_PLAYERS = 8;
 
-    std::array<QGroupBox*, NUM_PLAYERS> vibration_groupboxes;
-
-    std::array<QSpinBox*, NUM_PLAYERS> vibration_spinboxes;
-
-    std::array<int, NUM_PLAYERS> controller_callback_key;
+    std::array<bool, NUM_PLAYERS> vibration_enabled{};
+    std::array<std::atomic<int>, NUM_PLAYERS> vibration_strength{};
+    std::array<int, NUM_PLAYERS> controller_callback_key{};
+    bool accurate_vibration{};
+    bool hd_rumble{};
+    bool hd_rumble_from_config{};
 
     Core::HID::HIDCore& hid_core;
 };

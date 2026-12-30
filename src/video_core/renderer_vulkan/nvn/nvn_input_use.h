@@ -21,7 +21,7 @@ struct InputUse {
     [[nodiscard]] static InputUse Of(const Shader::IR::Program& program);
 
     bool Correct(std::array<u8, MAX_VERTEX_ATTRIBUTES>& types) const;
-    void FillMissing(std::array<u8, MAX_VERTEX_ATTRIBUTES>& types) const;
+    void FillMissing(std::array<u8, MAX_VERTEX_ATTRIBUTES>& types, u32 locations = ~0U) const;
 };
 
 }

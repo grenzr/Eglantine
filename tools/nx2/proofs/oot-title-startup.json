@@ -1,0 +1,35 @@
+{
+  "bug": "Ocarina of Time takes more than five minutes to reach the title screen.",
+  "case": {
+    "id": "oot-title-startup",
+    "title": "The Legend of Zelda: Ocarina of Time",
+    "program_id": "0400486024DEC000",
+    "game": "The Legend of Zelda Ocarina of TIme [04004860224DEC000].nup",
+    "expected_scene": "Title screen with Continue, New Game and Options",
+    "max_seconds": 720,
+    "timeout_s": 180,
+    "boot": [
+      {
+        "wait_text": "Continue",
+        "timeout_s": 600
+      }
+    ],
+    "measure": [
+      {
+        "frames": 120
+      }
+    ]
+  },
+  "detector": {
+    "metric": "boot_seconds",
+    "above": 300
+  },
+  "sides": {
+    "broken": {
+      "gpu": "emulated"
+    },
+    "fixed": {
+      "gpu": "emulated"
+    }
+  }
+}

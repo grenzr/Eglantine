@@ -14,6 +14,7 @@
 
 #include "common/common_types.h"
 #include "common/logging.h"
+#include "common/switches.h"
 
 namespace VideoCommon::Nx2Perf {
 
@@ -153,10 +154,13 @@ inline u64 ParseOffMask(bool safe, std::string_view on, std::string_view off) {
     return mask;
 }
 
-inline const bool g_perf_enabled = [] {
-    const char* value = std::getenv("EDEN_NX2_PERF_OPT");
-    return value == nullptr || value[0] != '0';
-}();
+inline bool g_perf_enabled{};
+inline const Common::Switch::Latch g_perf_enabled_latch{[] {
+    g_perf_enabled = [] {
+        const char* value = Common::Switch::Get("EDEN_NX2_PERF_OPT");
+        return value == nullptr || value[0] != '0';
+    }();
+}};
 
 inline bool Enabled() {
     return g_perf_enabled;
@@ -175,10 +179,13 @@ inline bool On(Opt opt) {
     return !IsOff(off, static_cast<size_t>(opt));
 }
 
-inline const bool g_perf_verify = [] {
-    const char* value = std::getenv("EDEN_NX2_PERF_VERIFY");
-    return value != nullptr && value[0] == '1';
-}();
+inline bool g_perf_verify{};
+inline const Common::Switch::Latch g_perf_verify_latch{[] {
+    g_perf_verify = [] {
+        const char* value = Common::Switch::Get("EDEN_NX2_PERF_VERIFY");
+        return value != nullptr && value[0] == '1';
+    }();
+}};
 
 inline bool Verify() {
     return g_perf_verify;

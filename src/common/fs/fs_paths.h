@@ -39,7 +39,6 @@
 #define YUZU_DIR "yuzu"
 #define SUYU_DIR "suyu"
 #define LICHII_DIR "lichii"
-#define RYUJINX_DIR "Ryujinx"
 
 #define LOG_FILE "eglantine_log.txt"
 #define LOSSLESS_DLL_FILE "Lossless.dll"

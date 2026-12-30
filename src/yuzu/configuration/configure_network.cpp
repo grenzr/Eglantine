@@ -27,6 +27,12 @@ ConfigureNetwork::ConfigureNetwork(const Core::System& system_, QWidget* parent)
     interface_enabled_ = !system.IsPoweredOn();
     SetConfiguration();
 
+    const QString group = tr("General");
+    AddSearchItem(tr("Network Interface"), group,
+                  tr("Network adapter used for local wireless and LDN communication"));
+    AddSearchItem(tr("Enable Airplane Mode"), group,
+                  tr("Disables network connectivity for emulated software"));
+
     Expose(QStringLiteral("page"), this);
     LoadQml(QUrl(QStringLiteral("qrc:/qml/ConfigureNetwork.qml")));
 }

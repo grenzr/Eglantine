@@ -63,6 +63,7 @@ public:
     std::string GetName() const override;
     VirtualDir GetParentDirectory() const override;
 
+    bool HasParsedHeader() const;
     NCAContentType GetType() const;
     u64 GetTitleId() const;
     RightsId GetRightsId() const;

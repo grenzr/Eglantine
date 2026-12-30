@@ -24,11 +24,6 @@ Item {
     readonly property bool importing: quickStart.importing
     readonly property bool profileValid: profileError.length === 0
 
-    function iconUrl(name) {
-        return "image://themeicon/" + name + "?color=" + encodeURIComponent(String(theme.text))
-                + "&rev=" + theme.revision;
-    }
-
     function indexFor(options, value) {
         for (let i = 0; i < options.length; ++i) {
             if (options[i].value === value) {
@@ -131,7 +126,7 @@ Item {
 
     component Subtitle: Text {
         Layout.fillWidth: true
-        color: theme.disabledText
+        color: theme.muted
         font.pixelSize: theme.fontSize
         wrapMode: Text.Wrap
     }
@@ -154,10 +149,10 @@ Item {
         default property alias content: cardLayout.data
         Layout.fillWidth: true
         implicitHeight: cardLayout.implicitHeight + 24
-        radius: 10
+        radius: theme.panelRadius
         color: theme.alternateBase
         border.width: 1
-        border.color: theme.mid
+        border.color: theme.border
         ColumnLayout {
             id: cardLayout
             anchors.fill: parent
@@ -214,7 +209,7 @@ Item {
                                 Layout.preferredWidth: 14
                                 Layout.preferredHeight: 14
                                 sourceSize: Qt.size(width, height)
-                                source: root.iconUrl(modelData.icon)
+                                source: theme.iconUrl(modelData.icon, theme.text)
                             }
                             Text {
                                 Layout.fillWidth: true
@@ -250,7 +245,7 @@ Item {
                                     Layout.preferredWidth: 40
                                     Layout.preferredHeight: 40
                                     sourceSize: Qt.size(width, height)
-                                    source: root.iconUrl("sparkles")
+                                    source: theme.iconUrl("sparkles", theme.text)
                                 }
                                 ColumnLayout {
                                     Heading {
@@ -297,7 +292,7 @@ Item {
                                         Layout.preferredWidth: 16
                                         Layout.preferredHeight: 16
                                         sourceSize: Qt.size(width, height)
-                                        source: root.iconUrl(modelData.icon)
+                                        source: theme.iconUrl(modelData.icon, theme.text)
                                     }
                                     Body {
                                         text: modelData.text
@@ -510,10 +505,10 @@ Item {
                         Rectangle {
                             Layout.fillWidth: true
                             Layout.preferredHeight: 150
-                            radius: 8
+                            radius: theme.controlRadius
                             color: theme.base
                             border.width: 1
-                            border.color: theme.mid
+                            border.color: theme.border
                             C.ScrollView {
                                 anchors.fill: parent
                                 anchors.margins: 6
@@ -559,10 +554,10 @@ Item {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             Layout.minimumHeight: 120
-                            radius: 8
+                            radius: theme.controlRadius
                             color: theme.base
                             border.width: 1
-                            border.color: theme.mid
+                            border.color: theme.border
                             C.ScrollView {
                                 anchors.fill: parent
                                 anchors.margins: 6
@@ -615,6 +610,8 @@ Item {
                             }
                             SettingsComboBox {
                                 Layout.fillWidth: true
+                                objectName: "quickStartControllerCombo"
+                                accessibleName: qsTr("Player 1 device")
                                 options: quickStart.controllers
                                 currentIndex: root.controllerIndex()
                                 onActivated: index => root.selectedController = quickStart.controllers[index].value
@@ -706,7 +703,7 @@ Item {
                                 Layout.preferredWidth: 28
                                 Layout.preferredHeight: 28
                                 sourceSize: Qt.size(width, height)
-                                source: root.iconUrl("checked")
+                                source: theme.iconUrl("checked", theme.text)
                             }
                             Heading {
                                 text: qsTr("You're all set")

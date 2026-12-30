@@ -14,15 +14,6 @@ function(create_resource file output filename)
     file(WRITE "${PROJECT_BINARY_DIR}/dist/${output}" "const unsigned char ${filename}[] = {${filedata}};\nconst unsigned ${filename}_size = sizeof(${filename});\n")
 endfunction()
 
-if (ENABLE_OPENGL)
-    list(APPEND OPENGL_SOURCES
-        emu_window/emu_window_sdl3_gl.cpp
-        emu_window/emu_window_sdl3_gl.h
-    )
-else()
-    set(OPENGL_SOURCES "")
-endif()
-
 add_executable(yuzu-cmd
     emu_window/emu_window_sdl3.cpp
     emu_window/emu_window_sdl3.h
@@ -34,7 +25,6 @@ add_executable(yuzu-cmd
     sdl_config.h
     yuzu.cpp
     yuzu.rc
-    ${OPENGL_SOURCES}
 )
 
 target_link_libraries(yuzu-cmd PRIVATE common core input_common frontend_common video_core)
@@ -43,9 +33,6 @@ if (ENABLE_MCP_SERVER)
     target_sources(yuzu-cmd PRIVATE mcp_host_cli.cpp mcp_host_cli.h)
     target_link_libraries(yuzu-cmd PRIVATE mcp hid_core)
     target_compile_definitions(yuzu-cmd PRIVATE YUZU_ENABLE_MCP)
-endif()
-if (ENABLE_OPENGL)
-    target_link_libraries(yuzu-cmd PRIVATE glad)
 endif()
 target_link_libraries(yuzu-cmd PRIVATE ${PLATFORM_LIBRARIES} Threads::Threads)
 

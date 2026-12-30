@@ -46,7 +46,7 @@ sampler id. Lookups then read as lit, and a warning is logged once.
   stage and set. VTX-HLE's table needs 786,432 sampled images, since it holds all 24 arrays.
 - When the device falls short, the boot log says
   `Emulated bindless texture table: off (device lacks ...)` with the device's limits.
-- On for Switch 2 titles when VTX-HLE is off. `EDEN_NX2_BINDLESS_TABLE=0` turns it off (then
+- On for Switch 2 titles when VTX-HLE is off. `--set EDEN_NX2_BINDLESS_TABLE=0` turns it off (then
   shaders use the constant buffer fallback as before).
 - The log states `Emulated bindless texture table: on (depth-compare samples)` at boot. With
   `Render.Vulkan:Debug` in the log filter it also logs its cost every 600 frames:

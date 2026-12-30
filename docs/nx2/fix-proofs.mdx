@@ -40,6 +40,10 @@ alternate, three runs each by default. Each side keeps its own shader cache acro
 stops if an emulator is already running or less than 14 GiB of memory is free (`--min-free-gib`).
 `--ignore-pid` allows one named emulator process that you know is idle.
 
+To reproduce a problem that requires an existing shader cache, pass `--shader-cache-seed` with a
+shader directory. The tool copies it independently into both sides before the first run; subsequent
+runs retain their side's changes. The source directory is not modified.
+
 To compare profile-guided ScarletNX startup, pass `--scarletnx-profile-seed` with the title's
 saved `aot-profile-v2-<program id>.txt`. Each trial gets a fresh module cache and its own copy of
 that profile; the source stays unchanged. If `--shader-cache-seed` is also set, each trial gets a
@@ -119,6 +123,7 @@ with `gpu`, `env` and `ini`. They may be equal when the binaries differ.
 | `jump` | A picture that switches between two looks for several frames, such as a change of render resolution | Change from the previous frame above the usual change around it; `run` only |
 | `difference` | Missing or wrong content | Share of the picture that does not match `reference` |
 | `fps` | Slow scene | Lowest rate held for two 2-second samples in a row during `measure`; use `below` |
+| `boot_seconds` | Slow arrival at the boot scene | Emulator uptime when the boot steps reach the scene; use `above`. Runs that never reach the scene are invalid; `run` only. |
 | `stops` | Crash or freeze after the scene is reached | Use without a threshold; `run` only |
 
 Image metrics take `above`, `frames` (how many frames must exceed it, default 1) and `region`

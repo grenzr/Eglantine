@@ -3,40 +3,66 @@
 
 #pragma once
 
-#include <QDialog>
+#include <QString>
+#include <QVariantList>
 
-class QCheckBox;
-class QComboBox;
-class QLabel;
-class QVBoxLayout;
-class QWidget;
+#include "yuzu/util/qml_dialog.h"
 
-namespace VideoCore {
-struct FxChainEntry;
-struct FxEffectDesc;
-struct FxUniformDesc;
-}
-
-class ConfigurePostProcessing : public QDialog {
+class ConfigurePostProcessing : public QmlDialog {
     Q_OBJECT
+
+    Q_PROPERTY(bool effectsEnabled READ effectsEnabled WRITE setEffectsEnabled NOTIFY enabledChanged)
+    Q_PROPERTY(QVariantList presets READ presets NOTIFY presetsChanged)
+    Q_PROPERTY(int presetIndex READ presetIndex WRITE setPresetIndex NOTIFY presetsChanged)
+    Q_PROPERTY(QString presetStatus READ presetStatus NOTIFY chainChanged)
+    Q_PROPERTY(bool hasUsableEffects READ hasUsableEffects CONSTANT)
+    Q_PROPERTY(QVariantList effectOptions READ effectOptions CONSTANT)
+    Q_PROPERTY(QVariantList chain READ chain NOTIFY chainChanged)
 
 public:
     explicit ConfigurePostProcessing(QWidget* parent = nullptr);
     ~ConfigurePostProcessing() override;
 
-private:
-    void RebuildRows();
-    QWidget* BuildSlot(int index, const VideoCore::FxChainEntry& entry);
-    void BuildUniformWidget(QWidget* parent, QVBoxLayout* layout, int index,
-                            const VideoCore::FxUniformDesc& uniform);
-    void PopulateEffectCombo(QComboBox* combo, const VideoCore::FxChainEntry& entry) const;
-    void ApplyStructuralChange();
-    void PopulatePresetCombo();
-    void RefreshPresetStatus();
+    [[nodiscard]] bool effectsEnabled() const;
+    void setEffectsEnabled(bool enabled);
+    [[nodiscard]] QVariantList presets() const {
+        return preset_list;
+    }
+    [[nodiscard]] int presetIndex() const {
+        return preset_index;
+    }
+    void setPresetIndex(int index);
+    [[nodiscard]] QString presetStatus() const;
+    [[nodiscard]] bool hasUsableEffects() const;
+    [[nodiscard]] QVariantList effectOptions() const {
+        return effect_options;
+    }
+    [[nodiscard]] QVariantList chain() const;
 
-    QVBoxLayout* slots_layout{};
-    QWidget* slots_container{};
-    QComboBox* preset_combo{};
-    QLabel* preset_status{};
-    QCheckBox* enabled_box{};
+    Q_INVOKABLE void applyPreset();
+    Q_INVOKABLE void resetPresetValues();
+    Q_INVOKABLE void savePreset(const QString& name);
+    Q_INVOKABLE void clearChain();
+    Q_INVOKABLE void addEffect(int option);
+    Q_INVOKABLE void replaceEffect(int slot, int option);
+    Q_INVOKABLE void moveEffect(int slot, int delta);
+    Q_INVOKABLE void resetEffect(int slot);
+    Q_INVOKABLE void removeEffect(int slot);
+    Q_INVOKABLE void setToggle(int slot, const QString& name, bool checked);
+    Q_INVOKABLE void setChoice(int slot, const QString& name, int index);
+    Q_INVOKABLE QString setSlider(int slot, const QString& name, int component, int steps);
+
+signals:
+    void enabledChanged();
+    void presetsChanged();
+    void chainChanged();
+
+private:
+    void ApplyStructuralChange();
+    void PopulatePresets();
+    void BuildEffectOptions();
+
+    QVariantList preset_list;
+    QVariantList effect_options;
+    int preset_index{};
 };

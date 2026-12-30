@@ -1,41 +1,48 @@
 ---
-title: Environment Variables
-sidebar_label: Environment Variables
+title: Launch Switches
+sidebar_label: Launch Switches
 ---
 
-# Environment variables
+# Launch switches
 
-This page lists the environment variables that override settings you can also change in the emulator's settings window. Use them for a single launch, a script, or a test; for normal play change the setting instead, so it is saved and easy to undo. See [Basics](./Basics.mdx#environment-variables) for how to set a variable on each platform.
+Launch switches (`EDEN_NX2_*`, `EDEN_SCARLETNX_*`, `EGLANTINE_*` and a few others) are diagnostics, tuning experiments and per-run overrides. They used to be environment variables; the emulator no longer reads them from the environment. They keep their names, and each one is declared with a type and a category as a `defswitch` in `src/common/settings.lisp`. Operating system and driver variables (`HOME`, `XDG_*`, `MESA_*`, `RADV_DEBUG`, `__GL_*` and the like) are still environment variables.
 
-An environment variable takes precedence over the saved setting for that launch and does not change the saved value. Most variables are read when the emulator or game starts, so restart as the equivalent setting requires. Unless a row names a platform, the variable is read by shared code on Windows, Linux, macOS, and Android. Android has no convenient way to set environment variables, so use the in-app setting there where one exists.
+## Set a switch
 
-The **Performance > GPU** page writes its switches to `nx2_switches.txt` instead of the configuration file. A variable with the same name overrides that file for the launch.
+| Where | How | Lasts |
+| --- | --- | --- |
+| `eden-cli`, the Qt app (`eglantine`) and the `tests` binary | `--set NAME=value` or `--set=NAME=value`, repeatable | That run; never saved |
+| Qt app | a `NAME=value` line in `nx2_switches.txt` | Until removed |
+| Configuration file (`qt-config.ini`, `sdl2-config.ini`, Android `config.ini`) | `NAME=value` under a `[Switches]` section you add | Until removed |
+| Android, debuggable builds only | `adb shell am start ... --esa set NAME=value,OTHER=value` | That launch |
+
+`--set` overrides `nx2_switches.txt`, which overrides `[Switches]`. The emulator never writes `[Switches]` itself and keeps what you put there. An unknown name given to `--set` stops the launch; an unknown name in a configuration file is logged and ignored. `NAME=` sets an empty value, which is different from leaving the switch unset. Most switches are read when the emulator or game starts.
+
+A switch takes precedence over the saved setting it overrides and does not change the saved value.
 
 ## Settings overrides
 
-| Variable | Value | Overrides | Platforms | Notes |
+| Switch | Value | Overrides | Platforms | Notes |
 | --- | --- | --- | --- | --- |
-| `EDEN_JIT_CODE_CACHE_MB` | `32`–`1024`, MiB per core | Performance > RAM > Cache > JIT code cache size per core | Hosts with configurable cache size (not ARM64, Solaris, NetBSD, DragonFly BSD, OpenBSD) | Clamped to 32–1024. Hosts with a fixed cache always use 128 MiB. |
-| `EDEN_JIT_COMPILE_ORIGIN` | `1` enables; `0` or unset disables | General → Debug → Enable JIT Compile Diagnostics | All platforms using Dynarmic | Takes effect when a game starts. |
-| `EDEN_NX2_AUTO_STUB` | Any value (presence; use `1`) | General → Debug → Enable Auto-Stub | All platforms | Only the variable's presence is checked, so `EDEN_NX2_AUTO_STUB=0` also turns auto-stubbing on. Unset it to turn it off. |
-| `EDEN_NX2_DEBUG_SERVER` | `<port>` or `<host>:<port>` | General → Debug → MCP → Start Debug Session Automatically, Listen address and Debug server port | Desktop settings; server code is shared | Takes precedence over the saved settings. Any numeric IP address is accepted, including `0.0.0.0` for all interfaces. See [NX2 Debug MCP](../nx2/debug-mcp.mdx). |
-| `EDEN_NX2_NVN_HLE` | `0` forces off; any other value forces on | Graphics → Graphics path | All platforms; setting exposed on desktop | Takes precedence over the saved graphics path. A value other than `0` selects NVN (VTX-HLE) even when the setting is Emulated GPU. |
+| `EDEN_NX2_AUTO_STUB` | Any value (presence; use `1`) | Debug → Debug → Enable Auto-Stub | All platforms | Only the variable's presence is checked, so `--set EDEN_NX2_AUTO_STUB=0` also turns auto-stubbing on. Unset it to turn it off. |
+| `EDEN_NX2_DEBUG_SERVER` | `<port>` or `<host>:<port>` | Debug → MCP & Servers → Start Debug Session Automatically, Listen address and Debug server port | Desktop settings; server code is shared | Takes precedence over the saved settings. Any numeric IP address is accepted, including `0.0.0.0` for all interfaces. See [NX2 Debug MCP](../nx2/debug-mcp.mdx). |
+| `EDEN_NX2_NVN_HLE` | `0` forces off; any other value forces on | Graphics → Graphics path | All platforms; setting exposed on desktop | Takes precedence over the saved graphics path. A value other than `0` selects VTX-HLE (NVN) even when the setting is Emulated GPU. |
 | `EDEN_NX2_TEMPORAL_SHARPEN` | `off` or a numeric sharpness in stops | Graphics → RCAS Sharpness | All platforms with temporal upscaling | Overrides the slider for the temporal upscaler and DLSS replacement paths only. `off` disables sharpening. |
 | `EDEN_TEST_FORCE_LEGACY_VERTEX` | Any value (presence; use `1`) | Graphics → Advanced → Force Maxwell lowering for vertex shaders | All platforms | Test-only alias. Presence enables the force; `=0` also enables it. |
-| `EDEN_NX2_GPL` | `1` forces on; any other value forces off | Performance > Shaders > Link pipelines from shared parts (experimental) | Desktop; driver must support `VK_EXT_graphics_pipeline_library` | Also enables the VTX-HLE fast-linked pipeline path (`nvn_pipeline_library`) while VTX-HLE runs. Unset uses the saved settings. |
+| `EDEN_NX2_GPL` | `1` forces on; any other value forces off | Graphics → Shaders → Link pipelines from shared parts (experimental) | Desktop; driver must support `VK_EXT_graphics_pipeline_library` | Also enables the VTX-HLE fast-linked pipeline path (`nvn_pipeline_library`) while VTX-HLE runs. Unset uses the saved settings. |
 | `EDEN_NX2_NVN_SMART_BC` | `0` turns off; any other value turns on | Graphics → Advanced → Smart BC stand-ins (NVN only) | VTX-HLE path | Only applies when the ASTC stand-in resolves to BC3. Unset uses the saved checkbox. |
 | `EDEN_NX2_NVN_ASTC_STANDIN` | `rgba8`, `bc1`, `bc3`, or `bc7` | Graphics → Advanced → ASTC Recompression Method | VTX-HLE path | Overrides the stand-in chosen for VTX-HLE when the device lacks optimal ASTC. `bc7` has no dropdown equivalent; an unrecognized value falls back to the setting. |
-| `EDEN_NX2_PRIVATE_DRIVER_CACHE` | `0`, `false`, or `no` disables; otherwise enabled | Performance > Shaders > Separate driver shader cache (Linux only) | Linux only (not Android) | Leaves the driver shader caches shared when disabled. Only checked while the saved private cache option is enabled. |
-| `EDEN_NX2_VCACHE` | `0` turns off; any other value turns on | CPU → Pin Emulation Threads to 3D V-Cache CCD | Windows and Linux (not Android) | Only has an effect on dual-CCD CPUs with asymmetric L3 cache. |
+| `EDEN_NX2_PRIVATE_DRIVER_CACHE` | `0`, `false`, or `no` disables; otherwise enabled | Graphics → Shaders → Separate driver shader cache (Linux only) | Linux only (not Android) | Leaves the driver shader caches shared when disabled. Only checked while the saved private cache option is enabled. |
+| `EDEN_NX2_VCACHE` | `0` turns off; any other value turns on | Performance → CPU & Memory → Pin Emulation Threads to 3D V-Cache CCD | Windows and Linux (not Android) | Only has an effect on dual-CCD CPUs with asymmetric L3 cache. |
 | `EDEN_NX2_NO_REACTIVE` | `1` (or a value starting with `1`) | Graphics → Advanced → Enable Reactive Flushing | All platforms | Disables reactive flushing for Switch 2 programs only. Other values have no effect. |
 | `EDEN_NX2_NO_SEPARATE_ARRAYS` | `1` disables; unset or `0` enables | None (emulated Vulkan renderer tuning) | All platforms | Keeps large sampled texture arrays in descriptor set 0 instead of the [separate texture array set](../nx2/separate-texture-arrays.mdx). |
-| `EDEN_NX2_COLD_HINT` | `0`/`off`, `low`/`2`, or `1`/`always` | Performance > RAM > Release uploaded guest memory | Linux and Windows; no effect on macOS | On Windows, only paging out is available. |
+| `EDEN_NX2_COLD_HINT` | `0`/`off`, `low`/`2`, or `1`/`always` | Performance → CPU & Memory → Release uploaded guest memory | Linux and Windows; no effect on macOS | On Windows, only paging out is available. |
 
-## Performance > GPU launch arguments
+## Performance → GPU Tuning launch arguments
 
-These variables correspond to checkboxes on the **Performance > GPU** page and the lines it writes to `nx2_switches.txt`. **Open nx2_switches.txt** on that page opens the file in your text editor, creating it if needed. Lines you add outside the managed block are kept when you save the page.
+These switches correspond to checkboxes on the **Performance → GPU Tuning** page and the lines it writes to `nx2_switches.txt`. **Open nx2_switches.txt** on that page opens the file in your text editor, creating it if needed. Lines you add outside the managed block are kept when you save the page.
 
-| Variable | Value | Checkbox | Platforms | Notes |
+| Switch | Value | Checkbox | Platforms | Notes |
 | --- | --- | --- | --- | --- |
 | `EDEN_NX2_SPLIT` | `2` recommended; `1` also starts; `0` off | Run the GPU commands on a second thread | Desktop | Default is on (`2`). The header character is read, so `2` is the normal saved value. |
 | `EDEN_NX2_FENCE_BATCH` | `1` on; `0` off | Release GPU fences in batches | Desktop | Any value other than `0` enables batching. |
@@ -46,22 +53,22 @@ These variables correspond to checkboxes on the **Performance > GPU** page and t
 
 ## Debug knob bits
 
-`Debug Knobs` is the 16-bit mask under **General → Debug**. A set bit normally inverts the matching environment variable's starting value, or forces a fixed value. These bits correspond to environment variables listed on this page:
+`Debug Knobs` is the 16-bit mask under **Debug → Debug**. A set bit normally inverts the matching switch's starting value, or forces a fixed value. These bits correspond to switches listed on this page:
 
-| Bit | Variable | Effect |
+| Bit | Switch | Effect |
 | --- | --- | --- |
 | 1 | `EDEN_NX2_FRAMES_AHEAD` | Toggles the ahead/current-frame present choice. Values starting with `1` run a frame ahead; unset uses per-title defaults described in [Performance](./Performance.mdx#performance-tab-and-nx2-switches). |
-| 3 | `EDEN_NX2_INLINE_DEFER` | Inline writes defer invalidation; on by default, and `EDEN_NX2_INLINE_DEFER=0` turns it off. The bit inverts that value. |
-| 5 | `EDEN_NX2_FLUSH_DRAWS` | Forces submission every 32 native draws, overriding the variable and bit 6. |
-| 6 | `EDEN_NX2_FLUSH_DRAWS` | Forces submission every 512 native draws; ignored when bit 5 is set. The variable itself accepts a number from 32 to 1,048,576. |
-| 9 | `EDEN_NX2_BACK_WAIT` | Present waits for the back thread to finish the frame; off by default, `EDEN_NX2_BACK_WAIT=1` turns it on. The bit inverts that value. |
+| 3 | `EDEN_NX2_INLINE_DEFER` | Inline writes defer invalidation; on by default, and `--set EDEN_NX2_INLINE_DEFER=0` turns it off. The bit inverts that value. |
+| 5 | `EDEN_NX2_FLUSH_DRAWS` | Forces submission every 32 native draws, overriding the switch and bit 6. |
+| 6 | `EDEN_NX2_FLUSH_DRAWS` | Forces submission every 512 native draws; ignored when bit 5 is set. The switch itself accepts a number from 32 to 1,048,576. |
+| 9 | `EDEN_NX2_BACK_WAIT` | Present waits for the back thread to finish the frame; off by default, `--set EDEN_NX2_BACK_WAIT=1` turns it on. The bit inverts that value. |
 | 10 | `EDEN_NX2_HOST_IMPORT` | Inverts the host-import default described above. |
-| 11 | `EDEN_NX2_NAN_SAFE_MIN_MAX` | NaN-safe saturate, clamp, and FMNMX; on by default, and `EDEN_NX2_NAN_SAFE_MIN_MAX=0` turns it off. The bit inverts that value. |
-| 13 | `EDEN_NX2_TERRAIN_TRACE` | Records the bounded terrain resource trace when the variable is non-empty or the bit is set. |
-| 15 | `EDEN_NX2_STRICT_FP_CONTRACT` | Adds strict floating-point contraction and vertex position invariance when the variable starts with `1` or the bit is set. |
+| 11 | `EDEN_NX2_NAN_SAFE_MIN_MAX` | NaN-safe saturate, clamp, and FMNMX; on by default, and `--set EDEN_NX2_NAN_SAFE_MIN_MAX=0` turns it off. The bit inverts that value. |
+| 13 | `EDEN_NX2_TERRAIN_TRACE` | Records the bounded terrain resource trace when the switch is non-empty or the bit is set. |
+| 15 | `EDEN_NX2_STRICT_FP_CONTRACT` | Adds strict floating-point contraction and vertex position invariance when the switch starts with `1` or the bit is set. |
 
 Bits not listed here are set through `Debug Knobs` only. See [Debug Knobs](../Settings.mdx#adding-debug-knobs) for the bitmask itself.
 
-## Other variables
+## Other switches
 
-Variables that are not tied to a settings-window control — diagnostics, dumps, tuning experiments, and test switches — are listed in [Launch Arguments and Environment Flags](../EnvFlags.mdx). Many are described where they apply: [Debug Guidelines](../Debug.mdx), [NX2 Debug MCP](../nx2/debug-mcp.mdx), [GPU Troubleshooting](./GpuTroubleshooting.mdx), [Performance](./Performance.mdx), [NX2 Benchmarks](../nx2/benchmarks.mdx), and [NVN Verification](../developer/nvn-verification.mdx).
+Switches that are not tied to a settings-window control — diagnostics, dumps, tuning experiments, and test switches — are documented where they apply: [Debug Guidelines](../Debug.mdx), [NX2 Debug MCP](../nx2/debug-mcp.mdx), [GPU Troubleshooting](./GpuTroubleshooting.mdx), [Performance](./Performance.mdx), [NX2 Benchmarks](../nx2/benchmarks.mdx), and [NVN Verification](../developer/nvn-verification.mdx).

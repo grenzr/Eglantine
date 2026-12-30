@@ -13,7 +13,7 @@
 #include "audio_core/out/audio_out.h"
 #include "core/core.h"
 #include "core/hle/kernel/k_event.h"
-#include "core/hle/service/audio/errors.h"
+#include "core/hle/service/audio_types.h"
 
 namespace AudioCore::AudioOut {
 

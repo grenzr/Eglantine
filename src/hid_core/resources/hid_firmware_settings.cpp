@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2023 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include "core/hle/service/set/system_settings_server.h"
-#include "core/hle/service/sm/sm.h"
+#include "core/hle/service/set.h"
+#include "core/hle/service/sm.h"
 #include "hid_core/resources/hid_firmware_settings.h"
 
 namespace Service::HID {

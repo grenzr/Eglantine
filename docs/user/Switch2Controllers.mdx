@@ -8,9 +8,21 @@ Eglantine includes a built-in native driver (`switch2_native`) for Nintendo Swit
 - **Switch 2 Pro Controller** over Bluetooth LE and wired USB-C (`057e:2069`).
 - **NSO Switch 2 GameCube Controller** (`057e:2073`) and Switch 2-protocol third-party controllers.
 
+## Joy-Con 2 diagrams
+
+In **Controls**, the top view shows **ZL** or **ZR** above **L** or **R**. In remap mode, select a button in that view to change its binding. For a single Joy-Con 2, select **SL** or **SR** on the side view. The blue rail identifies the left controller and the orange rail identifies the right.
+
 ## Opening Switch 2 Settings
 
 Switch 2 controls live under **Emulation > Configure > Controls > Advanced > Switch 2 Controllers**. The card shows connected controllers, **Find Controllers** / **Stop Searching**, **Join / Split Joy-Con**, Joy-Con 2 mouse options and mouse sensitivity. **Open Settings...** contains the remaining connection, motion, vibration and GL/GR/C settings, while **Show advanced settings** reveals the tuning options in the card. Per-game overrides for Joy-Con 2 mouse and GL/GR/C buttons are available under **Properties > Input**. All settings apply live in-game without restarting and are saved to `qt-config.ini`.
+
+### Host Bonding (Opt-In)
+
+**Bond controllers to this PC (opt-in)** is off by default. When enabled, a successful connection in SYNC pairing mode sends the Switch 2 pseudo-OOB bonding sequence (`0x15/0x01`–`0x15/0x03`) to store this PC's Bluetooth address and LTK in the controller. After bonding, pressing any button reconnects the controller without holding SYNC.
+
+:::warning
+A Switch 2 controller stores only one active host bond. Enabling this option replaces the controller's bond to a Switch 2 console; re-bond to the console when returning to it. The controller must be in SYNC pairing mode (its advertisement carries an all-zero target host) for Eglantine to write the bond.
+:::
 
 ### BLE Scanner Auto-Stop, Pairing & Live Pairing Help
 
@@ -42,10 +54,22 @@ Physical Joy-Con 2 optical sensors feed directly into Eglantine's guest Switch 2
   - **Swap Left/Right Mouse**: Swaps Left and Right optical mouse slots cleanly.
   - **Right-Only Hybrid**: Uses the Right Joy-Con 2 as a mouse while the Left Joy-Con 2 stays a standard gamepad half.
   - **Off**: Disables physical Joy-Con 2 optical mouse input so host PC mouse fallback is used.
-- **Sensitivity**: Scales optical mouse speed linearly from `0.25x` (`25%`) to `3.00x` (`300%`) live in-game without affecting HD Rumble 2.
+- **Sensitivity**: Scales optical mouse speed linearly from `1%` (`0.01x`) to `1000%` (`10.00x`) live in-game without affecting HD Rumble 2.
 - **Optical Stabilizer**: `Raw`, `Stable` (default), or `VStable` delta filtering (in **Controls > Advanced**).
 - **1000 Hz Optical Mouse Smoothing**: Smoothly interpolates BLE optical deltas between reports for high-refresh displays (in **Controls > Advanced**).
 - **Lift-Off Threshold**: Adjusts the surface distance cutoff (`100` to `2500`, default `1000`) so lifting the controller zeroes motion without cursor jumps (in **Controls > Advanced**).
+
+### PC Mouse, Trackpad & Hybrid Modes (No Joy-Con 2 Required)
+
+The **PC Mouse, Trackpad & Hybrid** card in **Configure > Controls > Advanced** configures independent PC mice, laptop trackpads, or Joy-Con 1 controllers taped to a mouse for Players 1–4 without needing a Joy-Con 2.
+
+- **Presets**: Custom / Per-Hand Settings, Native Joy-Con 2 (1:1 Hardware), Single PC Mouse / Laptop Trackpad (Right Hand), Dual PC Mice (Left + Right Independent), Hybrid: Joy-Con 1 Taped to Mouse / Trackpad (Right), or Dual Hybrid: 2x Joy-Con 1 + 2x PC Mice.
+- **Per-hand sensitivity**: Independent `1%–1000%` sensitivity for the left and right PC mouse or trackpad.
+- **Activation**: **Always Active**, **Auto on Motion** with an idle timeout (`50–30000 ms`, default `1000 ms`), or **Toggle (F9)**.
+- **Spoof Joy-Con 2 rail-down IMU**: Synthesizes rail-down gravity orientation while mouse mode is active so angled Joy-Con 1 controllers still pass Switch 2 orientation checks; real gyro stays live.
+- **Bind Mice & Live Test…**: Opens per-player, per-hand binding for each PC mouse or hybrid Joy-Con 1, with a live movement preview and rotation/invert options.
+
+For *Super Mario Galaxy 1 & 2* (Switch 2), the per-game properties window adds a **Galaxy Mouse & Co-op** tab with player routing, co-op presets, grip actions, hotkeys, and copy-to-other-title controls. The in-game Galaxy overlay shows the active mouse routing state.
 
 ### 9-Axis / 6-Axis Gyro & Dual Joy-Con Gyro (DJG)
 
@@ -68,12 +92,26 @@ Eglantine enables Joy-Con 2 Charging Grip back buttons (`0x08:0x02`) automatical
 - **Joy-Con 2 HD Rumble 2 Strength (`0%–150%`, default `100%`)** (`switch2_jc2_rumble_strength`): Scales Joy-Con 2 amplitude cleanly with a smooth soft-limiter above `100%` into the hard combined-band ceiling (`lf_amp + hf_amp <= 450 / 1023`) enforced last so Joy-Con 2 actuators can never mechanically rattle.
 - **Pro Controller 2 HD Rumble 2 Strength (`0%–150%`, default `100%`)** (`switch2_pro2_rumble_strength`): Independent strength slider for Pro Controller 2's larger LRAs (bounded by the console `1002 / 1023` combined cap). All three sliders live under **Configure > Controls > Advanced** (and **Controls > Vibration > HD Rumble...**) under dedicated `switch2_*` INI keys, completely isolated from legacy `Controls.hd_rumble_gain` / `Controls.hd_rumble_low_boost`.
 
+### Find Controller (HD Rumble 2 Locator)
+
+Every connected Switch 2 controller can play an audible HD Rumble 2 locating signal from the **Find Controller** row in the Switch 2 Controllers card or the **HD Rumble (RenHDrum)** dialog:
+
+- **Click** a controller for a short tactile vibrate pulse.
+- **Press and hold** (over `250 ms`) for a continuous audible locating chirp.
+- **Ring 5s** plays a hands-free 5-second chirp and can be stopped early; the button text changes to **Stop** while active.
+
+Offline controllers are disabled with a note that HD Rumble 2 locating does not apply to Switch 1 or non-Switch 2 controllers.
+
 ### Power, Sleep & PC Suspend/Resume
 
 - **Put Switch 2 Controllers to Sleep**: Sends the Switch 2 BLE power-off/sleep sequence (`0x01:0x06` / `0x06:0x02`) and cleanly disconnects all connected wireless Switch 2 controllers.
 - **Sleep Controllers on Exit / PC Sleep** (default ON): Automatically puts connected wireless Switch 2 controllers to sleep when Eglantine exits or Windows enters suspend (`WM_POWERBROADCAST`), and restarts Bluetooth discovery automatically on resume.
 - **Inactivity Sleep Timer** (`Off`, `5`, `10`, `15`, or `30` minutes): Automatically puts idle wireless controllers to sleep to preserve battery.
 - **Single-Half Recovery**: If one Joy-Con 2 in a Dual pair sleeps or drops, only that half's buttons, stick, mouse sensor, and rumble are cleared; waking it with any button reattaches it to the same Player slot and LED.
+
+### Linux BLE Connection Parameters and Reconnect Backoff
+
+On Linux, Eglantine requests the known-good fixed `7.5 ms` connection interval with zero latency and a `420 ms` supervision timeout through the Bluetooth management interface before connecting, so input reports and motion stay paced. Failed connection attempts back off from `1 s` up to `15 s` to avoid triggering the controller's multi-second connection cooldown, and the scanner does not contact a controller that already has a live session.
 
 ### Optional Windows 133 Hz Mode (WinUSB Direct HCI)
 

@@ -36,6 +36,7 @@ public:
 
     ResultStatus ReadRomFS(FileSys::VirtualFile& out_file) override;
     ResultStatus ReadProgramRomFS(u64 program_id, FileSys::VirtualFile& out_file) override;
+    ResultStatus ReadExeFS(Core::System& system, FileSys::VirtualDir& out_exefs) override;
     ResultStatus ReadUpdateRaw(FileSys::VirtualFile& out_file) override;
     bool IsRomFSUpdatable() const override;
     ResultStatus ReadProgramId(u64& out_program_id) override;

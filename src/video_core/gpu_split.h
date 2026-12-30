@@ -121,6 +121,22 @@ public:
     static bool WritePipeEnabled();
     void StateMethodRun(Tegra::Engines::EngineInterface* engine, u32 method, const u32* arguments,
                         u32 count, Effect effect);
+    void CbDataWrite(Tegra::Engines::EngineInterface* engine, const Tegra::MemoryManager& memory,
+                     u32 slot, GPUVAddr gpu_addr, u32 value, Effect effect);
+    [[nodiscard]] bool CbDataAppends(const Tegra::Engines::EngineInterface* engine,
+                                     GPUVAddr gpu_addr) const {
+        return cb_data_count == 0 ||
+               (cb_data_count < MaxCbWords && cb_data_engine == engine &&
+                gpu_addr == cb_data_start_addr + u64{cb_data_count} * sizeof(u32));
+    }
+    [[nodiscard]] bool HasCbData() const {
+        return cb_data_count != 0;
+    }
+    void FlushCbData() {
+        if (HasCbData()) [[unlikely]] {
+            FlushCbDataSlow();
+        }
+    }
     static bool AcquireKnownReleaseEnabled();
     static bool PayloadReleaseSynchronous(bool is_fence);
     static constexpr u64 AutoMethodKind = ~u64{0};
@@ -130,6 +146,7 @@ public:
     void Method(Tegra::Engines::EngineInterface *engine, u32 method, u32 argument, bool is_last,
                 const GPUVAddr *segment, Effect effect = Effect::Unknown,
                 u64 kind = AutoMethodKind) {
+        FlushCbData();
         SelectEngine(engine);
         const size_t words = segment != nullptr ? 2 : 1;
         u64* const entry = Reserve(words);
@@ -148,6 +165,7 @@ public:
                      Effect effect = Effect::Unknown);
     void MacroWrite(Tegra::Engines::EngineInterface *engine, u32 method, u32 argument,
                     Effect effect = Effect::Unknown, u64 kind = AutoMethodKind) {
+        FlushCbData();
         SelectEngine(engine);
         u64* const entry = Reserve(1);
         entry[0] =
@@ -173,9 +191,29 @@ public:
         Commit(count, effect);
     }
 
+    void FinishMacro(Tegra::Engines::EngineInterface* engine, Effect effect) {
+        FlushCbData();
+        SelectEngine(engine);
+        u64* const entry = Reserve(1);
+        entry[0] = static_cast<u64>(Kind::FinishMacro);
+        Commit(1, effect);
+    }
+
+    void AddInstances(Tegra::Engines::EngineInterface* engine, u32 count) {
+        if (count == 0) {
+            return;
+        }
+        FlushCbData();
+        SelectEngine(engine);
+        u64* const entry = Reserve(1);
+        entry[0] = static_cast<u64>(Kind::AddInstances) | (u64{count} << 32);
+        Commit(1, Effect::None);
+    }
+
     bool RepeatableMethod(Tegra::Engines::EngineInterface *engine, u32 method, u32 argument,
                           bool is_last, bool direct, Effect effect, bool verify,
                           bool instance_pairs = false) {
+        FlushCbData();
         const u64 word = static_cast<u64>(Kind::Method) |
                          (direct ? IsLast | Direct : (is_last ? IsLast : 0)) |
                          (u64{method & 0xffff} << 8) | (u64{argument} << 32);
@@ -211,6 +249,7 @@ public:
 
     bool RepeatInstanceCount(Tegra::Engines::EngineInterface *engine, u32 argument, bool is_last,
                              bool direct, Effect effect) {
+        FlushCbData();
         if (instance_pair_end != write_position || engine != front_engine ||
             published_local >= write_position) {
             return false;
@@ -229,6 +268,7 @@ public:
     template <typename Func>
     void Defer(const Func& func, Effect effect = Effect::Unknown, u64 flags = 0) {
         static_assert(std::is_trivially_copyable_v<Func> && alignof(Func) <= alignof(u64));
+        FlushCbData();
         constexpr size_t payload = (sizeof(Func) + sizeof(u64) - 1) / sizeof(u64);
         u64* const entry = Reserve(2 + payload);
         entry[0] = static_cast<u64>(Kind::Call) | flags | (u64{payload} << 8);
@@ -256,13 +296,24 @@ public:
     void WaitForPending(DrainSite site = DrainSite::Other);
 
     void NoteWriter() {
+        FlushCbData();
         last_writer_position = write_position;
         if (eager_publish) {
             Publish();
         }
     }
+    void NoteUnplacedWrite() {
+        last_writer_position = write_position;
+        writes.Entry(Effect::Gpu, write_position);
+        if (eager_publish) {
+            Publish();
+        }
+    }
+    bool NotePlacedWriter(DAddr device_begin, u64 size);
+    bool NotePlacedWriter(const Tegra::MemoryManager& memory, GPUVAddr address, u64 size);
     bool WaitForWriters();
     void NoteSync() {
+        FlushCbData();
         NoteSync(write_position);
     }
     void NoteSync(u64 position) {
@@ -273,6 +324,10 @@ public:
                    WriteKind kind = WriteKind::Other);
     void NoteRelease(const Tegra::MemoryManager& memory, GPUVAddr address, u64 size, u32 value,
                      bool synchronous, bool mirror = false);
+    void NoteUnknownWrite() {
+        FlushCbData();
+        writes.Entry(Effect::Unknown, write_position);
+    }
     void NoteSemaphoreWrite(u64 device_address, u32 payload, bool known);
     void NoteMirrorSemaphoreWrite(u64 device_address, u32 payload, bool known);
     struct QueuedSemaphoreWrite {
@@ -304,12 +359,14 @@ public:
     }
     void NoteDeviceRange(u64 begin, u64 size) {
         if (size != 0) {
+            FlushCbData();
             writes.Write(begin, begin + size, write_position, WriteKind::Other);
         }
     }
     u64 SettleWrites();
     u64 RetireWrites();
     void NoteAsyncWrite(u64 begin, u64 size) {
+        FlushCbData();
         for (u64 slot = begin >> 4; slot <= (begin + size - 1) >> 4; ++slot) {
             async_writes[AsyncWriteBucket(slot)] = write_position;
         }
@@ -341,6 +398,7 @@ public:
         return writes;
     }
     bool WaitUntil(u64 position, DrainSite site) {
+        FlushCbData();
         return WaitFor((std::min)(position, write_position), site);
     }
     bool WaitUntilOnEngine(u64 position, DrainSite site) {
@@ -359,6 +417,9 @@ private:
         StateMethod,
         MaxwellMethod,
         StateBlock,
+        CbData,
+        AddInstances,
+        FinishMacro,
     };
     static Kind MethodKind(const Tegra::Engines::EngineInterface* engine, u32 method,
                            bool has_segment);
@@ -414,6 +475,7 @@ private:
         }
     }
     void SwitchEngine(Tegra::Engines::EngineInterface* engine);
+    void FlushCbDataSlow();
     bool WaitFor(u64 target, DrainSite site);
 
     void Backoff(u32 spins, u64 target);
@@ -479,6 +541,15 @@ private:
     u64 instance_pair_end{~u64{0}};
     size_t publish_every{PublishEvery};
     Tegra::Engines::EngineInterface* front_engine{};
+    static constexpr u32 MaxCbWords = 64;
+    Tegra::Engines::EngineInterface* cb_data_engine{};
+    const Tegra::MemoryManager* cb_data_memory{};
+    GPUVAddr cb_data_start_addr{};
+    Effect cb_data_effect{Effect::None};
+    std::array<u32, MaxCbWords> cb_data_words{};
+    std::array<u8, 16> cb_data_slot_last{};
+    u32 cb_data_count{};
+    u16 cb_data_slot_mask{};
 
     alignas(128) Tegra::Engines::EngineInterface *back_engine{};
     u64 verify_previous{};

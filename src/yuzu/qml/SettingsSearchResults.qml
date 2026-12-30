@@ -5,28 +5,32 @@ import QtQuick
 
 Item {
     id: root
+    readonly property int rowHeight: Math.max(44, theme.fontSize * 2 + 16)
+    implicitWidth: 380
+    implicitHeight: settingsSearch.resultCount === 0 ? 64
+                    : theme.controlSpacing * 2 + Math.min(settingsSearch.resultCount, 6) * (rowHeight + list.spacing)
 
     Rectangle {
         anchors.fill: parent
-        radius: 6
-        color: settingsSearch.panelColor
+        radius: theme.compactRadius
+        color: theme.window
         border.width: 1
-        border.color: settingsSearch.borderColor
+        border.color: theme.border
         clip: true
 
         ListView {
             id: list
             anchors.fill: parent
-            anchors.margins: 6
+            anchors.margins: theme.controlSpacing
             spacing: 2
             clip: true
             model: settingsSearch.results
 
             delegate: Rectangle {
                 width: list.width
-                height: 44
-                radius: 4
-                color: rowMouse.containsMouse ? settingsSearch.resultHoverColor : "transparent"
+                height: root.rowHeight
+                radius: theme.smallRadius
+                color: rowMouse.containsMouse ? theme.alternateBase : "transparent"
 
                 Text {
                     anchors.left: parent.left
@@ -36,8 +40,8 @@ Item {
                     anchors.leftMargin: 8
                     anchors.rightMargin: 8
                     text: modelData.title
-                    color: settingsSearch.textColor
-                    font.pixelSize: 13
+                    color: theme.text
+                    font.pixelSize: theme.fontSize
                     elide: Text.ElideRight
                 }
 
@@ -49,8 +53,8 @@ Item {
                     anchors.leftMargin: 8
                     anchors.rightMargin: 8
                     text: modelData.path
-                    color: settingsSearch.placeholderColor
-                    font.pixelSize: 11
+                    color: theme.placeholderText
+                    font.pixelSize: theme.fontSize - 2
                     elide: Text.ElideRight
                 }
 
@@ -67,8 +71,8 @@ Item {
             anchors.centerIn: parent
             visible: settingsSearch.resultCount === 0
             text: qsTr("No settings found")
-            color: settingsSearch.placeholderColor
-            font.pixelSize: 13
+            color: theme.placeholderText
+            font.pixelSize: theme.fontSize
         }
     }
 }

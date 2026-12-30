@@ -22,7 +22,7 @@
 #include "core/file_sys/romfs_factory.h"
 #include "core/file_sys/vfs/vfs_vector.h"
 #include "core/hle/kernel/k_process.h"
-#include "core/hle/service/filesystem/filesystem.h"
+#include "core/hle/service/filesystem_types.h"
 #include "core/loader/deconstructed_rom_directory.h"
 
 namespace Loader {
@@ -302,6 +302,16 @@ ResultStatus AppLoader_NUP::ReadProgramRomFS(u64 program_id, FileSys::VirtualFil
         return ResultStatus::ErrorNoRomFS;
     }
     return ResultStatus::Success;
+}
+
+ResultStatus AppLoader_NUP::ReadExeFS(Core::System& system, FileSys::VirtualDir& out_exefs) {
+    if (nup->GetStatus() != ResultStatus::Success) {
+        return nup->GetStatus();
+    }
+    if (!has_program || secondary_loader == nullptr) {
+        return ResultStatus::ErrorNUPNoBasePackage;
+    }
+    return secondary_loader->ReadExeFS(system, out_exefs);
 }
 
 bool AppLoader_NUP::IsRomFSUpdatable() const {

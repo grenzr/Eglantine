@@ -227,6 +227,9 @@ void NSP::ReadNCAs(const std::vector<VirtualFile>& files) {
         }
 
         const auto nca = std::make_shared<NCA>(outer_file);
+        if (!nca->HasParsedHeader()) {
+            continue;
+        }
         if (nca->GetStatus() != Loader::ResultStatus::Success || nca->GetSubdirectories().empty()) {
             program_status[nca->GetTitleId()] = nca->GetStatus();
             continue;
@@ -270,6 +273,12 @@ void NSP::ReadNCAs(const std::vector<VirtualFile>& files) {
                 }
 
                 auto next_nca = std::make_shared<NCA>(std::move(next_file));
+                if (!next_nca->HasParsedHeader()) {
+                    if (rec.type == ContentRecordType::Program) {
+                        program_status.try_emplace(cnmt.GetTitleID(), next_nca->GetStatus());
+                    }
+                    continue;
+                }
 
                 if (next_nca->GetType() == NCAContentType::Program) {
                     program_status[next_nca->GetTitleId()] = next_nca->GetStatus();

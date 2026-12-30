@@ -8,7 +8,7 @@
 #include <span>
 
 #include "audio_core/audio_core.h"
-#include "audio_core/common/feature_support.h"
+#include "audio_core/common.h"
 #include "audio_core/renderer/audio_device.h"
 #include "audio_core/sink/sink.h"
 #include "core/core.h"

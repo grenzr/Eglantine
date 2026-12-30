@@ -1,0 +1,576 @@
+diff --git a/src/os/horizon/kernel/files.cmake b/src/os/horizon/kernel/files.cmake
+index 334e5fd..56a01cc 100644
+--- a/src/os/horizon/kernel/files.cmake
++++ b/src/os/horizon/kernel/files.cmake
+@@ -7,6 +7,8 @@
+ include(${CMAKE_CURRENT_LIST_DIR}/../../../core/sched/files.cmake)
+ list(APPEND XSPE_LISP
+     ${CMAKE_CURRENT_LIST_DIR}/package.lisp
++    ${CMAKE_CURRENT_LIST_DIR}/types.lisp
++    ${CMAKE_CURRENT_LIST_DIR}/version.lisp
+     ${CMAKE_CURRENT_LIST_DIR}/svc.lisp
+     ${CMAKE_CURRENT_LIST_DIR}/thread.lisp
+     ${CMAKE_CURRENT_LIST_DIR}/sync.lisp
+diff --git a/src/os/horizon/kernel/types.lisp b/src/os/horizon/kernel/types.lisp
+new file mode 100644
+index 0000000..15a63ee
+--- /dev/null
++++ b/src/os/horizon/kernel/types.lisp
+@@ -0,0 +1,541 @@
++;;;; types.lisp - the enumerations, constants and structures of Horizon's supervisor calls.
++;;;; SPDX-License-Identifier: GPL-3.0-or-later
++;;;; Copyright 2026 Eglantine Emulator Project
++;;;; SPDX-License-Identifier: GPL-2.0-or-later
++;;;; Copyright 2020 yuzu Emulator Project
++
++(in-package :os.horizon.kernel)
++
++(defvar *hos-types* nil "the declarations of this file and version.lisp, newest first")
++
++(defmacro defhos-alias (&whole form &rest args) (declare (ignore args)) `(push ',form *hos-types*))
++(defmacro defhos-constant (&whole form &rest args) (declare (ignore args)) `(push ',form *hos-types*))
++(defmacro defhos-enum (&whole form &rest args) (declare (ignore args)) `(push ',form *hos-types*))
++(defmacro defhos-struct (&whole form &rest args) (declare (ignore args)) `(push ',form *hos-types*))
++(defmacro defhos-union (&whole form &rest args) (declare (ignore args)) `(push ',form *hos-types*))
++(defmacro defhos-namespace (&whole form &rest args) (declare (ignore args)) `(push ',form *hos-types*))
++
++(defhos-alias "Handle" "u32")
++
++(defhos-enum "MemoryState" :type "u32" :flags t
++  ("Free" #x00)
++  ("Io" #x01)
++  ("Static" #x02)
++  ("Code" #x03)
++  ("CodeData" #x04)
++  ("Normal" #x05)
++  ("Shared" #x06)
++  ("Alias" #x07)
++  ("AliasCode" #x08)
++  ("AliasCodeData" #x09)
++  ("Ipc" #x0A)
++  ("Stack" #x0B)
++  ("ThreadLocal" #x0C)
++  ("Transferred" #x0D)
++  ("SharedTransferred" #x0E)
++  ("SharedCode" #x0F)
++  ("Inaccessible" #x10)
++  ("NonSecureIpc" #x11)
++  ("NonDeviceIpc" #x12)
++  ("Kernel" #x13)
++  ("GeneratedCode" #x14)
++  ("CodeOut" #x15)
++  ("Coverage" #x16)
++  ("Insecure" #x17))
++
++(defhos-enum "MemoryAttribute" :type "u32" :flags t
++  ("Locked" (ash 1 0))
++  ("IpcLocked" (ash 1 1))
++  ("DeviceShared" (ash 1 2))
++  ("Uncached" (ash 1 3))
++  ("PermissionLocked" (ash 1 4))
++  ("GpuAccessible" (ash 1 5)))
++
++(defhos-enum "MemoryPermission" :type "u32" :flags t
++  ("None" (ash 0 0))
++  ("Read" (ash 1 0))
++  ("Write" (ash 1 1))
++  ("Execute" (ash 1 2))
++  ("ReadWrite" (logior "Read" "Write"))
++  ("ReadExecute" (logior "Read" "Execute"))
++  ("DontCare" (ash 1 28)))
++
++(defhos-enum "SignalType" :type "u32"
++  ("Signal" 0)
++  ("SignalAndIncrementIfEqual" 1)
++  ("SignalAndModifyByWaitingCountIfEqual" 2))
++
++(defhos-enum "ArbitrationType" :type "u32"
++  ("WaitIfLessThan" 0)
++  ("DecrementAndWaitIfLessThan" 1)
++  ("WaitIfEqual" 2)
++  ("WaitIfEqual64" 3))
++
++(defhos-enum "YieldType" :type "s64"
++  ("WithoutCoreMigration" 0)
++  ("WithCoreMigration" -1)
++  ("ToAnyThread" -2))
++
++(defhos-enum "ThreadExitReason" :type "u32"
++  ("ExitThread" 0)
++  ("TerminateThread" 1)
++  ("ExitProcess" 2)
++  ("TerminateProcess" 3))
++
++(defhos-enum "ThreadActivity" :type "u32"
++  ("Runnable" 0)
++  ("Paused" 1))
++
++(defhos-constant "IdealCoreDontCare" "s32" -1)
++
++(defhos-constant "IdealCoreUseProcessValue" "s32" -2)
++
++(defhos-constant "IdealCoreNoUpdate" "s32" -3)
++
++(defhos-constant "LowestThreadPriority" "s32" 63)
++
++(defhos-constant "HighestThreadPriority" "s32" 0)
++
++(defhos-constant "SystemThreadPriorityHighest" "s32" 16)
++
++(defhos-enum "ProcessState" :type "u32"
++  ("Created" 0)
++  ("CreatedAttached" 1)
++  ("Running" 2)
++  ("Crashed" 3)
++  ("RunningAttached" 4)
++  ("Terminating" 5)
++  ("Terminated" 6)
++  ("DebugBreak" 7))
++
++(defhos-enum "ProcessExitReason" :type "u32"
++  ("ExitProcess" 0)
++  ("TerminateProcess" 1)
++  ("Exception" 2))
++
++(defhos-constant "ThreadLocalRegionSize" "size_t" #x200)
++
++(defhos-struct "PageInfo"
++  (("flags" "u32")))
++
++(defhos-enum "InfoType" :type "u32"
++  ("CoreMask" 0)
++  ("PriorityMask" 1)
++  ("AliasRegionAddress" 2)
++  ("AliasRegionSize" 3)
++  ("HeapRegionAddress" 4)
++  ("HeapRegionSize" 5)
++  ("TotalMemorySize" 6)
++  ("UsedMemorySize" 7)
++  ("DebuggerAttached" 8)
++  ("ResourceLimit" 9)
++  ("IdleTickCount" 10)
++  ("RandomEntropy" 11)
++  ("AslrRegionAddress" 12)
++  ("AslrRegionSize" 13)
++  ("StackRegionAddress" 14)
++  ("StackRegionSize" 15)
++  ("SystemResourceSizeTotal" 16)
++  ("SystemResourceSizeUsed" 17)
++  ("ProgramId" 18)
++  ("InitialProcessIdRange" 19)
++  ("UserExceptionContextAddress" 20)
++  ("TotalNonSystemMemorySize" 21)
++  ("UsedNonSystemMemorySize" 22)
++  ("IsApplication" 23)
++  ("FreeThreadCount" 24)
++  ("ThreadTickCount" 25)
++  ("IsSvcPermitted" 26)
++  ("IoRegionHint" 27)
++  ("AliasRegionExtraSize" 28)
++  ("Nx2RegionAddress" 29)
++  ("Nx2RegionSize" 30)
++  ("Nx2RemoteMemorySize" 31)
++  ("Nx2RemoteMemoryUsed" 32)
++  ("Nx2VammSize" 33)
++  ("TransferMemoryHint" 34)
++  ("Unknown37" 37)
++  ("Unknown38" 38)
++  ("MesosphereMeta" 65000)
++  ("MesosphereCurrentProcess" 65001))
++
++(defhos-enum "BreakReason" :type "u32" :flags t
++  ("Panic" 0)
++  ("Assert" 1)
++  ("User" 2)
++  ("PreLoadDll" 3)
++  ("PostLoadDll" 4)
++  ("PreUnloadDll" 5)
++  ("PostUnloadDll" 6)
++  ("CppException" 7)
++  ("NotificationOnlyFlag" #x80000000))
++
++(defhos-enum "DebugEvent" :type "u32"
++  ("CreateProcess" 0)
++  ("CreateThread" 1)
++  ("ExitProcess" 2)
++  ("ExitThread" 3)
++  ("Exception" 4))
++
++(defhos-enum "DebugThreadParam" :type "u32"
++  ("Priority" 0)
++  ("State" 1)
++  ("IdealCore" 2)
++  ("CurrentCore" 3)
++  ("AffinityMask" 4))
++
++(defhos-enum "DebugException" :type "u32"
++  ("UndefinedInstruction" 0)
++  ("InstructionAbort" 1)
++  ("DataAbort" 2)
++  ("AlignmentFault" 3)
++  ("DebuggerAttached" 4)
++  ("BreakPoint" 5)
++  ("UserBreak" 6)
++  ("DebuggerBreak" 7)
++  ("UndefinedSystemCall" 8)
++  ("MemorySystemError" 9))
++
++(defhos-enum "DebugEventFlag" :type "u32"
++  ("Stopped" (ash 1 0)))
++
++(defhos-enum "BreakPointType" :type "u32"
++  ("HardwareInstruction" 0)
++  ("HardwareData" 1))
++
++(defhos-enum "HardwareBreakPointRegisterName" :type "u32"
++  ("I0" 0)
++  ("I1" 1)
++  ("I2" 2)
++  ("I3" 3)
++  ("I4" 4)
++  ("I5" 5)
++  ("I6" 6)
++  ("I7" 7)
++  ("I8" 8)
++  ("I9" 9)
++  ("I10" 10)
++  ("I11" 11)
++  ("I12" 12)
++  ("I13" 13)
++  ("I14" 14)
++  ("I15" 15)
++  ("D0" 16)
++  ("D1" 17)
++  ("D2" 18)
++  ("D3" 19)
++  ("D4" 20)
++  ("D5" 21)
++  ("D6" 22)
++  ("D7" 23)
++  ("D8" 24)
++  ("D9" 25)
++  ("D10" 26)
++  ("D11" 27)
++  ("D12" 28)
++  ("D13" 29)
++  ("D14" 30)
++  ("D15" 31))
++
++(defhos-namespace "lp64"
++  (defhos-struct "LastThreadContext"
++    (("fp" "u64")
++     ("sp" "u64")
++     ("lr" "u64")
++     ("pc" "u64")))
++  (defhos-struct "PhysicalMemoryInfo"
++    (("physical_address" "u64")
++     ("virtual_address" "u64")
++     ("size" "u64")))
++  (defhos-struct "DebugInfoCreateProcess"
++    (("program_id" "u64")
++     ("process_id" "u64")
++     ("name" (array char #xC))
++     ("flags" "u32")
++     ("user_exception_context_address" "u64")))
++  (defhos-struct "DebugInfoCreateThread"
++    (("thread_id" "u64")
++     ("tls_address" "u64")))
++  (defhos-struct "DebugInfoExitProcess"
++    (("reason" "ProcessExitReason")))
++  (defhos-struct "DebugInfoExitThread"
++    (("reason" "ThreadExitReason")))
++  (defhos-struct "DebugInfoUndefinedInstructionException"
++    (("insn" "u32")))
++  (defhos-struct "DebugInfoDataAbortException"
++    (("address" "u64")))
++  (defhos-struct "DebugInfoAlignmentFaultException"
++    (("address" "u64")))
++  (defhos-struct "DebugInfoBreakPointException"
++    (("type" "BreakPointType")
++     ("address" "u64")))
++  (defhos-struct "DebugInfoUserBreakException"
++    (("break_reason" "BreakReason")
++     ("address" "u64")
++     ("size" "u64")))
++  (defhos-struct "DebugInfoDebuggerBreakException"
++    (("active_thread_ids" (array u64 4))))
++  (defhos-struct "DebugInfoUndefinedSystemCallException"
++    (("id" "u32")))
++  (defhos-union "DebugInfoSpecificException"
++    (("undefined_instruction" "DebugInfoUndefinedInstructionException")
++     ("data_abort" "DebugInfoDataAbortException")
++     ("alignment_fault" "DebugInfoAlignmentFaultException")
++     ("break_point" "DebugInfoBreakPointException")
++     ("user_break" "DebugInfoUserBreakException")
++     ("debugger_break" "DebugInfoDebuggerBreakException")
++     ("undefined_system_call" "DebugInfoUndefinedSystemCallException")
++     ("raw" "u64")))
++  (defhos-struct "DebugInfoException"
++    (("type" "DebugException")
++     ("address" "u64")
++     ("specific" "DebugInfoSpecificException")))
++  (defhos-union "DebugInfo"
++    (("create_process" "DebugInfoCreateProcess")
++     ("create_thread" "DebugInfoCreateThread")
++     ("exit_process" "DebugInfoExitProcess")
++     ("exit_thread" "DebugInfoExitThread")
++     ("exception" "DebugInfoException")))
++  (defhos-struct "DebugEventInfo" :min-size #x40
++    (("type" "DebugEvent")
++     ("flags" "u32")
++     ("thread_id" "u64")
++     ("info" "DebugInfo")))
++  (defhos-struct "SecureMonitorArguments" :size #x40
++    (("r" (array u64 8)))))
++
++(defhos-namespace "ilp32"
++  (defhos-struct "LastThreadContext"
++    (("fp" "u32")
++     ("sp" "u32")
++     ("lr" "u32")
++     ("pc" "u32")))
++  (defhos-struct "PhysicalMemoryInfo"
++    (("physical_address" "u64")
++     ("virtual_address" "u32")
++     ("size" "u32")))
++  (defhos-struct "DebugInfoCreateProcess"
++    (("program_id" "u64")
++     ("process_id" "u64")
++     ("name" (array char #xC))
++     ("flags" "u32")
++     ("user_exception_context_address" "u32")))
++  (defhos-struct "DebugInfoCreateThread"
++    (("thread_id" "u64")
++     ("tls_address" "u32")))
++  (defhos-struct "DebugInfoExitProcess"
++    (("reason" "ProcessExitReason")))
++  (defhos-struct "DebugInfoExitThread"
++    (("reason" "ThreadExitReason")))
++  (defhos-struct "DebugInfoUndefinedInstructionException"
++    (("insn" "u32")))
++  (defhos-struct "DebugInfoDataAbortException"
++    (("address" "u32")))
++  (defhos-struct "DebugInfoAlignmentFaultException"
++    (("address" "u32")))
++  (defhos-struct "DebugInfoBreakPointException"
++    (("type" "BreakPointType")
++     ("address" "u32")))
++  (defhos-struct "DebugInfoUserBreakException"
++    (("break_reason" "BreakReason")
++     ("address" "u32")
++     ("size" "u32")))
++  (defhos-struct "DebugInfoDebuggerBreakException"
++    (("active_thread_ids" (array u64 4))))
++  (defhos-struct "DebugInfoUndefinedSystemCallException"
++    (("id" "u32")))
++  (defhos-union "DebugInfoSpecificException"
++    (("undefined_instruction" "DebugInfoUndefinedInstructionException")
++     ("data_abort" "DebugInfoDataAbortException")
++     ("alignment_fault" "DebugInfoAlignmentFaultException")
++     ("break_point" "DebugInfoBreakPointException")
++     ("user_break" "DebugInfoUserBreakException")
++     ("debugger_break" "DebugInfoDebuggerBreakException")
++     ("undefined_system_call" "DebugInfoUndefinedSystemCallException")
++     ("raw" "u64")))
++  (defhos-struct "DebugInfoException"
++    (("type" "DebugException")
++     ("address" "u32")
++     ("specific" "DebugInfoSpecificException")))
++  (defhos-union "DebugInfo"
++    (("create_process" "DebugInfoCreateProcess")
++     ("create_thread" "DebugInfoCreateThread")
++     ("exit_process" "DebugInfoExitProcess")
++     ("exit_thread" "DebugInfoExitThread")
++     ("exception" "DebugInfoException")))
++  (defhos-struct "DebugEventInfo"
++    (("type" "DebugEvent")
++     ("flags" "u32")
++     ("thread_id" "u64")
++     ("info" "DebugInfo")))
++  (defhos-struct "SecureMonitorArguments" :size #x20
++    (("r" (array u32 8)))))
++
++(defhos-struct "ThreadContext" :size #x320
++  (("r" (array u64 29))
++   ("fp" "u64")
++   ("lr" "u64")
++   ("sp" "u64")
++   ("pc" "u64")
++   ("pstate" "u32")
++   ("padding" "u32")
++   ("v" (array u128 32))
++   ("fpcr" "u32")
++   ("fpsr" "u32")
++   ("tpidr" "u64")))
++
++(defhos-struct "MemoryInfo"
++  (("base_address" "u64")
++   ("size" "u64")
++   ("state" "MemoryState")
++   ("attribute" "MemoryAttribute")
++   ("permission" "MemoryPermission")
++   ("ipc_count" "u32")
++   ("device_count" "u32")
++   ("padding" "u32")))
++
++(defhos-enum "LimitableResource" :type "u32"
++  ("PhysicalMemoryMax" 0)
++  ("ThreadCountMax" 1)
++  ("EventCountMax" 2)
++  ("TransferMemoryCountMax" 3)
++  ("SessionCountMax" 4)
++  ("Count"))
++
++(defhos-enum "IoPoolType" :type "u32"
++  ("Count" 0))
++
++(defhos-enum "MemoryMapping" :type "u32"
++  ("IoRegister" 0)
++  ("Uncached" 1)
++  ("Memory" 2))
++
++(defhos-enum "MapDeviceAddressSpaceFlag" :type "u32" :flags t
++  ("None" (ash 0 0))
++  ("NotIoRegister" (ash 1 0)))
++
++(defhos-union "MapDeviceAddressSpaceOption"
++  (("raw" "u32")
++   ("permission" (bits 0 16 "MemoryPermission"))
++   ("flags" (bits 16 1 "MapDeviceAddressSpaceFlag"))
++   ("reserved" (bits 17 15 "u32"))))
++
++(defhos-enum "KernelDebugType" :type "u32"
++  ("Thread" 0)
++  ("ThreadCallStack" 1)
++  ("KernelObject" 2)
++  ("Handle_" 3)
++  ("Memory" 4)
++  ("PageTable" 5)
++  ("CpuUtilization" 6)
++  ("Process" 7)
++  ("SuspendProcess" 8)
++  ("ResumeProcess" 9)
++  ("Port" 10))
++
++(defhos-enum "KernelTraceState" :type "u32"
++  ("Disabled" 0)
++  ("Enabled" 1))
++
++(defhos-enum "CodeMemoryOperation" :type "u32"
++  ("Map" 0)
++  ("MapToOwner" 1)
++  ("Unmap" 2)
++  ("UnmapFromOwner" 3))
++
++(defhos-enum "InterruptType" :type "u32"
++  ("Edge" 0)
++  ("Level" 1))
++
++(defhos-enum "DeviceName"
++  ("Afi" 0)
++  ("Avpc" 1)
++  ("Dc" 2)
++  ("Dcb" 3)
++  ("Hc" 4)
++  ("Hda" 5)
++  ("Isp2" 6)
++  ("MsencNvenc" 7)
++  ("Nv" 8)
++  ("Nv2" 9)
++  ("Ppcs" 10)
++  ("Sata" 11)
++  ("Vi" 12)
++  ("Vic" 13)
++  ("XusbHost" 14)
++  ("XusbDev" 15)
++  ("Tsec" 16)
++  ("Ppcs1" 17)
++  ("Dc1" 18)
++  ("Sdmmc1a" 19)
++  ("Sdmmc2a" 20)
++  ("Sdmmc3a" 21)
++  ("Sdmmc4a" 22)
++  ("Isp2b" 23)
++  ("Gpu" 24)
++  ("Gpub" 25)
++  ("Ppcs2" 26)
++  ("Nvdec" 27)
++  ("Ape" 28)
++  ("Se" 29)
++  ("Nvjpg" 30)
++  ("Hc1" 31)
++  ("Se1" 32)
++  ("Axiap" 33)
++  ("Etr" 34)
++  ("Tsecb" 35)
++  ("Tsec1" 36)
++  ("Tsecb1" 37)
++  ("Nvdec1" 38)
++  ("Count"))
++
++(defhos-enum "SystemInfoType" :type "u32"
++  ("TotalPhysicalMemorySize" 0)
++  ("UsedPhysicalMemorySize" 1)
++  ("InitialProcessIdRange" 2))
++
++(defhos-enum "ProcessInfoType" :type "u32"
++  ("ProcessState" 0))
++
++(defhos-enum "ProcessActivity" :type "u32"
++  ("Runnable")
++  ("Paused"))
++
++(defhos-enum "CreateProcessFlag" :type "u32" :flags t
++  ("Is64Bit" (ash 1 0))
++  ("AddressSpaceShift" 1)
++  ("AddressSpaceMask" (ash 7 "AddressSpaceShift"))
++  ("AddressSpace32Bit" (ash 0 "AddressSpaceShift"))
++  ("AddressSpace64BitDeprecated" (ash 1 "AddressSpaceShift"))
++  ("AddressSpace32BitWithoutAlias" (ash 2 "AddressSpaceShift"))
++  ("AddressSpace64Bit" (ash 3 "AddressSpaceShift"))
++  ("EnableDebug" (ash 1 4))
++  ("EnableAslr" (ash 1 5))
++  ("IsApplication" (ash 1 6))
++  ("DeprecatedUseSecureMemory" (ash 1 7))
++  ("PoolPartitionShift" 7)
++  ("PoolPartitionMask" (ash #xF "PoolPartitionShift"))
++  ("PoolPartitionApplication" (ash 0 "PoolPartitionShift"))
++  ("PoolPartitionApplet" (ash 1 "PoolPartitionShift"))
++  ("PoolPartitionSystem" (ash 2 "PoolPartitionShift"))
++  ("PoolPartitionSystemNonSecure" (ash 3 "PoolPartitionShift"))
++  ("OptimizeMemoryAllocation" (ash 1 11))
++  ("DisableDeviceAddressSpaceMerge" (ash 1 12))
++  ("EnableAliasRegionExtraSize" (ash 1 13))
++  ("All" (logior "Is64Bit" "AddressSpaceMask" "EnableDebug" "EnableAslr" "IsApplication" "PoolPartitionMask" "OptimizeMemoryAllocation" "DisableDeviceAddressSpaceMerge" "EnableAliasRegionExtraSize")))
++
++(defhos-struct "CreateProcessParameter" :size #x30
++  (("name" (array char 12))
++   ("version" "u32")
++   ("program_id" "u64")
++   ("code_address" "u64")
++   ("code_num_pages" "s32")
++   ("flags" "CreateProcessFlag")
++   ("reslimit" "Handle")
++   ("system_resource_num_pages" "s32")))
++
++(defhos-constant "NumSupervisorCalls" "size_t" #xC0)
++
++(defhos-enum "InitialProcessIdRangeInfo" :type "u64"
++  ("Minimum" 0)
++  ("Maximum" 1))
+diff --git a/src/os/horizon/kernel/version.lisp b/src/os/horizon/kernel/version.lisp
+new file mode 100644
+index 0000000..e4f3186
+--- /dev/null
++++ b/src/os/horizon/kernel/version.lisp
+@@ -0,0 +1,10 @@
++;;;; version.lisp - the kernel versions Horizon's programs ask for and are given.
++;;;; SPDX-License-Identifier: GPL-3.0-or-later
++;;;; Copyright 2026 Eglantine Emulator Project
++
++(in-package :os.horizon.kernel)
++
++(defhos-constant "RequiredKernelMajorVersion" "u32" 3)
++(defhos-constant "RequiredKernelMinorVersion" "u32" 0)
++(defhos-constant "SupportedSdkMajorVersion" "u32" 22)
++(defhos-constant "SupportedSdkMinorVersion" "u32" 2)

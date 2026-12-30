@@ -1,0 +1,46 @@
+---
+title: "ADR 0041: Platform scope and Windows clang-cl"
+sidebar_label: "0028 Platforms and Windows"
+---
+
+# ADR 0041: Platform scope and Windows clang-cl
+
+- Status: Accepted
+- Date: 2026-12-24
+
+## Context
+
+The project currently supports Linux (x86-64 and ARM64), Android (ARM64),
+Windows (x86-64), macOS (Apple Silicon) and FreeBSD (x86-64), with additional
+Unix platform code present in the tree. Windows previously accepted both MSVC
+`cl.exe` and MinGW/MSYS2 builds as well as clang-cl, multiplying build paths
+and packaging formats.
+
+## Decision
+
+- Keep every currently supported platform working, but use only the Clang
+  family on each: `clang`/`clang++` on Linux and Unix, the Android NDK Clang
+  toolchain on Android, AppleClang on macOS, and `clang-cl` on Windows.
+- Windows has one supported build path: `clang-cl` against the MSVC ABI, with
+  Visual Studio headers, libraries and linker. Keep Windows platform code and
+  helper scripts that set up that environment. The version manager may fall
+  back to `cl.exe` only when rebuilding a historical commit whose own build
+  files predate clang-cl; the current tree always rejects it.
+- Remove MSVC `cl.exe`, MinGW, MSYS2 and llvm-mingw compiler branches, flags,
+  packaging, PGO jobs and documentation; keep the compiler-rt builtins archive
+  clang-cl links under `clang_rt_builtins`. Do not remove platform code needed
+  by clang-cl or Unix Clang targets.
+- Windows PGO is deferred. Standard Windows releases build with clang-cl until
+  a clang-cl-compatible profile workflow is implemented and verified; MinGW
+  PGO jobs are removed rather than carried forward.
+
+## Consequences
+
+- Windows users install Visual Studio Build Tools with the C++ Clang tools for
+  Windows component; the MSVC CRT and linker remain installation requirements.
+- The Windows artifact set has no separate MinGW/PGO variant during this
+  modernization.
+- Platform code for currently supported non-Linux Unix systems stays in the
+  tree and must continue to configure with Clang.
+- Cross-compilation toolchains must provide Clang; GCC-based toolchain recipes
+  are not supported.

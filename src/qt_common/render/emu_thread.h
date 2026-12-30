@@ -9,6 +9,7 @@
 
 #include <QThread>
 #include "common/common_types.h"
+#include "common/crash_record.h"
 #include "common/logging.h"
 #include "common/thread.h"
 
@@ -47,6 +48,7 @@ public:
 
     void ForceStop() {
         LOG_WARNING(Frontend, "Force stopping EmuThread");
+        Common::CrashRecord::MarkForceStop();
         m_stop_source.request_stop();
     }
 

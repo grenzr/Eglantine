@@ -22,6 +22,7 @@
 #include "common/logging.h"
 #include "common/settings.h"
 #include "common/stb.h"
+#include "common/switches.h"
 #include "common/zstd_compression.h"
 #include "video_core/nx2_debug_control.h"
 #include "video_core/renderer_vulkan/maxwell_to_vk.h"
@@ -378,14 +379,14 @@ FrameDumpPreview MakeFrameDumpDepthPreview(u32 depth_encoding, u32 width, u32 he
 FrameDump::FrameDump(const Device& device_, MemoryAllocator& memory_allocator_,
                      Scheduler& scheduler_)
     : device{device_}, memory_allocator{memory_allocator_}, scheduler{scheduler_} {
-    const char* const dir = std::getenv("EDEN_NX2_FRAME_DUMP");
+    const char* const dir = Common::Switch::Get("EDEN_NX2_FRAME_DUMP");
     if (!dir || *dir == '\0') {
         return;
     }
-    const char* const sampled_value = std::getenv("EDEN_NX2_FRAME_DUMP_SAMPLED");
+    const char* const sampled_value = Common::Switch::Get("EDEN_NX2_FRAME_DUMP_SAMPLED");
     directory = dir;
     start = std::chrono::steady_clock::now();
-    const char* const at = std::getenv("EDEN_NX2_FRAME_DUMP_AT");
+    const char* const at = Common::Switch::Get("EDEN_NX2_FRAME_DUMP_AT");
     const std::string_view value = at ? at : "60";
     schedule.Configure(value, directory / "capture.now",
                        sampled_value && *sampled_value != '\0' && *sampled_value != '0');

@@ -77,7 +77,11 @@ float ShapeAmplitude(float a, int32_t nx2_mode, float gain, float weak_boost) {
 }
 
 void WriteBlock0x70(uint8_t* dst, uint8_t packet_id, const std::array<HdRumble2Frame, 3>& slots) {
-    dst[0] = static_cast<uint8_t>(0x70u | (packet_id & 0x0Fu));
+    bool active = false;
+    for (const auto& slot : slots) {
+        active = active || slot.IsActive();
+    }
+    dst[0] = static_cast<uint8_t>((active ? 0x50u : 0x10u) | (packet_id & 0x0Fu));
     for (size_t i = 0; i < slots.size(); ++i) {
         const auto packed = slots[i].Pack();
         std::memcpy(dst + 1 + i * 5, packed.data(), packed.size());
@@ -437,6 +441,7 @@ size_t sw2_bridge_build_rumble_packet(uint32_t slot_index, uint64_t now_us, uint
             }
             const uint8_t pid = r.packet_id;
             r.packet_id = static_cast<uint8_t>((r.packet_id + 1) & 0x0Fu);
+            std::memset(out_buf, 0, SW2_BLE_JC2_RUMBLE_SIZE);
             out_buf[0] = 0x00;
             WriteBlock0x70(out_buf + 1, pid, slots);
             packet_len = SW2_BLE_JC2_RUMBLE_SIZE;
@@ -483,6 +488,7 @@ size_t sw2_bridge_build_rumble_packet(uint32_t slot_index, uint64_t now_us, uint
             }
             const uint8_t pid = r.packet_id;
             r.packet_id = static_cast<uint8_t>((r.packet_id + 1) & 0x0Fu);
+            std::memset(out_buf, 0, SW2_BLE_PRO2_RUMBLE_SIZE);
             out_buf[0] = 0x00;
             WriteBlock0x70(out_buf + 1, pid, l_slots);
             WriteBlock0x70(out_buf + 17, pid, r_slots);

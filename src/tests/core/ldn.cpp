@@ -12,7 +12,7 @@
 #include <thread>
 #include <catch2/catch_test_macros.hpp>
 
-#include "core/hle/service/ldn/lan_discovery.h"
+#include "core/hle/service/ldn.h"
 #include "core/internal_network/network_interface.h"
 
 using namespace std::chrono_literals;

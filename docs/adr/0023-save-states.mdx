@@ -231,7 +231,7 @@ writes only channel engine state and macro RAM on the GPU thread.
 ### Timing, CPU, and kernel reconciliation (CTIM, CPUS, KRNL)
 
 `CTIM` stores `SaveStartWallTimeNs()` sampled right after pause (before the
-10–25 s `PMEM` dump) alongside `CoreTiming` counters and events. When multicore
+10–25 s `PMEM` dump) alongside `CoreTiming` counters and events. When
 timing uses `WallClock::IsNative()`, `Apply` moves `Common::g_wall_clock` to the
 saved wall time (`AdvanceForSaveState`/`RewindForSaveState`), and
 `savestate.cpp` rewinds both after `SaveToFile` and after post-`CTIM` load steps

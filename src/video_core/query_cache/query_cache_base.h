@@ -21,7 +21,7 @@
 #include "common/assert.h"
 #include "common/bit_field.h"
 #include "common/common_types.h"
-#include "video_core/control/channel_state_cache.h"
+#include "video_core/control.h"
 #include "video_core/gpu_split.h"
 #include "video_core/nx2_gpu_side.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"

@@ -4,36 +4,49 @@
 // SPDX-FileCopyrightText: Copyright 2018 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include <QDialogButtonBox>
-#include <QLabel>
-#include <QLineEdit>
-#include <QPushButton>
-#include <QVBoxLayout>
+#include <QUrl>
 #include "yuzu/util/limitable_input_dialog.h"
 
-LimitableInputDialog::LimitableInputDialog(QWidget* parent) : QDialog{parent} {
-    CreateUI();
-    ConnectEvents();
+LimitableInputDialog::LimitableInputDialog(QWidget* parent, const QString& title,
+                                           const QString& label, int min_character_limit,
+                                           int max_character_limit, InputLimiter limit_type)
+    : QmlDialog{parent}, label_text{label}, min_length{min_character_limit},
+      max_length{max_character_limit} {
+    setObjectName(QStringLiteral("limitableInputDialog"));
+    setWindowTitle(title);
+    if (limit_type == InputLimiter::Filesystem) {
+        invalid_characters = QStringLiteral("<>:;\"/\\|,.!?*");
+    }
+    LoadQml(QUrl{QStringLiteral("qrc:/qml/LimitableInput.qml")});
 }
 
 LimitableInputDialog::~LimitableInputDialog() = default;
 
-void LimitableInputDialog::CreateUI() {
-    text_label = new QLabel(this);
-    text_entry = new QLineEdit(this);
-    text_label_invalid = new QLabel(this);
-    buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
-
-    auto* const layout = new QVBoxLayout(this);
-    layout->addWidget(text_label);
-    layout->addWidget(text_entry);
-    layout->addWidget(text_label_invalid);
-    layout->addWidget(buttons);
+QString LimitableInputDialog::invalidText() const {
+    return tr("The text can't contain any of the following characters:\n%1")
+        .arg(invalid_characters);
 }
 
-void LimitableInputDialog::ConnectEvents() {
-    connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+QVariantMap LimitableInputDialog::edit(const QString& value, int cursor) {
+    QString cleaned;
+    cleaned.reserve(value.size());
+    int new_cursor = cursor;
+    for (int i = 0; i < value.size(); ++i) {
+        if (invalid_characters.contains(value.at(i))) {
+            if (i < cursor) {
+                --new_cursor;
+            }
+            continue;
+        }
+        cleaned.append(value.at(i));
+    }
+    cleaned.truncate(max_length);
+    if (cleaned != entered_text) {
+        entered_text = cleaned;
+        emit textChanged();
+    }
+    return {{QStringLiteral("text"), cleaned},
+            {QStringLiteral("cursor"), qBound(0, new_cursor, static_cast<int>(cleaned.size()))}};
 }
 
 QString LimitableInputDialog::GetText(QWidget* parent, const QString& title, const QString& text,
@@ -41,49 +54,10 @@ QString LimitableInputDialog::GetText(QWidget* parent, const QString& title, con
                                       InputLimiter limit_type) {
     Q_ASSERT(min_character_limit <= max_character_limit);
 
-    LimitableInputDialog dialog{parent};
-    dialog.setWindowTitle(title);
-    dialog.text_label->setText(text);
-    dialog.text_entry->setMaxLength(max_character_limit);
-    dialog.text_label_invalid->show();
-
-    switch (limit_type) {
-    case InputLimiter::Filesystem:
-        dialog.invalid_characters = QStringLiteral("<>:;\"/\\|,.!?*");
-        break;
-    default:
-        dialog.invalid_characters.clear();
-        dialog.text_label_invalid->hide();
-        break;
-    }
-    dialog.text_label_invalid->setText(
-        tr("The text can't contain any of the following characters:\n%1")
-            .arg(dialog.invalid_characters));
-
-    auto* const ok_button = dialog.buttons->button(QDialogButtonBox::Ok);
-    ok_button->setEnabled(false);
-    connect(dialog.text_entry, &QLineEdit::textEdited, [&] {
-        if (!dialog.invalid_characters.isEmpty()) {
-            dialog.RemoveInvalidCharacters();
-        }
-        ok_button->setEnabled(dialog.text_entry->text().length() >= min_character_limit);
-    });
-
+    LimitableInputDialog dialog{parent,           title, text, min_character_limit,
+                                max_character_limit, limit_type};
     if (dialog.exec() != QDialog::Accepted) {
         return {};
     }
-
-    return dialog.text_entry->text();
-}
-
-void LimitableInputDialog::RemoveInvalidCharacters() {
-    auto cpos = text_entry->cursorPosition();
-    for (int i = 0; i < text_entry->text().length(); i++) {
-        if (invalid_characters.contains(text_entry->text().at(i))) {
-            text_entry->setText(text_entry->text().remove(i, 1));
-            i--;
-            cpos--;
-        }
-    }
-    text_entry->setCursorPosition(cpos);
+    return dialog.text();
 }

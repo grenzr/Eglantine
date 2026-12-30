@@ -6,52 +6,83 @@
 
 #pragma once
 
+#include <array>
 #include <memory>
 
-#include <QWidget>
+#include <QStringList>
+#include <QVariantList>
+#include <QVariantMap>
 
 #include "qt_common/config/qt_config.h"
-#include "ui_configure_input_per_game.h"
 #include "yuzu/configuration/input_profiles.h"
-
-class QCheckBox;
-class QComboBox;
-class QLabel;
-class QSlider;
+#include "yuzu/util/qml_panel.h"
 
 namespace Core {
 class System;
 }
 
-class Config;
-
-class ConfigureInputPerGame : public QWidget {
+class ConfigureInputPerGame : public QmlPanel {
     Q_OBJECT
 
+    Q_PROPERTY(QStringList profileOptions READ profileOptions CONSTANT)
+    Q_PROPERTY(QVariantList selections READ selections NOTIFY selectionsChanged)
+    Q_PROPERTY(bool sw2Available READ sw2Available CONSTANT)
+    Q_PROPERTY(bool sw2Override READ sw2Override NOTIFY sw2Changed)
+    Q_PROPERTY(QVariantMap sw2Settings READ sw2Settings NOTIFY sw2Changed)
+    Q_PROPERTY(QStringList sw2MouseHandOptions READ sw2MouseHandOptions CONSTANT)
+    Q_PROPERTY(QStringList sw2ActionOptions READ sw2ActionOptions CONSTANT)
+
 public:
+    static constexpr std::size_t PlayerCount = 8;
+
     explicit ConfigureInputPerGame(Core::System& system_, QtConfig* config_,
                                    QWidget* parent = nullptr);
+    ~ConfigureInputPerGame() override;
 
     void ApplyConfiguration();
 
+    [[nodiscard]] QStringList profileOptions() const {
+        return profile_options;
+    }
+    [[nodiscard]] QVariantList selections() const;
+    [[nodiscard]] bool sw2Available() const;
+    [[nodiscard]] bool sw2Override() const {
+        return sw2_override_;
+    }
+    [[nodiscard]] QVariantMap sw2Settings() const;
+    [[nodiscard]] QStringList sw2MouseHandOptions() const {
+        return sw2_mouse_hand_options_;
+    }
+    [[nodiscard]] QStringList sw2ActionOptions() const {
+        return sw2_action_options_;
+    }
+
+    Q_INVOKABLE void setSelection(int player_index, int option_index);
+    Q_INVOKABLE void setSw2Override(bool override);
+    Q_INVOKABLE void setSw2Int(const QString& key, int value);
+    Q_INVOKABLE void setSw2Bool(const QString& key, bool value);
+
+signals:
+    void selectionsChanged();
+    void sw2Changed();
+
 private:
     void LoadConfiguration();
-
     void SaveConfiguration();
 
-    std::unique_ptr<Ui::ConfigureInputPerGame> ui;
     std::unique_ptr<InputProfiles> profiles;
+    QStringList profile_options;
+    std::array<int, PlayerCount> selected{};
 
-    std::array<QComboBox*, 8> profile_comboboxes;
-
-    QCheckBox* sw2_override_check{};
-    QCheckBox* sw2_mouse_enable_check{};
-    QComboBox* sw2_mouse_hand_combo{};
-    QSlider* sw2_mouse_sens_slider{};
-    QLabel* sw2_mouse_sens_label{};
-    QComboBox* sw2_gl_combo{};
-    QComboBox* sw2_gr_combo{};
-    QComboBox* sw2_c_combo{};
+    bool sw2_override_{};
+    bool sw2_mouse_enabled_{true};
+    int sw2_mouse_hand_{};
+    int sw2_mouse_sensitivity_{100};
+    int sw2_gl_action_{};
+    int sw2_gr_action_{};
+    int sw2_c_action_{};
+    QStringList sw2_mouse_hand_options_;
+    QStringList sw2_action_options_;
 
     Core::System& system;
     QtConfig* config;

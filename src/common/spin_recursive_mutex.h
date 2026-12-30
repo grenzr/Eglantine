@@ -14,11 +14,19 @@
 #include <immintrin.h>
 #endif
 
+#if defined(_MSC_VER)
+#define EGLANTINE_FORCE_INLINE __forceinline
+#define EGLANTINE_NO_INLINE __declspec(noinline)
+#else
+#define EGLANTINE_FORCE_INLINE inline __attribute__((always_inline))
+#define EGLANTINE_NO_INLINE __attribute__((noinline))
+#endif
+
 namespace Common {
 
 class SpinRecursiveMutex {
 public:
-    void lock() {
+    EGLANTINE_FORCE_INLINE void lock() {
         const std::thread::id self = std::this_thread::get_id();
         if (owner.load(std::memory_order_relaxed) == self) {
             ++depth;
@@ -33,7 +41,7 @@ public:
         depth = 1;
     }
 
-    bool try_lock() {
+    EGLANTINE_FORCE_INLINE bool try_lock() {
         const std::thread::id self = std::this_thread::get_id();
         if (owner.load(std::memory_order_relaxed) == self) {
             ++depth;
@@ -70,7 +78,7 @@ private:
 #endif
     }
 
-    void LockContended() {
+    EGLANTINE_NO_INLINE void LockContended() {
         for (int spin = 0; spin < SpinCount; ++spin) {
             Pause();
             if (state.load(std::memory_order_relaxed) == 0) {

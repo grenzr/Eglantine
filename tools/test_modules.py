@@ -193,7 +193,7 @@ class RealConfigTest(unittest.TestCase):
             "shaders")
         self.assertEqual(MODULE.module_for(REPO_ROOT, "src/core/file_sys/bis_factory.cpp")["name"],
                          "loader-files")
-        self.assertEqual(MODULE.module_for(REPO_ROOT, "src/core/hle/service/audio/audio.cpp")["name"],
+        self.assertEqual(MODULE.module_for(REPO_ROOT, "src/core/hle/service/audio.cpp")["name"],
                          "audio-input")
         self.assertEqual(MODULE.module_for(REPO_ROOT, "src/common/settings.cpp")["name"],
                          "frontend")

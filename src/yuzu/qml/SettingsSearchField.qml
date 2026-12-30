@@ -5,10 +5,10 @@ import QtQuick
 
 Rectangle {
     id: root
-    radius: 6
-    color: settingsSearch.inputColor
+    radius: theme.controlRadius
+    color: theme.base
     border.width: 1
-    border.color: input.activeFocus ? settingsSearch.accentColor : settingsSearch.borderColor
+    border.color: input.activeFocus ? theme.highlight : theme.border
 
     MouseArea {
         anchors.fill: parent
@@ -23,13 +23,13 @@ Rectangle {
     TextInput {
         id: input
         anchors.fill: parent
-        anchors.leftMargin: 10
-        anchors.rightMargin: clearButton.visible ? 28 : 10
+        anchors.leftMargin: 5
+        anchors.rightMargin: clearButton.visible ? 28 : 5
         verticalAlignment: TextInput.AlignVCenter
-        color: settingsSearch.textColor
-        selectionColor: settingsSearch.accentColor
-        selectedTextColor: settingsSearch.inputColor
-        font.pixelSize: 13
+        color: theme.text
+        selectionColor: theme.highlight
+        selectedTextColor: theme.highlightedText
+        font.pixelSize: theme.fontSize
         clip: true
         selectByMouse: true
         text: settingsSearch.query
@@ -57,15 +57,15 @@ Rectangle {
 
     Text {
         anchors.left: parent.left
-        anchors.leftMargin: 10
+        anchors.leftMargin: 5
         anchors.right: parent.right
-        anchors.rightMargin: 28
+        anchors.rightMargin: 5
         anchors.verticalCenter: parent.verticalCenter
         visible: input.text.length === 0
         elide: Text.ElideRight
         text: qsTr("Search settings")
-        color: settingsSearch.placeholderColor
-        font.pixelSize: 13
+        color: theme.placeholderText
+        font.pixelSize: theme.fontSize
     }
 
     Rectangle {
@@ -77,13 +77,13 @@ Rectangle {
         width: 18
         height: 18
         radius: 9
-        color: clearMouse.containsMouse ? settingsSearch.accentColor : settingsSearch.borderColor
+        color: clearMouse.containsMouse ? theme.highlight : "transparent"
 
         Text {
             anchors.centerIn: parent
             text: "\u00D7"
-            color: settingsSearch.inputColor
-            font.pixelSize: 13
+            color: clearMouse.containsMouse ? theme.base : theme.text
+            font.pixelSize: theme.fontSize
             font.bold: true
         }
 

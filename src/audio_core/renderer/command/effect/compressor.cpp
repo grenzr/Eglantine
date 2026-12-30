@@ -5,9 +5,9 @@
 #include <span>
 #include <vector>
 
-#include "audio_core/adsp/apps/audio_renderer/command_list_processor.h"
+#include "audio_core/adsp/apps/audio_renderer.h"
 #include "audio_core/renderer/command/effect/compressor.h"
-#include "audio_core/renderer/effect/compressor.h"
+#include "audio_core/renderer/effect.h"
 
 namespace AudioCore::Renderer {
 

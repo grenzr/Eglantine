@@ -11,7 +11,7 @@ See [Quick Start](./QuickStart.mdx) for installation and setup, and [GPU Trouble
 
 Eglantine runs on Apple Silicon using Vulkan through MoltenVK, which translates Vulkan calls to Apple's Metal graphics API. This is not the same as running on a native Vulkan driver: MoltenVK does not expose every Vulkan feature that games or Eglantine may request. Compatibility and performance therefore vary by game, macOS version, MoltenVK version, and build. A game launching successfully does not mean all of its graphics effects will render correctly.
 
-In particular, MoltenVK does not provide the mesh-shader extension required for native task/mesh draws. `EDEN_NX2_NO_MESH=1` is **not a fix on MoltenVK**: it does not select a fallback; it skips task/mesh draws, including the compute fallback that MoltenVK's missing extension already forces games onto, so it only omits geometry and visual effects. It is not a general macOS workaround.
+In particular, MoltenVK does not provide the mesh-shader extension required for native task/mesh draws. `--set EDEN_NX2_NO_MESH=1` is **not a fix on MoltenVK**: it does not select a fallback; it skips task/mesh draws, including the compute fallback that MoltenVK's missing extension already forces games onto, so it only omits geometry and visual effects. It is not a general macOS workaround.
 
 ## Known reports
 

@@ -9,6 +9,7 @@ SettingsPage {
 
     SettingsCard {
         title: qsTr("Storage Directories")
+        spacing: 8
 
         RowLayout {
             width: parent.width
@@ -93,7 +94,82 @@ SettingsPage {
     }
 
     SettingsCard {
+        title: qsTr("External Content")
+        subtitle: qsTr("Add directories to scan for DLCs and updates without installing to NAND.")
+        spacing: 8
+
+        Rectangle {
+            width: parent.width
+            height: 132
+            radius: theme.compactRadius
+            color: theme.base
+            border.width: 1
+            border.color: theme.border
+
+            ListView {
+                id: externalList
+                anchors.fill: parent
+                anchors.margins: 4
+                clip: true
+                spacing: 2
+                currentIndex: -1
+                model: page.externalDirectories
+
+                delegate: Rectangle {
+                    required property var modelData
+                    required property int index
+
+                    width: externalList.width
+                    height: 26
+                    radius: theme.smallRadius
+                    color: ListView.isCurrentItem || externalMouse.containsMouse
+                               ? (ListView.isCurrentItem ? theme.highlight : theme.alternateBase)
+                               : "transparent"
+
+                    Text {
+                        anchors.left: parent.left
+                        anchors.leftMargin: 8
+                        anchors.right: parent.right
+                        anchors.rightMargin: 8
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: modelData
+                        color: ListView.isCurrentItem ? theme.highlightedText : theme.text
+                        font.pixelSize: theme.fontSize
+                        elide: Text.ElideRight
+                    }
+
+                    MouseArea {
+                        id: externalMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        onClicked: externalList.currentIndex = index
+                    }
+                }
+            }
+        }
+
+        Row {
+            spacing: 8
+
+            SettingsButton {
+                text: qsTr("Add Directory")
+                onClicked: page.addExternalContentDirectory()
+            }
+
+            SettingsButton {
+                text: qsTr("Remove Selected")
+                enabled: externalList.currentIndex >= 0
+                onClicked: {
+                    page.removeExternalContentDirectory(externalList.currentIndex);
+                    externalList.currentIndex = -1;
+                }
+            }
+        }
+    }
+
+    SettingsCard {
         title: qsTr("Gamecard")
+        spacing: 6
 
         SettingsCheckBox {
             width: parent.width
@@ -142,34 +218,8 @@ SettingsPage {
     }
 
     SettingsCard {
-        title: qsTr("Patch Manager")
-
-        RowLayout {
-            width: parent.width
-            spacing: 8
-
-            Text {
-                Layout.preferredWidth: 110
-                Layout.alignment: Qt.AlignVCenter
-                text: qsTr("Dump Root")
-                color: theme.text
-                font.pixelSize: theme.fontSize
-            }
-
-            SettingsTextField {
-                Layout.fillWidth: true
-                Layout.preferredWidth: 1
-                text: page.dumpPath
-                onTextEdited: page.dumpPath = text
-            }
-
-            SettingsButton {
-                Layout.preferredWidth: 44
-                Layout.maximumWidth: 44
-                text: "..."
-                onClicked: page.browseDump()
-            }
-        }
+        title: qsTr("Mods & Dumps")
+        spacing: 8
 
         RowLayout {
             width: parent.width
@@ -200,6 +250,33 @@ SettingsPage {
 
         RowLayout {
             width: parent.width
+            spacing: 8
+
+            Text {
+                Layout.preferredWidth: 110
+                Layout.alignment: Qt.AlignVCenter
+                text: qsTr("Dump Root")
+                color: theme.text
+                font.pixelSize: theme.fontSize
+            }
+
+            SettingsTextField {
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                text: page.dumpPath
+                onTextEdited: page.dumpPath = text
+            }
+
+            SettingsButton {
+                Layout.preferredWidth: 44
+                Layout.maximumWidth: 44
+                text: "..."
+                onClicked: page.browseDump()
+            }
+        }
+
+        RowLayout {
+            width: parent.width
             spacing: 24
 
             SettingsCheckBox {
@@ -216,28 +293,6 @@ SettingsPage {
                 text: qsTr("Dump ExeFS")
                 checked: page.dumpExefs
                 onToggled: page.dumpExefs = checked
-            }
-        }
-    }
-
-    SettingsCard {
-        title: qsTr("Caching")
-
-        RowLayout {
-            width: parent.width
-            spacing: 8
-
-            SettingsCheckBox {
-                Layout.fillWidth: true
-                Layout.preferredWidth: 1
-                text: qsTr("Cache Game List Metadata")
-                checked: page.cacheGameList
-                onToggled: page.cacheGameList = checked
-            }
-
-            SettingsButton {
-                text: qsTr("Reset Metadata Cache")
-                onClicked: page.resetMetadataCache()
             }
         }
     }

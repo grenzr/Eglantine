@@ -9,29 +9,22 @@
 
 #include "yuzu/configuration/configure_general.h"
 
-#include <algorithm>
+#include <array>
+#include <unordered_map>
 #include <utility>
 
-#include <QDir>
-#include <QFileDialog>
-#include <QMessageBox>
 #include <QQuickWidget>
 #include <QUrl>
 #include <QVariant>
-#include <QVBoxLayout>
 #ifdef ENABLE_UPDATE_CHECKER
-#include <QComboBox>
-#include <QGroupBox>
-#include "common/scm_rev.h"
-#include "frontend_common/update_checker.h"
-#include "yuzu/configuration/experimental_builds_panel.h"
-#include "yuzu/configuration/update_settings_panel.h"
+#include "yuzu/configuration/configure_updates.h"
 #endif
 #include "common/settings.h"
 #include "core/core.h"
 #include "qt_common/config/uisettings.h"
 #include "yuzu/configuration/setting_row.h"
 #include "yuzu/configuration/shared_widget.h"
+#include "yuzu/util/qml_message_box.h"
 
 ConfigureGeneral::ConfigureGeneral(const Core::System& system_,
                                    std::shared_ptr<std::vector<ConfigurationShared::Tab*>> group,
@@ -46,66 +39,19 @@ ConfigureGeneral::ConfigureGeneral(const Core::System& system_,
 
 ConfigureGeneral::~ConfigureGeneral() = default;
 
-void ConfigureGeneral::SetConfiguration() {
-    UpdateExternalContentList();
-}
+void ConfigureGeneral::SetConfiguration() {}
 
 void ConfigureGeneral::Setup(const ConfigurationShared::Builder& builder) {
-    std::vector<Settings::BasicSetting*> settings;
+    std::unordered_map<u32, ConfigurationShared::SettingRow*> built;
+    std::vector<u32> remaining_ids;
+
     for (auto* setting : UISettings::values.linkage.by_category[Settings::Category::UiGeneral]) {
-        settings.push_back(setting);
-    }
-
-#ifdef ENABLE_UPDATE_CHECKER
-    auto& channel = UISettings::values.update_channel;
-    if (channel.GetValue() == Settings::UpdateChannel::Unset ||
-        channel.GetValue() == Settings::UpdateChannel::ReleaseCandidate) {
-        channel.SetValue(UpdateChecker::BuildChannel() == UpdateChecker::Channel::Daily
-                             ? Settings::UpdateChannel::Daily
-                             : Settings::UpdateChannel::Stable);
-    }
-    if (UISettings::values.update_variant.GetValue() == Settings::UpdateVariant::Auto) {
-        UISettings::values.update_variant.SetValue(UpdateChecker::ThisBuildVariant());
-    }
-    ConfigurationShared::Widget* channel_widget{};
-    ConfigurationShared::Widget* variant_widget{};
-    std::vector<QWidget*> update_hold;
-#endif
-
-    for (auto* setting : settings) {
-        const bool is_update_channel = setting->Id() == UISettings::values.update_channel.Id();
-        const bool is_update_variant = setting->Id() == UISettings::values.update_variant.Id();
-        const bool is_update_setting = is_update_channel || is_update_variant ||
-                                       setting->Id() == UISettings::values.check_for_updates.Id();
-#ifdef ENABLE_UPDATE_CHECKER
-        if (is_update_variant && Common::g_build_release_platform[0] == '\0') {
+        if (setting->Id() == UISettings::values.update_channel.Id() ||
+            setting->Id() == UISettings::values.update_variant.Id() ||
+            setting->Id() == UISettings::values.check_for_updates.Id() ||
+            setting->Id() == UISettings::values.custom_window_decoration.Id()) {
             continue;
         }
-        if (is_update_setting) {
-            auto* widget = builder.BuildWidget(setting, apply_funcs);
-            if (widget == nullptr) {
-                continue;
-            }
-            if (!widget->Valid()) {
-                widget->deleteLater();
-                continue;
-            }
-            if (is_update_channel) {
-                channel_widget = widget;
-                widget->setToolTip(widget->toolTip() + QStringLiteral("\n\n") +
-                                   tr("Installed version: %1")
-                                       .arg(QString::fromStdString(Common::BuildDisplayName())));
-            } else if (is_update_variant) {
-                variant_widget = widget;
-            }
-            update_hold.push_back(widget);
-            continue;
-        }
-#else
-        if (is_update_setting) {
-            continue;
-        }
-#endif
         auto* row = builder.BuildRow(setting, apply_funcs, View());
         if (row == nullptr) {
             continue;
@@ -114,49 +60,54 @@ void ConfigureGeneral::Setup(const ConfigurationShared::Builder& builder) {
             row->deleteLater();
             continue;
         }
-        row->SetSearchGroup(tr("General"));
-        row_list.push_back(row);
+        built.emplace(setting->Id(), row);
+        remaining_ids.push_back(setting->Id());
     }
 
-    std::sort(row_list.begin(), row_list.end(),
-              [](ConfigurationShared::SettingRow* lhs, ConfigurationShared::SettingRow* rhs) {
-                  return lhs->Setting()->Id() < rhs->Setting()->Id();
-              });
+    const QString behavior_group = tr("Behavior & Startup");
+    const std::array behavior_order{
+        UISettings::values.confirm_before_stopping.Id(),
+        UISettings::values.pause_when_in_background.Id(),
+        UISettings::values.hide_mouse.Id(),
+        UISettings::values.select_user_on_boot.Id(),
+        UISettings::values.start_in_home_menu.Id(),
+        UISettings::values.quickstart_completed.Id(),
+    };
+    for (const u32 id : behavior_order) {
+        ConfigurationShared::TakeSettingRow(built, id, behavior_rows_, behavior_group);
+    }
+
+    const QString platform_group = tr("Platform & Migration");
+    ConfigurationShared::TakeSettingRow(built, UISettings::values.enable_gamemode.Id(), platform_rows_, platform_group);
+#ifdef __unix__
+    ConfigurationShared::TakeSettingRow(built, UISettings::values.gui_force_x11.Id(), platform_rows_, platform_group);
+#endif
+    ConfigurationShared::TakeSettingRow(built, UISettings::values.check_legacy_paths.Id(), platform_rows_, platform_group);
+
+    for (const u32 id : remaining_ids) {
+        ConfigurationShared::TakeSettingRow(built, id, behavior_rows_, behavior_group);
+    }
+
+    if (canReset()) {
+        AddSearchItem(tr("Reset All Settings"), tr("Reset"),
+                      tr("Reset all global and per-game settings back to defaults."));
+    }
 
 #ifdef ENABLE_UPDATE_CHECKER
-    updates_page = std::make_unique<QWidget>();
-    auto* const updates_layout = new QVBoxLayout(updates_page.get());
-    auto* const updates_group = new QGroupBox(tr("Updates"), updates_page.get());
-    auto* const updates_group_layout = new QVBoxLayout(updates_group);
-    for (QWidget* widget : update_hold) {
-        updates_group_layout->addWidget(widget);
-    }
-    const auto choice = [channel_widget, variant_widget] {
-        const auto selected = [](ConfigurationShared::Widget* widget, auto fallback) {
-            using Enum = decltype(fallback);
-            return widget && widget->combobox && widget->combobox->currentIndex() >= 0
-                       ? static_cast<Enum>(widget->combobox->currentData().toUInt())
-                       : fallback;
-        };
-        return UpdateSettingsPanel::Choice{
-            selected(channel_widget, UISettings::values.update_channel.GetValue()),
-            selected(variant_widget, UISettings::values.update_variant.GetValue())};
-    };
-    updates_group_layout->addWidget(new UpdateSettingsPanel(choice, updates_group));
-    updates_layout->addWidget(updates_group);
-    auto* const experimental = new ExperimentalBuildsPanel(updates_page.get());
-    connect(experimental, &ExperimentalBuildsPanel::OpenVersionManagerRequested, this,
+    updates_page = std::make_unique<ConfigureUpdates>(system, builder);
+    connect(updates_page.get(), &ConfigureUpdates::OpenVersionManagerRequested, this,
             &ConfigureGeneral::OpenVersionManagerRequested);
-    connect(experimental, &ExperimentalBuildsPanel::LaunchRequested, this,
+    connect(updates_page.get(), &ConfigureUpdates::LaunchExperimentalBuildRequested, this,
             &ConfigureGeneral::LaunchExperimentalBuildRequested);
-    updates_layout->addWidget(experimental);
-    updates_layout->addStretch();
-    updates_page->setAccessibleName(tr("Updates"));
 #endif
 }
 
 QWidget* ConfigureGeneral::UpdatesPage() const {
+#ifdef ENABLE_UPDATE_CHECKER
     return updates_page.get();
+#else
+    return nullptr;
+#endif
 }
 
 void ConfigureGeneral::SetResetCallback(std::function<void()> callback) {
@@ -164,12 +115,12 @@ void ConfigureGeneral::SetResetCallback(std::function<void()> callback) {
 }
 
 void ConfigureGeneral::ResetDefaults() {
-    const auto answer = QMessageBox::question(
+    const auto answer = QmlMessageBox::question(
         this, tr("Eglantine"),
         tr("This reset all settings and remove all per-game configurations. This will not delete "
            "game directories, profiles, or input profiles. Proceed?"),
-        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-    if (answer == QMessageBox::No) {
+        QmlMessageBox::Yes | QmlMessageBox::No, QmlMessageBox::No);
+    if (answer == QmlMessageBox::No) {
         return;
     }
     UISettings::values.reset_to_defaults = true;
@@ -181,76 +132,24 @@ void ConfigureGeneral::ResetDefaults() {
 
 void ConfigureGeneral::ApplyConfiguration() {
     const bool powered_on = system.IsPoweredOn();
-    const auto previous_channel = UISettings::values.update_channel.GetValue();
     for (const auto& func : apply_funcs) {
         func(powered_on);
     }
-    if (UISettings::values.update_channel.GetValue() != previous_channel) {
-        UISettings::values.skipped_update.SetValue({});
-    }
-
-    std::vector<std::string> new_dirs;
-    new_dirs.reserve(static_cast<size_t>(external_directories_.size()));
-    for (const QString& dir : external_directories_) {
-        new_dirs.push_back(dir.toStdString());
-    }
-    if (new_dirs != Settings::values.external_content_dirs) {
-        Settings::values.external_content_dirs = std::move(new_dirs);
-        emit ExternalContentDirsChanged();
-    }
-}
-
-void ConfigureGeneral::UpdateExternalContentList() {
-    QStringList dirs;
-    dirs.reserve(static_cast<qsizetype>(Settings::values.external_content_dirs.size()));
-    for (const auto& dir : Settings::values.external_content_dirs) {
-        dirs.push_back(QString::fromStdString(dir));
-    }
-    if (dirs == external_directories_) {
-        return;
-    }
-    external_directories_ = std::move(dirs);
-    emit externalDirectoriesChanged();
-}
-
-void ConfigureGeneral::addExternalContentDirectory() {
-    const QString dir_path = QFileDialog::getExistingDirectory(
-        this, tr("Select External Content Directory..."), QString());
-    if (dir_path.isEmpty()) {
-        return;
-    }
-    QString normalized_path = QDir::toNativeSeparators(dir_path);
-    if (!normalized_path.endsWith(QDir::separator())) {
-        normalized_path.append(QDir::separator());
-    }
-    if (external_directories_.contains(normalized_path)) {
-        QMessageBox::information(this, tr("Directory Already Added"),
-                                 tr("This directory is already in the list."));
-        return;
-    }
-    external_directories_.append(normalized_path);
-    emit externalDirectoriesChanged();
-}
-
-void ConfigureGeneral::removeExternalContentDirectory(int index) {
-    if (index < 0 || index >= external_directories_.size()) {
-        return;
-    }
-    external_directories_.removeAt(index);
-    emit externalDirectoriesChanged();
+#ifdef ENABLE_UPDATE_CHECKER
+    updates_page->ApplyConfiguration();
+#endif
 }
 
 void ConfigureGeneral::resetDefaults() {
     ResetDefaults();
 }
 
-QVariantList ConfigureGeneral::rows() const {
-    QVariantList list;
-    list.reserve(static_cast<qsizetype>(row_list.size()));
-    for (auto* row : row_list) {
-        list.push_back(QVariant::fromValue(static_cast<QObject*>(row)));
-    }
-    return list;
+QVariantList ConfigureGeneral::behaviorRows() const {
+    return ConfigurationShared::ToVariantList(behavior_rows_);
+}
+
+QVariantList ConfigureGeneral::platformRows() const {
+    return ConfigurationShared::ToVariantList(platform_rows_);
 }
 
 bool ConfigureGeneral::canReset() const {

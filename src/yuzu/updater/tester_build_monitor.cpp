@@ -1,12 +1,11 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include <QMessageBox>
-#include <QPushButton>
 #include <QtConcurrent>
 #include "common/logging.h"
 #include "qt_common/config/uisettings.h"
 #include "tester_build_monitor.h"
+#include "yuzu/util/qml_message_box.h"
 
 namespace {
 constexpr int CheckIntervalMilliseconds = 30 * 60 * 1000;
@@ -40,8 +39,8 @@ void TesterBuildMonitor::Check(bool manual) {
     const auto state = TesterBuild::LoadState(TesterLauncher::StateFile());
     if (!state.source) {
         if (manual) {
-            QMessageBox::information(m_window, tr("Check for Updates"),
-                                     tr("No branch or pull request is being followed."));
+            QmlMessageBox::information(m_window, tr("Check for Updates"),
+                                       tr("No branch or pull request is being followed."));
         }
         return;
     }
@@ -70,7 +69,7 @@ void TesterBuildMonitor::OnResult() {
         LOG_WARNING(Frontend, "Tester build: could not read {} from GitHub (HTTP {})",
                     state.source->DisplayName(), result.status);
         if (manual) {
-            QMessageBox::warning(
+            QmlMessageBox::warning(
                 m_window, title,
                 result.status != 0
                     ? tr("GitHub answered with HTTP error %1. Please try again later.")
@@ -85,14 +84,14 @@ void TesterBuildMonitor::OnResult() {
              result.info->sha, current.value_or("unknown"));
     if (!current) {
         if (manual) {
-            QMessageBox::information(m_window, title,
-                                     tr("No experimental build of %1 is installed yet.").arg(name));
+            QmlMessageBox::information(
+                m_window, title, tr("No experimental build of %1 is installed yet.").arg(name));
         }
         return;
     }
     if (result.info->sha == *current) {
         if (manual) {
-            QMessageBox::information(
+            QmlMessageBox::information(
                 m_window, title,
                 tr("%1 is up to date (%2).")
                     .arg(name, QString::fromStdString(TesterBuild::ShortSha(*current))));
@@ -106,12 +105,15 @@ void TesterBuildMonitor::OnResult() {
 }
 
 void TesterBuildMonitor::OfferBuild(const QString& name) {
-    auto* box = new QMessageBox(QMessageBox::Question, tr("Experimental build"),
-                                tr("%1 has a new commit. Build it now?").arg(name), {}, m_window);
+    auto* box = new QmlMessageBox(m_window, QmlMessageBox::Icon::Question, tr("Experimental build"),
+                                  tr("%1 has a new commit. Build it now?").arg(name));
     box->setAttribute(Qt::WA_DeleteOnClose);
-    auto* build = box->addButton(tr("Build"), QMessageBox::AcceptRole);
-    box->addButton(tr("Later"), QMessageBox::RejectRole);
-    connect(build, &QPushButton::clicked, this, [] {
+    const int build = box->AddButton(tr("Build"), QmlMessageBox::Role::Accept);
+    box->AddButton(tr("Later"), QmlMessageBox::Role::Reject);
+    connect(box, &QmlMessageBox::buttonClicked, this, [build](int id) {
+        if (id != build) {
+            return;
+        }
         const auto state = TesterBuild::LoadState(TesterLauncher::StateFile());
         TesterLauncher::StartBuilder(TesterLauncher::BuilderExe(state), false);
     });

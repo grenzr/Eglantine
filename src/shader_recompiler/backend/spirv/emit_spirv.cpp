@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "common/settings.h"
+#include "common/switches.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/backend/spirv/emit_spirv_instructions.h"
 #include "shader_recompiler/backend/spirv/spirv_emit_context.h"
@@ -708,7 +709,7 @@ std::optional<EmitError> EmitSPIRVImpl(const Profile& profile, const RuntimeInfo
 }
 
 bool MeshGlobalLoadOutputParametersEnabled() {
-    static const char* const value = std::getenv("EDEN_NX2_GLOBAL_LOAD_OUT_PARAM");
+    static const char* const value = Common::Switch::Get("EDEN_NX2_GLOBAL_LOAD_OUT_PARAM");
     return value && std::string_view{value} == "1";
 }
 

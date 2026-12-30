@@ -247,7 +247,7 @@ jobs:
           fi
 
       - name: Zero ccache counters
-        run: nix shell nixpkgs#ccache -c ccache --dir /nix/var/cache/ccache --zero-stats 2>&1 | tail -1
+        run: nix shell --inputs-from . nixpkgs#ccache -c ccache --dir /nix/var/cache/ccache --zero-stats 2>&1 | tail -1
 
       - name: Check
         run: nix flake check -L
@@ -259,7 +259,7 @@ jobs:
       - name: ccache after the check step
         if: always()
         run: |
-          nix shell nixpkgs#ccache -c ccache --dir /nix/var/cache/ccache --show-stats 2>&1 \
+          nix shell --inputs-from . nixpkgs#ccache -c ccache --dir /nix/var/cache/ccache --show-stats 2>&1 \
             || echo 'no statistics'
 
       - name: Build
@@ -292,6 +292,6 @@ jobs:
           # tee as well as the summary: the log is the only part of this a
           # non-interactive reader can actually see, and one short block does
           # not bury anything.
-          nix shell nixpkgs#ccache -c ccache --dir /nix/var/cache/ccache --show-stats 2>&1 \
+          nix shell --inputs-from . nixpkgs#ccache -c ccache --dir /nix/var/cache/ccache --show-stats 2>&1 \
             | tee -a "$GITHUB_STEP_SUMMARY" || echo 'no statistics'
           echo '```' >> "$GITHUB_STEP_SUMMARY"

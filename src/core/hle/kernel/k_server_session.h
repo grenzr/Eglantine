@@ -61,11 +61,6 @@ public:
 
     Result OnRequest(KernelCore& kernel, KSessionRequest* request);
 
-    void SetHostServed() {
-        m_host_served.store(true, std::memory_order_relaxed);
-    }
-
-    void DetUntrackCurrentRequest(KernelCore& kernel);
     Result SendReply(KernelCore& kernel, uintptr_t server_message, uintptr_t server_buffer_size,
                      KPhysicalAddress server_message_paddr, bool is_hle = false, bool session_closed = false);
     Result ReceiveRequest(KernelCore& kernel, uintptr_t server_message, uintptr_t server_buffer_size,
@@ -93,7 +88,6 @@ private:
 
     KEvent* m_client_closed_event{};
 
-    std::atomic<bool> m_host_served{};
 
     KLightLock m_lock;
 };

@@ -4,7 +4,9 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "yuzu/util/icon_choice_dialog.h"
 #include "yuzu/util/icon_search.h"
+#include "yuzu/util/qml_message_box.h"
 
 #include <algorithm>
 #include <atomic>
@@ -24,16 +26,7 @@
 
 #include <QBuffer>
 #include <QByteArray>
-#include <QDialog>
-#include <QDialogButtonBox>
-#include <QIcon>
 #include <QImage>
-#include <QLabel>
-#include <QLineEdit>
-#include <QListWidget>
-#include <QMessageBox>
-#include <QPixmap>
-#include <QVBoxLayout>
 #include <QtConcurrent/QtConcurrentRun>
 
 #include "common/game_ids.h"
@@ -611,8 +604,8 @@ void IconSearch::Run(const QString& name, u64 title_id, std::optional<SgdbArtKin
     }
     const std::string query = name.trimmed().toStdString();
     if (query.empty() && title_id == 0) {
-        QMessageBox::information(parent_widget, tr("Find Icon"),
-                                 tr("Please enter a game name first so the icon can be found."));
+        QmlMessageBox::information(parent_widget, tr("Find Icon"),
+                                   tr("Please enter a game name first so the icon can be found."));
         return;
     }
     last_name = name;
@@ -637,43 +630,11 @@ int IconSearch::ChooseIcon(const std::vector<std::vector<u8>>& choices) {
     if (choices.size() == 1 && !sgdb_kind) {
         return 0;
     }
-    QDialog dialog(parent_widget);
-    dialog.setWindowTitle(hero ? tr("Choose a Banner") : tr("Choose an Icon"));
-    auto* layout = new QVBoxLayout(&dialog);
-    layout->addWidget(new QLabel(hero
-                                     ? tr("SteamGridDB banners for this game. Pick one:")
-                                     : tr("SteamGridDB has several icons for this game. Pick one:"),
-                                 &dialog));
-    auto* list = new QListWidget(&dialog);
-    list->setViewMode(QListView::IconMode);
-    list->setIconSize(hero ? QSize(310, 100) : QSize(128, 128));
-    list->setResizeMode(QListView::Adjust);
-    list->setMovement(QListView::Static);
-    list->setSpacing(8);
-    list->setSelectionMode(QAbstractItemView::SingleSelection);
-    for (std::size_t i = 0; i < choices.size(); ++i) {
-        QPixmap map;
-        if (map.loadFromData(choices[i].data(), static_cast<uint>(choices[i].size()))) {
-            auto* item = new QListWidgetItem(QIcon(map), hero ? QString{} : QString::number(i + 1));
-            item->setData(Qt::UserRole, static_cast<int>(i));
-            list->addItem(item);
-        }
-    }
-    if (list->count() == 0) {
-        return -1;
-    }
-    list->setCurrentRow(0);
-    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    connect(list, &QListWidget::itemDoubleClicked, &dialog, &QDialog::accept);
-    layout->addWidget(list);
-    layout->addWidget(buttons);
-    dialog.resize(hero ? 720 : 520, 420);
-    if (dialog.exec() != QDialog::Accepted || list->currentItem() == nullptr) {
-        return -1;
-    }
-    return list->currentItem()->data(Qt::UserRole).toInt();
+    return IconChoiceDialog::Choose(
+        parent_widget, hero ? tr("Choose a Banner") : tr("Choose an Icon"),
+        hero ? tr("SteamGridDB banners for this game. Pick one:")
+             : tr("SteamGridDB has several icons for this game. Pick one:"),
+        hero, choices);
 }
 
 bool IconSearch::AskForApiKey(bool missing) {
@@ -693,28 +654,17 @@ bool IconSearch::AskForApiKey(bool missing) {
     }
     text += QStringLiteral("<br><br>") +
             tr("You can also set or change it later in Settings > General > Web.");
-    QDialog dialog(parent_widget);
-    dialog.setWindowTitle(tr("SteamGridDB API Key"));
-    auto* layout = new QVBoxLayout(&dialog);
-    auto* label = new QLabel(text, &dialog);
-    label->setTextFormat(Qt::RichText);
-    label->setOpenExternalLinks(true);
-    label->setWordWrap(true);
-    auto* key_edit = new QLineEdit(
-        QString::fromStdString(UISettings::values.steamgriddb_api_key.GetValue()), &dialog);
-    key_edit->setEchoMode(QLineEdit::Password);
-    key_edit->setPlaceholderText(tr("API key"));
-    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    layout->addWidget(label);
-    layout->addWidget(key_edit);
-    layout->addWidget(buttons);
-    dialog.setMinimumWidth(420);
-    if (dialog.exec() != QDialog::Accepted || key_edit->text().trimmed().isEmpty()) {
+    QmlMessageBox dialog{parent_widget, QmlMessageBox::Icon::None, tr("SteamGridDB API Key"), text,
+                         QmlMessageBox::Ok | QmlMessageBox::Cancel};
+    dialog.SetRichText(true);
+    dialog.SetTextInput(
+        {}, QString::fromStdString(UISettings::values.steamgriddb_api_key.GetValue()), true);
+    dialog.SetInputPlaceholder(tr("API key"));
+    if (dialog.StandardButtonOf(dialog.Exec()) != QmlMessageBox::Ok ||
+        dialog.inputText().trimmed().isEmpty()) {
         return false;
     }
-    UISettings::values.steamgriddb_api_key.SetValue(key_edit->text().trimmed().toStdString());
+    UISettings::values.steamgriddb_api_key.SetValue(dialog.inputText().trimmed().toStdString());
     return true;
 }
 
@@ -786,7 +736,7 @@ void IconSearch::OnFinished() {
         break;
     }
     LOG_WARNING(Frontend, "Icon search failed: {}", message.toStdString());
-    QMessageBox::warning(parent_widget,
-                         sgdb_kind == SgdbArtKind::Hero ? tr("Find Banner") : tr("Find Icon"),
-                         message);
+    QmlMessageBox::warning(parent_widget,
+                           sgdb_kind == SgdbArtKind::Hero ? tr("Find Banner") : tr("Find Icon"),
+                           message);
 }

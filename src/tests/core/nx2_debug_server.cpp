@@ -1725,7 +1725,6 @@ TEST_CASE("Debug server astc_fusion answers have one shape", "[core][nx2_debug_s
     using Core::Nx2Debug::AstcFusionOutcome;
     using Core::Nx2Debug::AstcFusionReply;
     const std::vector<json> replies{
-        AstcFusionReply(AstcFusionOutcome::NotVulkan, true, {}),
         AstcFusionReply(AstcFusionOutcome::VtxHle, std::nullopt, {}),
         AstcFusionReply(AstcFusionOutcome::Queued, false, {}),
         AstcFusionReply(AstcFusionOutcome::Done, false,
@@ -1741,20 +1740,17 @@ TEST_CASE("Debug server astc_fusion answers have one shape", "[core][nx2_debug_s
             REQUIRE(reply.contains(key));
         }
     }
-    REQUIRE(replies[0]["requested"] == true);
-    REQUIRE(replies[0]["enabled"].is_null());
-    REQUIRE(replies[0]["note"].get<std::string>().find("Vulkan") != std::string::npos);
-    REQUIRE(replies[1]["graphics_path"] == "vtx_hle");
-    REQUIRE(replies[1]["requested"].is_null());
+    REQUIRE(replies[0]["graphics_path"] == "vtx_hle");
+    REQUIRE(replies[0]["requested"].is_null());
+    REQUIRE(replies[0]["applied"] == false);
+    REQUIRE(replies[1]["queued"] == true);
     REQUIRE(replies[1]["applied"] == false);
-    REQUIRE(replies[2]["queued"] == true);
-    REQUIRE(replies[2]["applied"] == false);
-    REQUIRE(replies[3]["applied"] == true);
-    REQUIRE(replies[3]["enabled"] == false);
-    REQUIRE(replies[3]["marked_for_refresh"] == 4);
-    REQUIRE_FALSE(replies[3].contains("note"));
-    REQUIRE(replies[4]["applied"] == false);
-    REQUIRE(replies[4].contains("note"));
+    REQUIRE(replies[2]["applied"] == true);
+    REQUIRE(replies[2]["enabled"] == false);
+    REQUIRE(replies[2]["marked_for_refresh"] == 4);
+    REQUIRE_FALSE(replies[2].contains("note"));
+    REQUIRE(replies[3]["applied"] == false);
+    REQUIRE(replies[3].contains("note"));
 }
 
 TEST_CASE("Debug control reports which renderers are registered", "[core][nx2_debug_server]") {

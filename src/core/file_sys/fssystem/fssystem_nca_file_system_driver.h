@@ -103,6 +103,10 @@ public:
     Result Initialize(VirtualFile base_storage, const NcaCryptoConfiguration& crypto_cfg,
                       const NcaCompressionConfiguration& compression_cfg);
 
+    bool IsInitialized() const {
+        return m_body_storage != nullptr;
+    }
+
     VirtualFile GetSharedBodyStorage();
     u32 GetMagic() const;
     NcaHeader::DistributionType GetDistributionType() const;

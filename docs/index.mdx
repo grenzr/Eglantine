@@ -32,6 +32,8 @@ This documentation includes user guides, build instructions, development guideli
 | [Cross Compiling](./CrossCompile) | Cross-compilation guidance |
 | [Development Guidelines](./Development) | Development practices |
 | [Qt UI Verification](./developer/qt-ui-verification) | Isolated Qt Widgets tests, evidence, and the verification skill |
+| [Desktop UI source map](./developer/ui-map) | Find the QML, page models, settings and tests for desktop controls |
+| [Desktop UI file index](./developer/ui-file-index) | Search file roles, UI text and related desktop sources |
 | [NVN verification](./developer/nvn-verification) | NVN HLE, recorder, and Vulkan replay tests, feature map, and platform matrix |
 | [Formal verification](./developer/formal-verification) | Models that try every order of events, and how they stay in step with the code |
 | [Crash report server](./developer/crash-reports-server) | Opt-in crash report API, schema validation, GDPR retention, and hosting |
@@ -59,6 +61,7 @@ This documentation includes user guides, build instructions, development guideli
 | [NX2 Separate Texture Array Set](./nx2/separate-texture-arrays) | Retained descriptor set for large graphics texture arrays |
 | [NX2 Frame Compare](./nx2/frame-compare) | Compare emulated-GPU and NVN frame captures draw by draw |
 | [NX2 Flame Graph](./nx2/flame-graph) | See which module uses the CPU while playing |
+| [ScarletNX CPU backend](./developer/scarletnx) | Integration, current bottlenecks, profiling and development notes for the ScarletNX backend |
 | [Reference checkouts](./developer/references) | Track and query the local Mesa, Vulkan, ScarletNX and analysis references |
 | [Local todo files](./developer/todo-files) | Per-module `todo.txt` files, commands, and the mirrored root overview |
 | [Todo guard](./developer/todo-guard) | Asks agents to record the gaps they name and close the to-dos they finished |
@@ -67,7 +70,9 @@ This documentation includes user guides, build instructions, development guideli
 | [GPU map hook](./developer/map-hook) | Shows agents the matching GPU map section when they touch GPU code |
 | [Architecture Decision Records](./adr/README) | Decisions that used to live in code comments |
 | [Switchbrew references](./developer/switchbrew) | Where HLE behaviour comes from on Switchbrew and libnx |
-| [NX2 Determinism Log](./nx2/determinism-log) | Per-present state hashes and SVC/IPC traces to compare two runs; deterministic single-core mode |
+| [HLE IPC services](./developer/ipc-services) | How services bind handlers to the xspe declarations |
+| [Shared fonts](./developer/shared-fonts) | Font stand-ins, their licences, and offline builds |
+| [NX2 Determinism Log](./nx2/determinism-log) | Per-present state hashes and SVC/IPC traces to compare two runs |
 
 ## User Resources
 
@@ -95,7 +100,7 @@ This documentation includes user guides, build instructions, development guideli
 | [macOS](./user/MacOS) | Apple Silicon and MoltenVK notes |
 | [Linux Packaging](./user/LinuxPackaging) | AppImage, tar, and community packages |
 | [Settings](./user/Settings) | Configuration options |
-| [Environment Variables](./user/EnvironmentVariables) | Settings overridden by environment variables |
+| [Launch Switches](./user/EnvironmentVariables) | `--set` and other per-run switches |
 | [Discord Rich Presence](./user/DiscordPresence) | Sharing your current game on Discord |
 | [Update Management](./user/UpdateManagement) | Release channels and experimental branches |
 

@@ -1404,7 +1404,9 @@ ZstdSeekReader::Bytes ZstdSeekReader::DecodeCompressed(u32 index, const LocalBlo
     Block source{};
     const u8* source_data = nullptr;
     for (const auto& sequence : parsed.sequences) {
-        std::memcpy(out + written, parsed.literals.data() + literal, sequence.literals);
+        if (sequence.literals != 0) {
+            std::memcpy(out + written, parsed.literals.data() + literal, sequence.literals);
+        }
         written += sequence.literals;
         literal += sequence.literals;
         const u64 from = block.output + written;
@@ -1443,7 +1445,9 @@ ZstdSeekReader::Bytes ZstdSeekReader::DecodeCompressed(u32 index, const LocalBlo
             written += left;
         }
     }
-    std::memcpy(out + written, parsed.literals.data() + literal, parsed.literals.size() - literal);
+    if (literal < parsed.literals.size()) {
+        std::memcpy(out + written, parsed.literals.data() + literal, parsed.literals.size() - literal);
+    }
     std::scoped_lock lock{cache_mutex};
     ++decoded_blocks;
     return data;

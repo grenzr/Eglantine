@@ -520,6 +520,35 @@ TEST_CASE("Direct Ampere GPU execution: logic, bitfield, shifts, predicates, P2R
     }
 }
 
+TEST_CASE("Direct Ampere GPU execution: SHF shifts a constant buffer value by a register",
+          "[nvn][ampere_direct_exec][shf]") {
+    auto rig = CustomComputeRig::Create();
+    if (!rig) {
+        SKIP("no Vulkan device");
+    }
+    constexpr std::array<Inst, 8> shader{{
+        {{0x00007919U, 0x00000000U, 0x00002100U, 0x000fc000U}},
+        {{0xff027619U, 0x00400700U, 0x00010600U, 0x000fc000U}},
+        {{0xff057619U, 0x00400700U, 0x00010e00U, 0x000fc000U}},
+        {{0x00037819U, 0x00000002U, 0x000006ffU, 0x000fc000U}},
+        {{0x00047ab9U, 0x0000c400U, 0x00000a00U, 0x000fc000U}},
+        {{0x03007986U, 0x00000002U, 0x08000904U, 0x000fc000U}},
+        {{0x03007986U, 0x00010005U, 0x08000904U, 0x000fc000U}},
+        {{0x0000794dU, 0x00000000U, 0x03800000U, 0x000fc000U}},
+    }};
+    constexpr u32 threads = 64;
+    constexpr u32 value = 0x89abcdefU;
+    const std::array<u32, 8> constants{1U, 2U, 3U, 4U, 5U, 6U, 7U, value};
+    std::array<u32, 2 * threads> output{};
+    constexpr u8 push_constant_words = (0x310 - 0x20) / 4;
+    REQUIRE(rig->Run(shader, constants, threads, 1, {}, output, 32, 0, 0, push_constant_words));
+    for (u32 shift = 0; shift < threads; ++shift) {
+        CAPTURE(shift);
+        CHECK(output[shift] == (shift < 32 ? value << shift : 0U));
+        CHECK(output[threads + shift] == value << (shift & 31U));
+    }
+}
+
 TEST_CASE("Direct Ampere GPU execution: PRMT selects every byte with any selector",
           "[nvn][ampere_direct_exec][prmt]") {
     auto rig = Rig::Create();
@@ -700,6 +729,47 @@ TEST_CASE("Direct Ampere GPU execution: multi-lane warp ops and BRXU jump table"
         CHECK(out[5] == 100U);
         CHECK(out[6] == 100U);
         CHECK(out[7] == 201U);
+    }
+
+    SECTION("BRX whose index is bounded before an if/else") {
+        const auto table = Rel50(-16 * 16);
+        const auto skip = Rel50(1 * 16);
+        const auto sync = Rel50(5 * 16);
+        const auto self = Rel50(-16);
+        std::vector<Inst> shader{
+            S2R(4, SR_CTAID_X),
+            MovC0(2, 0x20),
+            MovC0(3, 0x24),
+            LeaReg(6, 4, 2, ZeroGpr, 2U, false, false, false, 0U),
+            Iadd3Reg(7, 3, ZeroGpr, ZeroGpr, false, false, false, 7U, 7U, true, 0U),
+            Ldg(5, 6, 0U),
+            MovImm(10, 0U),
+            {{0x00007945U, sync[0], 0x03800000U | sync[1], Sched}},
+            {{0x0500780cU, 2U, (7U << 23) | (7U << 20) | (0U << 17) | (6U << 12), Sched}},
+            {{0x05087817U, 3U, 0x03800000U, Sched}},
+            {{0x00000947U, skip[0], 0x03800000U | skip[1], Sched}},
+            MovImm(10, 1000U),
+            {{0x00007941U, 0U, 0x03800000U, Sched}},
+            {{0x08087819U, 2U, 0x000006ffU, Sched}},
+            {{0x08087b82U, (1U << 22), 0x00000800U, Sched}},
+            {{0x08007949U, table[0], 0x03800000U | table[1], Sched}},
+        };
+        std::vector<u32> c1;
+        for (const u32 value : {100U, 201U, 302U, 403U}) {
+            c1.push_back(static_cast<u32>(shader.size()) * 16U);
+            shader.push_back({{0x0a097810U, value, 0x07ffe0ffU, Sched}});
+            shader.push_back(Stg(6, 32U, 9U));
+            shader.push_back(Exit);
+        }
+        shader.push_back({{0x00007947U, self[0], 0x03800000U | self[1], Sched}});
+
+        std::vector<u32> init(16, 0U);
+        const std::array<u32, 8> indices{2U, 0U, 99U, 1U, 3U, 0U, 2U, 1U};
+        std::ranges::copy(indices, init.begin());
+        std::vector<u32> out(16, 0U);
+        REQUIRE(rig->Run(shader, c1, 1, 8, init, out));
+        const std::vector<u32> results(out.begin() + 8, out.end());
+        CHECK(results == std::vector<u32>{302U, 1100U, 403U, 1201U, 403U, 1100U, 302U, 1201U});
     }
 
     SECTION("Predicated calls and returns preserve per-lane fallthrough") {
@@ -919,6 +989,34 @@ TEST_CASE("Direct Ampere GPU execution: Batch B1 scalar/packed conversions and F
     CHECK(res.outputs[0][5] == 0x51800000U);
     CHECK(res.outputs[0][6] == 0U);
     CHECK(res.outputs[0][7] == 0x10U);
+}
+
+TEST_CASE("Direct Ampere GPU execution: half float round reads either half of a register",
+          "[nvn][ampere_direct_exec]") {
+    auto rig = Rig::Create();
+    if (!rig) {
+        SKIP("no Vulkan device");
+    }
+
+    constexpr u32 floor_half = (1U << 20) | (1U << 14) | (1U << 11);
+    const std::array<Inst, 4> prog{{
+        {{0x00107307U, 8U, floor_half, Sched}},
+        {{0x00117307U, (1U << 28) | 8U, floor_half, Sched}},
+        {{0x00127307U, (1U << 31) | (1U << 28) | 8U, floor_half, Sched}},
+        {{0x00137307U, (1U << 30) | (1U << 28) | 8U, floor_half, Sched}},
+    }};
+
+    const std::vector<Words> cases{
+        {0xc3804080U, 0U, 0U, 0U},
+    };
+    const auto res = rig->Run(prog, cases);
+    INFO(res.error);
+    REQUIRE(res.error.empty());
+
+    CHECK((res.outputs[0][0] & 0xffffU) == 0x4000U);
+    CHECK((res.outputs[0][1] & 0xffffU) == 0xc400U);
+    CHECK((res.outputs[0][2] & 0xffffU) == 0x4200U);
+    CHECK((res.outputs[0][3] & 0xffffU) == 0x4200U);
 }
 
 TEST_CASE("Direct Ampere GPU execution: Batch B2 shared, LDGSTS dynamic enable, and global atomics",

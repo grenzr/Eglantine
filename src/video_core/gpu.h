@@ -14,7 +14,7 @@
 
 #include "common/bit_field.h"
 #include "common/common_types.h"
-#include "core/hle/service/nvdrv/nvdata.h"
+#include "core/hle/service/nvdrv_types.h"
 #include "video_core/cdma_pusher.h"
 #include "video_core/framebuffer_config.h"
 #include "video_core/rasterizer_download_area.h"
@@ -208,9 +208,6 @@ public:
 
     void NotifyShutdown();
 
-    void ObtainContext();
-
-    void ReleaseContext();
 
     void PushGPUEntries(s32 channel, Tegra::CommandList&& entries);
 

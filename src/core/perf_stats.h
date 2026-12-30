@@ -65,17 +65,4 @@ private:
     std::size_t recent_frame_count = 0;
 };
 
-class SpeedLimiter {
-public:
-    using Clock = std::chrono::steady_clock;
-
-    void DoSpeedLimiting(std::chrono::microseconds current_system_time_us);
-
-private:
-    std::chrono::microseconds previous_system_time_us{0};
-    Clock::time_point previous_walltime = Clock::now();
-
-    std::chrono::microseconds speed_limiting_delta_err{0};
-};
-
 }

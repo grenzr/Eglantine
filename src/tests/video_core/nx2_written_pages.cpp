@@ -106,6 +106,60 @@ TEST_CASE("GPU-written page marking matches overlapping and seeded random ranges
     pages.Check();
 }
 
+TEST_CASE("GPU-written range queries match marked pages and stay conservative past the bitmap",
+          "[video_core][nx2_written_pages]") {
+    WrittenPages pages;
+    CHECK_FALSE(Tegra::Nx2MayBeGpuWritten(0, 0));
+    CHECK_FALSE(Tegra::Nx2MayBeGpuWritten(123 * PageSize, 0));
+    CHECK_FALSE(Tegra::Nx2MayBeGpuWritten(0, PageSize));
+    CHECK_FALSE(Tegra::Nx2MayBeGpuWritten(AddressLimit - 1, 1));
+    CHECK(Tegra::Nx2MayBeGpuWritten(AddressLimit, 1));
+    CHECK(Tegra::Nx2MayBeGpuWritten(AddressLimit - 1, 2));
+    CHECK(Tegra::Nx2MayBeGpuWritten(AddressLimit + PageSize, PageSize));
+    CHECK(Tegra::Nx2MayBeGpuWritten(std::numeric_limits<u64>::max(), 1));
+    CHECK(Tegra::Nx2MayBeGpuWritten(std::numeric_limits<u64>::max() - 1, 2));
+    CHECK(Tegra::Nx2MayBeGpuWritten(0, std::numeric_limits<u64>::max()));
+    pages.MarkReference(5 * PageSize, PageSize);
+    Tegra::Nx2MarkGpuWritten(5 * PageSize, PageSize);
+    CHECK_FALSE(Tegra::Nx2MayBeGpuWritten(0, 5 * PageSize));
+    CHECK(Tegra::Nx2MayBeGpuWritten(0, 5 * PageSize + 1));
+    CHECK_FALSE(Tegra::Nx2MayBeGpuWritten(6 * PageSize, PageSize));
+    CHECK(Tegra::Nx2MayBeGpuWritten(5 * PageSize, 1));
+    CHECK(Tegra::Nx2MayBeGpuWritten(6 * PageSize - 1, 1));
+    CHECK_FALSE(Tegra::Nx2MayBeGpuWritten(6 * PageSize, 1));
+    CHECK(Tegra::Nx2MayBeGpuWritten(4 * PageSize, 2 * PageSize));
+
+    WrittenPages random_pages;
+    std::mt19937_64 random{0x4d61794265477075};
+    for (u32 i = 0; i < 512; ++i) {
+        const u64 address = random() % AddressLimit;
+        const u64 size = random() % (256 * PageSize);
+        random_pages.MarkReference(address, size);
+        Tegra::Nx2MarkGpuWritten(address, size);
+    }
+    for (u32 i = 0; i < 4096; ++i) {
+        const u64 address = random() % AddressLimit;
+        const u64 size = random() % (128 * PageSize);
+        bool expected = false;
+        if (size != 0) {
+            const u64 first = address >> Tegra::Nx2WrittenPageBits;
+            const u64 last = (address + size - 1) >> Tegra::Nx2WrittenPageBits;
+            if (last >= random_pages.expected.size() * 64) {
+                expected = true;
+            } else {
+                for (u64 page = first; page <= last; ++page) {
+                    if ((random_pages.expected[page / 64] >> (page % 64)) & 1) {
+                        expected = true;
+                        break;
+                    }
+                }
+            }
+        }
+        CAPTURE(address, size, expected);
+        CHECK(Tegra::Nx2MayBeGpuWritten(address, size) == expected);
+    }
+}
+
 TEST_CASE("Concurrent overlapping GPU-written marks retain every writer's bits",
           "[video_core][nx2_written_pages]") {
     constexpr size_t Writers = 8;

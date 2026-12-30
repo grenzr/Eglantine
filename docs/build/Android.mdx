@@ -5,6 +5,7 @@
 - [Android Studio](https://developer.android.com/studio), with Android SDK Platform 36, NDK `28.2.13676358`, and CMake `3.31.5` installed through SDK Manager.
 - JDK 17 (Android Studio's bundled JBR is suitable).
 - Git, with the repository's submodules initialized.
+- A C compiler for the build machine with C23 support (`clang` or `cc`) and GNU `patch`, on `PATH`. The [ScarletNX CPU backend](../user/Performance#scarletnx-cpu-backend), which runs 32-bit games, builds its code generators for the build machine. Pass `-DSNX_HOST_CC=<path>` to pick the compiler.
 
 :::warning[Version requirements]
 
@@ -37,7 +38,7 @@ cd src/android
 Use `assemble<Flavor><BuildType>` for another combination (for example, `assembleGenshinSpoofRelWithDebInfo`). To pass additional arguments to CMake, set the Gradle project property `YUZU_ANDROID_ARGS`, for example:
 
 ```sh
-./gradlew assembleMainlineRelWithDebInfo -PYUZU_ANDROID_ARGS="-DENABLE_DEBUG_TOOLS=ON"
+./gradlew assembleMainlineRelWithDebInfo -PYUZU_ANDROID_ARGS="-DENABLE_LTO=ON"
 ```
 
 The APK is written under `app/build/outputs/apk/<flavor>/<buildType>/`. Bundle tasks (`bundle<Flavor><BuildType>`) write AABs under `app/build/outputs/bundle/<flavor><buildType>/`. The generated `copy<Flavor><BuildType>Outputs` task copies both artifacts, when built, into the repository's `artifacts/` directory.

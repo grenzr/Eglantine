@@ -21,7 +21,6 @@
 #include <QFutureWatcher>
 #include <QMainWindow>
 #include <QPointer>
-#include <QMessageBox>
 #include <QPushButton>
 #include <QTimer>
 #include <QTranslator>
@@ -38,6 +37,7 @@
 #include "qt_common/util/game.h"
 #include "yuzu/crash_report.h"
 #include "yuzu/hotkeys.h"
+#include "yuzu/util/qml_message_box.h"
 
 #ifdef __unix__
 #include <QDBusObjectPath>
@@ -65,7 +65,7 @@ class ControllerDialog;
 class QLabel;
 class MultiplayerState;
 class QPushButton;
-class QProgressDialog;
+class QmlProgressDialog;
 class NupProgressDialog;
 class ShaderWarmDialog;
 class NxTools;
@@ -75,12 +75,15 @@ class WaitTreeWidget;
 class PerformanceOverlay;
 class ShaderStatusOverlay;
 class TitleBar;
+class GalaxyMouseOverlay;
 #ifdef HAS_RESHADE
 class ConfigurePostProcessing;
 #endif
 enum class GameListOpenTarget;
 enum class DumpRomFSTarget;
 class GameListPlaceholder;
+class QmlSliderPopup;
+class StatusItem;
 struct QuickStartResult;
 
 class QtAmiiboSettingsDialog;
@@ -156,28 +159,6 @@ namespace VkDeviceInfo {
 class Record;
 }
 
-class VolumeButton : public QPushButton {
-    Q_OBJECT
-public:
-    explicit VolumeButton(QWidget* parent = nullptr) : QPushButton(parent), scroll_multiplier(1) {
-        connect(&scroll_timer, &QTimer::timeout, this, &VolumeButton::ResetMultiplier);
-    }
-
-signals:
-    void VolumeChanged();
-
-protected:
-    void wheelEvent(QWheelEvent* event) override;
-
-private slots:
-    void ResetMultiplier();
-
-private:
-    int scroll_multiplier;
-    QTimer scroll_timer;
-    constexpr static int MaxMultiplier = 8;
-};
-
 class QAction;
 class QMenu;
 class QShortcut;
@@ -207,6 +188,8 @@ signals:
     void EmulationStarting();
 
     void EmulationStopping();
+
+    void BootFinished(bool running);
 
     void UpdateThemedIcons();
 
@@ -291,11 +274,11 @@ private:
     void PreventOSSleep();
     void AllowOSSleep();
 
-    Core::SystemResultStatus LoadSystem(const std::string& path,
-                                        Service::AM::FrontendAppletParameters& params);
-    bool LoadROM(const QString& filename, Service::AM::FrontendAppletParameters params,
-                 const std::optional<std::filesystem::path>& pending_savestate = std::nullopt,
-                 bool strict_savestate = false);
+    bool PrepareLoadROM(Service::AM::FrontendAppletParameters params,
+                        const std::optional<std::filesystem::path>& pending_savestate = std::nullopt,
+                        bool strict_savestate = false);
+    void FinishBootLoad();
+    void FinishBootCleanup();
     void OnFreshSavestateLoaded(const std::shared_ptr<int>& token, Core::SaveState::Result result,
                                 bool strict);
     void BootGame(const QString& filename, Service::AM::FrontendAppletParameters params,
@@ -375,6 +358,7 @@ private slots:
     void OnGameListRemovePlayTimeData(u64 program_id);
     void OnGameListSetPlayTime(u64 program_id);
     void OnGameListDumpRomFS(u64 program_id, const std::string& game_path, DumpRomFSTarget target);
+    void OnGameListDumpExeFS(u64 program_id, const std::string& game_path);
     void OnGameListVerifyIntegrity(const std::string& game_path);
     void OnGameListConvertToNup(const std::string& game_path);
     void OnGameListPrepareShaderWarm(u64 program_id, const std::string& game_path);
@@ -403,7 +387,6 @@ private slots:
     void OnTasStartStop();
     void OnTasRecord();
     void OnTasReset();
-    void OnToggleGraphicsAPI();
     void OnToggleDockedMode();
     void OnToggleGpuAccuracy();
     void OnToggleGraphicsPath();
@@ -496,7 +479,6 @@ private:
                            std::string_view gpu_vendor = {});
     void OnApplicationChanged(u64 program_id);
     void UpdateDockedButton();
-    void UpdateAPIText();
     void UpdateFilterText();
     void UpdateAAText();
     void UpdatePostShaderText();
@@ -537,9 +519,9 @@ private:
     bool CreateShortcutMessagesGUI(QWidget* parent, int imsg, const QString& game_title);
 
     bool question(QWidget* parent, const QString& title, const QString& text,
-                  QMessageBox::StandardButtons buttons =
-                      QMessageBox::StandardButtons(QMessageBox::Yes | QMessageBox::No),
-                  QMessageBox::StandardButton defaultButton = QMessageBox::NoButton);
+                  QmlMessageBox::StandardButtons buttons =
+                      QmlMessageBox::StandardButtons(QmlMessageBox::Yes | QmlMessageBox::No),
+                  QmlMessageBox::StandardButton defaultButton = QmlMessageBox::NoButton);
 
     std::unique_ptr<Ui::MainWindow> ui;
 
@@ -572,6 +554,7 @@ private:
     OverlayDialog* shutdown_dialog{};
     PerformanceOverlay* perf_overlay = nullptr;
     ShaderStatusOverlay* shader_status_overlay = nullptr;
+    GalaxyMouseOverlay* galaxy_mouse_overlay = nullptr;
 #ifdef HAS_RESHADE
     ConfigurePostProcessing* post_processing_dialog = nullptr;
 #endif
@@ -580,29 +563,29 @@ private:
 
     std::vector<VkDeviceInfo::Record> vk_device_records;
 
-    QLabel* message_label = nullptr;
-    QLabel* shader_building_label = nullptr;
-    QLabel* res_scale_label = nullptr;
-    QLabel* emu_speed_label = nullptr;
-    QLabel* game_fps_label = nullptr;
-    QLabel* session_timer_label = nullptr;
-    QLabel* emu_frametime_label = nullptr;
-    QLabel* tas_label = nullptr;
-    QLabel* savestate_slot_label = nullptr;
-    QLabel* firmware_label = nullptr;
-    QPushButton* gpu_accuracy_button = nullptr;
-    QPushButton* graphics_path_button = nullptr;
-    QPushButton* renderer_status_button = nullptr;
-    QPushButton* refresh_button = nullptr;
-    QPushButton* crash_message_badge = nullptr;
+    StatusItem* message_label = nullptr;
+    StatusItem* shader_building_label = nullptr;
+    StatusItem* res_scale_label = nullptr;
+    StatusItem* game_fps_label = nullptr;
+    StatusItem* session_timer_label = nullptr;
+    StatusItem* emu_frametime_label = nullptr;
+    StatusItem* tas_label = nullptr;
+    StatusItem* savestate_slot_label = nullptr;
+    StatusItem* firmware_label = nullptr;
+    StatusItem* gpu_accuracy_button = nullptr;
+    StatusItem* graphics_path_button = nullptr;
+    StatusItem* refresh_button = nullptr;
+    StatusItem* crash_message_badge = nullptr;
     QPushButton* crash_message_notice = nullptr;
-    QPushButton* dock_status_button = nullptr;
-    QPushButton* filter_status_button = nullptr;
-    QPushButton* aa_status_button = nullptr;
-    QPushButton* post_shader_status_button = nullptr;
-    VolumeButton* volume_button = nullptr;
-    QWidget* volume_popup = nullptr;
-    QSlider* volume_slider = nullptr;
+    StatusItem* dock_status_button = nullptr;
+    StatusItem* filter_status_button = nullptr;
+    StatusItem* aa_status_button = nullptr;
+    StatusItem* post_shader_status_button = nullptr;
+    StatusItem* volume_button = nullptr;
+    QmlSliderPopup* volume_popup = nullptr;
+    QmlSliderPopup* volume_slider = nullptr;
+    QTimer volume_scroll_timer;
+    int volume_scroll_multiplier = 1;
     QTimer status_bar_update_timer;
     QElapsedTimer session_timer;
     QColor theme_window_color;
@@ -618,6 +601,9 @@ private:
     bool controls_reload_queued = false;
     std::vector<std::size_t> game_input_profile_players;
 
+    struct BootState;
+    std::unique_ptr<BootState> boot_state;
+    QFutureWatcher<u32> boot_load_watcher;
     bool emulation_running = false;
     bool boot_in_progress = false;
     bool close_pending = false;
@@ -639,7 +625,7 @@ private:
 
     QMenu* mcp_routes_menu = nullptr;
 
-    QLabel* mcp_status_label = nullptr;
+    StatusItem* mcp_status_label = nullptr;
     QTimer mcp_status_timer;
     std::unique_ptr<QtMcpHost> mcp_host;
     std::unique_ptr<Mcp::Server> mcp_server;
@@ -689,7 +675,7 @@ private:
 
     int current_savestate_slot = 1;
     QFutureWatcher<Core::SaveState::Result> savestate_watcher;
-    QProgressDialog* savestate_progress = nullptr;
+    QmlProgressDialog* savestate_progress = nullptr;
     std::atomic<bool> savestate_in_progress = false;
     bool savestate_delete_confirming = false;
     u64 emulation_stop_count = 0;
@@ -713,7 +699,7 @@ private:
 
     QTranslator translator;
 
-    QProgressDialog* install_progress = nullptr;
+    QmlProgressDialog* install_progress = nullptr;
     NupProgressDialog* nup_progress = nullptr;
     QFutureWatcher<FileSys::Nup::PackResult> nup_watcher;
     std::shared_ptr<std::atomic_bool> nup_cancel;

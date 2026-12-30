@@ -8,25 +8,24 @@
 #include "common/common_types.h"
 #include "common/fs/path_util.h"
 #include "common/uuid.h"
-#include "configuration/system/profile_avatar_dialog.h"
+#include "yuzu/configuration/system/profile_avatar_dialog.h"
 #include "core/constants.h"
 #include "core/file_sys/content_archive.h"
 #include "core/file_sys/nca_metadata.h"
 #include "core/file_sys/romfs.h"
-#include "core/hle/service/acc/profile_manager.h"
-#include "core/hle/service/filesystem/filesystem.h"
-#include "new_user_dialog.h"
-#include "qt_common/icons.h"
+#include "core/hle/service/acc.h"
+#include "core/hle/service/filesystem_types.h"
 #include "qt_common/qt_common.h"
-#include "ui_new_user_dialog.h"
+#include "yuzu/configuration/system/new_user_dialog.h"
+#include "yuzu/util/image_store_provider.h"
+#include "yuzu/util/qml_message_box.h"
 
 #include <QFileDialog>
-#include <QMessageBox>
-#include <QStyle>
+#include <QQmlEngine>
+#include <QQuickWidget>
+#include <QRegularExpression>
+#include <QUrl>
 #include <fmt/format.h>
-#include <qnamespace.h>
-#include <qregularexpression.h>
-#include <qvalidator.h>
 
 QPixmap NewUserDialog::DefaultAvatar() {
     QPixmap icon;
@@ -57,70 +56,40 @@ QPixmap NewUserDialog::GetIcon(const Common::UUID& uuid) {
 
 NewUserDialog::NewUserDialog(Common::UUID uuid, const std::string& username, const QString& title,
                              QWidget* parent)
-    : QDialog(parent) {
+    : QmlDialog(parent), images{new ImageStoreProvider} {
     m_editing = true;
     setup(uuid, username, title);
 }
 
-NewUserDialog::NewUserDialog(QWidget* parent) : QDialog(parent) {
+NewUserDialog::NewUserDialog(QWidget* parent) : QmlDialog(parent), images{new ImageStoreProvider} {
     setup(Common::UUID::MakeRandom(), "Eglantine", tr("New User"));
 }
 
 void NewUserDialog::setup(Common::UUID uuid, const std::string& username, const QString& title) {
-    ui = new Ui::NewUserDialog;
-    ui->setupUi(this);
-
+    setObjectName(QStringLiteral("newUserDialog"));
     setWindowTitle(title);
-
-    m_scene = new QGraphicsScene;
-    ui->image->setScene(m_scene);
-
+    View()->engine()->addImageProvider(QStringLiteral("newuser"), images);
 
     if (!m_editing) {
-        ui->uuid->setText(QString::fromStdString(uuid.RawString()).toUpper());
+        uuid_text = QString::fromStdString(uuid.RawString()).toUpper();
     } else {
         QByteArray bytes = QByteArray::fromHex(QString::fromStdString(uuid.RawString()).toLatin1());
         std::reverse(bytes.begin(), bytes.end());
-        QString txt = QString::fromLatin1(bytes.toHex().toUpper());
-
-        ui->uuid->setText(txt);
-        ui->uuid->setReadOnly(true);
+        uuid_text = QString::fromLatin1(bytes.toHex().toUpper());
     }
-
-    ui->generate->setDisabled(m_editing);
-
-    ui->username->setText(QString::fromStdString(username));
+    username_text = QString::fromStdString(username);
 
     setImage(GetIcon(uuid));
-    updateRevertButton();
 
-    QRegularExpressionValidator* username_validator =
-        new QRegularExpressionValidator(QRegularExpression(QStringLiteral(".{1,20}")), this);
-    ui->username->setValidator(username_validator);
-
-    QRegularExpressionValidator* uuid_validator = new QRegularExpressionValidator(
-        QRegularExpression(QStringLiteral("[0-9a-fA-F]{32}")), this);
-    ui->uuid->setValidator(uuid_validator);
-
-    verifyUser();
-
-    connect(ui->uuid, &QLineEdit::textEdited, this, &::NewUserDialog::verifyUser);
-    connect(ui->username, &QLineEdit::textEdited, this, &::NewUserDialog::verifyUser);
-
-    connect(ui->revert, &QAbstractButton::clicked, this, &NewUserDialog::revertImage);
-    connect(ui->selectImage, &QAbstractButton::clicked, this, &NewUserDialog::selectImage);
-    connect(ui->setAvatar, &QAbstractButton::clicked, this, &NewUserDialog::setAvatar);
-    connect(ui->generate, &QAbstractButton::clicked, this, &NewUserDialog::generateUUID);
-
-    connect(this, &NewUserDialog::isDefaultAvatarChanged, this, &NewUserDialog::updateRevertButton);
     connect(this, &QDialog::accepted, this, &NewUserDialog::dispatchUser);
 
     avatar_dialog = new ProfileAvatarDialog(this);
+
+    Expose(QStringLiteral("newUser"), this);
+    LoadQml(QUrl{QStringLiteral("qrc:/qml/NewUser.qml")});
 }
 
-NewUserDialog::~NewUserDialog() {
-    delete ui;
-}
+NewUserDialog::~NewUserDialog() = default;
 
 bool NewUserDialog::isDefaultAvatar() const {
     return m_isDefaultAvatar;
@@ -141,6 +110,9 @@ void NewUserDialog::selectImage() {
     }
 
     QPixmap image(file);
+    if (image.isNull()) {
+        return;
+    }
     if (image.width() != 256 || image.height() != 256) {
         image = image.scaled(256, 256, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
     }
@@ -156,7 +128,11 @@ void NewUserDialog::setAvatar() {
         }
     }
     if (avatar_dialog->exec() == QDialog::Accepted) {
-        setImage(avatar_dialog->GetSelectedAvatar().scaled(64, 64, Qt::IgnoreAspectRatio));
+        const QPixmap selected = avatar_dialog->GetSelectedAvatar();
+        if (!selected.isNull()) {
+            setImage(selected.scaled(64, 64, Qt::IgnoreAspectRatio));
+            setIsDefaultAvatar(false);
+        }
     }
 }
 
@@ -165,38 +141,38 @@ bool NewUserDialog::LoadAvatarData() {
 
     auto* bis_system = QtCommon::system->GetFileSystemController().GetSystemNANDContents();
     if (!bis_system) {
-        QMessageBox::warning(this, tr("No firmware available"),
+        QmlMessageBox::Warning(this, tr("No firmware available"),
                              tr("Please install the firmware to use firmware avatars."));
         return false;
     }
     const auto nca = bis_system->GetEntry(AvatarImageDataId, FileSys::ContentRecordType::Data);
     if (!nca) {
-        QMessageBox::warning(this, tr("Error loading archive"),
+        QmlMessageBox::Warning(this, tr("Error loading archive"),
                              tr("Archive is not available. Please install/reinstall firmware."));
         return false;
     }
     const auto romfs = nca->GetRomFS();
     if (!romfs) {
-        QMessageBox::warning(
+        QmlMessageBox::Warning(
             this, tr("Error loading archive"),
             tr("Could not locate RomFS. Your file or decryption keys may be corrupted."));
         return false;
     }
     const auto extracted = FileSys::ExtractRomFS(romfs);
     if (!extracted) {
-        QMessageBox::warning(
+        QmlMessageBox::Warning(
             this, tr("Error extracting archive"),
             tr("Could not extract RomFS. Your file or decryption keys may be corrupted."));
         return false;
     }
     const auto chara_dir = extracted->GetSubdirectory("chara");
     if (!chara_dir) {
-        QMessageBox::warning(this, tr("Error finding image directory"),
+        QmlMessageBox::Warning(this, tr("Error finding image directory"),
                              tr("Failed to find image directory in the archive."));
         return false;
     }
 
-    QVector<QPixmap> images;
+    QVector<QPixmap> avatars;
     for (const auto& item : chara_dir->GetFiles()) {
         if (item->GetExtension() != "szs") {
             continue;
@@ -208,16 +184,16 @@ bool NewUserDialog::LoadAvatarData() {
         }
         QImage image(reinterpret_cast<const uchar*>(image_data.data()), 256, 256,
                      QImage::Format_RGBA8888);
-        images.append(QPixmap::fromImage(image));
+        avatars.append(QPixmap::fromImage(image));
     }
 
-    if (images.isEmpty()) {
-        QMessageBox::warning(this, tr("No images found"),
-                             tr("No avatar images were found in the archive."));
+    if (avatars.isEmpty()) {
+        QmlMessageBox::Warning(this, tr("No avatars found"),
+                             tr("No avatar avatars were found in the archive."));
         return false;
     }
 
-    avatar_dialog->LoadImages(images);
+    avatar_dialog->LoadImages(avatars);
     return true;
 }
 
@@ -295,8 +271,13 @@ std::vector<uint8_t> NewUserDialog::DecompressYaz0(const FileSys::VirtualFile& f
 
 void NewUserDialog::setImage(const QPixmap& pixmap) {
     m_pixmap = pixmap;
-    m_scene->clear();
-    m_scene->addPixmap(m_pixmap);
+    images->Set(QStringLiteral("avatar"), m_pixmap.toImage());
+    ++image_revision;
+    emit imageChanged();
+}
+
+QString NewUserDialog::imageSource() const {
+    return QStringLiteral("image://newuser/avatar?r=%1").arg(image_revision);
 }
 
 void NewUserDialog::revertImage() {
@@ -304,57 +285,67 @@ void NewUserDialog::revertImage() {
     setIsDefaultAvatar(true);
 }
 
-void NewUserDialog::updateRevertButton() {
-    if (isDefaultAvatar()) {
-        ui->revert->setIcon(QIcon{});
-    } else {
-        QStyle* style = parentWidget()->style();
-        QIcon icon(style->standardIcon(QStyle::SP_LineEditClearButton));
-        ui->revert->setIcon(icon);
-    }
-}
-
 void NewUserDialog::generateUUID() {
+    if (m_editing) {
+        return;
+    }
     Common::UUID uuid = Common::UUID::MakeRandom();
-    ui->uuid->setText(QString::fromStdString(uuid.RawString()).toUpper());
+    setUuid(QString::fromStdString(uuid.RawString()).toUpper());
 }
 
-void NewUserDialog::verifyUser() {
-    const QPixmap checked = QtCommon::Icons::Pixmap(QStringLiteral("checked"), 16);
-    const QPixmap failed = QtCommon::Icons::Pixmap(QStringLiteral("failed"), 16);
-
-    const bool uuid_good = ui->uuid->hasAcceptableInput();
-    const bool username_shape_good = ui->username->hasAcceptableInput();
-    const bool username_fits = static_cast<std::size_t>(ui->username->text().toUtf8().size()) <=
-                               Service::Account::profile_username_size;
-    const bool username_good = username_shape_good && username_fits;
-
-    auto ok_button = ui->buttonBox->button(QDialogButtonBox::Ok);
-    ok_button->setEnabled(username_good && uuid_good);
-
-    if (uuid_good) {
-        ui->uuidVerified->setPixmap(checked);
-        ui->uuidVerified->setToolTip(tr("All Good", "Tooltip"));
-    } else {
-        ui->uuidVerified->setPixmap(failed);
-        ui->uuidVerified->setToolTip(tr("Must be 32 hex characters (0-9, a-f)", "Tooltip"));
+void NewUserDialog::setUuid(const QString& text) {
+    if (m_editing || uuid_text == text) {
+        return;
     }
+    uuid_text = text;
+    emit userChanged();
+}
 
-    if (username_good) {
-        ui->usernameVerified->setPixmap(checked);
-        ui->usernameVerified->setToolTip(tr("All Good", "Tooltip"));
-    } else {
-        ui->usernameVerified->setPixmap(failed);
-        ui->usernameVerified->setToolTip(
-            username_shape_good
-                ? tr("Too long: the profile field holds 32 bytes, use fewer or shorter characters",
-                     "Tooltip")
-                : tr("Must be between 1 and 20 characters", "Tooltip"));
+void NewUserDialog::setUsername(const QString& text) {
+    if (username_text == text) {
+        return;
     }
+    username_text = text;
+    emit userChanged();
+}
+
+bool NewUserDialog::uuidValid() const {
+    static const QRegularExpression pattern{
+        QRegularExpression::anchoredPattern(QStringLiteral("[0-9a-fA-F]{32}"))};
+    return pattern.match(uuid_text).hasMatch();
+}
+
+bool NewUserDialog::UsernameShapeValid() const {
+    static const QRegularExpression pattern{
+        QRegularExpression::anchoredPattern(QStringLiteral(".{1,20}"))};
+    return pattern.match(username_text).hasMatch();
+}
+
+bool NewUserDialog::usernameValid() const {
+    return UsernameShapeValid() && static_cast<std::size_t>(username_text.toUtf8().size()) <=
+                                       Service::Account::profile_username_size;
+}
+
+QString NewUserDialog::uuidToolTip() const {
+    return uuidValid() ? tr("All Good", "Tooltip")
+                       : tr("Must be 32 hex characters (0-9, a-f)", "Tooltip");
+}
+
+QString NewUserDialog::usernameToolTip() const {
+    if (usernameValid()) {
+        return tr("All Good", "Tooltip");
+    }
+    return UsernameShapeValid()
+               ? tr("Too long: the profile field holds 32 bytes, use fewer or shorter characters",
+                    "Tooltip")
+               : tr("Must be between 1 and 20 characters", "Tooltip");
 }
 
 void NewUserDialog::dispatchUser() {
-    QByteArray bytes = QByteArray::fromHex(ui->uuid->text().toLatin1());
+    if (!uuidValid() || !usernameValid()) {
+        return;
+    }
+    QByteArray bytes = QByteArray::fromHex(uuid_text.toLatin1());
 
     std::array<u8, 16> uuid_arr;
     std::copy_n(reinterpret_cast<const u8*>(bytes.constData()), 16, uuid_arr.begin());
@@ -366,7 +357,7 @@ void NewUserDialog::dispatchUser() {
     Common::UUID uuid(uuid_arr);
 
     User user{
-        .username = ui->username->text(),
+        .username = username_text,
         .uuid = uuid,
         .pixmap = m_pixmap,
     };

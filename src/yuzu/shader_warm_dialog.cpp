@@ -8,16 +8,14 @@
 #include <cmath>
 #include <exception>
 
-#include <QDialogButtonBox>
 #include <QFileInfo>
-#include <QHBoxLayout>
-#include <QLabel>
+#include <QIcon>
 #include <QLocale>
 #include <QPixmap>
-#include <QProgressBar>
-#include <QPushButton>
+#include <QQmlEngine>
+#include <QQuickWidget>
 #include <QTimer>
-#include <QVBoxLayout>
+#include <QUrl>
 
 #include "common/fs/path_util.h"
 #include "core/core.h"
@@ -25,13 +23,13 @@
 #include "core/loader/loader.h"
 #include "video_core/shader_warm/shader_warm_builder.h"
 #include "yuzu/shader_warm_dialog.h"
+#include "yuzu/util/image_store_provider.h"
 
 namespace ShaderWarm = VideoCommon::ShaderWarm;
 
 namespace {
 
 constexpr int ProgressSteps = 10000;
-constexpr int IconSize = 96;
 constexpr double SmoothingSeconds = 0.35;
 constexpr double RateWindowSeconds = 15.0;
 
@@ -98,71 +96,29 @@ bool DeleteShaderWarmFiles(u64 title_id, std::string& error) {
 
 ShaderWarmDialog::ShaderWarmDialog(Core::System& system_, std::filesystem::path game_path_,
                                    u64 title_id_, QWidget* parent)
-    : QDialog(parent), system{system_}, game_path{std::move(game_path_)}, title_id{title_id_} {
+    : QmlDialog(parent), system{system_}, game_path{std::move(game_path_)}, title_id{title_id_} {
     const auto [name, icon] = ReadGameInfo(system, game_path);
+    setObjectName(QStringLiteral("shaderWarmDialog"));
     setWindowTitle(tr("Pre-compile Shaders"));
-    if (!icon.isNull()) {
+    game_name = name;
+    has_icon = !icon.isNull();
+    auto* const images = new ImageStoreProvider;
+    if (has_icon) {
         setWindowIcon(QIcon(icon));
+        images->Set(QStringLiteral("icon"), icon.toImage());
     }
+    View()->engine()->addImageProvider(QStringLiteral("shaderwarm"), images);
     setMinimumWidth(480);
 
-    auto* const icon_label = new QLabel(this);
-    icon_label->setFixedSize(IconSize, IconSize);
-    if (!icon.isNull()) {
-        icon_label->setPixmap(
-            icon.scaled(IconSize, IconSize, Qt::KeepAspectRatio, Qt::SmoothTransformation));
-    }
-
-    auto* const title_label = new QLabel(name, this);
-    QFont title_font = title_label->font();
-    title_font.setPointSizeF(title_font.pointSizeF() * 1.3);
-    title_font.setBold(true);
-    title_label->setFont(title_font);
-    title_label->setWordWrap(true);
-
-    stage_label = new QLabel(StageText({}, 0, 0, 0), this);
-    stage_label->setWordWrap(true);
-
-    progress_bar = new QProgressBar(this);
-    progress_bar->setRange(0, ProgressSteps);
-    progress_bar->setValue(0);
-    progress_bar->setFormat(QStringLiteral("%p%"));
-
-    time_label = new QLabel(tr("Estimating time left…"), this);
-    QPalette dim = time_label->palette();
-    dim.setColor(QPalette::WindowText, dim.color(QPalette::PlaceholderText));
-    time_label->setPalette(dim);
-
-    result_label = new QLabel(this);
-    result_label->setWordWrap(true);
-    result_label->hide();
-
-    auto* const text_column = new QVBoxLayout;
-    text_column->addWidget(title_label);
-    text_column->addWidget(stage_label);
-    text_column->addSpacing(6);
-    text_column->addWidget(progress_bar);
-    text_column->addWidget(time_label);
-    text_column->addStretch();
-
-    auto* const top = new QHBoxLayout;
-    top->setSpacing(16);
-    top->addWidget(icon_label, 0, Qt::AlignTop);
-    top->addLayout(text_column, 1);
-
-    button = new QPushButton(tr("Cancel"), this);
-    auto* const buttons = new QDialogButtonBox(this);
-    buttons->addButton(button, QDialogButtonBox::RejectRole);
-    connect(button, &QPushButton::clicked, this, &ShaderWarmDialog::reject);
-
-    auto* const layout = new QVBoxLayout(this);
-    layout->addLayout(top);
-    layout->addWidget(result_label);
-    layout->addWidget(buttons);
+    stage_text = StageText({}, 0, 0, 0);
+    time_text = tr("Estimating time left…");
+    button_text = tr("Cancel");
 
     timer = new QTimer(this);
     timer->setInterval(16);
     connect(timer, &QTimer::timeout, this, &ShaderWarmDialog::Tick);
+
+    LoadQml(QUrl{QStringLiteral("qrc:/qml/ShaderWarm.qml")});
 }
 
 ShaderWarmDialog::~ShaderWarmDialog() {
@@ -204,8 +160,9 @@ void ShaderWarmDialog::reject() {
     if (!stopping) {
         stopping = true;
         worker.request_stop();
-        button->setEnabled(false);
-        button->setText(tr("Cancelling…"));
+        button_enabled = false;
+        button_text = tr("Cancelling…");
+        emit stateChanged();
     }
 }
 
@@ -222,12 +179,14 @@ void ShaderWarmDialog::Tick() {
         return;
     }
     if (!stopping) {
-        stage_label->setText(StageText(latest->stage, latest->done, latest->total, latest->programs));
+        stage_text = StageText(latest->stage, latest->done, latest->total, latest->programs);
     }
     const double target = std::clamp(latest->fraction, 0.0, 1.0);
     shown_fraction += (target - shown_fraction) * (1.0 - std::exp(-dt / SmoothingSeconds));
-    progress_bar->setValue(static_cast<int>(std::lround(shown_fraction * ProgressSteps)));
+    progress_value =
+        static_cast<double>(std::lround(shown_fraction * ProgressSteps)) / ProgressSteps;
     UpdateTimeLeft(target, now);
+    emit stateChanged();
 }
 
 void ShaderWarmDialog::UpdateTimeLeft(double fraction, std::chrono::steady_clock::time_point now) {
@@ -245,7 +204,7 @@ void ShaderWarmDialog::UpdateTimeLeft(double fraction, std::chrono::steady_clock
         std::chrono::duration<double>(now - last_time_left).count();
     last_time_left = now;
     if (stopping) {
-        time_label->setText(tr("Cancelling…"));
+        time_text = tr("Cancelling…");
         return;
     }
     const double window = samples.size() >= 2 ? samples.back().first - samples.front().first : 0.0;
@@ -254,7 +213,7 @@ void ShaderWarmDialog::UpdateTimeLeft(double fraction, std::chrono::steady_clock
         if (seconds_left) {
             *seconds_left = std::max(0.0, *seconds_left - previous_tick);
         } else {
-            time_label->setText(tr("Estimating time left…  ·  %1 elapsed").arg(DurationText(elapsed)));
+            time_text = tr("Estimating time left…  ·  %1 elapsed").arg(DurationText(elapsed));
             return;
         }
     } else {
@@ -268,7 +227,7 @@ void ShaderWarmDialog::UpdateTimeLeft(double fraction, std::chrono::steady_clock
                              : tr("About %1 left").arg(DurationText(*seconds_left > 60.0
                                                                         ? std::round(*seconds_left / 10.0) * 10.0
                                                                         : std::round(*seconds_left / 5.0) * 5.0));
-    time_label->setText(tr("%1  ·  %2 elapsed").arg(left, DurationText(elapsed)));
+    time_text = tr("%1  ·  %2 elapsed").arg(left, DurationText(elapsed));
 }
 
 void ShaderWarmDialog::OnFinished(const ShaderWarm::Result& result) {
@@ -286,26 +245,30 @@ void ShaderWarmDialog::OnFinished(const ShaderWarm::Result& result) {
     }
     const double elapsed =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - start_time).count();
-    button->setEnabled(true);
-    button->setText(tr("Close"));
-    time_label->setText(tr("Took %1").arg(DurationText(elapsed)));
-    result_label->show();
+    button_enabled = true;
+    button_text = tr("Close");
+    time_text = tr("Took %1").arg(DurationText(elapsed));
+    result_visible = true;
     if (!result.ok) {
-        progress_bar->setValue(static_cast<int>(std::lround(shown_fraction * ProgressSteps)));
-        stage_label->setText(tr("Pre-compiling failed."));
-        result_label->setText(QString::fromStdString(result.error));
+        progress_value =
+            static_cast<double>(std::lround(shown_fraction * ProgressSteps)) / ProgressSteps;
+        stage_text = tr("Pre-compiling failed.");
+        result_text = QString::fromStdString(result.error);
+        emit stateChanged();
         return;
     }
     shown_fraction = 1.0;
-    progress_bar->setValue(ProgressSteps);
-    stage_label->setText(tr("Done."));
+    progress_value = 1.0;
+    stage_text = tr("Done.");
     if (result.compute_programs == 0) {
-        result_label->setText(tr("No compute shaders were found in this game's files."));
+        result_text = tr("No compute shaders were found in this game's files.");
+        emit stateChanged();
         return;
     }
     const QLocale locale;
-    result_label->setText(
+    result_text =
         tr("%1 compute shaders are ready. They are compiled into the GPU driver's cache in the "
            "background the next time you start the game, so the game doesn't wait for them later.")
-            .arg(locale.toString(qulonglong{result.compute_programs})));
+            .arg(locale.toString(qulonglong{result.compute_programs}));
+    emit stateChanged();
 }

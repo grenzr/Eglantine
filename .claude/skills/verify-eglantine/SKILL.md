@@ -87,14 +87,14 @@ required binary, option, or Qt platform check is missing.
 Use Qt Test selectors and real widget signals. Run every test in the target:
 
 ```sh
-QT_QPA_PLATFORM=offscreen ./build/bin/qt-ui-tests
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software ./build/bin/qt-ui-tests
 ```
 
 List or run one focused test function:
 
 ```sh
-QT_QPA_PLATFORM=offscreen ./build/bin/qt-ui-tests -functions
-QT_QPA_PLATFORM=offscreen ./build/bin/qt-ui-tests \
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software ./build/bin/qt-ui-tests -functions
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software ./build/bin/qt-ui-tests \
   restartPromptShowsEmulatorRestartAndAccepts
 ```
 
@@ -107,8 +107,10 @@ Or use the wrapper for a focused evidence run:
 
 The current Qt UI test seam is `ConfigurationShared::AskRestart` in
 `src/yuzu/configuration/configuration_shared.cpp`. Tests drive the real modal
-`QMessageBox` with `QTimer::singleShot`, inspect it with `QMessageBox` APIs,
-click buttons with `QTest::mouseClick`, press escape with `QTest::keyClick`, and
+`QmlMessageBox` with `QTimer::singleShot`, inspect it with `QmlMessageBox` APIs
+(`text()`, `ButtonTexts()`, `DefaultButtonObjectName()`), find its QML buttons
+with `View()->rootObject()->findChild<QQuickItem*>()`, click them in the
+`QQuickWidget` with `QTest::mouseClick`, press escape with `QTest::keyClick`, and
 check the returned `RestartChoice`. Use `QSignalSpy` for dialog signals such as
 `ConfigureDialog::RestartEmulatorRequested` and
 `ConfigureDialog::RestartGameRequested` when adding dialog-level tests. Use
@@ -142,7 +144,7 @@ state, and side effects. For the restart prompt flow, the target writes:
   `RestartChoice` for each prompt case.
 - `restart-prompt-emulator.png`, `restart-prompt-later.png`,
   `restart-prompt-game.png`, and `restart-prompt-emulator-running.png`:
-  `QWidget::grab()` captures of the real `QMessageBox`.
+  `QWidget::grab()` captures of the real `QmlMessageBox`.
 - `qt-config.ini`: a copy of the isolated configuration file written by
   `QtConfig::SaveAllValues()` after changing
   `private_driver_shader_cache`, proving the setting persisted.

@@ -4,18 +4,12 @@
 import QtQuick
 
 SettingsPage {
-    spacing: 12
+    spacing: theme.contentPadding
 
     SettingsCard {
         title: qsTr("Applet mode preference")
 
-        Repeater {
-            model: page.rows
-            delegate: SettingRow {
-                required property var modelData
-                row: modelData
-            }
-        }
+        SettingsRows { model: page.rows }
     }
 
     Item {

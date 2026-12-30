@@ -13,6 +13,7 @@
 #include <array>
 #include <atomic>
 #include <condition_variable>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -57,6 +58,20 @@ struct GraphicsPipelineCacheKey {
 
     size_t Size() const noexcept {
         return sizeof(unique_hashes) + state.Size();
+    }
+
+    size_t QuickHash() const noexcept {
+        u64 hash = unique_hashes[1] ^ (unique_hashes[5] * 0x9e3779b97f4a7c15ULL);
+        hash ^= (unique_hashes[0] ^ unique_hashes[2] ^ unique_hashes[3] ^ unique_hashes[4]) *
+                0xbf58476d1ce4e5b9ULL;
+        u64 state_word{};
+        std::memcpy(&state_word, &state, sizeof(state_word));
+        u64 colors{};
+        std::memcpy(&colors, state.color_formats.data(), sizeof(colors));
+        hash ^= (state_word ^ (colors * 0x517cc1b727220a95ULL) ^
+                 (u64{state.raw2} * 0x94d049bb133111ebULL)) *
+                0x9e3779b97f4a7c15ULL;
+        return static_cast<size_t>(hash ^ (hash >> 29));
     }
 };
 static_assert(std::has_unique_object_representations_v<GraphicsPipelineCacheKey>);
@@ -375,7 +390,7 @@ private:
     void Validate();
 
     const GraphicsPipelineCacheKey key;
-    const size_t transition_hash{key.Hash()};
+    const size_t transition_hash{key.QuickHash()};
     Tegra::Engines::Maxwell3D* maxwell3d;
     Tegra::MemoryManager* gpu_memory;
     const Device& device;
@@ -430,6 +445,8 @@ private:
     u32 color_output_mask{};
     bool writes_storage{};
     bool writes_images{};
+    bool may_write_memory{};
+    bool stores_viewport_index{};
 
     DeltaBlocker delta_blocker{};
     bool delta_views_valid{};
@@ -443,13 +460,13 @@ private:
         u32 value;
     };
     std::vector<DeltaHandleWord> delta_handle_words;
+    std::vector<DeltaHandleWord> built_handle_words;
     std::array<std::vector<u32>, NUM_STAGES> delta_handle_programs;
     std::array<std::vector<u32>, NUM_STAGES> delta_handle_program_values;
     bool delta_handle_words_ready{};
     u64 delta_handle_shim{};
     std::vector<VideoCommon::ImageViewInOut> delta_views;
     std::vector<VideoCommon::SamplerId> delta_samplers;
-    std::vector<VideoCommon::ImageViewInOut> delta_draw_views;
     bool has_render_area_push_constants{};
 
     std::shared_ptr<const PipelineLayouts> layouts;

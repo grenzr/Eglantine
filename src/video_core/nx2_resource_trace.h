@@ -20,8 +20,8 @@ namespace ResourceTrace {
 
 class Journal {
 public:
-    explicit Journal(size_t byte_limit = 8U << 20, size_t event_limit = 16384)
-        : byte_limit{byte_limit}, event_limit{event_limit} {}
+    explicit Journal(size_t max_bytes = 8U << 20, size_t max_events = 16384)
+        : byte_limit{max_bytes}, event_limit{max_events} {}
 
     void Push(std::string event) {
         if (event.size() > byte_limit || event_limit == 0) {

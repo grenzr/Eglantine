@@ -155,6 +155,8 @@ public:
         VC::TextureDesc texture;
         VC::SamplerDesc sampler;
         std::vector<VC::ClearTexturePayload> clears;
+        std::vector<VC::CopyBufferTexturePayload> uploads;
+        std::vector<u32> upload_words;
         u32 uniform_slot;
         u64 uniform_offset;
     };
@@ -203,6 +205,8 @@ public:
         }
         context->CreateProgram(MakeProgram(serial, program));
         if (sampled_texture) {
+            std::memcpy(data + kUploadOffset, sampled_texture->upload_words.data(),
+                        sampled_texture->upload_words.size() * sizeof(u32));
             context->CreateTexture(sampled_texture->texture);
             context->CreateSampler(sampled_texture->sampler);
         }
@@ -211,6 +215,10 @@ public:
         if (sampled_texture) {
             for (const VC::ClearTexturePayload& clear : sampled_texture->clears) {
                 PushRecord(list, VC::Op::ClearTexture, clear, {}, 0xF);
+            }
+            for (VC::CopyBufferTexturePayload upload : sampled_texture->uploads) {
+                upload.buffer += kPoolVa + kUploadOffset;
+                PushRecord(list, VC::Op::CopyBufferToTexture, upload);
             }
         }
         PushRecord(list, VC::Op::BindProgram,
@@ -284,6 +292,7 @@ private:
     static constexpr u64 kPoolVa = 0x4000'0000;
     static constexpr u64 kPoolSize = 16ull * 1024 * 1024;
     static constexpr u64 kStorageOffset = 0x1000;
+    static constexpr u64 kUploadOffset = 0xF00000;
     static constexpr u32 kStorageEntry = 0x20;
     static constexpr u64 kPoolCpuCached = 4;
 

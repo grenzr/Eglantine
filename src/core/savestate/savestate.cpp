@@ -32,10 +32,11 @@
 #include "common/logging.h"
 #include "common/scm_rev.h"
 #include "common/scope_exit.h"
+#include "common/switches.h"
 #include "core/core.h"
 #include "core/core_timing.h"
 #include "core/hle/kernel/k_process.h"
-#include "core/hle/service/sockets/bsd.h"
+#include "core/hle/service/sockets.h"
 #include "core/savestate/core_timing_state.h"
 #include "core/savestate/cpu_state.h"
 #include "core/savestate/driver_globals.h"
@@ -372,8 +373,7 @@ Result LoadFromBufferImpl(Core::System& system, std::span<const u8> file, bool f
                      ResultToString(apply_result));
         return Result::ApplyFailed;
     }
-    if (const s64 applied = CoreTimingState::TakeClockAppliedAtNs();
-        applied != 0 && system.CoreTiming().IsMulticore()) {
+    if (const s64 applied = CoreTimingState::TakeClockAppliedAtNs(); applied != 0) {
         const std::chrono::nanoseconds spent{Common::g_wall_clock.GetTimeNS().count() - applied};
         if (spent.count() > 0 && Common::g_wall_clock.RewindForSaveState(spent)) {
             LOG_INFO(Core, "Save state: guest clock held for the {} ms the load took after "
@@ -599,7 +599,7 @@ private:
 
 bool AllowAnyBuild() {
     static const bool any_build = [] {
-        const char* value = std::getenv("EDEN_NX2_SAVESTATE_SAME_BUILD");
+        const char* value = Common::Switch::Get("EDEN_NX2_SAVESTATE_SAME_BUILD");
         return value == nullptr || value[0] == '\0' || value[0] == '0';
     }();
     return any_build;
@@ -791,9 +791,6 @@ Result SaveToFile(Core::System& system, const std::filesystem::path& path) {
     }
     const auto start = Common::g_wall_clock.GetTimeNS();
     SCOPE_EXIT {
-        if (!system.CoreTiming().IsMulticore()) {
-            return;
-        }
         const auto spent = Common::g_wall_clock.GetTimeNS() - start;
         if (Common::g_wall_clock.RewindForSaveState(spent)) {
             LOG_INFO(Core, "Save state: guest clock held for the {} ms the save took",

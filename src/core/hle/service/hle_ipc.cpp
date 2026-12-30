@@ -21,7 +21,6 @@
 #include "common/logging.h"
 #include "common/scratch_buffer.h"
 #include "core/debugger/det_log.h"
-#include "core/det_mode.h"
 #include "core/guest_memory.h"
 #include "core/hle/kernel/k_auto_object.h"
 #include "core/hle/kernel/k_handle_table.h"
@@ -471,15 +470,6 @@ void HLERequestContext::WriteGuestBuffer(Common::ProcessAddress address, const v
     if (Core::Det::Enabled()) {
         det_output_hash = Common::CityHash64WithSeed(static_cast<const char*>(buffer), size,
                                                      det_output_hash ^ 0x9e3779b97f4a7c15ULL);
-    }
-    if (Core::Det::ModeActive()) {
-        const auto* bytes = static_cast<const u8*>(buffer);
-        if (Core::Det::DeferReplyWrite(
-                [&mem = memory, address, data = std::vector<u8>(bytes, bytes + size)] {
-                    mem.WriteBlock(address, data.data(), data.size());
-                })) {
-            return;
-        }
     }
     memory.WriteBlock(address, buffer, size);
 }

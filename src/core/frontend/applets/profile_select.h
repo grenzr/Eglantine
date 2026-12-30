@@ -8,7 +8,7 @@
 
 #include "common/uuid.h"
 #include "core/frontend/applets/applet.h"
-#include "core/hle/service/am/frontend/applet_profile_select.h"
+#include "core/hle/service/am.h"
 
 namespace Core::Frontend {
 

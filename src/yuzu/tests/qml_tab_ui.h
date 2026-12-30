@@ -10,4 +10,5 @@ class QmlTabUiTest : public QObject {
 
 private slots:
     void loadsBeforeQuickWidgetShowEvent();
+    void opensDuringPreparation();
 };

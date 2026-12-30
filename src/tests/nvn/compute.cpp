@@ -130,10 +130,6 @@ std::unique_ptr<Translated> Translate(ComputeEnvironment& env) {
 
 std::vector<u32> Emit(Translated& translated) {
     static const bool logging = [] {
-        const std::filesystem::path log_dir =
-            std::filesystem::temp_directory_path() / "eden-nvn-compute-test-log";
-        std::filesystem::create_directories(log_dir);
-        Common::FS::SetEdenPath(Common::FS::EdenPath::LogDir, log_dir);
         Common::Log::Initialize();
         Common::Log::SetGlobalFilter(Common::Log::Filter{Common::Log::Level::Error});
         Common::Log::SetColorConsoleBackendEnabled(true);

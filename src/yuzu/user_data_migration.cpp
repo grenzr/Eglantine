@@ -9,43 +9,32 @@
 
 #include <QMainWindow>
 #include <QMap>
-#include <QMessageBox>
 #include <QString>
 #include <QStringList>
 #include "common/fs/fs_util.h"
 #include "common/fs/path_util.h"
 #include "common/fs/profile_migration.h"
+#include "common/switches.h"
 #include "frontend_common/profile_import.h"
 #include "qt_common/config/qt_config.h"
 #include "qt_common/config/uisettings.h"
 #include "user_data_migration.h"
 #include "yuzu/migration_worker.h"
+#include "yuzu/util/qml_message_box.h"
+#include "yuzu/util/qml_progress_dialog.h"
 
 #include <algorithm>
 #include <atomic>
 #include <filesystem>
-#include <QCloseEvent>
 #include <QFutureWatcher>
 #include <QGuiApplication>
 #include <QLocale>
-#include <QProgressDialog>
 #include <QTimer>
 #include <QtConcurrent/QtConcurrentRun>
 
 namespace {
 
 namespace fs = std::filesystem;
-
-class CopyProgressDialog : public QProgressDialog {
-public:
-    using QProgressDialog::QProgressDialog;
-
-protected:
-    void reject() override {}
-    void closeEvent(QCloseEvent* event) override {
-        event->ignore();
-    }
-};
 
 struct CopyProgress {
     std::atomic<std::uintmax_t> total_bytes{0};
@@ -146,9 +135,9 @@ void UserDataMigrator::RecoverPendingImport() {
     try {
         Migration::Recover(state_dir);
     } catch (const std::exception& e) {
-        QMessageBox::critical(nullptr, QObject::tr("Import recovery"),
-                              QObject::tr("An unfinished import could not be recovered:\n%1")
-                                  .arg(QString::fromUtf8(e.what())));
+        QmlMessageBox::critical(nullptr, QObject::tr("Import recovery"),
+                                QObject::tr("An unfinished import could not be recovered:\n%1")
+                                    .arg(QString::fromUtf8(e.what())));
     }
 }
 
@@ -160,7 +149,7 @@ void UserDataMigrator::ReconcileLegacyPaths(QMainWindow* main_window, QtConfig& 
         return;
     }
     // Scripted VR runs have nobody to answer the prompt: keep the folders as configured.
-    if (qEnvironmentVariableIsSet("EDEN_VR_TEST_MKW_PRESET")) {
+    if (Common::Switch::Get("EDEN_VR_TEST_MKW_PRESET") != nullptr) {
         return;
     }
 
@@ -220,16 +209,16 @@ void UserDataMigrator::ReconcileLegacyPaths(QMainWindow* main_window, QtConfig& 
             QStringLiteral("%1\n    %2\n").arg(it.key(), it.value().join(QStringLiteral(", ")));
     }
 
-    const auto answer = QMessageBox::question(
+    const auto answer = QmlMessageBox::question(
         main_window, QObject::tr("Old data folders"),
         QObject::tr("Eglantine is using data folders inside another emulator's folder:\n\n%1\n"
                     "Copy them into %2, replacing files already there, and use them from now on? "
                     "The old folders are left in place.\n\n"
                     "Choose No to keep the current folders; you won't be asked again.")
             .arg(listing, QString::fromStdString(Common::FS::PathToUTF8String(eden_dir))),
-        QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
+        QmlMessageBox::Yes | QmlMessageBox::No, QmlMessageBox::Yes);
 
-    if (answer != QMessageBox::Yes) {
+    if (answer != QmlMessageBox::Yes) {
         UISettings::values.check_legacy_paths.SetValue(false);
         config.SaveAllValues();
         return;
@@ -247,27 +236,28 @@ void UserDataMigrator::ReconcileLegacyPaths(QMainWindow* main_window, QtConfig& 
         }
     }
 
-    CopyProgressDialog progress(QObject::tr("Copying data, this may take a while..."), QString(), 0,
-                                0, main_window);
-    progress.setWindowTitle(QObject::tr("Old data folders"));
+    QmlProgressDialog progress(main_window, QObject::tr("Old data folders"),
+                               QObject::tr("Copying data, this may take a while..."), QString(), 0,
+                               0);
     progress.setWindowModality(Qt::WindowModality::ApplicationModal);
-    progress.setAutoClose(false);
-    progress.setAutoReset(false);
+    progress.SetAutoClose(false);
+    progress.SetAutoReset(false);
+    progress.SetMinimumDuration(4000);
 
     CopyProgress state;
     QTimer timer;
     QObject::connect(&timer, &QTimer::timeout, &progress, [&] {
         const std::uintmax_t total = state.total_bytes;
         if (total != 0) {
-            progress.setRange(0, 1000);
-            progress.setValue(static_cast<int>(state.copied_bytes * 1000 / total));
+            progress.SetRange(0, 1000);
+            progress.SetValue(static_cast<int>(state.copied_bytes * 1000 / total));
         }
     });
     timer.start(100);
 
     QFutureWatcher<QString> watcher;
     QObject::connect(&watcher, &QFutureWatcher<QString>::finished, &progress,
-                     &QProgressDialog::accept);
+                     &QmlProgressDialog::accept);
     watcher.setFuture(QtConcurrent::run(
         [&trees, &state, eden_dir] { return CopyTrees(trees, eden_dir, state); }));
     progress.exec();

@@ -96,8 +96,8 @@ QHBoxLayout* MakeSliderRow(QSlider*& slider, QSpinBox*& spin, int min_v, int max
 
 }
 
-void PopulateSwitch2ExtraButtonActions(QComboBox* combo) {
-    combo->addItems({
+QStringList Switch2ExtraButtonActionLabels() {
+    return {
         QObject::tr("Native Switch 2 Button"),
         QObject::tr("A"),
         QObject::tr("B"),
@@ -122,18 +122,26 @@ void PopulateSwitch2ExtraButtonActions(QComboBox* combo) {
         QObject::tr("Mouse Sensitivity Cycle"),
         QObject::tr("Right-Only Mouse Overlay"),
         QObject::tr("L/R Mouse Override Toggle"),
-    });
+    };
 }
 
-void PopulateSwitch2MouseHandOverride(QComboBox* combo) {
-    combo->addItems({
+void PopulateSwitch2ExtraButtonActions(QComboBox* combo) {
+    combo->addItems(Switch2ExtraButtonActionLabels());
+}
+
+QStringList Switch2MouseHandOverrideLabels() {
+    return {
         QObject::tr("Auto (Dual / Surface Detect)"),
         QObject::tr("Force Right Joy-Con 2"),
         QObject::tr("Force Left Joy-Con 2"),
         QObject::tr("Swap Left/Right Mouse"),
         QObject::tr("Right-Only Hybrid"),
         QObject::tr("Off"),
-    });
+    };
+}
+
+void PopulateSwitch2MouseHandOverride(QComboBox* combo) {
+    combo->addItems(Switch2MouseHandOverrideLabels());
 }
 
 QString ToggleSwitch2JoyConJoinSplit(Core::HID::HIDCore& hid_core) {

@@ -5,8 +5,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <QAction>
-#include <QLayout>
+#include <QQuickWidget>
 #include <QString>
+#include <QUrl>
 #include "common/settings.h"
 #include "hid_core/frontend/emulated_controller.h"
 #include "hid_core/hid_core.h"
@@ -14,26 +15,34 @@
 #include "input_common/main.h"
 #include "yuzu/configuration/configure_input_player_widget.h"
 #include "yuzu/debugger/controller.h"
+#include "yuzu/util/qml_image_item.h"
 
 ControllerDialog::ControllerDialog(Core::HID::HIDCore& hid_core_,
                                    std::shared_ptr<InputCommon::InputSubsystem> input_subsystem_,
                                    QWidget* parent)
-    : QWidget(parent, Qt::Dialog), hid_core{hid_core_}, input_subsystem{input_subsystem_} {
+    : QmlPanel(parent), hid_core{hid_core_}, input_subsystem{input_subsystem_} {
+    setWindowFlags(Qt::Dialog);
+    setWindowFlags(windowFlags() | Qt::WindowMaximizeButtonHint);
     setObjectName(QStringLiteral("Controller"));
     setWindowTitle(tr("Controller P1"));
     resize(500, 350);
     setMinimumSize(500, 350);
-    setWindowFlags(windowFlags() | Qt::WindowMaximizeButtonHint);
 
-    widget = new PlayerControlPreview(this);
     refreshConfiguration();
-    QLayout* layout = new QVBoxLayout(this);
-    layout->setContentsMargins(0, 0, 0, 0);
-    layout->addWidget(widget);
+    QmlItems::Register();
+    Expose(QStringLiteral("controllerDialog"), this);
+    LoadQml(QUrl{QStringLiteral("qrc:/qml/ControllerDebugger.qml")});
 
-    setFocusProxy(widget);
-    widget->setFocusPolicy(Qt::StrongFocus);
-    widget->setFocus();
+    setFocusProxy(View());
+    View()->setFocusPolicy(Qt::StrongFocus);
+    View()->setFocus();
+}
+
+void ControllerDialog::attachPreview(QObject* item) {
+    widget = qobject_cast<PlayerControlPreview*>(item);
+    if (widget != nullptr && controller != nullptr) {
+        widget->SetController(controller);
+    }
 }
 
 void ControllerDialog::refreshConfiguration() {
@@ -47,7 +56,9 @@ void ControllerDialog::refreshConfiguration() {
         .is_npad_service = true,
     };
     callback_key = controller->SetCallback(engine_callback);
-    widget->SetController(controller);
+    if (widget != nullptr) {
+        widget->SetController(controller);
+    }
     is_controller_set = true;
 }
 
@@ -63,7 +74,9 @@ QAction* ControllerDialog::toggleViewAction() {
 }
 
 void ControllerDialog::UnloadController() {
-    widget->UnloadController();
+    if (widget != nullptr) {
+        widget->UnloadController();
+    }
     if (is_controller_set) {
         controller->DeleteCallback(callback_key);
         is_controller_set = false;
@@ -74,14 +87,14 @@ void ControllerDialog::showEvent(QShowEvent* ev) {
     if (toggle_view_action) {
         toggle_view_action->setChecked(isVisible());
     }
-    QWidget::showEvent(ev);
+    QmlPanel::showEvent(ev);
 }
 
 void ControllerDialog::hideEvent(QHideEvent* ev) {
     if (toggle_view_action) {
         toggle_view_action->setChecked(isVisible());
     }
-    QWidget::hideEvent(ev);
+    QmlPanel::hideEvent(ev);
 }
 
 void ControllerDialog::ControllerUpdate(Core::HID::ControllerTriggerType type) {

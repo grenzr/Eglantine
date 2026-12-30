@@ -140,6 +140,16 @@ struct DynamicFixedState {
     VkProvokingVertexModeEXT provoking_vertex_mode{VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT};
     u32 patch_control_points{1};
     [[nodiscard]] bool operator==(const DynamicFixedState&) const = default;
+
+    [[nodiscard]] bool WritesStencil(u32 front_write_mask, u32 back_write_mask) const noexcept {
+        const auto writes = [](const StencilFace& face, u32 write_mask) {
+            return write_mask != 0 &&
+                   (face.fail != VK_STENCIL_OP_KEEP || face.pass != VK_STENCIL_OP_KEEP ||
+                    face.depth_fail != VK_STENCIL_OP_KEEP);
+        };
+        return stencil_test_enable &&
+               (writes(front, front_write_mask) || writes(back, back_write_mask));
+    }
 };
 
 struct DynamicBlendState {
@@ -401,6 +411,12 @@ struct PipelineCacheStats {
     u64 graphics_pipelines{};
     u64 compute_pipelines{};
     u64 lowered_programs{};
+    u64 lowered_native_bytes{};
+    u64 emitted_cache_bytes{};
+    u64 translated_sets{};
+    u64 shader_modules{};
+    u64 shader_record_bytes{};
+    u64 driver_cache_bytes{};
 };
 
 inline constexpr u16 RENDER_PASS_CLEAR_DEPTH = 1u << 8;

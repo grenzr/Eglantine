@@ -54,7 +54,12 @@ if ! "$PYTHON" -I tools/formal-coverage.py check; then
     exit 1
 fi
 
-if ! "$PYTHON" -I tools/knowledge.py check; then
+if ! "$PYTHON" -I tools/ui_map.py check --staged; then
+    echo "Error: staged desktop UI routing or controls differ from the UI map. See docs/developer/ui-map.mdx."
+    exit 1
+fi
+
+if ! "$PYTHON" -I tools/knowledge.py check --skip-ui-map; then
     echo "Error: a document names something that no longer exists. See docs/developer/knowledge-check.mdx."
     exit 1
 fi

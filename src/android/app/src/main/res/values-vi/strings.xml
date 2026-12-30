@@ -58,8 +58,6 @@
 
     <string name="use_sync_core">Đồng bộ tốc độ lõi</string>
     <string name="use_sync_core_description">Đồng bộ tốc độ lõi với tỷ lệ phần trăm tốc độ tối đa để cải thiện hiệu suất mà không làm thay đổi tốc độ thực tế của trò chơi.</string>
-    <string name="cpuopt_unsafe_host_mmu">Bật giả lập MMU Máy chủ</string>
-    <string name="cpuopt_unsafe_host_mmu_description">Tối ưu hóa này tăng tốc độ truy cập bộ nhớ của chương trình khách. Bật nó lên khiến các thao tác đọc/ghi bộ nhớ khách được thực hiện trực tiếp vào bộ nhớ và sử dụng MMU của Máy chủ. Tắt tính năng này buộc tất cả quyền truy cập bộ nhớ phải sử dụng Giả lập MMU Phần mềm.</string>
     <!-- NVDEC Emulation -->
     <string name="nvdec_emulation">Giả lập NVDEC</string>
     <string name="nvdec_emulation_none">Tắt</string>
@@ -294,7 +292,6 @@
     <string name="frame_limit_enable_description">Giới hạn tốc độ giả lập ở một phần trăm cụ thể của tốc độ bình thường.</string>
     <string name="frame_limit_slider">Giới hạn phần trăm tốc độ</string>
     <string name="frame_limit_slider_description">Xác định phần trăm để giới hạn tốc độ giả lập. 100% là tốc độ bình thường. Giá trị cao hơn hoặc thấp hơn sẽ tăng hoặc giảm giới hạn tốc độ.</string>
-    <string name="cpu_accuracy">Độ chính xác CPU</string>
     <!-- System settings strings -->
     <string name="device_name">Tên thiết bị</string>
     <string name="use_docked_mode">Chế độ Docked</string>
@@ -307,9 +304,6 @@
     <string name="use_custom_rtc_description">Cho phép bạn thiết lập một đồng hồ thời gian thực tùy chỉnh riêng biệt so với thời gian hệ thống hiện tại.</string>
     <string name="set_custom_rtc">Thiết lập RTC tùy chỉnh</string>
 
-    <string name="custom_cpu_ticks">Tích CPU tùy chỉnh</string>
-    <string name="custom_cpu_ticks_description">Đặt giá trị tích CPU tùy chỉnh. Giá trị cao hơn có thể tăng hiệu suất, nhưng cũng có thể khiến trò chơi bị đơ. Phạm vi 77–21000 được khuyến nghị.</string>
-    <string name="cpu_ticks">Tích</string>
     <string name="memory_layout">Bố cục bộ nhớ</string>
     <string name="memory_layout_description">(THỬ NGHIỆM) Thay đổi bố cục bộ nhớ mô phỏng. Cài đặt này không tăng hiệu suất, nhưng có thể giúp ích cho các trò chơi sử dụng độ phân giải cao thông qua mod. Không sử dụng trên điện thoại có 8GB RAM trở xuống.</string>
 
@@ -367,7 +361,6 @@
     <string name="renderer_api">API</string>
     <string name="renderer_debug">Gỡ lỗi đồ hoạ</string>
     <string name="renderer_debug_description">Đặt API đồ họa vào chế độ gỡ lỗi chậm.</string>
-    <string name="fastmem">Fastmem</string>
 
     <string name="log">Ghi nhật ký</string>
     <string name="flush_by_line">Xả nhật ký gỡ lỗi theo dòng</string>
@@ -585,9 +578,6 @@
     <string name="ratio_stretch">Mở rộng đến cửa sổ</string>
 
     <!-- CPU Accuracy -->
-    <string name="cpu_accuracy_accurate">Tuyệt đối</string>
-    <string name="cpu_accuracy_unsafe">Tương đối</string>
-    <string name="cpu_accuracy_paranoid">Paranoid (Chậm)</string>
     <!-- Gamepad Buttons -->
     <string name="gamepad_d_pad">D-pad</string>
     <string name="gamepad_left_stick">Cần xoay trái</string>

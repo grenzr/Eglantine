@@ -3,25 +3,37 @@
 
 #pragma once
 
-#include <QDialog>
-#include <QStandardItemModel>
+#include <vector>
 
-namespace Ui {
-class ModSelectDialog;
-}
+#include <QStringList>
+#include <QVariantList>
 
-class ModSelectDialog : public QDialog {
+#include "yuzu/util/qml_dialog.h"
+
+class ModSelectDialog : public QmlDialog {
     Q_OBJECT
+
+    Q_PROPERTY(QVariantList mods READ mods NOTIFY modsChanged)
 
 public:
     explicit ModSelectDialog(const QStringList& mods, QWidget* parent = nullptr);
-    ~ModSelectDialog();
+    ~ModSelectDialog() override;
+
+    [[nodiscard]] QVariantList mods() const;
+    [[nodiscard]] QStringList SelectedMods() const;
+
+    Q_INVOKABLE void setChecked(int index, bool checked);
 
 signals:
     void modsSelected(const QStringList& mods);
+    void modsChanged();
 
 private:
-    Ui::ModSelectDialog* ui;
+    struct Mod {
+        QString name;
+        QString path;
+        bool checked{true};
+    };
 
-    QStandardItemModel* item_model;
+    std::vector<Mod> mods_;
 };

@@ -5,17 +5,16 @@
 
 #pragma once
 
-#include <array>
-#include <atomic>
 #include <memory>
 #include <thread>
 
-#include <QDialog>
-#include <QValidator>
-
 #include "core/frontend/applets/software_keyboard.h"
+#include "yuzu/util/qml_dialog.h"
 
 class InputInterpreter;
+class QEvent;
+class QKeyEvent;
+class SoftwareKeyboardModel;
 
 namespace Core {
 class System;
@@ -25,13 +24,9 @@ namespace Core::HID {
 enum class NpadButton : u64;
 }
 
-namespace Ui {
-class QtSoftwareKeyboardDialog;
-}
-
 class MainWindow;
 
-class QtSoftwareKeyboardDialog final : public QDialog {
+class QtSoftwareKeyboardDialog final : public QmlDialog {
     Q_OBJECT
 
 public:
@@ -53,6 +48,10 @@ public:
 
     void ExitKeyboard();
 
+    [[nodiscard]] SoftwareKeyboardModel* Model() const {
+        return model;
+    }
+
 signals:
     void SubmitNormalText(Service::AM::Frontend::SwkbdResult result, std::u16string submitted_text,
                           bool confirmed = false) const;
@@ -65,49 +64,14 @@ public slots:
     void reject() override;
 
 protected:
-    void keyPressEvent(QKeyEvent* event) override;
+    void changeEvent(QEvent* event) override;
 
 private:
-    enum class Direction {
-        Left,
-        Up,
-        Right,
-        Down,
-    };
-
-    enum class BottomOSKIndex {
-        LowerCase,
-        UpperCase,
-        NumberPad,
-    };
-
     void MoveAndResizeWindow(QPoint pos, QSize size);
-
-    void RescaleKeyboardElements(float width, float height, float dpi_scale);
-
-    void SetKeyboardType();
-
-    void SetPasswordMode();
-
-    void SetTextDrawType();
 
     void SetControllerImage();
 
-    void DisableKeyboardButtons();
-
-    void SetBackspaceOkEnabled();
-
-    bool ValidateInputText(const QString& input_text);
-
-    void ChangeBottomOSKIndex();
-
-    void NormalKeyboardButtonClicked(QPushButton* button);
-
-    void InlineKeyboardButtonClicked(QPushButton* button);
-
-    void InlineTextInsertString(std::u16string_view string);
-
-    void SetupMouseHover();
+    void MakeTransparent();
 
     template <Core::HID::NpadButton... T>
     void HandleButtonPressedOnce();
@@ -115,42 +79,14 @@ private:
     template <Core::HID::NpadButton... T>
     void HandleButtonHold();
 
-    void TranslateButtonPress(Core::HID::NpadButton button);
-
-    void MoveButtonDirection(Direction direction);
-
-    void MoveTextCursorDirection(Direction direction);
+    void QueueButtonPress(Core::HID::NpadButton button);
 
     void StartInputThread();
     void StopInputThread();
 
-    std::unique_ptr<Ui::QtSoftwareKeyboardDialog> ui;
-
     Core::System& system;
 
-    bool is_inline;
-
-    Core::Frontend::KeyboardInitializeParameters initialize_parameters;
-
-    std::u16string current_text;
-    s32 cursor_position{0};
-
-    static constexpr std::size_t NUM_ROWS_NORMAL = 5;
-    static constexpr std::size_t NUM_COLUMNS_NORMAL = 12;
-    static constexpr std::size_t NUM_ROWS_NUMPAD = 4;
-    static constexpr std::size_t NUM_COLUMNS_NUMPAD = 4;
-
-    std::array<std::array<std::array<QPushButton*, NUM_COLUMNS_NORMAL>, NUM_ROWS_NORMAL>, 2>
-        keyboard_buttons;
-    std::array<std::array<QPushButton*, NUM_COLUMNS_NUMPAD>, NUM_ROWS_NUMPAD> numberpad_buttons;
-
-    std::array<QPushButton*, 112> all_buttons;
-
-    std::size_t row{0};
-    std::size_t column{0};
-
-    BottomOSKIndex bottom_osk_index{BottomOSKIndex::LowerCase};
-    std::atomic<bool> caps_lock_enabled{false};
+    SoftwareKeyboardModel* model;
 
     std::unique_ptr<InputInterpreter> input_interpreter;
     std::jthread input_thread;

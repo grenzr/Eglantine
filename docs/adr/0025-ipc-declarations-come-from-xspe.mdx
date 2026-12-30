@@ -1,0 +1,78 @@
+---
+title: "ADR 0025: IPC declarations come from xspe"
+sidebar_label: "0025 IPC declarations"
+---
+
+# ADR 0025: IPC declarations come from xspe
+
+- Status: Accepted
+- Date: 2026-12-24
+
+## Context
+
+Each HLE service carried a handwritten table of command numbers and names.
+[xspe](https://github.com/scarletnx/xspe) declares Horizon's IPC interfaces as
+Lisp data (`defipc-interface`, `defipc-command`).
+
+## Decision
+
+xspe is the source of truth for interface names, command numbers and command
+names. `cpmfile.json` pins it, with the patches in `.patch/xspe`, and CMake downloads it without building it.
+While CMake configures, `tools/codegen/ipc.py` writes one C++ header per
+service family to `<build>/generated/core/hle/service/xspe`.
+
+What xspe does not declare is added to xspe by a patch in `.patch/xspe`, in
+its own syntax, so there is one set of declarations. An interface keeps xspe's
+name. `eglantine::` names stand in only for interfaces that no source names.
+
+The `defipc-type` forms become `<build>/generated/core/hle/service/xspe/types.h`.
+Where Eglantine has a structure of the same name, its size comes from xspe: an
+opaque structure is the generated type, and one with fields states
+`XSPE_LAYOUT(OurType, Service::Xspe::nn::...)` instead of a hand-typed
+`static_assert`. xspe declares only sizes and alignments, so fields stay
+handwritten, and structures with no xspe type keep their own assertions.
+Argument and reply layouts still come from the C++ handler signatures.
+
+xspe describes NVN types in the shape its `win32` layer uses: `defnvn-type`
+forms, and `:nvn-ret` and `:nvn-args` on each hook. `tools/codegen/nvn.py`
+writes `nvn_signatures.inc` and `nvn_enums.inc` from them. A hook's `:ret` and `:args` are authoritative: the configure
+fails if a named type disagrees with their arity or ABI class. Enumerator values
+and the named address types are Eglantine's, from VTX-HLE. The function IDs in
+`nvn_functions.inc` and the structures in `nvn_types.h` are not derived.
+
+A constructor that only registers commands is a prototype in C++. Its
+initializers and handler table are a `defconstructor` form in a `.lisp` file
+beside the source, which `tools/codegen/ctors.py` expands.
+
+The SVC table comes from xspe's `src/os/horizon/gen/svc.lisp`.
+`tools/codegen/svc.py` writes `svc_table.inc` (handler declarations and `SvcId`)
+and `svc_wrappers.inc` (register marshalling and dispatch); `svc.cpp` keeps the
+hand-written `Call`. `.patch/xspe/0001` makes the `WaitForAddress` value 64 bits
+for 64-bit processes, which `WaitIfEqual64` needs.
+
+The kernel's enumerations, constants and structures, and the supported version
+numbers, are `defhos-*` forms that `.patch/xspe/0003` adds to xspe.
+`tools/codegen/hos.py` writes them as `svc_types.inc` and `svc_version.inc`.
+Result codes, result ranges and `ErrorModule` are declared the same way by
+`.patch/xspe/0004`, and each run of them in a header is an include from
+`<build>/generated/core/hle/results`.
+
+These declarations came from Eglantine's headers, so unlike the rest of xspe
+they are not verified on hardware. Some disagree in meaning with the `rc-`
+constants that xspe's own services use for the same value.
+
+The Vulkan headers come from xspe's registry too, so there is no
+`vulkan-headers` or `vulkan-utility-libraries` dependency. `.patch/xspe/0005`
+makes xspe's generator cover all of `vk.xml` and `video.xml`, and
+`tools/codegen/vulkan.py` writes `vulkan/` and `vk_video/` into
+`<build>/generated`. Compared with the Vulkan-Headers 1.4.367 release, constant
+and enumerator values, structure layouts, member types and function pointer
+signatures match. `vk_icd.h` and `vk_layer.h` are not in the registry and are
+not generated. Moving to a newer Vulkan version means regenerating the patch.
+
+## Consequences
+
+- Updating the pin can rename commands, and the patches have to be rebased when
+  it changes the lines they touch.
+- Configuring needs the xspe archive, like any other dependency in
+  `cpmfile.json`.

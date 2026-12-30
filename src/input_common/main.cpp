@@ -6,10 +6,13 @@
 
 #include <memory>
 #include "common/input.h"
+#include "common/joycon2_mouse.h"
 #include "common/param_package.h"
+#include "common/settings.h"
 #include "input_common/drivers/camera.h"
 #include "input_common/drivers/keyboard.h"
 #include "input_common/drivers/mouse.h"
+#include "input_common/drivers/raw_mouse_win.h"
 #include "input_common/drivers/tas_input.h"
 #include "input_common/drivers/touch_screen.h"
 #include "input_common/drivers/udp_client.h"
@@ -104,6 +107,13 @@ struct InputSubsystem::Impl {
                                             std::make_shared<TouchFromButton>());
         Common::Input::RegisterInputFactory("analog_from_button",
                                             std::make_shared<StickFromButton>());
+
+        auto& hub = Common::Input::JoyCon2MouseHub::Instance();
+        hub.SetAllSlotConfigs(Common::Input::JoyCon2MouseHub::DeserializeSlotConfigs(
+            Settings::values.sw2_mouse_slots_config.GetValue()));
+        if (hub.HasAnyRawPcMouseSlotConfigured()) {
+            RawMouseManager::Instance().Start();
+        }
     }
 
     template <typename Engine>
@@ -114,6 +124,7 @@ struct InputSubsystem::Impl {
     }
 
     void Shutdown() {
+        RawMouseManager::Instance().Stop();
         UnregisterEngine(update_engine);
         UnregisterEngine(keyboard);
         UnregisterEngine(mouse);

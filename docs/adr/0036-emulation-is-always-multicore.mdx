@@ -1,0 +1,30 @@
+---
+title: "ADR 0036: Emulation is always multicore"
+sidebar_label: "0036 Always multicore"
+---
+
+# ADR 0036: Emulation is always multicore
+
+## Status
+
+Accepted.
+
+## Context
+
+The `use_multi_core` setting chose between one host thread per guest core and one host thread for all four. Single-core mode had its own CPU loop, scheduler preemption, tick-based guest clock, speed limiter and vsync path. [ADR 0026](./0026-scarletnx-and-nce-are-the-cpu-backends) left ScarletNX and NCE as the only CPU backends, and ScarletNX does not run single-core, so turning the setting off stopped games from starting on PC.
+
+## Decision
+
+Remove the setting, the `-s`/`--singlecore` option and every single-core code path. CoreTiming always runs its timer thread and takes guest time from the host clock.
+
+Deterministic mode (`EDEN_NX2_DETERMINISTIC`) is removed with them. It made two runs execute the same guest work by running all guest cores in turn on one host thread, counting guest time from executed instructions and letting the CPU thread decide when host replies and GPU work became visible. With guest cores on parallel host threads, the order of their memory accesses, SVCs and wakes is decided by the host, so none of that can be kept.
+
+The settings that only acted on the tick-based clock, `use_custom_cpu_ticks` and `cpu_ticks` (Custom CPU Ticks), are removed too.
+
+## Consequences
+
+- Two runs of a game cannot be made identical. The [determinism log](../nx2/determinism-log) still records per-present hashes and SVC/IPC traces.
+- Tools cannot rely on a repeatable guest clock or a fixed guest wall clock.
+- Save states written in single-core mode are refused.
+- Old `use_multi_core`, `use_custom_cpu_ticks` and `cpu_ticks` entries in configuration files are ignored.
+- A later deterministic mode needs its own scheduler that serialises the guest cores, and a CPU backend that counts executed instructions.

@@ -15,6 +15,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ApplicationInfo
 import android.content.res.Configuration
 import android.graphics.Rect
 import android.graphics.drawable.Icon
@@ -119,6 +120,12 @@ class EmulationActivity : AppCompatActivity(), SensorEventListener, InputManager
         super.attachBaseContext(YuzuApplication.applyLanguage(base))
     }
 
+    private fun applyRunSwitches(launchIntent: Intent) {
+        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+            NativeLibrary.setRunSwitches(launchIntent.getStringArrayExtra("set") ?: emptyArray())
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         Log.gameLaunched = true
         ThemeHelper.setTheme(this)
@@ -126,6 +133,7 @@ class EmulationActivity : AppCompatActivity(), SensorEventListener, InputManager
         super.onCreate(savedInstanceState)
 
         NativeConfig.reloadGlobalConfig()
+        applyRunSwitches(intent)
 
         InputHandler.updateControllerData()
         val players = NativeConfig.getInputSettings(true)
@@ -275,6 +283,7 @@ class EmulationActivity : AppCompatActivity(), SensorEventListener, InputManager
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        applyRunSwitches(intent)
         handleSwapIntent(intent)
         nfcReader.onNewIntent(intent)
         InputHandler.updateControllerData()

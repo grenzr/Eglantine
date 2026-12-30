@@ -15,18 +15,43 @@ Item {
     property string toolTip: ""
     property Item tooltipHost: null
 
+    function focusEditor() {
+        spin.forceActiveFocus();
+    }
+
+    component StepButton: Rectangle {
+        required property bool increment
+        readonly property var step: increment ? spin.up : spin.down
+        x: spin.mirrored === increment ? 0 : spin.width - width
+        width: theme.compactHeight
+        height: spin.height
+        radius: theme.controlRadius
+        color: step.pressed ? theme.mid : (step.hovered ? theme.midlight : theme.button)
+        border.width: 1
+        border.color: theme.border
+        opacity: step.enabled ? 1 : theme.disabledOpacity
+
+        Text {
+            anchors.centerIn: parent
+            text: increment ? "+" : "\u2212"
+            color: theme.buttonText
+            font.pixelSize: theme.fontSize + 2
+            font.bold: true
+        }
+    }
+
     signal valueModified(int value)
 
-    implicitHeight: 30
+    implicitHeight: theme.controlHeight
 
     RowLayout {
         anchors.fill: parent
-        spacing: 6
+        spacing: theme.controlSpacing
 
         C.SpinBox {
             id: spin
             Layout.fillWidth: true
-            Layout.preferredHeight: 30
+            Layout.preferredHeight: theme.controlHeight
             enabled: root.enabled
             from: root.from
             to: root.to
@@ -34,13 +59,7 @@ Item {
             value: root.value
             editable: true
             onValueModified: root.valueModified(value)
-            background: Rectangle {
-                radius: 8
-                color: spin.enabled ? theme.base : theme.window
-                border.width: spin.visualFocus ? 2 : 1
-                border.color: !spin.enabled ? theme.midlight
-                                             : (spin.visualFocus ? theme.highlight : theme.mid)
-            }
+            background: FieldBackground { focused: spin.visualFocus }
             contentItem: TextInput {
                 z: 2
                 text: spin.displayText
@@ -55,44 +74,8 @@ Item {
                 horizontalAlignment: Qt.AlignHCenter
                 verticalAlignment: Qt.AlignVCenter
             }
-            up.indicator: Rectangle {
-                x: spin.mirrored ? 0 : spin.width - width
-                y: 0
-                width: 26
-                height: spin.height
-                radius: 8
-                color: spin.up.pressed ? theme.mid
-                                       : (spin.up.hovered ? theme.midlight : theme.button)
-                border.width: 1
-                border.color: theme.mid
-                opacity: spin.up.enabled ? 1 : 0.45
-                Text {
-                    anchors.centerIn: parent
-                    text: "+"
-                    color: theme.buttonText
-                    font.pixelSize: 15
-                    font.bold: true
-                }
-            }
-            down.indicator: Rectangle {
-                x: spin.mirrored ? spin.width - width : 0
-                y: 0
-                width: 26
-                height: spin.height
-                radius: 8
-                color: spin.down.pressed ? theme.mid
-                                          : (spin.down.hovered ? theme.midlight : theme.button)
-                border.width: 1
-                border.color: theme.mid
-                opacity: spin.down.enabled ? 1 : 0.45
-                Text {
-                    anchors.centerIn: parent
-                    text: "\u2212"
-                    color: theme.buttonText
-                    font.pixelSize: 15
-                    font.bold: true
-                }
-            }
+            up.indicator: StepButton { increment: true }
+            down.indicator: StepButton { increment: false }
         }
 
         Text {
@@ -104,14 +87,5 @@ Item {
         }
     }
 
-    HoverHandler {
-        id: hover
-    }
-
-    SettingsToolTip {
-        host: root.tooltipHost ? root.tooltipHost : root.parent
-        anchorItem: root
-        active: hover.hovered && root.toolTip.length > 0
-        text: root.toolTip
-    }
+    ControlToolTip { control: root }
 }

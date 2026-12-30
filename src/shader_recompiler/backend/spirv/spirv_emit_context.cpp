@@ -22,6 +22,7 @@
 #include "common/common_types.h"
 #include "common/div_ceil.h"
 #include "common/env_gate.h"
+#include "common/switches.h"
 #include "shader_recompiler/backend/nvn_storage_descriptor.h"
 #include "shader_recompiler/bindless_table.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
@@ -629,7 +630,7 @@ Id DescType(EmitContext& ctx, Id sampled_type, Id pointer_type, u32 count) {
     }
 }
 bool LeanGlobalMemory(Stage stage) {
-    static const char* const forced = std::getenv("EDEN_NX2_LEAN_SSBO");
+    static const char* const forced = Common::Switch::Get("EDEN_NX2_LEAN_SSBO");
     if (forced != nullptr) {
         return forced[0] != '0';
     }

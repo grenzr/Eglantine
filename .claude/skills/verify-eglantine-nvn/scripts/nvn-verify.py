@@ -14,6 +14,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[4]
+sys.path.insert(0, str(ROOT / "tools/nx2"))
+import switches
 TESTS = ROOT / "build/bin" / ("tests.exe" if sys.platform == "win32" else "tests")
 ENV_KEYS = ("EDEN_NX2_NVN_HLE", "EDEN_NX2_NVN_CACHE_DIR", "EDEN_NX2_TRY_BARRIER_MERGE",
             "EDEN_NX2_TRY_DISPATCH_ORDER", "EDEN_NX2_NVN_UBO_SNAPSHOT")
@@ -160,6 +162,8 @@ def run_test(run_dir, catch_args, extra_env=None, quiet=False):
                    f"cxx={cmake_value('CMAKE_CXX_COMPILER') or 'unknown'}",
                    f"build_type={cmake_value('CMAKE_BUILD_TYPE') or 'unknown'}"]
     environment += [f"{key}={env.get(key, 'unset')}" for key in ENV_KEYS]
+    env, settings = switches.split(env)
+    catch_args = [*settings, *catch_args]
     summary = vulkan_summary()
     if summary:
         environment += device_lines(summary)

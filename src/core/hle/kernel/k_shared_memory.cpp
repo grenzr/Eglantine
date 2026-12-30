@@ -30,11 +30,11 @@ Result KSharedMemory::Initialize(KernelCore& kernel, Core::DeviceMemory& device_
     m_user_permission = user_permission;
     m_size = Common::AlignUp(size, PageSize);
 
-    const size_t num_pages = Common::DivideUp(size, PageSize);
+    const size_t num_pages = m_size / PageSize;
 
     KResourceLimit* reslimit = kernel.GetSystemResourceLimit();
 
-    KScopedResourceReservation memory_reservation(kernel, reslimit, LimitableResource::PhysicalMemoryMax, size);
+    KScopedResourceReservation memory_reservation(kernel, reslimit, LimitableResource::PhysicalMemoryMax, m_size);
     R_UNLESS(memory_reservation.Succeeded(), ResultLimitReached);
 
 

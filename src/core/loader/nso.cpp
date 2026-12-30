@@ -14,8 +14,6 @@
 #include <span>
 #include <vector>
 
-#include <openssl/evp.h>
-
 #include "common/common_funcs.h"
 #include "common/game_ids.h"
 #include "common/game_presets.h"
@@ -25,6 +23,7 @@
 #include "common/zbic_compression.h"
 #include "common/settings.h"
 #include "common/swap.h"
+#include "core/crypto/sha_util.h"
 #include "core/core.h"
 #include "core/file_sys/patch_manager.h"
 #include "core/hle/kernel/code_set.h"
@@ -45,17 +44,6 @@
 
 namespace Loader {
 namespace {
-struct MODHeader {
-    u32_le magic;
-    u32_le dynamic_offset;
-    u32_le bss_start_offset;
-    u32_le bss_end_offset;
-    u32_le eh_frame_hdr_start_offset;
-    u32_le eh_frame_hdr_end_offset;
-    u32_le module_offset;
-};
-static_assert(sizeof(MODHeader) == 0x1c, "MODHeader has incorrect size.");
-
 constexpr u32 PageAlignSize(u32 size) {
     return static_cast<u32>((size + Core::Memory::YUZU_PAGEMASK) & ~Core::Memory::YUZU_PAGEMASK);
 }
@@ -158,13 +146,8 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
             }
 
             if (nso_header.IsSegmentHashChecked(i)) {
-                NSOHeader::SHA256Hash hash{};
-                unsigned int hash_size = 0;
-                if (EVP_Digest(segment_data, size, hash.data(), &hash_size, EVP_sha256(),
-                               nullptr) != 1) {
-                    LOG_WARNING(Loader, "NSO module '{}': could not hash {}",
-                                nso_file.GetName(), segment_names[i]);
-                } else if (hash != nso_header.segment_hashes[i]) {
+                const NSOHeader::SHA256Hash hash = Core::Crypto::Sha256::Hash(segment_data, size);
+                if (hash != nso_header.segment_hashes[i]) {
                     LOG_WARNING(Loader, "NSO module '{}': {} does not match its SHA-256",
                                 nso_file.GetName(), segment_names[i]);
                 }
@@ -249,7 +232,6 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
 #ifdef HAS_NCE
         patches == nullptr &&
 #endif
-        Settings::values.renderer_backend.GetValue() == Settings::RendererBackend::Vulkan &&
         Settings::ResolveNvnHle().hle;
     const bool mkw_dynamic =
         mkw_vtx_pacing ? !mkw_30 : Settings::values.mkw_dynamic_fps.GetValue();

@@ -18,6 +18,7 @@
 
 #include "common/common_types.h"
 #include "common/logging.h"
+#include "common/zbic_compression.h"
 #include "common/zstd_compression.h"
 #include "core/crypto/aes_util.h"
 #include "core/crypto/key_manager.h"
@@ -198,8 +199,12 @@ private:
         const std::span<u8> output{cache.get(), static_cast<std::size_t>(want)};
         if (csize < want) {
             const auto comp = source->ReadBytes(csize, offset);
-            if (comp.size() != csize ||
-                Common::Compression::DecompressDataZSTD(comp, output) != want) {
+            const auto decodes = [&] {
+                const int written = Common::Compression::DecompressDataZSTDWithXspe(output, comp);
+                return (written >= 0 && static_cast<u64>(written) == want) ||
+                       Common::Compression::DecompressDataZSTD(comp, output) == want;
+            };
+            if (comp.size() != csize || !decodes()) {
                 LOG_ERROR(Crypto, "Could not decode NCZBLOCK {} at offset {:#x}", id, offset);
                 return false;
             }

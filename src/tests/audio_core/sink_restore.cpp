@@ -8,9 +8,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "audio_core/renderer/memory/pool_mapper.h"
-#include "audio_core/renderer/sink/circular_buffer_sink_info.h"
-#include "audio_core/renderer/sink/sink_context.h"
+#include "audio_core/renderer/memory.h"
+#include "audio_core/renderer/sink.h"
 #include "common/savestate/archive.h"
 
 namespace {

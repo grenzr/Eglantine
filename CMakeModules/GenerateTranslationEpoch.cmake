@@ -11,11 +11,6 @@ set(EPOCH_DIRECTORIES
     src/video_core/nvn/shader
 )
 
-set(EPOCH_EXCLUDED_REGEXES
-    "^src/shader_recompiler/backend/glsl/"
-    "^src/shader_recompiler/backend/glasm/"
-)
-
 set(EPOCH_FILES
     src/video_core/nvn/state_layouts.h
     src/video_core/renderer_vulkan/nvn/nvn_pipeline_cache.cpp
@@ -38,9 +33,6 @@ foreach(dir IN LISTS EPOCH_DIRECTORIES)
         message(FATAL_ERROR "GenerateTranslationEpoch: no files under ${SOURCE_DIR}/${dir}; "
                             "update EPOCH_DIRECTORIES")
     endif()
-    foreach(excluded IN LISTS EPOCH_EXCLUDED_REGEXES)
-        list(FILTER found EXCLUDE REGEX "${excluded}")
-    endforeach()
     list(APPEND epoch_files ${found})
 endforeach()
 list(REMOVE_DUPLICATES epoch_files)

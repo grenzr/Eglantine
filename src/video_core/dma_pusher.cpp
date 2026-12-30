@@ -17,11 +17,12 @@
 #include "common/game_ids.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
+#include "common/switches.h"
 #include "core/core.h"
 #include "core/memory.h"
 #include "video_core/nx2_profile.h"
 #include "video_core/dma_pusher.h"
-#include "video_core/control/channel_state.h"
+#include "video_core/control.h"
 #include "video_core/engines/kepler_compute.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/gpu.h"
@@ -145,7 +146,7 @@ bool DmaPusher::Step() {
         if (header.sync && g_nx2_ampere.load(std::memory_order_relaxed)) {
             VideoCommon::GpuSplit::Get().NoteSync();
         }
-        static const bool fetch_drain = std::getenv("EDEN_NX2_FETCH_DRAIN") != nullptr;
+        static const bool fetch_drain = Common::Switch::Get("EDEN_NX2_FETCH_DRAIN") != nullptr;
         if (fetch_drain && g_nx2_ampere.load(std::memory_order_relaxed)) {
             VideoCommon::GpuSplit::Get().Drain(VideoCommon::DrainSite::FetchDrain);
         }
@@ -184,7 +185,7 @@ bool DmaPusher::Step() {
             }
         }
         if (command_resume_offset == 0) {
-            static const bool park_split_methods = std::getenv("EDEN_NX2_PARK_SPLIT_METHODS") != nullptr;
+            static const bool park_split_methods = Common::Switch::Get("EDEN_NX2_PARK_SPLIT_METHODS") != nullptr;
             if (g_nx2_ampere) {
                 if (static u32 split_logs{}; dma_state.method_count != 0 && split_logs < 64) {
                     ++split_logs;
@@ -380,12 +381,18 @@ bool DmaPusher::Step() {
     return true;
 }
 
-static const u32 g_semaphore_watch = [] {
-    const char* value = std::getenv("EDEN_NX2_SEM_WATCH");
-    return value ? static_cast<u32>(std::strtoull(value, nullptr, 16)) : 0U;
-}();
+static u32 g_semaphore_watch{};
+static const Common::Switch::Latch g_semaphore_watch_latch{[] {
+    g_semaphore_watch = [] {
+        const char* value = Common::Switch::Get("EDEN_NX2_SEM_WATCH");
+        return value ? static_cast<u32>(std::strtoull(value, nullptr, 16)) : 0U;
+    }();
+}};
 
-static const bool g_record_parsed_entries = std::getenv("EDEN_NX2_PB_CHECK") != nullptr;
+static bool g_record_parsed_entries{};
+static const Common::Switch::Latch g_record_parsed_entries_latch{[] {
+    g_record_parsed_entries = Common::Switch::Get("EDEN_NX2_PB_CHECK") != nullptr;
+}};
 
 size_t DmaPusher::ProcessCommandsFront(std::span<const CommandHeader> commands,
                                       size_t word_offset, bool owned_words) {
@@ -816,9 +823,13 @@ void DmaPusher::CallMethod(u32 argument) {
         }
         const auto engine_type = subchannel_type[dma_state.subchannel];
         const bool writer = IsMemoryWriter(*subchannel, engine_type, dma_state.method);
+        const bool executable =
+            dma_state.method < subchannel->execution_mask.size() &&
+            subchannel->execution_mask[dma_state.method];
         const auto effect = engine_type == Engines::EngineTypes::MaxwellDMA ||
                                     engine_type == Engines::EngineTypes::Fermi2D
-                                ? VideoCommon::GpuSplit::Effect::Gpu
+                                ? (executable ? VideoCommon::GpuSplit::Effect::Gpu
+                                              : VideoCommon::GpuSplit::Effect::None)
                                 : VideoCommon::GpuSplit::Effect::Unknown;
         SCOPE_EXIT {
             if (writer) {
@@ -887,9 +898,13 @@ void DmaPusher::CallMultiMethod(const u32* base_start, u32 num_methods) {
         }
         const auto engine_type = subchannel_type[dma_state.subchannel];
         const bool writer = IsMemoryWriter(*subchannel, engine_type, dma_state.method);
+        const bool executable =
+            dma_state.method < subchannel->execution_mask.size() &&
+            subchannel->execution_mask[dma_state.method];
         const auto effect = engine_type == Engines::EngineTypes::MaxwellDMA ||
                                     engine_type == Engines::EngineTypes::Fermi2D
-                                ? VideoCommon::GpuSplit::Effect::Gpu
+                                ? (executable ? VideoCommon::GpuSplit::Effect::Gpu
+                                              : VideoCommon::GpuSplit::Effect::None)
                                 : VideoCommon::GpuSplit::Effect::Unknown;
         SCOPE_EXIT {
             if (writer) {
@@ -985,11 +1000,13 @@ bool DmaPusher::IsGpuWrittenCommands(GPUVAddr address, size_t size) {
     if (!Tegra::g_nx2_ampere.load(std::memory_order_relaxed) || size == 0) {
         return false;
     }
-    for (GPUVAddr page = address & ~GPUVAddr{0xfff}; page < address + size; page += 0x1000) {
-        if (const auto device = memory_manager.GpuToCpuAddress(page);
-            device && Tegra::Nx2IsGpuWritten(*device)) {
+    const GPUVAddr end = address + size;
+    for (GPUVAddr begin = address; begin < end;) {
+        const auto [device, step] = memory_manager.GpuToCpuSpan(begin, end - begin);
+        if (device && Tegra::Nx2MayBeGpuWritten(*device, step)) {
             return true;
         }
+        begin += step;
     }
     return false;
 }
@@ -1122,7 +1139,7 @@ void DmaPusher::DumpCurrentEntry(const char* reason) {
         LOG_WARNING(HW_GPU, "  parsed -{}: {:#x}+{:#x} {}", i, entry.address, entry.size,
                     hash == entry.hash ? "unchanged" : "CHANGED since parsed");
     }
-    if (static const char* const path = std::getenv("EDEN_NX2_PB_DUMP");
+    if (static const char* const path = Common::Switch::Get("EDEN_NX2_PB_DUMP");
         path != nullptr && !dma_pushbuffer.empty()) {
         if (std::FILE* file = std::fopen(path, "wb")) {
             const auto& lists = dma_pushbuffer.front().command_lists;

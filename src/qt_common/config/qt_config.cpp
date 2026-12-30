@@ -77,7 +77,7 @@ void QtConfig::ReloadAllValues() {
     UISettings::values.recent_files.clear();
     Settings::values.external_content_dirs.clear();
     UISettings::values.favorited_ids.clear();
-    UISettings::values.ryujinx_link_paths.clear();
+    UISettings::values.favorite_games.clear();
     UISettings::values.recent_home_backgrounds.clear();
     UISettings::values.shortcuts.clear();
     UISettings::values.skipped_recommended_settings.clear();
@@ -328,24 +328,43 @@ void QtConfig::ReadUIGamelistValues() {
 
     ReadCategory(Settings::Category::UiGameList);
 
+    const auto migrate_size = [this](Settings::GameListMode mode, const char* key, u32 max_px) {
+        auto& setting = UISettings::IconPercentSetting(mode);
+        if (!ReadStringSetting(setting.GetLabel()).empty()) {
+            return;
+        }
+        const u64 pixels = ReadUnsignedIntegerSetting(key, 0);
+        if (pixels == 0) {
+            return;
+        }
+        const auto range = UISettings::RelativeIconRange(mode);
+        constexpr u32 min_px = 64;
+        const u32 span = max_px - min_px;
+        const u32 offset = static_cast<u32>(std::clamp<u64>(pixels, min_px, max_px)) - min_px;
+        setting.SetValue(range.minimum +
+                         (offset * (range.maximum - range.minimum) + span / 2) / span);
+    };
+    migrate_size(Settings::GameListMode::TreeView, "game_icon_size", 256);
+    migrate_size(Settings::GameListMode::GridView, "grid_icon_size", 256);
+    migrate_size(Settings::GameListMode::CarouselView, "carousel_icon_size", 512);
+
     const int favorites_size = BeginArray("favorites");
     for (int i = 0; i < favorites_size; i++) {
         SetArrayIndex(i);
-        UISettings::values.favorited_ids.append(
-            ReadUnsignedIntegerSetting(std::string("program_id")));
+        const auto id = ReadUnsignedIntegerSetting("program_id");
+        const auto path = QString::fromStdString(ReadStringSetting("path"));
+        if (path.isEmpty()) {
+            if (id != 0) {
+                UISettings::values.favorited_ids.append(id);
+            }
+        } else {
+            UISettings::values.favorite_games.append({path, id});
+        }
     }
     EndArray();
-
-    const int linked_size = BeginArray("ryujinx_linked");
-    for (int i = 0; i < linked_size; ++i) {
-        SetArrayIndex(i);
-
-        QDir ryu_dir = QString::fromStdString(ReadStringSetting("ryujinx_path"));
-        u64 program_id = ReadUnsignedIntegerSetting("program_id");
-
-        UISettings::values.ryujinx_link_paths.insert(program_id, ryu_dir);
-    }
-    EndArray();
+    UISettings::values.last_selected_game = {
+        QString::fromStdString(ReadStringSetting("last_selected_game_path")),
+        ReadUnsignedIntegerSetting("last_selected_game_program_id")};
 
     UISettings::values.recent_home_backgrounds.clear();
     const int backgrounds_size = BeginArray("recent_home_backgrounds");
@@ -565,26 +584,21 @@ void QtConfig::SaveUIGamelistValues() {
     WriteCategory(Settings::Category::UiGameList);
 
     BeginArray(std::string("favorites"));
-    for (int i = 0; i < UISettings::values.favorited_ids.size(); i++) {
-        SetArrayIndex(i);
-        WriteIntegerSetting(std::string("program_id"), UISettings::values.favorited_ids[i]);
+    int favorite_index = 0;
+    for (const auto& game : UISettings::values.favorite_games) {
+        SetArrayIndex(favorite_index++);
+        WriteIntegerSetting("program_id", game.program_id);
+        WriteStringSetting("path", game.path.toStdString());
+    }
+    for (const auto id : UISettings::values.favorited_ids) {
+        SetArrayIndex(favorite_index++);
+        WriteIntegerSetting("program_id", id);
+        WriteStringSetting("path", "");
     }
     EndArray();
-
-    BeginArray(std::string("ryujinx_linked"));
-    int i = 0;
-    QMapIterator iter(UISettings::values.ryujinx_link_paths);
-
-    while (iter.hasNext()) {
-        iter.next();
-
-        SetArrayIndex(i);
-        WriteIntegerSetting("program_id", iter.key());
-        WriteStringSetting("ryujinx_path", iter.value().absolutePath().toStdString());
-        ++i;
-    }
-
-    EndArray();
+    const auto& selection = UISettings::values.last_selected_game;
+    WriteStringSetting("last_selected_game_path", selection.path.toStdString());
+    WriteIntegerSetting("last_selected_game_program_id", selection.program_id);
 
     BeginArray(std::string("recent_home_backgrounds"));
     for (int j = 0; j < UISettings::values.recent_home_backgrounds.size(); ++j) {

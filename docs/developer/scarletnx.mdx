@@ -1,0 +1,266 @@
+---
+title: ScarletNX CPU backend
+sidebar_label: ScarletNX CPU backend
+---
+
+# ScarletNX CPU backend
+
+This page records the current ScarletNX integration, the bottlenecks worth
+measuring first, and the development notes needed to work on it. The backend is
+experimental. Dynarmic stays available for 1.3 and as the fallback until the
+stability gate in [ADR 0043](../adr/0043-dynarmic-removal-after-scarletnx-stability.mdx)
+passes. A32 support remains deferred under
+[ADR 0042](../adr/0042-deferred-a32-guest-support.mdx).
+
+The build wrapper and patches live in `CMakeModules/ScarletNX.cmake` and
+`externals/scarletnx/`. The pinned recompiler source and its licence are not
+checked in; CMake downloads and patches it while configuring. Read
+`externals/scarletnx/README.md` before changing the pin or a patch.
+
+## Source map
+
+| File | Role |
+| --- | --- |
+| `src/core/arm/scarletnx/scarletnx_process.cpp` and `src/core/arm/scarletnx/scarletnx_process.h` | One shared `ScarletNxProcess` per application process: selection rules, recompiler pool, code windows, module cache, `PrepareCode`/`Resolve`, shared dispatch publication, selective invalidation, fault handling and profiling. |
+| `src/core/arm/scarletnx/arm_scarletnx_64.cpp` and `src/core/arm/scarletnx/arm_scarletnx_64.h` | AArch64 execution, host context switching, NVN scalar SVC and direct-call shortcuts, dispatch misses and guest memory faults. |
+| `src/core/arm/scarletnx/arm_scarletnx_32.cpp` and `src/core/arm/scarletnx/arm_scarletnx_32.h` | A32 execution, the per-core block cache and coprocessor hooks. |
+| `src/core/arm/scarletnx/scarletnx_dispatch_cache.h` | Per-core 256-entry dispatch cache, optional NVN cache and the process-wide shared dispatch table. |
+| `src/core/arm/scarletnx/scarletnx_aot_profile.h` | Profile file reader/writer and the profile-guided entry batch used on cache misses. |
+| `src/core/arm/scarletnx/scarletnx_jit_budget.h` | JIT instruction budget parsing and bounds (default 2048, maximum 8192). |
+| `src/core/arm/scarletnx/scarletnx_fault.h` | Fault access classification and fault action selection. |
+| `src/core/arm/scarletnx/scarletnx_x64_store.h` and `src/core/arm/scarletnx/scarletnx_win64_store.h` | x86-64 protected-store decoding and Windows recovery of protected single-page stores. |
+| `src/core/arm/scarletnx/scarletnx_stack.h` and `src/core/arm/scarletnx/scarletnx_api.h` | Guest stack allocation and the recompiler helper ABI. |
+| `src/core/hle/kernel/k_process.cpp` | Selects ScarletNX for a process, creates the four `ArmInterface` instances and runs module-load AOT through `PrepareCode`. |
+| `src/tests/core/scarletnx.cpp` | AOT, profile batching, fastmem/fault classification, dispatch sharing, JIT budget, loader and Win64 store tests. |
+
+## Selection and fallback
+
+`ScarletNxProcess::ShouldUse` chooses ScarletNX only after all of these pass:
+
+- the CPU backend setting is **ScarletNX**;
+- the process is an application process;
+- the debugger is off and CPU accuracy is not **Debugging**;
+- fastmem is enabled and the device arena is large enough for the process
+  (39 bits for a 64-bit application, 4 GiB for a 32-bit application);
+- reactive flushing is off;
+- the recompiler ABI and native backend flag match the pinned library.
+
+Any failure logs a `ScarletNX: ...; using Dynarmic` warning and leaves the
+process on Dynarmic. The four emulated cores share one `ScarletNxProcess`, so
+compiled modules, dispatch slots, failure records and the JIT lock are shared
+across the cores of a process.
+
+Every 64-bit application code image can get a process-wide dispatch table. The
+table covers at most 128 MiB of guest addresses and uses up to 256 MiB of host
+address space. If the image is larger or allocation fails, execution uses the
+per-core dispatch cache and per-module lookup instead. NVN HLE can later
+install a dispatch table over the thunk region as well.
+
+## Where the time goes now
+
+These are the current bottlenecks to measure before changing the execution or
+compiler paths. They are visible in the code; the profiling switch records the
+amount of time each resolution stage takes.
+
+### 1. Demand compilation across code windows
+
+Each core borrows one of `Hardware::NUM_CPU_CORES` recompiler instances from a
+per-process pool. A 128 KiB code window has its own compile lock, so a second
+core that misses inside the window being compiled waits in the
+`compile_lock_wait` stage of `Resolve`, then rechecks whether the first compile
+already published the entry. Cores missing in different windows compile in
+parallel. `PrepareCode` (module-load AOT) uses the same window locks and
+recompiler pool, and is still serialized by the module compile mutex.
+
+The recompiler is configured with two internal jobs, and the instruction budget
+is 2048 by default with an 8192 maximum. The budget affects discovery within an
+already captured code snapshot. Raising it, or compiling while modules load,
+trades boot time and memory for fewer later misses; the first boot may stay
+slower than later boots.
+
+### 2. Cold starts still rebuild most code
+
+The default Linux x86-64 in-process loader skips the persistent module cache
+unless disk-backed RX is explicitly requested. The cache is keyed by guest
+addresses, so guest ASLR makes many entries miss after a fresh boot; writing
+them would add about 0.8 GiB of dead modules per boot according to the branch's
+startup measurements.
+
+AOT is off by default. When it is enabled, `KProcess::LoadModule` calls
+`PrepareCode` for the code segment on the loading thread, and `PrepareCode`
+compiles only ranges for which it has profile hints or the module entry point.
+Profile-guided demand compilation adds at most 16 hints from the same 4 KiB
+profile page per resolve. Code that was not observed or reachable from those
+hints still compiles on first use.
+
+The paired cold-cache Ocarina title boot recorded during the startup work was
+38.45 s with ScarletNX and 41.15 s with Dynarmic. This is a historical
+measurement of that build and route, not a promise for every title.
+
+### 3. Cached-memory write faults and instruction decoding
+
+When a guest writes through a rasterizer-cached page, the host protection fault
+first tries to complete the x86-64 store directly on Linux and Windows. Both use
+the decoded scalar and SSE store forms in `scarletnx_x64_store.h`, including
+64-bit sign-extended immediates, `movlps`/`movhps`, `movaps`, `movntps`,
+`movntdq` and `movnti`. Read-modify-write stores (locked operations and `xchg`)
+and helper string or `memcpy` stores stay on the general path, which invalidates
+the page (`InvalidateNCE`) or reads it (`ReadBlock`) and retries the instruction.
+
+The general path is also used for transient protection changes. On Windows it
+can retry a protection fault up to eight times with `Sleep(1)` between attempts;
+Linux uses retry counters and a 10 ms window for repeated faults. This is why
+completing a supported store on its first write fault was worth roughly
+28.2 to 35.5 presents/s in the branch's Hyrule Field measurement. Extending
+store decoding to VEX/AVX or string-store encodings is a direct candidate after
+profiling the remaining fault counts.
+
+### 4. Code invalidation retires changed functions
+
+`InvalidateCacheRange` and `ClearInstructionCache` take `m_compile_mutex` and
+`m_mutex`, bump `m_code_generation` around the change (so dispatch caches reject
+the epoch) and signal every emulated core. `InvalidateCacheRange` refreshes the
+matching module code snapshots from guest memory, invalidates only functions
+overlapping the requested range, clears shared dispatch slots for the retired
+function spans and republishes the remaining entries in affected windows. Other
+functions in the same 128 KiB window stay compiled. A module whose functions
+are all retired is removed from the window and moved to `m_retired_modules`;
+native code stays loaded until the process is destroyed because running threads
+may still be inside it. `ClearInstructionCache` still invalidates all modules
+and windows at once. Long sessions with frequent code revocation can still
+retain retired module code until exit.
+
+### 5. Dispatch misses and small caches
+
+While the shared dispatch table is usable, an indirect branch lands on a direct
+function pointer. If there is no shared table, or the target is outside it, the
+per-core cache has 256 entries (16,384 for the NVN cache). A miss calls
+`FindFunction`, which takes `m_mutex`, scans the modules in the current code
+window and publishes a newly found entry. Code generation changes invalidate
+both the shared table and the per-core cache. Large code images, many modules
+per window, or frequent invalidation make this path more expensive.
+
+### 6. Host transitions for SVCs and unsupported fast paths
+
+On Switch 2, the scalar NVN path handles frequent direct SVC slots without
+leaving the guest context when the slot words, PC, code generation, bridge
+state and register window match. Otherwise `Svc` yields to the host through the
+fiber context switch; the host performs the SVC and restores the saved
+registers and vector state. Calls that need setup, synchronization, a different
+register window or an unsupported SVC still take this full path.
+
+The A32 path has no scalar NVN SVC shortcut. Its per-core block lookup uses a
+4096-entry direct-mapped cache keyed by PC, Thumb bit and code generation; a
+miss calls `FindBlock32` under the compile mutex, and invalidation forgets a
+range in the A32 block cache. A32 work is still bounded by the deferred support
+decision and the Dynarmic stability gate.
+
+### 7. AOT profile hashing and storage
+
+Every 64-bit resolve with the disk cache enabled hashes a 4 KiB code page with
+CityHash and looks it up in `ScarletNxAotProfile`. The in-memory profile uses
+a shared-mutex-protected `unordered_map` of page hashes to `unordered_set`
+offsets, accepts up to two million entries and appends each new entry to a text
+file under `scarletnx-sail` in the cache directory. Loading parses each line
+directly with `std::from_chars`; `PrepareCode` hashes every 4 KiB page of a
+compiled window for hints. Large libraries with many observed entries can still
+spend measurable time in this bookkeeping; the profile is a startup hint, not
+required for correctness.
+
+## Measurements and diagnostics
+
+Set the declared switches with `--set NAME=value`; the emulator no longer reads
+the old environment variables. The full switch list and accepted values are in
+[Launch Arguments and Flags](../EnvFlags.mdx).
+
+| Switch | Use |
+| --- | --- |
+| `EDEN_SCARLETNX_PROFILE` | Logs cumulative `ScarletNX profile` summaries every 4,096 resolves and at normal CPU teardown. Each summary includes resolve stages, library stages, object-cache counts and dispatch hit/miss/request counts. No guest addresses or code are logged. |
+| `EDEN_SCARLETNX_JIT_BUDGET` | Decimal instruction budget from 2048 to 8192; invalid values warn and use 2048. |
+| `EDEN_SCARLETNX_PROFILE_BATCH` | Enables or disables the up-to-16-entry profile batch on a cache miss. |
+| `EDEN_SCARLETNX_DISPATCH_CACHE` | Enables the per-core dispatch cache. On by default on Linux and Windows. |
+| `EDEN_SCARLETNX_DISK_CACHE` | Controls the persistent module cache and the AOT profile. Disabling it disables profile-guided batching too. |
+| `EDEN_SCARLETNX_UNIT_CACHE` | Enables the recompiler translation unit cache. |
+| `EDEN_SCARLETNX_INPROCESS_LOADER` | Selects the in-process delta loader on Linux x86-64 when the host W^X policy permits it. Forcing it on an unsafe host rejects compilation. |
+| `EDEN_SCARLETNX_FILE_RX` | Keeps module RX mappings file-backed and re-enables disk-backed RX with the in-process loader. |
+| `EDEN_SCARLETNX_PRUNE_HELPERS` | Drops unreachable runtime helpers from incremental modules. |
+
+Useful log lines are `Using ScarletNX for process` (backend selected), `ScarletNX
+AOT compiling`/`compiled` (module-load AOT), `ScarletNX profile` (profiling
+summaries), and the `ScarletNX: ...; using Dynarmic` warning (fallback reason).
+For a failed fault, `ReportMemoryFault` logs the guest address, host PC, access
+kind, page type and retry disposition before the guest is stopped.
+
+## General development information
+
+### Build and configure
+
+ScarletNX is opt-in in a source build and enabled by default in the daily
+Windows and Linux packages. Configure with Clang, C++26 and tests enabled:
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+  -DENABLE_SCARLETNX=ON -DYUZU_TESTS=ON
+cmake --build build --parallel --target eden-cli yuzu tests
+```
+
+`CMakeModules/ScarletNX.cmake` currently accepts native Linux x86-64/ARM64,
+native Windows x86-64 with clang-cl, native FreeBSD x86-64 and native macOS
+ARM64. It downloads the pinned ScarletNX archive, applies the patches listed in
+`externals/scarletnx/`, and builds `ScarletNX::recompiler` with two parallel
+build steps. The recompiler's build needs Clang and GNU `patch`/`gpatch`. Look
+for `ScarletNX CPU backend: ON` in the configure log
+and `Using ScarletNX for process ... (native Sail)` in the run log.
+
+### Tests and checks
+
+Run the backend tests directly:
+
+```sh
+./build/bin/tests "[scarletnx]"
+./build/bin/tests "[cpu-backend]"
+```
+
+The main suites are `[scarletnx][aot]`, `[scarletnx][profile-batch]`,
+`[scarletnx][fastmem]`, `[scarletnx][jit-budget]`, `[scarletnx][profile]`,
+`[scarletnx][pauth]`, `[scarletnx][fd]`, and `[scarletnx][cpu-backend]`. The
+full suite is available through `python3 -I tools/run-tests.py`.
+
+Before committing, keep the shared checks green:
+
+```sh
+python3 -I tools/comment-lint.py --check
+python3 -I tools/stack-lint.py
+python3 -I tools/knowledge.py check
+python3 -I tools/formal-coverage.py check
+```
+
+Code comments are banned; record decisions in `docs/adr/` and missing work in
+the module `todo.txt`. Work in the existing checkout; do not create worktrees
+or second clones. See [Development guidelines](../Development.mdx) for the full
+workflow and [Local checks](./local-checks.mdx) for the optional host tools.
+
+### Runtime caveats
+
+- ScarletNX has no single stepping or debugger; `StepThread` returns
+  `BreakLoop` and Debugging accuracy falls back to Dynarmic.
+- Fastmem is required and reactive flushing must be off. Targeted read traps
+  for GPU writes are used instead; leave `EDEN_NX2_NO_REACTIVE` and
+  `EDEN_NX2_READ_TRAPS` unset.
+- Only the application process runs on ScarletNX; applet processes stay on
+  Dynarmic. The 64-bit fastmem arena is confined to 39 bits.
+- The in-process ELF loader is limited to Linux x86-64; Windows uses its COFF
+  loader. Linux ARM64 needs 4 KiB pages for normal fastmem.
+- A pinned ScarletNX update or patch change can change `SNX_ABI`; rebuild the
+  recompiler and rerun `[scarletnx]` after any change to the pin or
+  `externals/scarletnx/`.
+
+### References
+
+- [ScarletNX and NCE are the target CPU backends](../adr/0026-scarletnx-and-nce-are-the-cpu-backends.mdx)
+- [A32 guest support decision is deferred](../adr/0042-deferred-a32-guest-support.mdx)
+- [Dynarmic is removed only after ScarletNX is stable](../adr/0043-dynarmic-removal-after-scarletnx-stability.mdx)
+- [Performance](../user/Performance.mdx#scarletnx-cpu-backend)
+- [ScarletNX backend notes in the dependency pin](../../externals/scarletnx/README.md)
+- [Performance optimization plan](../nx2/perf-optimization-plan.md)

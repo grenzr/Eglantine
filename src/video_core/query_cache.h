@@ -21,7 +21,7 @@
 #include "common/assert.h"
 #include "common/settings.h"
 #include "common/slot_vector.h"
-#include "video_core/control/channel_state_cache.h"
+#include "video_core/control.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/memory_manager.h"

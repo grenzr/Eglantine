@@ -17,7 +17,6 @@
 #include <QFontMetrics>
 #include <QGuiApplication>
 #include <QMenu>
-#include <QMessageBox>
 #include <QPoint>
 #include <QTimer>
 #include <QUrl>
@@ -27,6 +26,8 @@
 #include "hid_core/hid_core.h"
 #include "qt_common/config/uisettings.h"
 #include "yuzu/hotkeys.h"
+#include "yuzu/util/qml_menu.h"
+#include "yuzu/util/qml_message_box.h"
 #include "yuzu/util/sequence_dialog/sequence_dialog.h"
 
 namespace {
@@ -147,6 +148,7 @@ void ConfigureHotkeys::Populate(const HotkeyRegistry& registry) {
     }
     group_objects_.clear();
     hotkey_groups_.clear();
+    ClearSearchItems();
 
     for (const auto& [group_key, group_actions] : registry.hotkey_groups) {
         const QString group_key_q = QString::fromStdString(group_key);
@@ -154,14 +156,17 @@ void ConfigureHotkeys::Populate(const HotkeyRegistry& registry) {
 
         for (const auto& [action_key, hotkey] : group_actions) {
             const QString action_key_q = QString::fromStdString(action_key);
-            auto* action = new HotkeyAction(
-                action_key_q, TranslateHotkeyKey(action_key_q),
-                hotkey.keyseq.toString(QKeySequence::NativeText),
-                QString::fromStdString(hotkey.controller_keyseq), group);
-            connect(action, &HotkeyAction::hotkeyChanged, this, &ConfigureHotkeys::UpdateColumnWidths);
+            const QString action_name = TranslateHotkeyKey(action_key_q);
+            const QString seq = hotkey.keyseq.toString(QKeySequence::NativeText);
+            const QString ctrl_seq = QString::fromStdString(hotkey.controller_keyseq);
+            auto* action = new HotkeyAction(action_key_q, action_name, seq, ctrl_seq, group);
+            connect(action, &HotkeyAction::hotkeyChanged, this,
+                    &ConfigureHotkeys::UpdateColumnWidths);
             connect(action, &HotkeyAction::controllerHotkeyChanged, this,
                     &ConfigureHotkeys::UpdateColumnWidths);
             group->appendAction(action);
+            AddSearchItem(action_name, tr("Hotkey Settings"),
+                          group->name() + QLatin1Char(' ') + seq + QLatin1Char(' ') + ctrl_seq);
         }
 
         group_objects_.push_back(group);
@@ -242,7 +247,7 @@ void ConfigureHotkeys::configureHotkey(int group_index, int action_index) {
 
     const auto [key_sequence_used, used_action] = IsUsedKey(key_sequence);
     if (key_sequence_used && key_sequence != QKeySequence(previous_key)) {
-        QMessageBox::warning(
+        QmlMessageBox::warning(
             this, tr("Conflicting Key Sequence"),
             tr("The entered key sequence is already assigned to: %1").arg(used_action));
     } else {
@@ -270,7 +275,7 @@ void ConfigureHotkeys::configureController(int group_index, int action_index) {
             GetButtonCombinationName(pressed_buttons_, pressed_home_button_, pressed_capture_button_);
         const auto [key_sequence_used, used_action] = IsUsedControllerKey(button_string);
         if (key_sequence_used) {
-            QMessageBox::warning(
+            QmlMessageBox::warning(
                 this, tr("Conflicting Key Sequence"),
                 tr("The entered key sequence is already assigned to: %1").arg(used_action));
             target->setControllerHotkey(previous_key);
@@ -412,8 +417,9 @@ void ConfigureHotkeys::restoreDefaults() {
     for (auto* group : group_objects_) {
         for (auto* action : group->actionObjects()) {
             if (FindDefaultHotkey(group, action) == nullptr) {
-                QMessageBox::warning(this, tr("Invalid hotkey settings"),
-                                     tr("An error occurred. Please report this issue on github."));
+                QmlMessageBox::warning(
+                    this, tr("Invalid hotkey settings"),
+                    tr("An error occurred. Please report this issue on github."));
                 return;
             }
         }
@@ -425,6 +431,41 @@ void ConfigureHotkeys::restoreDefaults() {
             action->setControllerHotkey(
                 QString::fromStdString(default_hotkey->shortcut.controller_keyseq));
         }
+    }
+}
+
+QString ConfigureHotkeys::assignHotkey(int group_index, int action_index,
+                                       const QString& sequence) {
+    auto* target = ActionAt(group_index, action_index);
+    if (target == nullptr) {
+        return QStringLiteral("Invalid action");
+    }
+    const QKeySequence key_sequence = QKeySequence::fromString(sequence, QKeySequence::NativeText);
+    if (key_sequence.isEmpty()) {
+        return QStringLiteral("Invalid key sequence");
+    }
+    target->setHotkey(key_sequence.toString(QKeySequence::NativeText));
+    return {};
+}
+
+void ConfigureHotkeys::resetHotkey(int group_index, int action_index) {
+    auto* target = ActionAt(group_index, action_index);
+    if (target == nullptr) {
+        return;
+    }
+    auto* group = group_objects_[static_cast<std::size_t>(group_index)];
+    const auto* default_hotkey = FindDefaultHotkey(group, target);
+    if (default_hotkey == nullptr) {
+        return;
+    }
+    const auto default_sequence = QKeySequence::fromString(
+        QString::fromStdString(default_hotkey->shortcut.keyseq), QKeySequence::NativeText);
+    target->setHotkey(default_sequence.toString(QKeySequence::NativeText));
+}
+
+void ConfigureHotkeys::clearHotkey(int group_index, int action_index) {
+    if (auto* target = ActionAt(group_index, action_index)) {
+        target->setHotkey(QString{});
     }
 }
 
@@ -446,7 +487,7 @@ void ConfigureHotkeys::showContextMenu(int group_index, int action_index, int co
     QMenu context_menu(this);
     QAction* restore_default = context_menu.addAction(tr("Restore Default"));
     QAction* clear = context_menu.addAction(tr("Clear"));
-    QAction* chosen = context_menu.exec(QPoint(global_x, global_y));
+    QAction* chosen = QmlMenu::Exec(&context_menu, QPoint(global_x, global_y), this);
 
     if (chosen == restore_default) {
         if (column == 2) {
@@ -480,7 +521,7 @@ void ConfigureHotkeys::RestoreControllerHotkey(int group_index, int action_index
         QString::fromStdString(default_hotkey->shortcut.controller_keyseq);
     const auto [key_sequence_used, used_action] = IsUsedControllerKey(default_key_sequence);
     if (key_sequence_used && default_key_sequence != target->controllerHotkey()) {
-        QMessageBox::warning(
+        QmlMessageBox::warning(
             this, tr("Conflicting Button Sequence"),
             tr("The default button sequence is already assigned to: %1").arg(used_action));
     } else {
@@ -503,7 +544,7 @@ void ConfigureHotkeys::RestoreHotkey(int group_index, int action_index) {
         QString::fromStdString(default_hotkey->shortcut.keyseq), QKeySequence::NativeText);
     const auto [key_sequence_used, used_action] = IsUsedKey(default_key_sequence);
     if (key_sequence_used && default_key_sequence != QKeySequence(target->hotkey())) {
-        QMessageBox::warning(
+        QmlMessageBox::warning(
             this, tr("Conflicting Key Sequence"),
             tr("The default key sequence is already assigned to: %1").arg(used_action));
     } else {

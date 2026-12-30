@@ -21,6 +21,7 @@
 #include "common/loading_signal.h"
 #include "common/logging.h"
 #include "common/scope_exit.h"
+#include "common/switches.h"
 #include "video_core/renderer_vulkan/nvn/nvn_debug.h"
 #include "video_core/renderer_vulkan/nvn/nvn_pipeline_impl.h"
 
@@ -33,7 +34,7 @@ bool AllowLiveGplOptimization(u64 title_id, const Device& device) {
         return true;
     }
     static const bool enabled = [] {
-        const char* value = std::getenv("EDEN_NX2_NVN_GPL_OPTIMIZE");
+        const char* value = Common::Switch::Get("EDEN_NX2_NVN_GPL_OPTIMIZE");
         if (value && std::string_view{value} == "1") {
             return true;
         }

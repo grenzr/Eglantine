@@ -97,8 +97,6 @@
 
     <string name="use_sync_core">Синхронізувати швидкість ядра</string>
     <string name="use_sync_core_description">Синхронізує швидкість ядра з максимальним відсотком швидкості для покращення продуктивності без зміни реальної швидкості гри.</string>
-    <string name="cpuopt_unsafe_host_mmu">Увімкнути емуляцію MMU хоста</string>
-    <string name="cpuopt_unsafe_host_mmu_description">Ця оптимізація пришвидшує доступ до пам\'яті гостьовою програмою. Увімкнення призводить до того, що читання/запис пам\'яті гостя виконуються безпосередньо в пам\'яті та використовують MMU хоста. Вимкнення змушує всі звернення до пам\'яті використовувати програмну емуляцію MMU.</string>
     <string name="debug_knobs">Зневаджувальні регулятори</string>
     <string name="debug_knobs_description">Лише для розробників.</string>
     <string name="debug_knobs_hint">0–65535</string>
@@ -419,7 +417,6 @@
     <string name="slow_speed_limit">Сповільнення</string>
     <string name="slow_speed_limit_description">Коли увімкнено «Сповільнення», емуляція відбувається з цією швидкістю.</string>
     <string name="cpu_backend">Режим CPU</string>
-    <string name="cpu_accuracy">Точність CPU</string>
     <string name="value_with_units">%1$s%2$s</string>
 
     <string name="program_args">Параметри запуску Homebrew</string>
@@ -437,9 +434,6 @@
     <string name="use_custom_rtc_description">Дозволяє встановити власний час (Real-time clock, або RTC), відмінний від системного.</string>
     <string name="set_custom_rtc">Встановити RTC</string>
 
-    <string name="custom_cpu_ticks">Користувацькі такти CPU</string>
-    <string name="custom_cpu_ticks_description">Встановіть користувацьке значення тактів CPU. Вищі значення можуть покращити продуктивність, але також можуть спричинити зависання гри. Рекомендується діапазон 77–21000.</string>
-    <string name="cpu_ticks">Такти</string>
     <string name="memory_layout">Розподіл пам\'яті</string>
     <string name="memory_layout_description">(ЕКСПЕРИМЕНТАЛЬНО) Змінює емульований розподіл пам\'яті. Це налаштування не підвищує продуктивність, але може допомогти в іграх, які використовують високу роздільну здатність через моди. Не використовуйте на телефонах з 8 ГБ ОЗУ або менше.</string>
 
@@ -545,7 +539,6 @@
     <string name="renderer_debug_description">Уповільнює графічний API для налагодження.</string>
     <string name="patch_old_qcom_drivers">Виправлення BCn-текстур</string>
     <string name="patch_old_qcom_drivers_description">Перехоплення автоматичного виявлення текстур у форматі BCn для ГП Adreno. Зазвичай автовиявлення залежить від версії Android (увімкнено на API 28+).</string>
-    <string name="fastmem">Швидка пам\'ять</string>
 
     <string name="log">Журналювання</string>
     <string name="flush_by_line">Скидати логи налагодження по рядках</string>
@@ -994,10 +987,6 @@
     <string name="ratio_stretch">Розтягнути до вікна</string>
 
     <!-- CPU Accuracy -->
-    <string name="cpu_accuracy_accurate">Точно</string>
-    <string name="cpu_accuracy_unsafe">Небезпечно</string>
-    <string name="cpu_accuracy_paranoid">Параноїк (повільно)</string>
-    <string name="cpu_accuracy_debugging">Зневадження</string>
 
     <!-- Freedreno Settings -->
     <string name="freedreno_settings_title">Налаштування Freedreno</string>

@@ -8,11 +8,13 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "common/switches.h"
+
 namespace Shader::Backend::SPIRV {
 
 inline bool SsboAlignFixEnabled() {
     static const bool enabled = [] {
-        const char* value = std::getenv("EGLANTINE_SSBO_ALIGN_FIX");
+        const char* value = Common::Switch::Get("EGLANTINE_SSBO_ALIGN_FIX");
         return value == nullptr || std::strcmp(value, "0") != 0;
     }();
     return enabled;

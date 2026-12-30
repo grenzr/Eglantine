@@ -31,6 +31,7 @@
 #include "common/logging.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
+#include "common/switches.h"
 #include "common/diag_request.h"
 #include "common/thread.h"
 #include "common/thread_worker.h"
@@ -797,11 +798,14 @@ void PipelineCache::Impl::ClearShaders() {
         warmup_inbox.Clear();
         program_warmup = ProgramWarmup{feed_missing_inputs};
         warmup_ready = false;
+        warm_attempts.store(0, std::memory_order_relaxed);
     }
     library_cache = std::move(fresh_libraries);
     {
         std::scoped_lock lock{lowered_mutex};
         lowered.clear();
+        emitted_cache.clear();
+        emitted_cache_bytes = 0;
     }
     {
         std::scoped_lock lock{reject_mutex};
@@ -859,6 +863,47 @@ PipelineCacheStats PipelineCache::Impl::Stats() const {
     {
         std::scoped_lock lock{lowered_mutex};
         stats.lowered_programs = lowered.size();
+        stats.emitted_cache_bytes = emitted_cache_bytes;
+        for (const auto& [hash, job] : lowered) {
+            if (const auto& program = job->result.program; program != nullptr) {
+                stats.lowered_native_bytes += program->native.size() * sizeof(Shader::Ampere::Instruction);
+                stats.lowered_native_bytes += program->branch_targets.size();
+                stats.lowered_native_bytes += program->c1.size() * sizeof(u32);
+            }
+        }
+    }
+    {
+        std::scoped_lock lock{translation_mutex};
+        stats.shader_modules = shader_modules.size();
+        std::unordered_set<const Disk::ShaderRecord*> seen;
+        const auto add_record = [&](const std::shared_ptr<const Disk::ShaderRecord>& record) {
+            if (record == nullptr || !seen.insert(record.get()).second) {
+                return;
+            }
+            stats.shader_record_bytes += sizeof(*record);
+            stats.shader_record_bytes += record->program_constants.capacity() * sizeof(u32);
+            stats.shader_record_bytes += record->spirv.capacity() * sizeof(u32);
+            stats.shader_record_bytes += record->queries.capacity() * sizeof(TextureQuery);
+        };
+        for (const auto& [key, sets] : translations) {
+            stats.translated_sets += sets.size();
+            for (const auto& set : sets) {
+                for (const auto& stage : set->translated.stages) {
+                    add_record(stage.record);
+                }
+            }
+        }
+        for (const auto& [hash, module] : shader_modules) {
+            if (module != nullptr) {
+                add_record(module->source);
+            }
+        }
+    }
+    {
+        size_t size = 0;
+        if (vk_cache && vk_cache.Read(&size, nullptr) == VK_SUCCESS) {
+            stats.driver_cache_bytes = size;
+        }
     }
     return stats;
 }
@@ -916,7 +961,7 @@ LoweredEntry PipelineCache::Impl::LowerProgram(const StageProgram& program, u32 
     if (entry.program && entry.program->error.empty()) {
         entry.c1 = std::shared_ptr<const std::vector<u32>>(entry.program, &entry.program->c1);
         static const bool log_keys = [] {
-            const char* value = std::getenv("EDEN_NX2_NVN_GPU_PROFILE");
+            const char* value = Common::Switch::Get("EDEN_NX2_NVN_GPU_PROFILE");
             return value != nullptr && value[0] != '\0' && value[0] != '0';
         }();
         if (log_keys) {
@@ -968,6 +1013,21 @@ struct PipelineCache::Impl::CachedStage {
     Shader::Backend::Bindings bindings_after;
     StageOutputs outputs;
 };
+
+namespace {
+
+size_t CachedStageBytes(const PipelineCache::Impl::CachedStage& cached) {
+    size_t bytes = sizeof(cached) + cached.runtime.capacity();
+    if (const auto& record = cached.artifact.record; record != nullptr) {
+        bytes += sizeof(*record);
+        bytes += record->program_constants.capacity() * sizeof(u32);
+        bytes += record->spirv.capacity() * sizeof(u32);
+        bytes += record->queries.capacity() * sizeof(TextureQuery);
+    }
+    return bytes;
+}
+
+}
 
 Shader::RuntimeInfo PipelineCache::Impl::MakeRuntimeInfo(
     u32 nvn_stage, const Shader::IR::Program& program, const StageOutputs& previous,
@@ -1436,14 +1496,28 @@ bool PipelineCache::Impl::Translate(const TranslateInput& in, TranslateOutput& o
             if (stage == STAGE_VERTEX) {
                 cached->outputs = previous;
             }
+            const size_t bytes = CachedStageBytes(*cached);
+            constexpr size_t EmittedCacheBudget = size_t{256} << 20;
             std::scoped_lock lock{lowered_mutex};
             if (const auto it = lowered.find(source.hash); it != lowered.end()) {
                 auto& emitted = it->second->emitted;
+                const std::shared_ptr<const CachedStage> kept = cached;
                 if (emitted.size() < Lowering::MAX_EMITTED) {
-                    emitted.push_back(std::move(cached));
+                    emitted.push_back(kept);
                 } else if (in.purpose != TranslateInput::Purpose::ProgramHint) {
                     std::rotate(emitted.begin(), emitted.begin() + 1, emitted.end());
-                    emitted.back() = std::move(cached);
+                    emitted.back() = kept;
+                }
+                emitted_cache.push_back({source.hash, kept, bytes});
+                emitted_cache_bytes += bytes;
+                while (emitted_cache_bytes > EmittedCacheBudget && !emitted_cache.empty()) {
+                    EmittedCacheEntry old = std::move(emitted_cache.front());
+                    emitted_cache.pop_front();
+                    emitted_cache_bytes =
+                        emitted_cache_bytes > old.bytes ? emitted_cache_bytes - old.bytes : 0;
+                    if (const auto old_it = lowered.find(old.hash); old_it != lowered.end()) {
+                        std::erase(old_it->second->emitted, old.stage);
+                    }
                 }
             }
         }

@@ -3,9 +3,11 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstddef>
+#include <cstdlib>
 #include <memory>
 #include <new>
 
@@ -88,10 +90,12 @@ public:
         if (begin >= end || ((begin | end) & 3) != 0 || end - begin > MaxCodeBytes) {
             return false;
         }
-        m_slots.reset(new (std::nothrow) GuestFn[(end - begin) / 4]{});
-        if (!m_slots) {
+        const size_t count = static_cast<size_t>((end - begin) / 4);
+        auto* slots = static_cast<GuestFn*>(std::calloc(count, sizeof(GuestFn)));
+        if (!slots) {
             return false;
         }
+        m_slots.reset(slots);
         m_begin = begin;
         m_end = end;
         return true;
@@ -110,25 +114,43 @@ public:
     void PublishModule(const snx_recompiled* module);
 
     void Publish(u64 pc, GuestFn fn) {
+#if defined(__cpp_lib_atomic_ref)
         static_assert(std::atomic_ref<GuestFn>::is_always_lock_free);
+#endif
         if (fn && Contains(pc)) {
-            std::atomic_ref{m_slots[(pc - m_begin) / 4]}.store(fn, std::memory_order_release);
+            GuestFn& slot = m_slots.get()[(pc - m_begin) / 4];
+#if defined(__cpp_lib_atomic_ref)
+            std::atomic_ref{slot}.store(fn, std::memory_order_release);
+#else
+            __atomic_store_n(&slot, fn, __ATOMIC_RELEASE);
+#endif
+        }
+    }
+
+    void ClearRange(u64 begin, u64 end) {
+        if (!m_slots || begin >= end || begin >= m_end || end <= m_begin) {
+            return;
+        }
+        const u64 count = (m_end - m_begin) / 4;
+        u64 index = begin > m_begin ? (begin - m_begin) / 4 : 0;
+        const u64 clamp_end = end < m_end ? end : m_end;
+        const u64 limit = std::min(count, (clamp_end - m_begin + 3) / 4);
+        for (; index < limit; ++index) {
+            GuestFn& slot = m_slots.get()[index];
+#if defined(__cpp_lib_atomic_ref)
+            std::atomic_ref{slot}.store(nullptr, std::memory_order_release);
+#else
+            __atomic_store_n(&slot, nullptr, __ATOMIC_RELEASE);
+#endif
         }
     }
 
     void ClearWindow(u64 begin, u64 end) {
-        if (begin >= m_end || end <= m_begin) {
-            return;
-        }
-        u64 index = begin > m_begin ? (begin - m_begin) / 4 : 0;
-        const u64 limit = ((end < m_end ? end : m_end) - m_begin) / 4;
-        for (; index < limit; ++index) {
-            std::atomic_ref{m_slots[index]}.store(nullptr, std::memory_order_release);
-        }
+        ClearRange(begin, end);
     }
 
 private:
-    std::unique_ptr<GuestFn[]> m_slots;
+    std::unique_ptr<GuestFn, decltype(&std::free)> m_slots{nullptr, &std::free};
     u64 m_begin{};
     u64 m_end{};
 };

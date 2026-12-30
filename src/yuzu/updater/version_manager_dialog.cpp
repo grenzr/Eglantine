@@ -6,23 +6,17 @@
 #include <system_error>
 #include <QCoreApplication>
 #include <QDateTime>
-#include <QDialogButtonBox>
-#include <QHBoxLayout>
-#include <QLabel>
-#include <QListWidget>
-#include <QLineEdit>
 #include <QLocale>
-#include <QMenu>
-#include <QMessageBox>
 #include <QProcess>
-#include <QPushButton>
 #include <QScreen>
-#include <QVBoxLayout>
+#include <QUrl>
+#include <QVariantMap>
 #include "common/scm_rev.h"
 #include <QtConcurrent/QtConcurrentRun>
 
 #include "yuzu/updater/tester_build_launcher.h"
 #include "yuzu/updater/version_manager_dialog.h"
+#include "yuzu/util/qml_message_box.h"
 
 namespace fs = std::filesystem;
 
@@ -43,16 +37,6 @@ bool Matches(const TesterBuild::InstallInfo& install, const std::string& sha) {
     return !install.sha.empty() && sha.starts_with(install.sha);
 }
 
-QLabel* Badge(const QString& text, const char* name, QWidget* parent) {
-    auto* badge = new QLabel(text, parent);
-    badge->setObjectName(QLatin1String(name));
-    QFont font = badge->font();
-    font.setBold(true);
-    font.setPointSizeF(font.pointSizeF() * 0.85);
-    badge->setFont(font);
-    return badge;
-}
-
 struct RowBadges {
     bool latest{};
     bool newest_fetched{};
@@ -61,43 +45,11 @@ struct RowBadges {
     bool built{};
 };
 
-QWidget* CommitRow(const Common::Net::Commit& commit, const RowBadges& badges, QWidget* parent) {
-    auto* row = new QWidget(parent);
-    row->setAttribute(Qt::WA_TransparentForMouseEvents);
-    auto* layout = new QVBoxLayout(row);
-    layout->setContentsMargins(10, 6, 10, 6);
-    layout->setSpacing(2);
-
+QVariantMap CommitRow(const Common::Net::Commit& commit, const RowBadges& badges) {
     const QString message = Q(commit.message).trimmed();
     const qsizetype newline = message.indexOf(QLatin1Char('\n'));
     const QString subject = newline < 0 ? message : message.left(newline);
     const QString description = newline < 0 ? QString{} : message.mid(newline + 1).trimmed();
-
-    auto* top = new QHBoxLayout;
-    top->setSpacing(6);
-    auto* subject_label = new QLabel(row);
-    subject_label->setObjectName(QStringLiteral("subject"));
-    QFont subject_font = subject_label->font();
-    subject_font.setBold(true);
-    subject_label->setFont(subject_font);
-    subject_label->setText(subject.isEmpty() ? VersionManagerDialog::tr("(no message)")
-                                             : subject);
-    subject_label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    top->addWidget(subject_label, 1);
-
-    if (badges.latest) {
-        top->addWidget(Badge(VersionManagerDialog::tr("Latest"), "latest", row));
-    } else if (badges.newest_fetched) {
-        top->addWidget(Badge(VersionManagerDialog::tr("Newest fetched"), "newest", row));
-    }
-    if (badges.current) {
-        top->addWidget(Badge(VersionManagerDialog::tr("Current build"), "current", row));
-    } else if (badges.built) {
-        top->addWidget(Badge(VersionManagerDialog::tr("Built"), "built", row));
-    }
-    if (badges.running) {
-        top->addWidget(Badge(VersionManagerDialog::tr("Running"), "running", row));
-    }
 
     QString meta = Q(commit.sha.substr(0, 10));
     if (commit.time != 0) {
@@ -106,10 +58,6 @@ QWidget* CommitRow(const Common::Net::Commit& commit, const RowBadges& badges, Q
                     QDateTime::fromSecsSinceEpoch(static_cast<qint64>(commit.time)),
                     QLocale::ShortFormat);
     }
-    auto* meta_label = new QLabel(meta, row);
-    meta_label->setObjectName(QStringLiteral("meta"));
-    top->addWidget(meta_label);
-    layout->addLayout(top);
 
     QStringList lines;
     if (!commit.author.empty()) {
@@ -122,117 +70,141 @@ QWidget* CommitRow(const Common::Net::Commit& commit, const RowBadges& badges, Q
         }
         lines << line.trimmed();
     }
-    if (!lines.isEmpty()) {
-        auto* details = new QLabel(lines.join(QLatin1Char('\n')), row);
-        details->setObjectName(QStringLiteral("details"));
-        details->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        layout->addWidget(details);
+
+    return {
+        {QStringLiteral("subject"),
+         subject.isEmpty() ? VersionManagerDialog::tr("(no message)") : subject},
+        {QStringLiteral("meta"), meta},
+        {QStringLiteral("details"), lines.join(QLatin1Char('\n'))},
+        {QStringLiteral("toolTip"), message},
+        {QStringLiteral("latest"), badges.latest},
+        {QStringLiteral("newest"), !badges.latest && badges.newest_fetched},
+        {QStringLiteral("current"), badges.current},
+        {QStringLiteral("built"), !badges.current && badges.built},
+        {QStringLiteral("running"), badges.running},
+    };
+}
+
+}
+
+AddBranchDialog::AddBranchDialog(QStringList& names, QWidget* parent)
+    : QmlDialog(parent), branch_names{names}, loading{names.isEmpty()} {
+    setObjectName(QStringLiteral("addBranchDialog"));
+    setWindowTitle(tr("Add Branch"));
+    if (loading) {
+        connect(&watcher, &QFutureWatcher<Common::Net::BranchList>::finished, this, [this] {
+            const auto result = watcher.result();
+            loading = false;
+            for (const auto& name : result.names) {
+                branch_names << Q(name);
+            }
+            branch_names.sort(Qt::CaseInsensitive);
+            if (!result.ok) {
+                load_error = result.status != 0
+                                 ? tr("Could not read the branches (HTTP %1). Please try "
+                                      "again later.")
+                                       .arg(result.status)
+                                 : tr("Could not reach GitHub. Check your internet connection "
+                                      "and try again.");
+            }
+            Fill();
+        });
+        watcher.setFuture(QtConcurrent::run([] { return Common::Net::GetAllBranches(); }));
     }
-    row->setToolTip(message);
-    return row;
+    Fill();
+    LoadQml(QUrl{QStringLiteral("qrc:/qml/AddBranch.qml")});
+    resize(480, 520);
 }
 
-QString Rgba(QColor color, qreal alpha) {
-    color.setAlphaF(alpha);
-    return QStringLiteral("rgba(%1, %2, %3, %4)")
-        .arg(color.red())
-        .arg(color.green())
-        .arg(color.blue())
-        .arg(color.alphaF());
+AddBranchDialog::~AddBranchDialog() {
+    watcher.disconnect();
+    watcher.waitForFinished();
 }
 
-void StyleRow(QWidget* row, bool selected) {
-    const QPalette& palette = row->palette();
-    const QColor text = palette.color(selected ? QPalette::HighlightedText : QPalette::Text);
-    const QColor highlight = palette.color(QPalette::Highlight);
-    const QString badge = QStringLiteral("border-radius: 3px; padding: 1px 6px;");
-    row->setStyleSheet(
-        QStringLiteral("QLabel#subject { color: %1; }"
-                       "QLabel#meta, QLabel#details { color: %2; }"
-                       "QLabel#latest { %3 background: #2e7d32; color: white; }"
-                       "QLabel#newest { %3 border: 1px solid %4; color: %4; }"
-                       "QLabel#current { %3 background: %5; color: %6; }"
-                       "QLabel#built, QLabel#running { %3 border: 1px solid %7; color: %1; }")
-            .arg(text.name(), Rgba(text, selected ? 0.8 : 0.6), badge,
-                 selected ? text.name() : QStringLiteral("#2e7d32"),
-                 selected ? text.name() : highlight.name(),
-                 selected ? highlight.name() : palette.color(QPalette::HighlightedText).name(),
-                 Rgba(text, 0.5)));
+void AddBranchDialog::setSearchText(const QString& value) {
+    if (search_text == value) {
+        return;
+    }
+    search_text = value;
+    Fill();
 }
 
+QStringList AddBranchDialog::matches() const {
+    QStringList labels;
+    for (const auto& [label, source] : match_list) {
+        labels << label;
+    }
+    return labels;
 }
 
-VersionManagerDialog::VersionManagerDialog(QWidget* parent) : QDialog(parent) {
+void AddBranchDialog::setMatchIndex(int value) {
+    if (value < -1 || value >= static_cast<int>(match_list.size()) || value == match_index) {
+        return;
+    }
+    match_index = value;
+    emit matchIndexChanged();
+}
+
+void AddBranchDialog::confirm() {
+    if (match_index >= 0) {
+        accept();
+    }
+}
+
+std::optional<TesterBuild::Source> AddBranchDialog::Selected() const {
+    if (match_index < 0 || match_index >= static_cast<int>(match_list.size())) {
+        return std::nullopt;
+    }
+    return match_list[static_cast<std::size_t>(match_index)].second;
+}
+
+void AddBranchDialog::Fill() {
+    constexpr int MaxShown = 500;
+    match_list.clear();
+    const QString text = search_text.trimmed();
+
+    std::optional<TesterBuild::Source> typed;
+    if (!text.isEmpty()) {
+        typed = TesterBuild::ParseSource(text.toStdString(), Common::g_build_auto_update_repo);
+    }
+    if (typed && typed->kind == TesterBuild::Source::Kind::PullRequest) {
+        match_list.emplace_back(tr("Pull request #%1").arg(typed->pr), *typed);
+    }
+
+    const auto tokens = text.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+    int found = 0;
+    for (const auto& name : branch_names) {
+        if (!std::ranges::all_of(tokens, [&](const QString& token) {
+                return name.contains(token, Qt::CaseInsensitive);
+            })) {
+            continue;
+        }
+        if (++found <= MaxShown) {
+            match_list.emplace_back(
+                name, TesterBuild::Source{TesterBuild::Source::Kind::Branch, name.toStdString(), 0});
+        }
+    }
+
+    if (loading) {
+        status_text = tr("Reading the branches...");
+    } else if (!load_error.isEmpty()) {
+        status_text = load_error;
+    } else if (found > MaxShown) {
+        status_text = tr("%1 branches match; showing the first %2. Type more to narrow it.")
+                          .arg(found)
+                          .arg(MaxShown);
+    } else {
+        status_text = tr("%n branch(es) match.", nullptr, found);
+    }
+    match_index = match_list.empty() ? -1 : 0;
+    emit matchesChanged();
+    emit matchIndexChanged();
+}
+
+VersionManagerDialog::VersionManagerDialog(QWidget* parent) : QmlDialog(parent) {
+    setObjectName(QStringLiteral("versionManagerDialog"));
     setWindowTitle(tr("Version Manager"));
 
-    auto* layout = new QVBoxLayout(this);
-    layout->setSpacing(12);
-    layout->setContentsMargins(20, 20, 20, 16);
-
-    auto* title = new QLabel(tr("Version Manager"), this);
-    QFont title_font = title->font();
-    title_font.setPointSizeF(title_font.pointSizeF() * 1.35);
-    title_font.setBold(true);
-    title->setFont(title_font);
-    layout->addWidget(title);
-
-    auto* intro = new QLabel(tr("Experimental builds of branches and pull requests, installed beside "
-                                "this release. Pick a commit to build it, or switch to a build "
-                                "you already have."),
-                             this);
-    intro->setWordWrap(true);
-    layout->addWidget(intro);
-
-    auto* lists = new QHBoxLayout;
-    lists->setSpacing(12);
-    auto* sidebar = new QVBoxLayout;
-    sidebar->setSpacing(6);
-    m_branch_list = new QListWidget(this);
-    m_branch_list->setFixedWidth(220);
-    m_branch_list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    m_branch_list->setTextElideMode(Qt::ElideMiddle);
-    m_branch_list->setContextMenuPolicy(Qt::CustomContextMenu);
-    sidebar->addWidget(m_branch_list, 1);
-    m_add_branch = new QPushButton(tr("Add Branch..."), this);
-    m_add_branch->setToolTip(tr("List another branch or pull request here."));
-    sidebar->addWidget(m_add_branch);
-    lists->addLayout(sidebar);
-
-    m_commit_list = new QListWidget(this);
-    m_commit_list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    m_commit_list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
-    m_commit_list->setSpacing(1);
-    lists->addWidget(m_commit_list, 1);
-    layout->addLayout(lists, 1);
-
-    m_status = new QLabel(this);
-    m_status->setWordWrap(true);
-    layout->addWidget(m_status);
-
-    auto* buttons = new QDialogButtonBox(this);
-    m_build = buttons->addButton(tr("Build"), QDialogButtonBox::ActionRole);
-    m_delete = buttons->addButton(tr("Delete Instance"), QDialogButtonBox::ActionRole);
-    m_launch = buttons->addButton(tr("Launch"), QDialogButtonBox::ActionRole);
-    auto* close_button = buttons->addButton(QDialogButtonBox::Close);
-    connect(close_button, &QPushButton::clicked, this, &QDialog::reject);
-    connect(m_build, &QPushButton::clicked, this, &VersionManagerDialog::BuildSelected);
-    connect(m_delete, &QPushButton::clicked, this, &VersionManagerDialog::DeleteSelected);
-    connect(m_launch, &QPushButton::clicked, this, &VersionManagerDialog::LaunchSelected);
-    layout->addWidget(buttons);
-
-    connect(m_branch_list, &QListWidget::currentRowChanged, this,
-            &VersionManagerDialog::OnBranchSelected);
-    connect(m_branch_list, &QListWidget::customContextMenuRequested, this,
-            &VersionManagerDialog::ShowBranchMenu);
-    connect(m_add_branch, &QPushButton::clicked, this, &VersionManagerDialog::AddBranch);
-    connect(m_commit_list, &QListWidget::currentRowChanged, this, [this] {
-        for (int i = 0; i < m_commit_list->count(); ++i) {
-            if (auto* row = m_commit_list->itemWidget(m_commit_list->item(i))) {
-                StyleRow(row, i == m_commit_list->currentRow());
-            }
-        }
-        UpdateButtons();
-    });
     connect(&m_watcher, &QFutureWatcher<CommitList>::finished, this, [this] {
         auto list = m_watcher.result();
         const auto key = list.key;
@@ -243,22 +215,23 @@ VersionManagerDialog::VersionManagerDialog(QWidget* parent) : QDialog(parent) {
         }
     });
 
+    const auto root = TesterLauncher::Root();
+    is_available = !root.empty();
+    if (!is_available) {
+        SetStatus(tr("Experimental builds are not available: no folder to keep them in."));
+        UpdateButtons();
+    } else {
+        m_layout = TesterBuild::MakeLayout(root);
+        m_saved = TesterBuild::LoadSavedSources(TesterBuild::SavedSourcesPath(m_layout));
+        Reload();
+    }
+
+    LoadQml(QUrl{QStringLiteral("qrc:/qml/VersionManager.qml")});
     QSize size{920, 620};
     if (const QScreen* screen = parent ? parent->screen() : this->screen()) {
         size = size.boundedTo(screen->availableGeometry().size() * 0.85);
     }
     resize(size);
-
-    const auto root = TesterLauncher::Root();
-    if (root.empty()) {
-        m_status->setText(tr("Experimental builds are not available: no folder to keep them in."));
-        m_add_branch->setEnabled(false);
-        UpdateButtons();
-        return;
-    }
-    m_layout = TesterBuild::MakeLayout(root);
-    m_saved = TesterBuild::LoadSavedSources(TesterBuild::SavedSourcesPath(m_layout));
-    Reload();
 }
 
 VersionManagerDialog::~VersionManagerDialog() {
@@ -330,53 +303,53 @@ void VersionManagerDialog::Reload() {
 }
 
 void VersionManagerDialog::FillBranches(const std::string& keep) {
-    const int previous_row = m_branch_list->currentRow();
-
-    {
-        const QSignalBlocker blocker(m_branch_list);
-        m_branch_list->clear();
-        for (const auto& branch : m_branches) {
-            if (branch.release) {
-                auto* item = new QListWidgetItem(tr("Release"), m_branch_list);
-                if (!m_state.start_tester) {
-                    QFont font = item->font();
-                    font.setBold(true);
-                    item->setFont(font);
-                }
-                item->setToolTip(m_state.start_tester
-                                     ? tr("The release build.")
-                                     : tr("The release build; Eglantine starts with it."));
-                continue;
-            }
-            QString text = branch.source ? Q(branch.source->DisplayName()) : tr("Unknown source");
-            if (!branch.installs.empty()) {
-                text += QStringLiteral("  (%1)").arg(branch.installs.size());
-            }
-            auto* item = new QListWidgetItem(text, m_branch_list);
-            QStringList tips;
-            if (branch.source && branch.source == m_state.source) {
-                tips << tr("Followed for updates.");
-            }
-            if (branch.source && std::ranges::find(m_saved, *branch.source) != m_saved.end()) {
-                tips << tr("Added by hand; right-click to remove it from the list.");
-            }
-            if (std::ranges::any_of(branch.installs,
-                                    [this](const auto& i) { return IsStarting(i); })) {
-                QFont font = item->font();
-                font.setBold(true);
-                item->setFont(font);
-                tips << tr("Holds the build Eglantine starts with.");
-            }
-            tips << tr("%n build(s) installed.", nullptr, static_cast<int>(branch.installs.size()));
-            item->setToolTip(tips.join(QLatin1Char('\n')));
+    branch_rows.clear();
+    for (const auto& branch : m_branches) {
+        if (branch.release) {
+            branch_rows.append(QVariantMap{
+                {QStringLiteral("text"), tr("Release")},
+                {QStringLiteral("bold"), !m_state.start_tester},
+                {QStringLiteral("toolTip"), m_state.start_tester
+                                                ? tr("The release build.")
+                                                : tr("The release build; Eglantine starts with it.")},
+                {QStringLiteral("removable"), false},
+            });
+            continue;
         }
+        QString text = branch.source ? Q(branch.source->DisplayName()) : tr("Unknown source");
+        if (!branch.installs.empty()) {
+            text += QStringLiteral("  (%1)").arg(branch.installs.size());
+        }
+        QStringList tips;
+        if (branch.source && branch.source == m_state.source) {
+            tips << tr("Followed for updates.");
+        }
+        const bool removable =
+            branch.source && std::ranges::find(m_saved, *branch.source) != m_saved.end();
+        if (removable) {
+            tips << tr("Added by hand; right-click to remove it from the list.");
+        }
+        const bool starting =
+            std::ranges::any_of(branch.installs, [this](const auto& i) { return IsStarting(i); });
+        if (starting) {
+            tips << tr("Holds the build Eglantine starts with.");
+        }
+        tips << tr("%n build(s) installed.", nullptr, static_cast<int>(branch.installs.size()));
+        branch_rows.append(QVariantMap{
+            {QStringLiteral("text"), text},
+            {QStringLiteral("bold"), starting},
+            {QStringLiteral("toolTip"), tips.join(QLatin1Char('\n'))},
+            {QStringLiteral("removable"), removable},
+        });
     }
+    emit branchesChanged();
 
     if (m_branches.empty()) {
-        m_commit_list->clear();
-        m_shown.clear();
-        m_status->setText(tr("No experimental builds yet. Add a branch or pull request with "
-                             "Add Branch... and build it."));
+        m_branch_index = -1;
+        emit branchIndexChanged();
+        ClearCommits();
+        SetStatus(tr("No experimental builds yet. Add a branch or pull request with "
+                     "Add Branch... and build it."));
         UpdateButtons();
         return;
     }
@@ -387,21 +360,49 @@ void VersionManagerDialog::FillBranches(const std::string& keep) {
         const bool match =
             !keep.empty() ? branch.Key() == keep
                           : (branch.release ? !m_state.start_tester
-                                            : std::ranges::any_of(branch.installs, [this](
-                                                                                       const auto& i) {
-                                                  return IsStarting(i);
-                                              }));
+                                            : std::ranges::any_of(branch.installs,
+                                                                  [this](const auto& install) {
+                                                                      return IsStarting(install);
+                                                                  }));
         if (match) {
             row = static_cast<int>(i);
             break;
         }
     }
-    if (row == previous_row) {
-        m_branch_list->setCurrentRow(row);
-        OnBranchSelected();
-    } else {
-        m_branch_list->setCurrentRow(row);
+    m_branch_index = row;
+    emit branchIndexChanged();
+    OnBranchSelected();
+}
+
+void VersionManagerDialog::setBranchIndex(int value) {
+    if (value < 0 || value >= static_cast<int>(m_branches.size()) || value == m_branch_index) {
+        return;
     }
+    m_branch_index = value;
+    emit branchIndexChanged();
+    OnBranchSelected();
+}
+
+void VersionManagerDialog::setCommitIndex(int value) {
+    if (value < -1 || value >= static_cast<int>(m_shown.size()) || value == m_commit_index) {
+        return;
+    }
+    m_commit_index = value;
+    emit commitIndexChanged();
+    UpdateButtons();
+}
+
+void VersionManagerDialog::ClearCommits() {
+    m_shown.clear();
+    commit_rows.clear();
+    m_commit_index = -1;
+    emit commitsChanged();
+    emit commitIndexChanged();
+}
+
+void VersionManagerDialog::SetStatus(const QString& text) {
+    status_text = text;
+    emit statusChanged();
 }
 
 void VersionManagerDialog::OnBranchSelected() {
@@ -436,9 +437,8 @@ void VersionManagerDialog::OnBranchSelected() {
         return;
     }
 
-    m_commit_list->clear();
-    m_shown.clear();
-    m_status->setText(tr("Reading the commits of %1...").arg(Q(branch->source->DisplayName())));
+    ClearCommits();
+    SetStatus(tr("Reading the commits of %1...").arg(Q(branch->source->DisplayName())));
     UpdateButtons();
 
     std::string local_ref;
@@ -498,9 +498,7 @@ void VersionManagerDialog::ShowCommits(const CommitList& list) {
     m_first_is_latest = !list.local && !list.commits.empty() && branch->source.has_value();
 
     int current_row = -1;
-
-    const QSignalBlocker blocker(m_commit_list);
-    m_commit_list->clear();
+    commit_rows.clear();
     for (size_t i = 0; i < m_shown.size(); ++i) {
         const auto& commit = m_shown[i];
         RowBadges badges;
@@ -518,19 +516,14 @@ void VersionManagerDialog::ShowCommits(const CommitList& list) {
             badges.current = !m_state.start_tester;
             badges.running = ReleaseIsRunning();
         }
-
-        auto* item = new QListWidgetItem(m_commit_list);
-        auto* row = CommitRow(commit, badges, m_commit_list);
-        StyleRow(row, false);
-        item->setSizeHint(row->sizeHint());
         if (badges.current) {
-            QColor tint = palette().color(QPalette::Highlight);
-            tint.setAlpha(45);
-            item->setBackground(tint);
             current_row = static_cast<int>(i);
         }
-        m_commit_list->setItemWidget(item, row);
+        commit_rows.append(CommitRow(commit, badges));
     }
+    m_commit_index = m_shown.empty() ? -1 : 0;
+    emit commitsChanged();
+    emit commitIndexChanged();
 
     QStringList status;
     if (list.local && branch->source) {
@@ -550,139 +543,23 @@ void VersionManagerDialog::ShowCommits(const CommitList& list) {
     if (current_row >= 0) {
         status << tr("The highlighted build is the one Eglantine starts with.");
     }
-    m_status->setText(status.join(QLatin1Char(' ')));
-
-    if (!m_shown.empty()) {
-        m_commit_list->setCurrentRow(0);
-        StyleRow(m_commit_list->itemWidget(m_commit_list->item(0)), true);
-        m_commit_list->scrollToTop();
-    }
+    SetStatus(status.join(QLatin1Char(' ')));
     UpdateButtons();
 }
 
-void VersionManagerDialog::AddBranch() {
-    QDialog dialog(this);
-    dialog.setWindowTitle(tr("Add Branch"));
-    auto* layout = new QVBoxLayout(&dialog);
-    layout->setSpacing(10);
-    layout->setContentsMargins(20, 20, 20, 16);
-
-    auto* title = new QLabel(tr("Add a branch or pull request"), &dialog);
-    QFont title_font = title->font();
-    title_font.setPointSizeF(title_font.pointSizeF() * 1.2);
-    title_font.setBold(true);
-    title->setFont(title_font);
-    layout->addWidget(title);
-
-    auto* search = new QLineEdit(&dialog);
-    search->setPlaceholderText(tr("Search branches, or type a pull request number"));
-    search->setClearButtonEnabled(true);
-    layout->addWidget(search);
-
-    auto* matches = new QListWidget(&dialog);
-    matches->setTextElideMode(Qt::ElideMiddle);
-    layout->addWidget(matches, 1);
-
-    auto* status = new QLabel(&dialog);
-    status->setWordWrap(true);
-    layout->addWidget(status);
-
-    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-    buttons->button(QDialogButtonBox::Ok)->setText(tr("Add"));
-    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    layout->addWidget(buttons);
-
-    bool loading = m_branch_names.isEmpty();
-    QString load_error;
-    const auto fill = [&] {
-        constexpr int MaxShown = 500;
-        matches->clear();
-        const QString text = search->text().trimmed();
-        const auto add = [&](const QString& label, const TesterBuild::Source& source) {
-            auto* item = new QListWidgetItem(label, matches);
-            item->setData(Qt::UserRole, Q(source.ToString()));
-        };
-
-        std::optional<TesterBuild::Source> typed;
-        if (!text.isEmpty()) {
-            typed = TesterBuild::ParseSource(text.toStdString(), Common::g_build_auto_update_repo);
-        }
-        if (typed && typed->kind == TesterBuild::Source::Kind::PullRequest) {
-            add(tr("Pull request #%1").arg(typed->pr), *typed);
-        }
-
-        const auto tokens = text.split(QLatin1Char(' '), Qt::SkipEmptyParts);
-        int found = 0;
-        for (const auto& name : m_branch_names) {
-            if (!std::ranges::all_of(tokens, [&](const QString& token) {
-                    return name.contains(token, Qt::CaseInsensitive);
-                })) {
-                continue;
-            }
-            if (++found <= MaxShown) {
-                add(name, TesterBuild::Source{TesterBuild::Source::Kind::Branch,
-                                              name.toStdString(), 0});
-            }
-        }
-
-        if (loading) {
-            status->setText(tr("Reading the branches..."));
-        } else if (!load_error.isEmpty()) {
-            status->setText(load_error);
-        } else if (found > MaxShown) {
-            status->setText(tr("%1 branches match; showing the first %2. Type more to narrow it.")
-                                .arg(found)
-                                .arg(MaxShown));
-        } else {
-            status->setText(tr("%n branch(es) match.", nullptr, found));
-        }
-        matches->setCurrentRow(matches->count() > 0 ? 0 : -1);
-        buttons->button(QDialogButtonBox::Ok)->setEnabled(matches->currentItem() != nullptr);
-    };
-    connect(search, &QLineEdit::textChanged, &dialog, fill);
-    connect(matches, &QListWidget::currentItemChanged, &dialog, [&] {
-        buttons->button(QDialogButtonBox::Ok)->setEnabled(matches->currentItem() != nullptr);
-    });
-    connect(matches, &QListWidget::itemDoubleClicked, &dialog, &QDialog::accept);
-    connect(search, &QLineEdit::returnPressed, &dialog, [&] {
-        if (matches->currentItem()) {
-            dialog.accept();
-        }
-    });
-
-    QFutureWatcher<Common::Net::BranchList> watcher;
-    if (loading) {
-        connect(&watcher, &QFutureWatcher<Common::Net::BranchList>::finished, &dialog, [&] {
-            const auto result = watcher.result();
-            loading = false;
-            for (const auto& name : result.names) {
-                m_branch_names << Q(name);
-            }
-            m_branch_names.sort(Qt::CaseInsensitive);
-            if (!result.ok) {
-                load_error = result.status != 0
-                                 ? tr("Could not read the branches (HTTP %1). Please try "
-                                      "again later.")
-                                       .arg(result.status)
-                                 : tr("Could not reach GitHub. Check your internet connection "
-                                      "and try again.");
-            }
-            fill();
-        });
-        watcher.setFuture(QtConcurrent::run([] { return Common::Net::GetAllBranches(); }));
-    }
-    fill();
-    dialog.resize(480, 520);
-    search->setFocus();
-
-    const bool accepted = dialog.exec() == QDialog::Accepted;
-    watcher.disconnect();
-    if (!accepted || !matches->currentItem()) {
+void VersionManagerDialog::addBranch() {
+    if (!is_available) {
         return;
     }
-    const auto source = TesterBuild::ParseSource(
-        matches->currentItem()->data(Qt::UserRole).toString().toStdString(), {});
+    AddBranchDialog dialog{m_branch_names, this};
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    const auto selected = dialog.Selected();
+    if (!selected) {
+        return;
+    }
+    const auto source = TesterBuild::ParseSource(selected->ToString(), {});
     if (!source) {
         return;
     }
@@ -696,19 +573,13 @@ void VersionManagerDialog::AddBranch() {
     SelectSource(*source);
 }
 
-void VersionManagerDialog::ShowBranchMenu(const QPoint& pos) {
-    const int row = m_branch_list->row(m_branch_list->itemAt(pos));
+void VersionManagerDialog::removeBranch(int row) {
     if (row < 0 || row >= static_cast<int>(m_branches.size()) || !m_branches[row].source) {
         return;
     }
     const auto source = *m_branches[row].source;
     const auto it = std::ranges::find(m_saved, source);
     if (it == m_saved.end()) {
-        return;
-    }
-    QMenu menu(this);
-    const auto* remove = menu.addAction(tr("Remove from List"));
-    if (menu.exec(m_branch_list->viewport()->mapToGlobal(pos)) != remove) {
         return;
     }
     m_saved.erase(it);
@@ -720,7 +591,7 @@ void VersionManagerDialog::ShowBranchMenu(const QPoint& pos) {
 void VersionManagerDialog::SelectSource(const TesterBuild::Source& source) {
     for (size_t i = 0; i < m_branches.size(); ++i) {
         if (m_branches[i].source == source) {
-            m_branch_list->setCurrentRow(static_cast<int>(i));
+            setBranchIndex(static_cast<int>(i));
             return;
         }
     }
@@ -729,48 +600,56 @@ void VersionManagerDialog::SelectSource(const TesterBuild::Source& source) {
 void VersionManagerDialog::SaveSources() {
     std::error_code ec;
     if (!TesterBuild::SaveSavedSources(TesterBuild::SavedSourcesPath(m_layout), m_saved, ec)) {
-        QMessageBox::warning(this, tr("Version Manager"),
-                             tr("Could not save the branch list: %1").arg(Q(ec.message())));
+        QmlMessageBox::warning(this, tr("Version Manager"),
+                               tr("Could not save the branch list: %1").arg(Q(ec.message())));
     }
 }
 
 void VersionManagerDialog::UpdateButtons() {
     const auto* branch = SelectedBranch();
     const auto commit = SelectedCommit();
+    QVariantMap state;
+    state[QStringLiteral("addEnabled")] = is_available;
     if (branch && branch->release) {
         const bool running = ReleaseIsRunning();
-        m_build->setEnabled(false);
-        m_build->setText(tr("Build"));
-        m_delete->setEnabled(false);
-        m_delete->setToolTip({});
-        m_launch->setEnabled(!running);
-        m_launch->setToolTip(running ? tr("This build is running.")
-                                     : tr("Switch back to the release build and restart "
-                                          "Eglantine with it."));
+        state[QStringLiteral("buildEnabled")] = false;
+        state[QStringLiteral("buildText")] = tr("Build");
+        state[QStringLiteral("buildToolTip")] = QString{};
+        state[QStringLiteral("deleteEnabled")] = false;
+        state[QStringLiteral("deleteToolTip")] = QString{};
+        state[QStringLiteral("launchEnabled")] = !running;
+        state[QStringLiteral("launchToolTip")] =
+            running ? tr("This build is running.")
+                    : tr("Switch back to the release build and restart Eglantine with it.");
+        button_state = state;
+        emit buttonsChanged();
         return;
     }
     const auto* install = SelectedInstall();
     const bool running = install && IsRunning(*install);
 
-    m_build->setEnabled(branch && branch->source && commit &&
-                        TesterBuild::ParseRevParse(commit->sha).has_value());
-    m_build->setText(install ? tr("Rebuild") : tr("Build"));
-    m_build->setToolTip(tr("Build this commit and switch to it. Eglantine closes once the build "
-                           "starts."));
-    m_delete->setEnabled(install && !running);
-    m_delete->setToolTip(running ? tr("This build is running.") : QString{});
-    m_launch->setEnabled(install && !running);
-    m_launch->setToolTip(running ? tr("This build is running.")
-                                 : tr("Switch to this build and restart Eglantine with it."));
+    state[QStringLiteral("buildEnabled")] =
+        branch && branch->source && commit && TesterBuild::ParseRevParse(commit->sha).has_value();
+    state[QStringLiteral("buildText")] = install ? tr("Rebuild") : tr("Build");
+    state[QStringLiteral("buildToolTip")] =
+        tr("Build this commit and switch to it. Eglantine closes once the build starts.");
+    state[QStringLiteral("deleteEnabled")] = install && !running;
+    state[QStringLiteral("deleteToolTip")] = running ? tr("This build is running.") : QString{};
+    state[QStringLiteral("launchEnabled")] = install && !running;
+    state[QStringLiteral("launchToolTip")] =
+        running ? tr("This build is running.")
+                : tr("Switch to this build and restart Eglantine with it.");
+    button_state = state;
+    emit buttonsChanged();
 }
 
 const VersionManagerDialog::Branch* VersionManagerDialog::SelectedBranch() const {
-    const int row = m_branch_list->currentRow();
+    const int row = m_branch_index;
     return row >= 0 && row < static_cast<int>(m_branches.size()) ? &m_branches[row] : nullptr;
 }
 
 std::optional<Common::Net::Commit> VersionManagerDialog::SelectedCommit() const {
-    const int row = m_commit_list->currentRow();
+    const int row = m_commit_index;
     if (row < 0 || row >= static_cast<int>(m_shown.size())) {
         return std::nullopt;
     }
@@ -800,30 +679,30 @@ bool VersionManagerDialog::SaveState() {
     if (TesterBuild::SaveState(TesterLauncher::StateFile(), m_state, ec)) {
         return true;
     }
-    QMessageBox::warning(this, tr("Version Manager"),
-                         tr("Could not save the experimental build state: %1")
-                             .arg(Q(ec.message())));
+    QmlMessageBox::warning(
+        this, tr("Version Manager"),
+        tr("Could not save the experimental build state: %1").arg(Q(ec.message())));
     return false;
 }
 
-void VersionManagerDialog::BuildSelected() {
+void VersionManagerDialog::build() {
     const auto* branch = SelectedBranch();
     const auto commit = SelectedCommit();
     if (!branch || !branch->source || !commit) {
         return;
     }
-    const bool newest = m_first_is_latest && m_commit_list->currentRow() == 0;
+    const bool newest = m_first_is_latest && m_commit_index == 0;
     const auto exe = TesterLauncher::BuilderExe(m_state);
     if (!TesterLauncher::StartBuilder(exe, SelectedInstall() != nullptr,
                                       Q(branch->source->ToString()), true,
                                       newest ? QString{} : Q(commit->sha))) {
-        QMessageBox::warning(this, tr("Version Manager"), tr("Could not start %1.").arg(exe));
+        QmlMessageBox::warning(this, tr("Version Manager"), tr("Could not start %1.").arg(exe));
         return;
     }
     accept();
 }
 
-void VersionManagerDialog::DeleteSelected() {
+void VersionManagerDialog::deleteInstance() {
     const auto* install = SelectedInstall();
     if (!install || IsRunning(*install)) {
         return;
@@ -831,19 +710,19 @@ void VersionManagerDialog::DeleteSelected() {
     const auto* branch = SelectedBranch();
     const QString name = branch && branch->source ? Q(branch->source->DisplayName())
                                                   : tr("an unknown branch");
-    if (QMessageBox::question(this, tr("Delete Instance"),
-                              tr("Delete the build of %1 at %2?\n\n%3")
-                                  .arg(name, Q(install->sha.substr(0, 10)),
-                                       PathText(install->dir)),
-                              QMessageBox::Yes | QMessageBox::No,
-                              QMessageBox::No) != QMessageBox::Yes) {
+    if (QmlMessageBox::question(
+            this, tr("Delete Instance"),
+            tr("Delete the build of %1 at %2?\n\n%3")
+                .arg(name, Q(install->sha.substr(0, 10)), PathText(install->dir)),
+            QmlMessageBox::Yes | QmlMessageBox::No, QmlMessageBox::No) != QmlMessageBox::Yes) {
         return;
     }
     std::error_code ec;
     const auto info = *install;
     if (!TesterBuild::RemoveInstall(m_state, info, ec)) {
-        QMessageBox::warning(this, tr("Delete Instance"),
-                             tr("Could not delete %1: %2").arg(PathText(info.dir), Q(ec.message())));
+        QmlMessageBox::warning(
+            this, tr("Delete Instance"),
+            tr("Could not delete %1: %2").arg(PathText(info.dir), Q(ec.message())));
         Reload();
         return;
     }
@@ -855,10 +734,9 @@ void VersionManagerDialog::LaunchRelease() {
     if (ReleaseIsRunning() || m_release_exe.isEmpty()) {
         return;
     }
-    if (QMessageBox::question(this, tr("Launch"),
-                              tr("Eglantine closes and starts again as the release build."),
-                              QMessageBox::Ok | QMessageBox::Cancel,
-                              QMessageBox::Ok) != QMessageBox::Ok) {
+    if (QmlMessageBox::question(
+            this, tr("Launch"), tr("Eglantine closes and starts again as the release build."),
+            QmlMessageBox::Ok | QmlMessageBox::Cancel, QmlMessageBox::Ok) != QmlMessageBox::Ok) {
         return;
     }
     QWidget* const main_window = parentWidget() ? parentWidget()->window() : nullptr;
@@ -867,11 +745,11 @@ void VersionManagerDialog::LaunchRelease() {
         return;
     }
     if (!TesterLauncher::StartDetached(m_release_exe, {QStringLiteral("--release")})) {
-        QMessageBox::warning(nullptr, tr("Launch"), tr("Could not start %1.").arg(m_release_exe));
+        QmlMessageBox::warning(nullptr, tr("Launch"), tr("Could not start %1.").arg(m_release_exe));
     }
 }
 
-void VersionManagerDialog::LaunchSelected() {
+void VersionManagerDialog::launch() {
     if (const auto* branch = SelectedBranch(); branch && branch->release) {
         LaunchRelease();
         return;
@@ -881,9 +759,9 @@ void VersionManagerDialog::LaunchSelected() {
         return;
     }
     const auto info = *install;
-    if (QMessageBox::question(this, tr("Launch"), TesterLauncher::LaunchQuestion(info),
-                              QMessageBox::Ok | QMessageBox::Cancel,
-                              QMessageBox::Ok) != QMessageBox::Ok) {
+    if (QmlMessageBox::question(this, tr("Launch"), TesterLauncher::LaunchQuestion(info),
+                                QmlMessageBox::Ok | QmlMessageBox::Cancel,
+                                QmlMessageBox::Ok) != QmlMessageBox::Ok) {
         return;
     }
     QWidget* const main_window = parentWidget() ? parentWidget()->window() : nullptr;

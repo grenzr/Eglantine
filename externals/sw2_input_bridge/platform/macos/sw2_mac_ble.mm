@@ -113,7 +113,7 @@ struct MacPeripheralSession {
     if (!self.scanningActivePtr->exchange(true, std::memory_order_acq_rel)) {
         [self.central scanForPeripheralsWithServices:nil
                                              options:@{CBCentralManagerScanOptionAllowDuplicatesKey : @NO}];
-        std::fprintf(stderr, "[SW2 BLE] CoreBluetooth scanner started\n");
+        sw2_bridge_log(SW2_LOG_LEVEL_INFO, "[SW2 BLE] CoreBluetooth scanner started");
     }
 }
 
@@ -123,7 +123,7 @@ struct MacPeripheralSession {
     }
     if (self.scanningActivePtr->exchange(false, std::memory_order_acq_rel)) {
         [self.central stopScan];
-        std::fprintf(stderr, "[SW2 BLE] CoreBluetooth scanner stopped (radio free)\n");
+        sw2_bridge_log(SW2_LOG_LEVEL_INFO, "[SW2 BLE] CoreBluetooth scanner stopped (radio free)");
     }
 }
 

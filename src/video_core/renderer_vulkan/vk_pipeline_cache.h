@@ -324,6 +324,7 @@ private:
     struct ComputeFastCacheEntry {
         ComputePipelineCacheKey key{};
         ComputePipeline* pipeline{};
+        bool null_slots_empty{true};
     };
     std::array<ComputeFastCacheEntry, ComputeFastCacheSize> compute_fast_cache{};
 

@@ -57,16 +57,28 @@ void EmitSpinLockUnlock(Xbyak::CodeGenerator& code, Xbyak::Reg64 ptr, Xbyak::Reg
 }
 
 void SpinLock::Lock() noexcept {
+#if defined(__cpp_lib_atomic_ref)
     const std::atomic_ref<int> lock{storage};
     while (lock.exchange(1) != 0) {
         while (lock.load(std::memory_order_relaxed) != 0) {
             _mm_pause();
         }
     }
+#else
+    while (__atomic_exchange_n(&storage, 1, __ATOMIC_SEQ_CST) != 0) {
+        while (__atomic_load_n(&storage, __ATOMIC_RELAXED) != 0) {
+            _mm_pause();
+        }
+    }
+#endif
 }
 
 void SpinLock::Unlock() noexcept {
+#if defined(__cpp_lib_atomic_ref)
     std::atomic_ref<int>{storage}.store(0);
+#else
+    __atomic_store_n(&storage, 0, __ATOMIC_SEQ_CST);
+#endif
 }
 
 }

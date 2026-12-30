@@ -9,7 +9,8 @@
 
 #include "yuzu/configuration/configure_audio.h"
 
-#include <algorithm>
+#include <array>
+#include <unordered_map>
 #include <utility>
 
 #include <QQuickWidget>
@@ -53,6 +54,9 @@ void ConfigureAudio::Setup(const ConfigurationShared::Builder& builder) {
         settings.push_back(setting);
     }
 
+    std::unordered_map<u32, ConfigurationShared::SettingRow*> built;
+    std::vector<u32> remaining_ids;
+
     for (auto* setting : settings) {
         auto* row = builder.BuildRow(setting, apply_funcs, View());
         if (row == nullptr) {
@@ -62,21 +66,43 @@ void ConfigureAudio::Setup(const ConfigurationShared::Builder& builder) {
             row->deleteLater();
             continue;
         }
-        row->SetSearchGroup(tr("Audio"));
-        row_list.push_back(row);
-        if (setting->Id() == Settings::values.sink_id.Id()) {
+        const u32 id = setting->Id();
+        if (id == Settings::values.sink_id.Id()) {
             sink_row_ = row;
-        } else if (setting->Id() == Settings::values.audio_output_device_id.Id()) {
+        } else if (id == Settings::values.audio_output_device_id.Id()) {
             output_row_ = row;
-        } else if (setting->Id() == Settings::values.audio_input_device_id.Id()) {
+        } else if (id == Settings::values.audio_input_device_id.Id()) {
             input_row_ = row;
         }
+        built.emplace(id, row);
+        remaining_ids.push_back(id);
     }
 
-    std::sort(row_list.begin(), row_list.end(),
-              [](ConfigurationShared::SettingRow* lhs, ConfigurationShared::SettingRow* rhs) {
-                  return lhs->Setting()->Id() < rhs->Setting()->Id();
-              });
+    const QString device_group = tr("Output & Devices");
+    const std::array device_order{
+        Settings::values.sink_id.Id(),
+        Settings::values.audio_output_device_id.Id(),
+        Settings::values.audio_input_device_id.Id(),
+        Settings::values.sound_index.Id(),
+    };
+    for (const u32 id : device_order) {
+        ConfigurationShared::TakeSettingRow(built, id, device_rows_, device_group);
+    }
+
+    const QString playback_group = tr("Volume & Latency");
+    const std::array playback_order{
+        Settings::values.volume.Id(),
+        Settings::values.audio_muted.Id(),
+        UISettings::values.mute_when_in_background.Id(),
+        Settings::values.low_audio_latency.Id(),
+    };
+    for (const u32 id : playback_order) {
+        ConfigurationShared::TakeSettingRow(built, id, playback_rows_, playback_group);
+    }
+
+    for (const u32 id : remaining_ids) {
+        ConfigurationShared::TakeSettingRow(built, id, playback_rows_, playback_group);
+    }
 
     InitializeAudioSinkOptions();
 
@@ -273,13 +299,13 @@ void ConfigureAudio::RestoreSink() {
     }
     UpdateAudioDevices();
     if (output_row_ != nullptr) {
-        SelectDeviceFromSettings(
-            output_row_, Settings::values.audio_output_device_id.GetValue(true));
+        SelectDeviceFromSettings(output_row_,
+                                 Settings::values.audio_output_device_id.GetValue(true));
         output_row_->SetCustomized(false);
     }
     if (input_row_ != nullptr) {
-        SelectDeviceFromSettings(
-            input_row_, Settings::values.audio_input_device_id.GetValue(true));
+        SelectDeviceFromSettings(input_row_,
+                                 Settings::values.audio_input_device_id.GetValue(true));
         input_row_->SetCustomized(false);
     }
     if (output_row_ != nullptr) {
@@ -300,8 +326,8 @@ void ConfigureAudio::RestoreOutputDevice() {
     const bool previous_devices = updating_devices_;
     updating_devices_ = true;
     if (output_row_ != nullptr) {
-        SelectDeviceFromSettings(
-            output_row_, Settings::values.audio_output_device_id.GetValue(true));
+        SelectDeviceFromSettings(output_row_,
+                                 Settings::values.audio_output_device_id.GetValue(true));
     }
     updating_devices_ = previous_devices;
 }
@@ -335,11 +361,10 @@ void ConfigureAudio::ApplyConfiguration() {
     Settings::values.audio_input_device_id.SetValue(input_row_->currentOptionText().toStdString());
 }
 
-QVariantList ConfigureAudio::rows() const {
-    QVariantList list;
-    list.reserve(static_cast<qsizetype>(row_list.size()));
-    for (auto* row : row_list) {
-        list.push_back(QVariant::fromValue(static_cast<QObject*>(row)));
-    }
-    return list;
+QVariantList ConfigureAudio::deviceRows() const {
+    return ConfigurationShared::ToVariantList(device_rows_);
+}
+
+QVariantList ConfigureAudio::playbackRows() const {
+    return ConfigurationShared::ToVariantList(playback_rows_);
 }

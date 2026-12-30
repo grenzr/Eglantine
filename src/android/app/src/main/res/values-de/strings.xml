@@ -96,8 +96,6 @@
 
     <string name="use_sync_core">Kern-Geschwindigkeit synchronisieren</string>
     <string name="use_sync_core_description">Synchronisiert die Taktrate des Kerns mit der maximalen Geschwindigkeit, um die Leistung zu verbessern, ohne die tatsächliche Spielgeschwindigkeit zu verändern.</string>
-    <string name="cpuopt_unsafe_host_mmu">Host-MMU-Emulation aktivieren</string>
-    <string name="cpuopt_unsafe_host_mmu_description">Diese Optimierung beschleunigt Speicherzugriffe durch das Gastprogramm. Wenn aktiviert, erfolgen Speicherlese- und -schreibvorgänge des Gastes direkt im Speicher und nutzen die MMU des Hosts. Das Deaktivieren erzwingt die Verwendung der Software-MMU-Emulation für alle Speicherzugriffe.</string>
     <string name="debug_knobs">Fehlerbehebungs-Regler</string>
     <string name="debug_knobs_description">Nur für Entwicklungszwecke</string>
     <string name="debug_knobs_hint">0 bis 65535</string>
@@ -441,7 +439,6 @@ Wirklich fortfahren?</string>
     <string name="turbo_speed_limit">Turbo Geschwindigkeit</string>
     <string name="slow_speed_limit">Langsame Geschwindigkeit</string>
     <string name="cpu_backend">CPU-Backend</string>
-    <string name="cpu_accuracy">CPU-Genauigkeit</string>
     <string name="value_with_units">%1$s%2$s</string>
 
     <!-- System settings strings -->
@@ -459,9 +456,6 @@ Wird der Handheld-Modus verwendet, verringert es die Auflösung und erhöht die 
 
     <!-- CPU -->
     <string name="fast_cpu_time">CPU-Takte</string>
-    <string name="custom_cpu_ticks">Benutzerdefinierte CPU-Ticks</string>
-    <string name="custom_cpu_ticks_description">Legen Sie einen benutzerdefinierten Wert für CPU-Ticks fest. Höhere Werte können die Leistung steigern, aber auch zum Einfrieren des Spiels führen. Ein Bereich von 77–21000 wird empfohlen.</string>
-    <string name="cpu_ticks">Ticks</string>
     <string name="memory_layout">Speicherlayout</string>
     <string name="memory_layout_description">(EXPERIMENTELL) Ändert das emulierte Speicherlayout. Diese Einstellung erhöht nicht die Leistung, kann aber bei Spielen helfen, die hohe Auflösungen über Mods nutzen. Nicht auf Telefonen mit 8 GB RAM oder weniger verwenden.</string>
 
@@ -542,7 +536,6 @@ Wird der Handheld-Modus verwendet, verringert es die Auflösung und erhöht die 
     <string name="renderer_debug_description">Aktiviert den langsamen Grafik-Debug-Modus.</string>
     <string name="patch_old_qcom_drivers">BCn Texture Patching</string>
     <string name="patch_old_qcom_drivers_description">Override automatic BCn texture format detection on Adreno GPUs. Normally auto-detected based on Android version (enabled on API 28+).\nAutomatische BCn Texturformat-Erkennung auf Adreno-GPUs überschreiben. Wird normalerweise automatisch anhand der Android-Version erkannt (aktiviert auf API 28+).</string>
-    <string name="fastmem">Fastmem</string>
 
     <string name="log">Protokollierung</string>
     <string name="flush_by_line">Debug-Protokolle zeilenweise leeren</string>
@@ -991,10 +984,6 @@ Wirklich fortfahren?</string>
     <string name="ratio_stretch">Auf Bildschirmgröße anpsassen</string>
 
     <!-- CPU Accuracy -->
-    <string name="cpu_accuracy_accurate">Akkurat</string>
-    <string name="cpu_accuracy_unsafe">Unsicher</string>
-    <string name="cpu_accuracy_paranoid">Paranoid </string>
-    <string name="cpu_accuracy_debugging">Debugging</string>
 
     <!-- Freedreno Settings -->
     <string name="freedreno_settings_title">Freedreno-Einstellungen</string>

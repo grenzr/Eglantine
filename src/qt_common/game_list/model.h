@@ -59,7 +59,7 @@ public:
 
     bool IsEmpty() const;
 
-    void ToggleFavorite(u64 program_id);
+    void ToggleFavorite(const UISettings::GameEntry& entry);
 
     void RefreshGameDirectory();
     void RefreshExternalContent();
@@ -78,8 +78,8 @@ signals:
 private:
     friend class GameListWorker;
 
-    void AddFavorite(u64 program_id);
-    void RemoveFavorite(u64 program_id);
+    UISettings::GameEntry AddFavorite(const UISettings::GameEntry& entry);
+    void RemoveFavorite(const UISettings::GameEntry& entry);
     void Repopulate();
     void StopWorker();
 

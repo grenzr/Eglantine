@@ -51,15 +51,33 @@ their own report with its report ID and deletion key.</p>
       GPU fault category such as read/write/execute-invalid or instruction-pointer-invalid
       when the Vulkan driver reports one; no raw fault address or vendor binary is sent.
       A manual report has an empty failure field and no stack frames.</li>
+  <li><strong>Session (optional):</strong> a random per-launch identifier, whether a shutdown
+      was requested or forced and whether the failure happened after shutdown began, plus a
+      bounded timeline of launch and shutdown events with relative times in seconds since
+      launch. No wall-clock time or persistent identifier is included.</li>
+  <li><strong>First failure and recent guest IPC calls (optional):</strong> the first failure
+      category recorded in the session, and up to 24 recent guest service IPC calls with the
+      service name, function name, command number, result code and relative time. No guest
+      memory, buffers, paths or arguments are included.</li>
+  <li><strong>GPU breadcrumbs (optional):</strong> up to 24 recent graphics events with the
+      event kind (submission, fence, allocation, pipeline or VRAM), a fixed API name, result
+      name, pipeline or shader hash, allocation size, VRAM usage and budget, GPU tick and
+      relative time. No addresses, shader code, buffers or textures are included.</li>
+  <li><strong>Failed API (optional):</strong> the fixed graphics API name and result category
+      of the last failed call, and the exact allocation size in bytes when one was requested.</li>
+  <li><strong>Effective graphics settings:</strong> all game-affecting graphics settings and
+      the effective NVN path choice, including values equal to defaults, so maintainers know the
+      configuration that actually ran. Text settings are never sent.</li>
   <li><strong>Build:</strong> Eglantine's build tag or channel, and its commit hash when known.</li>
   <li><strong>Game:</strong> the game's 16-digit program ID and version, when it is a Switch
       title. The game's title and your file paths are not sent.</li>
   <li><strong>Platform and hardware:</strong> operating system name and version, architecture,
       processor model or a coarse fallback, rounded physical memory size, rounded available
-      memory and swap/page-file size, graphics card model or a coarse fallback, graphics driver
-      version, and graphics API.</li>
-  <li><strong>Settings:</strong> only game-affecting boolean and numeric settings whose value
-      differs from the default. Text settings are never sent.</li>
+      memory and swap/page-file size (and rounded Windows commit used and limit), graphics card
+      model or a coarse fallback, graphics driver version, and graphics API.</li>
+  <li><strong>Settings:</strong> game-affecting boolean and numeric settings whose value
+      differs from the default, plus the effective graphics settings described below (which
+      include default values). Text settings are never sent.</li>
   <li><strong>State:</strong> whether the game was in the menu, loading or running.</li>
   <li><strong>Description (optional):</strong> text you type in the report dialog for any report
       kind, up to 4,000 characters. It is sent as written and is not redacted; free text can

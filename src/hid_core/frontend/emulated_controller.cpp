@@ -14,6 +14,7 @@
 #include <ranges>
 #include "common/thread.h"
 #include "common/assert.h"
+#include "common/galaxy_mouse.h"
 #include "common/joycon2_mouse.h"
 #include "hid_core/frontend/emulated_controller.h"
 #include "hid_core/frontend/input_converter.h"
@@ -1307,14 +1308,53 @@ bool EmulatedController::SetVibration(DeviceIndex device_index, const VibrationV
         strength > 0.7f ? Common::Input::VibrationAmplificationType::Exponential
                         : Common::Input::VibrationAmplificationType::Linear;
 
+    VibrationValue effective_vib = vibration;
+    auto& galaxy = Common::Input::GalaxyMouseModule::Instance();
+    bool fold_to_left = false;
+    if (galaxy.IsActiveForCurrentTitle() && player_index < 2 && index < 2) {
+        const auto gs = galaxy.ProcessRumbleSample(
+            player_index, static_cast<int>(index),
+            {vibration.low_amplitude, vibration.low_frequency, vibration.high_amplitude,
+             vibration.high_frequency},
+            &fold_to_left);
+        effective_vib.low_amplitude = gs.low_amp;
+        effective_vib.low_frequency = gs.low_freq;
+        effective_vib.high_amplitude = gs.high_amp;
+        effective_vib.high_frequency = gs.high_freq;
+    }
+
     const Common::Input::VibrationStatus status = {
-        .low_amplitude = (std::min)(vibration.low_amplitude * strength, 1.0f),
-        .low_frequency = vibration.low_frequency,
-        .high_amplitude = (std::min)(vibration.high_amplitude * strength, 1.0f),
-        .high_frequency = vibration.high_frequency,
+        .low_amplitude = (std::min)(effective_vib.low_amplitude * strength, 1.0f),
+        .low_frequency = effective_vib.low_frequency,
+        .high_amplitude = (std::min)(effective_vib.high_amplitude * strength, 1.0f),
+        .high_frequency = effective_vib.high_frequency,
         .type = type,
         .side = vib_side,
     };
+
+    if (fold_to_left && output_devices[0]) {
+        const auto prev_l = galaxy.GetLastProcessedRumble(0, 0);
+        const auto folded = Common::Input::GalaxyMouseModule::FoldRightIntoLeft(
+            {(std::min)(prev_l.low_amp * strength, 1.0f), prev_l.low_freq,
+             (std::min)(prev_l.high_amp * strength, 1.0f), prev_l.high_freq},
+            {status.low_amplitude, status.low_frequency, status.high_amplitude,
+             status.high_frequency});
+        const Common::Input::VibrationStatus left_status = {
+            .low_amplitude = folded.low_amp,
+            .low_frequency = folded.low_freq,
+            .high_amplitude = folded.high_amp,
+            .high_frequency = folded.high_freq,
+            .type = type,
+            .side = Common::Input::VibrationSide::Left,
+        };
+        output_devices[4]->SetVibration(left_status);
+        return output_devices[0]->SetVibration(left_status) == Common::Input::DriverResult::Success;
+    }
+
+    if (galaxy.IsActiveForCurrentTitle() && player_index == 1 && galaxy.ShouldForwardP2RumbleToP1()) {
+        galaxy.ForwardP2RumbleToP1({status.low_amplitude, status.low_frequency,
+                                    status.high_amplitude, status.high_frequency});
+    }
 
     output_devices[4]->SetVibration(status);
 

@@ -1,0 +1,68 @@
+---
+title: "ADR 0029: Shared fonts are generated from xspe's pins"
+sidebar_label: "0029 Shared fonts"
+---
+
+# ADR 0029: Shared fonts are generated from xspe's pins
+
+- Status: Accepted
+- Date: 2026-12-24
+
+## Context
+
+The stand-ins for the console's shared fonts were byte arrays checked in with
+the system archive sources. xspe already pins fonts for the same
+purpose and writes them out as C with `tools/plfont/plfont.c`.
+
+## Decision
+
+While CMake configures, it downloads the files xspe's `cpmfile.json` pins
+(Noto Sans JP, SC, TC and KR subsets, yuzu's
+`font_nintendo_extended.cpp`, and the full Noto Sans) into the CPM cache, checking each SHA-512. It
+builds `plfont` for the building machine and compiles its output as the
+`xspe_fonts` library. The byte arrays are removed, and neither the font files
+nor the generated C are committed.
+
+A font file that cannot be had stops the configure. xspe only warns, which
+would give an emulator that boots games with missing fonts.
+
+`plfont` maps every character from U+E000 to U+E1FF that a font lacks to the
+space glyph, so that the SDK's `CheckGlyphExist` succeeds. A text font would
+then draw blank button icons and stop a game from falling back to the extension
+font, so the synthesized text fonts get the button glyphs merged in.
+`MergeGlyphs` treats a mapping to the space glyph as missing. It also accepts
+donor glyphs whose em size differs by at most 1/32 and copies them unscaled:
+the text fonts use 1000 units and the button font 1024.
+
+The script subsets lack most of the Latin, Greek and Cyrillic the old fonts
+had, so the synthesized standard font also takes every character it lacks from
+the full Noto Sans. Characters the Japanese subset has keep its glyphs.
+`plfont` takes only five files, so `tools/codegen/plfont.py` appends Noto Sans
+to the generated C itself.
+
+For this `MergeGlyphs` copies composite glyphs with their components, keeps a
+zero advance (combining marks), and widens the `head` bounding box. It drops
+the instructions of every glyph it copies, because they call into the donor's
+`fpgm` and `cvt `, which the merged font does not have.
+
+Fonts from installed firmware are served unchanged by the pl service apart from
+the button glyphs.
+
+MSVC limits the length of a string literal, so `tools/codegen/plfont.py`
+rewrites the strings as numeric arrays for that compiler.
+
+## Consequences
+
+- The first configure needs the network. `EGLANTINE_PL_FONT_DIR` names a folder
+  with the files for offline builds, and the Nix expression fills it itself.
+- The fonts are about 14 MB of the 17 MB shared font memory, up from about
+  1.2 MB, and the binary grows by the same plus Noto Sans (0.6 MB).
+- Japanese, Chinese and Korean text now has glyphs.
+- Of the 560 characters the old standard font had and the Japanese subset
+  lacks, seven are still missing: U+2206, U+220F, U+2211, U+2248, U+2264,
+  U+2265 and U+25CA. The Chinese and Korean fonts get no fallback; a game
+  reaches these letters through the standard font.
+- The characters taken from Noto Sans are unhinted and have no kerning or mark
+  positioning, as its `GPOS` table is not merged.
+- A Switch 2 game's font transfer memory must hold the larger set, or
+  `RequestLoadNxFont` fails with `ResultInvalidSize`.

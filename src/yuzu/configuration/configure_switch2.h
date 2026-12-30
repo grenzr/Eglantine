@@ -5,6 +5,7 @@
 
 #include <QDialog>
 #include <QString>
+#include <QStringList>
 
 class QCheckBox;
 class QComboBox;
@@ -20,6 +21,8 @@ class HIDCore;
 }
 
 QString ToggleSwitch2JoyConJoinSplit(Core::HID::HIDCore& hid_core);
+QStringList Switch2ExtraButtonActionLabels();
+QStringList Switch2MouseHandOverrideLabels();
 void PopulateSwitch2ExtraButtonActions(QComboBox* combo);
 void PopulateSwitch2MouseHandOverride(QComboBox* combo);
 

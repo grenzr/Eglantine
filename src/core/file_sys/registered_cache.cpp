@@ -8,7 +8,6 @@
 #include <limits>
 #include <random>
 #include <regex>
-#include <openssl/evp.h>
 #include "common/assert.h"
 #include "common/fs/path_util.h"
 #include "common/hex_util.h"
@@ -17,6 +16,7 @@
 #include "common/string_util.h"
 #include "core/crypto/key_manager.h"
 #include "core/crypto/ncz_decompressor.h"
+#include "core/crypto/sha_util.h"
 #include "core/file_sys/card_image.h"
 #include "core/file_sys/common_funcs.h"
 #include "core/file_sys/content_archive.h"
@@ -72,14 +72,12 @@ static std::string GetRelativePathFromNcaID(const std::array<u8, 16>& nca_id, bo
         return fmt::format(format_str, nca_str);
     }
 
-    Core::Crypto::SHA256Hash hash{};
-    u32 hash_len = 0;
-    EVP_Digest(nca_id.data(), nca_id.size(), hash.data(), &hash_len, EVP_sha256(), nullptr);
+    const Core::Crypto::SHA256Hash hash = Core::Crypto::Sha256::Hash(nca_id);
 
     const auto format_str =
         fmt::runtime(cnmt_suffix ? "/000000{:02X}/{}.cnmt.nca" : "/000000{:02X}/{}.nca");
 
-    LOG_DEBUG(Loader, "Decoded {} bytes, nca id {}", hash_len, nca_str);
+    LOG_DEBUG(Loader, "Decoded {} bytes, nca id {}", hash.size(), nca_str);
 
     return fmt::format(format_str, hash[0], nca_str);
 }
@@ -385,11 +383,9 @@ bool PlaceholderCache::Create(const NcaID& id, u64 size) const {
         return false;
     }
 
-    Core::Crypto::SHA256Hash hash{};
-    u32 hash_len = 0;
-    EVP_Digest(id.data(), id.size(), hash.data(), &hash_len, EVP_sha256(), nullptr);
+    const Core::Crypto::SHA256Hash hash = Core::Crypto::Sha256::Hash(id);
 
-    LOG_DEBUG(Loader, "Decoded {} bytes, nca id {}", hash_len, id);
+    LOG_DEBUG(Loader, "Decoded {} bytes, nca id {}", hash.size(), id);
 
     const auto dirname = fmt::format("000000{:02X}", hash[0]);
 
@@ -413,11 +409,9 @@ bool PlaceholderCache::Delete(const NcaID& id) const {
         return false;
     }
 
-    Core::Crypto::SHA256Hash hash{};
-    u32 hash_len = 0;
-    EVP_Digest(id.data(), id.size(), hash.data(), &hash_len, EVP_sha256(), nullptr);
+    const Core::Crypto::SHA256Hash hash = Core::Crypto::Sha256::Hash(id);
 
-    LOG_DEBUG(Loader, "Decoded {} bytes, nca id {}", hash_len, id);
+    LOG_DEBUG(Loader, "Decoded {} bytes, nca id {}", hash.size(), id);
 
     const auto dirname = fmt::format("000000{:02X}", hash[0]);
 
@@ -932,10 +926,9 @@ InstallResult RegisteredCache::InstallEntry(const NCA& nca, TitleType type,
     ContentRecord c_rec{{}, {}, {}, GetCRTypeFromNCAType(nca.GetType()), {}};
     const auto& data = nca.GetBaseFile()->ReadBytes(0x100000);
 
-    u32 hash_len = 0;
-    EVP_Digest(data.data(), data.size(), c_rec.hash.data(), &hash_len, EVP_sha256(), nullptr);
+    c_rec.hash = Core::Crypto::Sha256::Hash(data);
 
-    LOG_DEBUG(Loader, "Decoded {} bytes, nca {}", hash_len, nca.GetName());
+    LOG_DEBUG(Loader, "Decoded {} bytes, nca {}", c_rec.hash.size(), nca.GetName());
 
     std::memcpy(&c_rec.nca_id, &c_rec.hash, 16);
     const CNMT new_cnmt(header, opt_header, {c_rec}, {});
@@ -1057,10 +1050,9 @@ InstallResult RegisteredCache::RawInstallNCA(const NCA& nca, const VfsCopyFuncti
     } else {
         const auto& data = in->ReadBytes(0x100000);
 
-        u32 hash_len = 0;
-        EVP_Digest(data.data(), data.size(), hash.data(), &hash_len, EVP_sha256(), nullptr);
+        hash = Core::Crypto::Sha256::Hash(data);
 
-        LOG_DEBUG(Loader, "Decoded {} bytes, nca {}", hash_len, nca.GetName());
+        LOG_DEBUG(Loader, "Decoded {} bytes, nca {}", hash.size(), nca.GetName());
 
         memcpy(id.data(), hash.data(), 16);
     }

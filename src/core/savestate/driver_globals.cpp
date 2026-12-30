@@ -3,7 +3,7 @@
 
 #include "common/logging.h"
 #include "core/core.h"
-#include "core/hle/service/nvdrv/devices/nx2_stub_device.h"
+#include "core/hle/service/nvdrv_types.h"
 #include "core/savestate/driver_globals.h"
 #include "video_core/nx2.h"
 

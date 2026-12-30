@@ -8,23 +8,27 @@
 
 #pragma once
 
-#include <QWidget>
+#include <memory>
+#include <QObject>
+#include <QPointer>
 #include "network/announce_multiplayer_session.h"
 #include "network/network.h"
 
+class QAction;
 class QStandardItemModel;
+class QWidget;
 class Lobby;
 class HostRoomWindow;
 class ClientRoomWindow;
 class DirectConnectWindow;
-class ClickableLabel;
+class StatusItem;
 
 namespace Core {
 class System;
 }
 
-class MultiplayerState : public QWidget {
-    Q_OBJECT;
+class MultiplayerState : public QObject {
+    Q_OBJECT
 
 public:
     enum class NotificationStatus {
@@ -35,7 +39,8 @@ public:
     };
 
     explicit MultiplayerState(QWidget* parent, QStandardItemModel* game_list, QAction* leave_room,
-                              QAction* show_room, Core::System& system_);
+                              QAction* show_room, StatusItem* status_text,
+                              StatusItem* status_icon, Core::System& system_);
     ~MultiplayerState();
 
     void Close();
@@ -44,11 +49,11 @@ public:
 
     void UpdateNotificationStatus();
 
-    ClickableLabel* GetStatusText() const {
+    StatusItem* GetStatusText() const {
         return status_text;
     }
 
-    ClickableLabel* GetStatusIcon() const {
+    StatusItem* GetStatusIcon() const {
         return status_icon;
     }
 
@@ -82,12 +87,13 @@ signals:
     void RequestProfileConfiguration();
 
 private:
+    QPointer<QWidget> parent_window;
     Lobby* lobby = nullptr;
     HostRoomWindow* host_room = nullptr;
     ClientRoomWindow* client_room = nullptr;
     DirectConnectWindow* direct_connect = nullptr;
-    ClickableLabel* status_icon = nullptr;
-    ClickableLabel* status_text = nullptr;
+    StatusItem* status_icon = nullptr;
+    StatusItem* status_text = nullptr;
     QStandardItemModel* game_list_model = nullptr;
     QAction* leave_room;
     QAction* show_room;

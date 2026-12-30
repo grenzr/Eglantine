@@ -12,6 +12,7 @@
 #include "tests/nvn/hle_rig.h"
 #include "video_core/nvn/guest_layouts.h"
 #include "video_core/nvn/record.h"
+#include "video_core/vulkan_common/streamline_log.h"
 
 namespace {
 
@@ -875,4 +876,176 @@ TEST_CASE("nvn hle cmdbuf: nvnCommandBufferSetSubpixelPrecisionBias records noth
     });
     CHECK(Ops(list).empty());
     CHECK(f.Call("nvnCommandBufferIsRecording", {Rig::I(CMD)}) == 0);
+}
+
+TEST_CASE("nvn hle cmdbuf: dirty tile map parameters keep the SDK's layout", "[nvn][dirtytile]") {
+    Fx f;
+    constexpr u64 PARAMS = Rig::Obj(30);
+    constexpr u64 OUT = Rig::Obj(32);
+    constexpr u64 REGION = Rig::SCRATCH;
+    f.memory.Put(PARAMS, std::array<u8, 0x80>{0xAB});
+    f.Call("nvnDirtyTileMapParametersSetDefaults", {Rig::I(PARAMS)});
+    std::array<u32, 0x78 / 4> defaults{};
+    defaults[0x58 / 4] = 1;
+    defaults[0x5C / 4] = 16;
+    defaults[0x60 / 4] = 16;
+    CHECK(f.memory.Get<std::array<u32, 0x78 / 4>>(PARAMS) == defaults);
+
+    const std::array<s32, 6> region{16, 32, 0, 1920, 1080, 1};
+    f.memory.Put(REGION, region);
+    f.Call("nvnDirtyTileMapParametersSetTexture",
+           {Rig::I(PARAMS), Rig::I(TEX_A), Rig::I(TEX_B), Rig::I(REGION)});
+    f.Call("nvnDirtyTileMapParametersSetInputs",
+           {Rig::I(PARAMS), Rig::I(1), Rig::I(0xFF), Rig::I(8), Rig::I(32)});
+    f.Call("nvnDirtyTileMapParametersSetOutputs",
+           {Rig::I(PARAMS), Rig::I(0x5'0000'1000), Rig::I(16), Rig::I(1088),
+            Rig::I(0x5'0000'2000)});
+    f.Call("nvnDirtyTileMapParametersSetConstantColorTable",
+           {Rig::I(PARAMS), Rig::I(0x6'0000'1000), Rig::I(3), Rig::I(4), Rig::I(0x6'0000'2000)});
+    f.Call("nvnDirtyTileMapParametersSetDepthStencilMask",
+           {Rig::I(PARAMS), Rig::I(0x11), Rig::I(0x22)});
+    f.Call("nvnDirtyTileMapParametersSetExpandFootprint",
+           {Rig::I(PARAMS), Rig::I(1), Rig::I(2), Rig::I(3), Rig::I(4)});
+    CHECK(f.memory.Get<u64>(PARAMS) == TEX_A);
+    CHECK(f.memory.Get<u64>(PARAMS + 0x08) == TEX_B);
+    CHECK(f.memory.Get<std::array<s32, 6>>(PARAMS + 0x10) == region);
+    CHECK(f.memory.Get<u32>(PARAMS + 0x28) == 0xFF);
+    CHECK(f.memory.Get<u32>(PARAMS + 0x2C) == 3);
+    CHECK(f.memory.Get<u64>(PARAMS + 0x30) == 0x5'0000'1000);
+    CHECK(f.memory.Get<u32>(PARAMS + 0x38) == 16);
+    CHECK(f.memory.Get<u32>(PARAMS + 0x3C) == 1088);
+    CHECK(f.memory.Get<u64>(PARAMS + 0x40) == 0x5'0000'2000);
+    CHECK(f.memory.Get<u64>(PARAMS + 0x48) == 0x6'0000'1000);
+    CHECK(f.memory.Get<u64>(PARAMS + 0x50) == 0x6'0000'2000);
+    CHECK(f.memory.Get<u32>(PARAMS + 0x58) == 4);
+    CHECK(f.memory.Get<u32>(PARAMS + 0x5C) == 8);
+    CHECK(f.memory.Get<u32>(PARAMS + 0x60) == 32);
+    CHECK(f.memory.Get<u32>(PARAMS + 0x64) == 1);
+    CHECK(f.memory.Get<u32>(PARAMS + 0x68) == 0x11);
+    CHECK(f.memory.Get<u32>(PARAMS + 0x6C) == 0x22);
+    CHECK(f.memory.Get<u32>(PARAMS + 0x70) == 0x04030201);
+
+    f.Call("nvnDirtyTileMapParametersGetTexture",
+           {Rig::I(PARAMS), Rig::I(OUT), Rig::I(0), Rig::I(OUT + 0x10)});
+    CHECK(f.memory.Get<u64>(OUT) == TEX_A);
+    CHECK(f.memory.Get<std::array<s32, 6>>(OUT + 0x10) == region);
+    f.Call("nvnDirtyTileMapParametersGetInputs",
+           {Rig::I(PARAMS), Rig::I(OUT), Rig::I(OUT + 4), Rig::I(OUT + 8), Rig::I(OUT + 12)});
+    CHECK(f.memory.Get<std::array<u32, 4>>(OUT) == std::array<u32, 4>{1, 0xFF, 8, 32});
+    f.Call("nvnDirtyTileMapParametersGetOutputs",
+           {Rig::I(PARAMS), Rig::I(OUT), Rig::I(OUT + 8), Rig::I(OUT + 12), Rig::I(OUT + 16)});
+    CHECK(f.memory.Get<u64>(OUT) == 0x5'0000'1000);
+    CHECK(f.memory.Get<u32>(OUT + 8) == 16);
+    CHECK(f.memory.Get<u32>(OUT + 12) == 1088);
+    CHECK(f.memory.Get<u64>(OUT + 16) == 0x5'0000'2000);
+    f.Call("nvnDirtyTileMapParametersGetConstantColorTable",
+           {Rig::I(PARAMS), Rig::I(OUT), Rig::I(OUT + 8), Rig::I(OUT + 12), Rig::I(OUT + 16)});
+    CHECK(f.memory.Get<u64>(OUT) == 0x6'0000'1000);
+    CHECK(f.memory.Get<u32>(OUT + 8) == 3);
+    CHECK(f.memory.Get<u32>(OUT + 12) == 4);
+    CHECK(f.memory.Get<u64>(OUT + 16) == 0x6'0000'2000);
+    f.Call("nvnDirtyTileMapParametersGetDepthStencilMask",
+           {Rig::I(PARAMS), Rig::I(OUT), Rig::I(OUT + 4)});
+    CHECK(f.memory.Get<std::array<u32, 2>>(OUT) == std::array<u32, 2>{0x11, 0x22});
+    f.Call("nvnDirtyTileMapParametersGetExpandFootprint",
+           {Rig::I(PARAMS), Rig::I(OUT), Rig::I(OUT + 1), Rig::I(OUT + 2), Rig::I(OUT + 3)});
+    CHECK(f.memory.Get<u32>(OUT) == 0x04030201);
+}
+
+TEST_CASE("nvn hle cmdbuf: a dirty tile map marks every tile of the region dirty",
+          "[nvn][dirtytile]") {
+    constexpr u64 PARAMS = Rig::Obj(30);
+    constexpr u64 REGION = Rig::SCRATCH;
+    constexpr u64 MAP = Rig::STORAGE + 0x3000;
+    constexpr u64 COUNTER = Rig::STORAGE + 0x5000;
+    const auto bytes = [](const UpdateUniformBufferPayload* write) {
+        const u8* data = reinterpret_cast<const u8*>(write + 1);
+        return std::vector<u8>(data, data + write->size);
+    };
+    Fx f;
+    const auto set = [&](std::array<s32, 6> region, u32 flags, u32 row_stride, u32 slice_stride,
+                         u64 counter) {
+        f.memory.Put(REGION, region);
+        f.Call("nvnDirtyTileMapParametersSetDefaults", {Rig::I(PARAMS)});
+        f.Call("nvnDirtyTileMapParametersSetTexture",
+               {Rig::I(PARAMS), Rig::I(TEX_A), Rig::I(0), Rig::I(REGION)});
+        f.Call("nvnDirtyTileMapParametersSetInputs",
+               {Rig::I(PARAMS), Rig::I(flags), Rig::I(0xFF), Rig::I(16), Rig::I(16)});
+        f.Call("nvnDirtyTileMapParametersSetOutputs",
+               {Rig::I(PARAMS), Rig::I(MAP), Rig::I(row_stride), Rig::I(slice_stride),
+                Rig::I(counter)});
+    };
+    const auto compute = [&] {
+        return f.Run([&] {
+            f.Call("nvnCommandBufferComputeDirtyTileMapEx", {Rig::I(CMD), Rig::I(PARAMS)});
+        });
+    };
+
+    SECTION("a full screen with word rows is one write and the counter") {
+        set({0, 0, 0, 1900, 1080, 1}, 1, 16, 0, COUNTER);
+        const auto list = compute();
+        REQUIRE(Ops(list) == std::vector<Op>{Op::UpdateUniformBuffer, Op::UpdateUniformBuffer});
+        const auto* map = Payload<UpdateUniformBufferPayload>(list, Op::UpdateUniformBuffer);
+        CHECK(map->address == MAP);
+        std::vector<u8> expected;
+        for (u32 y = 0; y < 68; ++y) {
+            expected.insert(expected.end(), 14, 0xFF);
+            expected.push_back(0x7F);
+            expected.push_back(0);
+        }
+        expected.pop_back();
+        CHECK(bytes(map) == expected);
+        const auto* counter = Payload<UpdateUniformBufferPayload>(list, Op::UpdateUniformBuffer, 1);
+        CHECK(counter->address == COUNTER);
+        CHECK(bytes(counter) == std::vector<u8>{1, 0, 0, 0});
+    }
+    SECTION("rows with a wide stride leave the bytes between them alone") {
+        set({0, 0, 0, 40, 33, 2}, 1, 64, 256, 0);
+        const auto list = compute();
+        REQUIRE(Ops(list).size() == 6);
+        for (size_t i = 0; i < 6; ++i) {
+            const auto* row = Payload<UpdateUniformBufferPayload>(list, Op::UpdateUniformBuffer, i);
+            CHECK(row->address == MAP + (i / 3) * 256 + (i % 3) * 64);
+            CHECK(bytes(row) == std::vector<u8>{0x07});
+        }
+    }
+    SECTION("no stride packs the rows") {
+        set({0, 0, 0, 256, 32, 1}, 1, 0, 0, 0);
+        const auto list = compute();
+        REQUIRE(Ops(list).size() == 1);
+        CHECK(bytes(Payload<UpdateUniformBufferPayload>(list, Op::UpdateUniformBuffer)) ==
+              std::vector<u8>(4, 0xFF));
+    }
+    SECTION("the other output form and an empty region write nothing") {
+        set({0, 0, 0, 256, 32, 1}, 0, 0, 0, COUNTER);
+        CHECK(Ops(compute()).empty());
+        set({0, 0, 0, 0, 32, 1}, 1, 0, 0, COUNTER);
+        CHECK(Ops(compute()).empty());
+    }
+    SECTION("the short form uses 16x16 tiles and no counter") {
+        f.memory.Put(REGION, std::array<s32, 6>{0, 0, 0, 512, 16, 1});
+        const auto list = f.Run([&] {
+            f.Call("nvnCommandBufferComputeDirtyTileMap",
+                   {Rig::I(CMD), Rig::I(TEX_A), Rig::I(0), Rig::I(REGION), Rig::I(0xFF),
+                    Rig::I(MAP), Rig::I(0), Rig::I(0)});
+        });
+        REQUIRE(Ops(list).size() == 1);
+        const auto* map = Payload<UpdateUniformBufferPayload>(list, Op::UpdateUniformBuffer);
+        CHECK(map->address == MAP);
+        CHECK(bytes(map) == std::vector<u8>(4, 0xFF));
+    }
+}
+
+TEST_CASE("Streamline messages that repeat are counted without their time", "[nvn][dlss]") {
+    using namespace Vulkan::Streamline;
+    CHECK(MessageBody("[17-49-14][streamline][error][tid:1][1s:867ms]a.cpp:7[f] text") ==
+          "a.cpp:7[f] text");
+    CHECK(MessageBody("[open") == "[open");
+    RepeatedMessages repeated;
+    std::vector<u64> counts;
+    for (u32 i = 0; i < 9; ++i) {
+        counts.push_back(repeated.Note(i % 2 ? "[10s]same" : "[11s]same"));
+    }
+    CHECK(counts == std::vector<u64>{1, 2, 0, 4, 0, 0, 0, 8, 0});
+    CHECK(repeated.Note("[11s]other") == 1);
 }

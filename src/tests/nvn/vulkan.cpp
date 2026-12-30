@@ -43,6 +43,7 @@
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 #include "video_core/vulkan_common/vma.h"
 #include "tests/nvn/vulkan_fixture.h"
+#include "tests/require_fastmem.h"
 
 #ifdef _WIN32
 #include <psapi.h>
@@ -824,7 +825,7 @@ TEST_CASE("NVN Vulkan: host pointer import probe on Common::HostMemory", "[nvn]"
     constexpr size_t OFFSET = 0x1000'0000;
     constexpr size_t LENGTH = 2_MiB;
     Common::HostMemory memory(BACKING, VIRTUAL);
-    REQUIRE(memory.BackingBasePointer() != nullptr);
+    Tests::RequireFastmem(memory);
     memory.Map(OFFSET, 0, LENGTH, Common::MemoryPermission::ReadWrite, false);
     u8* const pointer = memory.VirtualBasePointer() + OFFSET;
     std::memset(pointer, 0, LENGTH);
@@ -888,7 +889,7 @@ TEST_CASE("NVN Vulkan: pools in one 16 MiB window share a chunk; a pool across i
     constexpr size_t OFFSET = 0x0FF0'0000;
     constexpr size_t LENGTH = 2_MiB;
     Common::HostMemory memory(BACKING, VIRTUAL);
-    REQUIRE(memory.BackingBasePointer() != nullptr);
+    Tests::RequireFastmem(memory);
     memory.Map(OFFSET, 0, LENGTH, Common::MemoryPermission::ReadWrite, false);
     u8* const pointer = memory.VirtualBasePointer() + OFFSET;
     std::memset(pointer, 0, LENGTH);
@@ -943,7 +944,7 @@ TEST_CASE("NVN Vulkan: freeing a second import of guest memory leaves GPU writes
     constexpr size_t OFFSET = 0x1000'0000;
     constexpr u64 SLICE = 32_MiB;
     Common::HostMemory memory(512_MiB, VIRTUAL);
-    REQUIRE(memory.BackingBasePointer() != nullptr);
+    Tests::RequireFastmem(memory);
     memory.Map(OFFSET, 0, LENGTH, Common::MemoryPermission::ReadWrite, false);
     u8* const pointer = memory.VirtualBasePointer() + OFFSET;
     std::memset(pointer, 0, LENGTH);

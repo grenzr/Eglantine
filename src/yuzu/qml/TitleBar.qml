@@ -14,11 +14,6 @@ Item {
 
     implicitHeight: Math.max(30, theme.fontSize + 18)
 
-    function iconUrl(name) {
-        return "image://themeicon/" + name + "?color=" + encodeURIComponent(String(theme.text))
-                + "&rev=" + theme.revision;
-    }
-
     Rectangle {
         anchors.fill: parent
         color: theme.window
@@ -88,7 +83,7 @@ Item {
             hoverEnabled: true
             Accessible.name: description
             background: Rectangle {
-                radius: 6
+                radius: theme.compactRadius
                 color: button.down ? theme.mid : (button.hovered ? theme.midlight : "transparent")
             }
             contentItem: Item {
@@ -97,7 +92,7 @@ Item {
                     width: 16
                     height: 16
                     sourceSize: Qt.size(width, height)
-                    source: root.iconUrl(button.glyph)
+                    source: theme.iconUrl(button.glyph, theme.text)
                     fillMode: Image.PreserveAspectFit
                     smooth: true
                 }

@@ -40,3 +40,15 @@ path hooks are a single flag check.
 Debug pages are not reachable through fastmem. Arming read traps forces the next
 guest read of rasterizer-cached pages through the slow path so the reactive GPU
 flush runs once.
+
+A cached physical readback range can be shared by multiple guest virtual
+aliases. Each alias's read trap is consumed when that alias is read, even when
+the physical range has already been downloaded. Reusing the download must not
+leave the alias protected and cause the same guest read to fault repeatedly.
+
+Fastmem protection changes precede publication of the corresponding cached
+page-table entries. A protection fault initially classified as ordinary memory
+therefore takes a synchronized page-table snapshot before deciding whether to
+handle it as cached memory. The protection update and snapshot share the read
+trap lock, including when page tracking is disabled. A page that remains
+ordinary after the snapshot is still rejected by the normal fault rules.

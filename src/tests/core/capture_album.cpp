@@ -12,7 +12,7 @@
 #include "common/fs/path_util.h"
 #include "common/scope_exit.h"
 #include "core/core.h"
-#include "core/hle/service/caps/caps_manager.h"
+#include "core/hle/service/caps.h"
 
 TEST_CASE("The capture album skips invalid filenames and keeps valid screenshots", "[capture]") {
     namespace fs = std::filesystem;

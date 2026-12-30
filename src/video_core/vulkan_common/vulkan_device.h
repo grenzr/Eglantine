@@ -24,6 +24,7 @@
 #include "common/common_types.h"
 #include "common/logging.h"
 #include "common/settings.h"
+#include "common/switches.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 
 VK_DEFINE_HANDLE(VmaAllocator)
@@ -386,7 +387,7 @@ public:
 
     bool CanUseUnbackedSparseImages() const {
         static const char forced = [] {
-            const char* value = std::getenv("EDEN_NX2_SPARSE_UNBACKED");
+            const char* value = Common::Switch::Get("EDEN_NX2_SPARSE_UNBACKED");
             return value == nullptr ? '\0' : value[0];
         }();
         if (forced == '0' || forced == '1') {

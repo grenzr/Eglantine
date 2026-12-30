@@ -8,24 +8,21 @@
 
 #include <array>
 #include <memory>
-#include <QDialog>
+#include <vector>
+#include <QColor>
+#include <QString>
+#include <QStringList>
+#include <QVariantList>
 #include "core/frontend/applets/controller.h"
+#include "yuzu/util/qml_dialog.h"
 
 class MainWindow;
-class QCheckBox;
-class QComboBox;
-class QDialogButtonBox;
-class QGroupBox;
-class QLabel;
+class QKeyEvent;
 
 class InputProfiles;
 
 namespace InputCommon {
 class InputSubsystem;
-}
-
-namespace Ui {
-class QtControllerSelectorDialog;
 }
 
 namespace Core {
@@ -39,8 +36,19 @@ enum class NpadStyleIndex : u8;
 
 class ControllerNavigation;
 
-class QtControllerSelectorDialog final : public QDialog {
+class QtControllerSelectorDialog final : public QmlDialog {
     Q_OBJECT
+
+    Q_PROPERTY(QStringList supportedIcons READ supportedIcons CONSTANT)
+    Q_PROPERTY(QString playersSupported READ playersSupported CONSTANT)
+    Q_PROPERTY(QVariantList players READ players NOTIFY playersChanged)
+    Q_PROPERTY(bool parametersMet READ parametersMet NOTIFY playersChanged)
+    Q_PROPERTY(bool errorVisible READ errorVisible NOTIFY errorVisibleChanged)
+    Q_PROPERTY(bool docked READ docked WRITE setDocked NOTIFY dockedChanged)
+    Q_PROPERTY(bool dockedEnabled READ dockedEnabled NOTIFY dockedChanged)
+    Q_PROPERTY(
+        bool vibrationEnabled READ vibrationEnabled WRITE setVibrationEnabled NOTIFY optionsChanged)
+    Q_PROPERTY(bool motionEnabled READ motionEnabled WRITE setMotionEnabled NOTIFY optionsChanged)
 
 public:
     explicit QtControllerSelectorDialog(QWidget* parent,
@@ -53,16 +61,69 @@ public:
 
     void keyPressEvent(QKeyEvent* evt) override;
 
+    [[nodiscard]] QStringList supportedIcons() const {
+        return supported_icons;
+    }
+    [[nodiscard]] QString playersSupported() const {
+        return players_supported;
+    }
+    [[nodiscard]] QVariantList players() const;
+    [[nodiscard]] bool parametersMet() const {
+        return parameters_met;
+    }
+    [[nodiscard]] bool errorVisible() const {
+        return error_visible;
+    }
+    [[nodiscard]] bool docked() const {
+        return docked_;
+    }
+    [[nodiscard]] bool dockedEnabled() const {
+        return docked_enabled;
+    }
+    [[nodiscard]] bool vibrationEnabled() const {
+        return vibration_enabled;
+    }
+    [[nodiscard]] bool motionEnabled() const {
+        return motion_enabled;
+    }
+
+    void setDocked(bool value);
+    void setVibrationEnabled(bool value);
+    void setMotionEnabled(bool value);
+
+    Q_INVOKABLE void togglePlayer(int player_index, bool checked);
+    Q_INVOKABLE void setEmulatedIndex(int player_index, int index);
+    Q_INVOKABLE void acceptConfiguration();
+    Q_INVOKABLE void configureVibration();
+    Q_INVOKABLE void configureMotionTouch();
+    Q_INVOKABLE void configureInputProfiles();
+
+signals:
+    void playersChanged();
+    void errorVisibleChanged();
+    void dockedChanged();
+    void optionsChanged();
+
 private:
+    static constexpr std::size_t NUM_PLAYERS = 8;
+
+    struct Player {
+        bool connected{};
+        bool enabled{true};
+        bool visible{true};
+        bool connected_box_visible{true};
+        int emulated_index{};
+        QString icon;
+        std::array<bool, 4> leds{};
+        QString explain;
+        QColor border;
+        QStringList emulated_names;
+        std::vector<Core::HID::NpadStyleIndex> emulated_types;
+    };
+
     void ApplyConfiguration();
 
     void LoadConfiguration();
-
-    void CallConfigureVibrationDialog();
-
-    void CallConfigureMotionTouchDialog();
-
-    void CallConfigureInputProfileDialog();
 
     bool CheckIfParametersMet();
 
@@ -86,12 +147,16 @@ private:
 
     void UpdateDockedState(bool is_handheld);
 
+    void SetConnected(std::size_t player_index, bool connected);
+
     void PropagatePlayerNumberChanged(size_t player_index, bool checked,
                                       bool reconnect_current = false);
 
     void DisableUnsupportedPlayers();
 
-    std::unique_ptr<Ui::QtControllerSelectorDialog> ui;
+    void SetErrorVisible(bool visible);
+
+    int ConnectedPlayerCount() const;
 
     Core::Frontend::ControllerParameters parameters;
 
@@ -104,29 +169,16 @@ private:
     ControllerNavigation* controller_navigation = nullptr;
 
     bool parameters_met{false};
+    bool error_visible{false};
+    bool docked_{true};
+    bool docked_enabled{true};
+    bool vibration_enabled{};
+    bool motion_enabled{};
 
-    static constexpr std::size_t NUM_PLAYERS = 8;
+    QStringList supported_icons;
+    QString players_supported;
 
-    std::array<QWidget*, NUM_PLAYERS> player_widgets;
-
-    std::array<QGroupBox*, NUM_PLAYERS> player_groupboxes;
-
-    std::array<QWidget*, NUM_PLAYERS> connected_controller_icons;
-
-    std::array<QLabel*, NUM_PLAYERS> player_labels;
-
-    std::array<std::array<QCheckBox*, 4>, NUM_PLAYERS> led_patterns_boxes;
-
-    std::array<QLabel*, NUM_PLAYERS> explain_text_labels;
-
-    std::array<QComboBox*, NUM_PLAYERS> emulated_controllers;
-
-    std::array<std::vector<std::pair<int, Core::HID::NpadStyleIndex>>, NUM_PLAYERS>
-        index_controller_type_pairs;
-
-    std::array<QLabel*, NUM_PLAYERS> connected_controller_labels;
-
-    std::array<QCheckBox*, NUM_PLAYERS> connected_controller_checkboxes;
+    std::array<Player, NUM_PLAYERS> player_states;
 };
 
 class QtControllerSelector final : public QObject, public Core::Frontend::ControllerApplet {

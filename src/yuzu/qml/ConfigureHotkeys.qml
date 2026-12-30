@@ -8,11 +8,56 @@ import QtQuick.Controls.Basic as C
 Item {
     id: hotkeysRoot
 
+    component HotkeyCell: Item {
+        required property int groupIndex
+        required property int actionIndex
+        required property int column
+        required property string caption
+        required property bool selected
+
+        objectName: "hotkeyCell" + column
+        Layout.fillHeight: true
+        Layout.fillWidth: column === 0
+        Layout.preferredWidth: column === 0 ? 1 : column === 1
+                               ? hotkeysRoot.hotkeyColumnWidth : hotkeysRoot.controllerColumnWidth
+        Layout.maximumWidth: column === 0 ? Infinity : Layout.preferredWidth
+
+        Text {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            text: parent.caption
+            color: parent.selected ? theme.highlightedText : theme.text
+            font.pixelSize: theme.fontSize
+            elide: Text.ElideRight
+        }
+
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
+            onDoubleClicked: {
+                hotkeysRoot.selectAction(parent.groupIndex, parent.actionIndex);
+                if (parent.column === 2)
+                    page.configureController(parent.groupIndex, parent.actionIndex);
+                else
+                    page.configureHotkey(parent.groupIndex, parent.actionIndex);
+            }
+            onClicked: function(mouse) {
+                hotkeysRoot.selectAction(parent.groupIndex, parent.actionIndex);
+                if (mouse.button === Qt.RightButton) {
+                    const point = mapToGlobal(mouse.x, mouse.y);
+                    page.showContextMenu(parent.groupIndex, parent.actionIndex, parent.column,
+                                         Math.round(point.x), Math.round(point.y));
+                }
+            }
+        }
+    }
+
     property int selectedGroup: -1
     property int selectedAction: -1
 
-    readonly property real rowHeight: 30
-    readonly property real headerHeight: 30
+    readonly property real rowHeight: theme.controlHeight
+    readonly property real headerHeight: theme.controlHeight
     readonly property real scrollReserve: 12
     readonly property real hotkeyColumnWidth:
         Math.max(120, Math.min(360, Math.max(page.hotkeyWidthHint,
@@ -132,10 +177,10 @@ Item {
             width: parent.width
             height: Math.max(90, hotkeysRoot.height - 24 - card.chromeHeight
                                  - introRow.height - card.spacing)
-            radius: 6
+            radius: theme.compactRadius
             color: theme.base
             border.width: 1
-            border.color: tableFlick.activeFocus ? theme.highlight : theme.mid
+            border.color: tableFlick.activeFocus ? theme.highlight : theme.border
             clip: true
 
             Rectangle {
@@ -352,117 +397,17 @@ Item {
                                         anchors.rightMargin: 8
                                         spacing: 8
 
-                                        Item {
-                                            Layout.fillWidth: true
-                                            Layout.preferredWidth: 1
-                                            Layout.fillHeight: true
-
-                                            Text {
-                                                anchors.left: parent.left
-                                                anchors.right: parent.right
-                                                anchors.verticalCenter: parent.verticalCenter
-                                                text: actionRow.modelData.actionName
-                                                color: actionRow.selected
-                                                       ? theme.highlightedText : theme.text
-                                                font.pixelSize: theme.fontSize
-                                                elide: Text.ElideRight
-                                            }
-
-                                            MouseArea {
-                                                anchors.fill: parent
-                                                acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                                onDoubleClicked: {
-                                                    hotkeysRoot.selectAction(groupDelegate.index,
-                                                                             actionRow.index);
-                                                    page.configureHotkey(groupDelegate.index,
-                                                                         actionRow.index);
-                                                }
-                                                onClicked: function(mouse) {
-                                                    hotkeysRoot.selectAction(groupDelegate.index,
-                                                                             actionRow.index);
-                                                    if (mouse.button === Qt.RightButton) {
-                                                        const point = mapToGlobal(mouse.x, mouse.y);
-                                                        page.showContextMenu(
-                                                            groupDelegate.index, actionRow.index, 0,
-                                                            Math.round(point.x), Math.round(point.y));
-                                                    }
-                                                }
-                                            }
-                                        }
-
-                                        Item {
-                                            Layout.preferredWidth: hotkeysRoot.hotkeyColumnWidth
-                                            Layout.maximumWidth: hotkeysRoot.hotkeyColumnWidth
-                                            Layout.fillHeight: true
-
-                                            Text {
-                                                anchors.left: parent.left
-                                                anchors.right: parent.right
-                                                anchors.verticalCenter: parent.verticalCenter
-                                                text: actionRow.modelData.hotkey
-                                                color: actionRow.selected
-                                                       ? theme.highlightedText : theme.text
-                                                font.pixelSize: theme.fontSize
-                                                elide: Text.ElideRight
-                                            }
-
-                                            MouseArea {
-                                                anchors.fill: parent
-                                                acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                                onDoubleClicked: {
-                                                    hotkeysRoot.selectAction(groupDelegate.index,
-                                                                             actionRow.index);
-                                                    page.configureHotkey(groupDelegate.index,
-                                                                         actionRow.index);
-                                                }
-                                                onClicked: function(mouse) {
-                                                    hotkeysRoot.selectAction(groupDelegate.index,
-                                                                             actionRow.index);
-                                                    if (mouse.button === Qt.RightButton) {
-                                                        const point = mapToGlobal(mouse.x, mouse.y);
-                                                        page.showContextMenu(
-                                                            groupDelegate.index, actionRow.index, 1,
-                                                            Math.round(point.x), Math.round(point.y));
-                                                    }
-                                                }
-                                            }
-                                        }
-
-                                        Item {
-                                            Layout.preferredWidth: hotkeysRoot.controllerColumnWidth
-                                            Layout.maximumWidth: hotkeysRoot.controllerColumnWidth
-                                            Layout.fillHeight: true
-
-                                            Text {
-                                                anchors.left: parent.left
-                                                anchors.right: parent.right
-                                                anchors.verticalCenter: parent.verticalCenter
-                                                text: actionRow.modelData.controllerHotkey
-                                                color: actionRow.selected
-                                                       ? theme.highlightedText : theme.text
-                                                font.pixelSize: theme.fontSize
-                                                elide: Text.ElideRight
-                                            }
-
-                                            MouseArea {
-                                                anchors.fill: parent
-                                                acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                                onDoubleClicked: {
-                                                    hotkeysRoot.selectAction(groupDelegate.index,
-                                                                             actionRow.index);
-                                                    page.configureController(
-                                                        groupDelegate.index, actionRow.index);
-                                                }
-                                                onClicked: function(mouse) {
-                                                    hotkeysRoot.selectAction(groupDelegate.index,
-                                                                             actionRow.index);
-                                                    if (mouse.button === Qt.RightButton) {
-                                                        const point = mapToGlobal(mouse.x, mouse.y);
-                                                        page.showContextMenu(
-                                                            groupDelegate.index, actionRow.index, 2,
-                                                            Math.round(point.x), Math.round(point.y));
-                                                    }
-                                                }
+                                        Repeater {
+                                            model: [actionRow.modelData.actionName, actionRow.modelData.hotkey,
+                                                    actionRow.modelData.controllerHotkey]
+                                            delegate: HotkeyCell {
+                                                required property int index
+                                                required property string modelData
+                                                groupIndex: groupDelegate.index
+                                                actionIndex: actionRow.index
+                                                column: index
+                                                caption: modelData
+                                                selected: actionRow.selected
                                             }
                                         }
                                     }

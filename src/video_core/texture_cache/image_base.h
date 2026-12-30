@@ -109,6 +109,7 @@ struct ImageBase {
     bool has_scaled = false;
 
     size_t channel = 0;
+    size_t gpu_page_table_index{};
 
     ImageFlagBits flags = ImageFlagBits::CpuModified;
 

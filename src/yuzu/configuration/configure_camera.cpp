@@ -4,6 +4,7 @@
 // Text : Copyright 2022 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
 #include <memory>
 #include <QtCore>
 #if YUZU_USE_QT_MULTIMEDIA
@@ -12,42 +13,54 @@
 #include <QMediaCaptureSession>
 #include <QMediaDevices>
 #endif
-#include <QStandardItemModel>
 #include <QTimer>
+#include <QUrl>
 
+#include "common/logging.h"
 #include "common/settings.h"
 #include "input_common/drivers/camera.h"
 #include "input_common/main.h"
-#include "ui_configure_camera.h"
 #include "yuzu/configuration/configure_camera.h"
+#include "yuzu/util/qml_image_item.h"
 
-ConfigureCamera::ConfigureCamera(QWidget* parent, InputCommon::InputSubsystem* input_subsystem_)
-    : QDialog(parent), input_subsystem{input_subsystem_},
-      ui(std::make_unique<Ui::ConfigureCamera>()) {
-    ui->setupUi(this);
-
-    connect(ui->restore_defaults_button, &QPushButton::clicked, this,
-            &ConfigureCamera::RestoreDefaults);
-    connect(ui->preview_button, &QPushButton::clicked, this, &ConfigureCamera::PreviewCamera);
-
-    auto blank_image = QImage(320, 240, QImage::Format::Format_RGB32);
+namespace {
+QImage BlankFrame() {
+    QImage blank_image(320, 240, QImage::Format::Format_RGB32);
     blank_image.fill(Qt::black);
-    DisplayCapturedFrame(0, blank_image);
+    return blank_image;
+}
+}
 
+ConfigureCamera::ConfigureCamera(QWidget* parent, InputCommon::InputSubsystem*)
+    : QmlDialog(parent) {
+    setObjectName(QStringLiteral("ConfigureCamera"));
+    setWindowTitle(tr("Configure Infrared Camera"));
+    DisplayCapturedFrame(0, BlankFrame());
     LoadConfiguration();
-    resize(0, 0);
+
+    QmlItems::Register();
+    Expose(QStringLiteral("camera"), this);
+    LoadQml(QUrl{QStringLiteral("qrc:/qml/ConfigureCamera.qml")});
 }
 
 ConfigureCamera::~ConfigureCamera() = default;
 
-void ConfigureCamera::PreviewCamera() {
+void ConfigureCamera::setDeviceIndex(int value) {
+    value = std::clamp(value, 0, std::max(0, static_cast<int>(input_devices.size()) - 1));
+    if (device_index == value) {
+        return;
+    }
+    device_index = value;
+    emit deviceIndexChanged();
+}
+
+void ConfigureCamera::previewCamera() {
 #if YUZU_USE_QT_MULTIMEDIA
-    const auto index = ui->ir_sensor_combo_box->currentIndex();
     bool camera_found = false;
+    const auto& selected = input_devices[static_cast<std::size_t>(device_index)];
     const QList<QCameraDevice> cameras = QMediaDevices::videoInputs();
     for (const QCameraDevice& cameraDevice : cameras) {
-        if (input_devices[index] == cameraDevice.id().toStdString() ||
-            input_devices[index] == "auto") {
+        if (selected == cameraDevice.id().toStdString() || selected == "auto") {
             LOG_INFO(Frontend, "Selected Camera {} {}", cameraDevice.description().toStdString(),
                      cameraDevice.id().toStdString());
             if (cameraDevice.videoFormats().isEmpty()) {
@@ -60,9 +73,7 @@ void ConfigureCamera::PreviewCamera() {
         }
     }
 
-    auto blank_image = QImage(320, 240, QImage::Format::Format_RGB32);
-    blank_image.fill(Qt::black);
-    DisplayCapturedFrame(0, blank_image);
+    DisplayCapturedFrame(0, BlankFrame());
 
     if (!camera_found) {
         return;
@@ -96,28 +107,23 @@ void ConfigureCamera::PreviewCamera() {
 #endif
 }
 
-void ConfigureCamera::DisplayCapturedFrame(int requestId, const QImage& img) {
+void ConfigureCamera::DisplayCapturedFrame(int, const QImage& img) {
     LOG_INFO(Frontend, "ImageCaptured {} {}", img.width(), img.height());
-    const auto converted = img.scaled(320, 240, Qt::AspectRatioMode::IgnoreAspectRatio,
-                                      Qt::TransformationMode::SmoothTransformation);
-    ui->preview_box->setPixmap(QPixmap::fromImage(converted));
+    current_frame = img.scaled(320, 240, Qt::AspectRatioMode::IgnoreAspectRatio,
+                               Qt::TransformationMode::SmoothTransformation);
     pending_snapshots = 0;
+    emit frameChanged();
 }
 
 void ConfigureCamera::changeEvent(QEvent* event) {
     if (event->type() == QEvent::LanguageChange) {
-        RetranslateUI();
+        setWindowTitle(tr("Configure Infrared Camera"));
     }
-
-    QDialog::changeEvent(event);
-}
-
-void ConfigureCamera::RetranslateUI() {
-    ui->retranslateUi(this);
+    QmlDialog::changeEvent(event);
 }
 
 void ConfigureCamera::ApplyConfiguration() {
-    std::string current_device = input_devices[ui->ir_sensor_combo_box->currentIndex()];
+    std::string current_device = input_devices[static_cast<std::size_t>(device_index)];
 #ifdef _WIN32
     std::replace(current_device.begin(), current_device.end(), '\\', '|');
 #endif
@@ -126,14 +132,14 @@ void ConfigureCamera::ApplyConfiguration() {
 
 void ConfigureCamera::LoadConfiguration() {
     input_devices.clear();
-    ui->ir_sensor_combo_box->clear();
+    device_names.clear();
     input_devices.push_back("auto");
-    ui->ir_sensor_combo_box->addItem(tr("Auto"));
+    device_names.append(tr("Auto"));
 #if YUZU_USE_QT_MULTIMEDIA
     const auto cameras = QMediaDevices::videoInputs();
     for (const QCameraDevice& cameraDevice : cameras) {
         input_devices.push_back(cameraDevice.id().toStdString());
-        ui->ir_sensor_combo_box->addItem(cameraDevice.description());
+        device_names.append(cameraDevice.description());
     }
 #endif
 
@@ -142,16 +148,12 @@ void ConfigureCamera::LoadConfiguration() {
     std::replace(current_device.begin(), current_device.end(), '|', '\\');
 #endif
 
-    const auto devices_it = std::find_if(
-        input_devices.begin(), input_devices.end(),
-        [current_device](const std::string& device) { return device == current_device; });
-    const int device_index =
-        devices_it != input_devices.end()
-            ? static_cast<int>(std::distance(input_devices.begin(), devices_it))
-            : 0;
-    ui->ir_sensor_combo_box->setCurrentIndex(device_index);
+    const auto devices_it = std::find(input_devices.begin(), input_devices.end(), current_device);
+    device_index = devices_it != input_devices.end()
+                       ? static_cast<int>(std::distance(input_devices.begin(), devices_it))
+                       : 0;
 }
 
-void ConfigureCamera::RestoreDefaults() {
-    ui->ir_sensor_combo_box->setCurrentIndex(0);
+void ConfigureCamera::restoreDefaults() {
+    setDeviceIndex(0);
 }

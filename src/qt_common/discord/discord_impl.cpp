@@ -85,11 +85,27 @@ std::string EmulatorVersionText() {
 
 }
 
-DiscordImpl::DiscordImpl(Core::System& system_) : system{system_}, ipc{APPLICATION_ID} {}
+DiscordImpl::DiscordImpl(Core::System& system_) : system{system_}, ipc{APPLICATION_ID} {
+    worker = std::thread{[this] { Run(); }};
+}
 
-DiscordImpl::~DiscordImpl() = default;
+DiscordImpl::~DiscordImpl() {
+    {
+        std::lock_guard lock{mutex};
+        quit = true;
+        pending.reset();
+        ++generation;
+    }
+    cv.notify_all();
+    if (worker.joinable()) {
+        worker.join();
+    }
+}
 
 void DiscordImpl::Pause() {
+    std::lock_guard lock{mutex};
+    ++generation;
+    pending.reset();
     ipc.ClearActivity();
 }
 
@@ -114,57 +130,53 @@ std::string DiscordImpl::GetGameString(const std::string& title) {
     return icon_name;
 }
 
-void DiscordImpl::UpdateGameStatus(std::string_view game_url, bool has_boxart) {
-    const std::string url = std::string{has_boxart ? game_url : DEFAULT_DISCORD_IMAGE};
+Ipc::Activity DiscordImpl::BuildInGameActivity(std::string_view title, std::string_view version,
+                                               std::int64_t start_time, std::string_view game_url,
+                                               bool has_boxart) {
     const std::string emulator = EmulatorVersionText();
-    const s64 start_time = std::chrono::duration_cast<std::chrono::seconds>(
-                               std::chrono::system_clock::now().time_since_epoch())
-                               .count();
+    const std::string url = std::string{has_boxart ? game_url : DEFAULT_DISCORD_IMAGE};
     Ipc::Activity activity;
-    activity.state = game_title;
-    activity.details = game_version.empty()
+    activity.state = std::string{title};
+    activity.details = version.empty()
                            ? fmt::format("Currently in game | {}", emulator)
-                           : fmt::format("Version {} | {}", game_version, emulator);
+                           : fmt::format("Version {} | {}", version, emulator);
     activity.large_image = url;
-    activity.large_text = game_title;
+    activity.large_text = std::string{title};
     activity.small_image = DEFAULT_DISCORD_IMAGE;
     activity.small_text = emulator;
     activity.start_timestamp = start_time;
     activity.status_display_type = Ipc::StatusDisplayType::State;
     activity.buttons.push_back({DOWNLOAD_BUTTON_TEXT, DOWNLOAD_BUTTON_URL});
-    ipc.SetActivity(activity);
+    return activity;
 }
 
 void DiscordImpl::Update() {
     if (system.IsPoweredOn()) {
-        game_title.clear();
-        system.GetAppLoader().ReadTitle(game_title);
+        Lookup request;
+        system.GetAppLoader().ReadTitle(request.title);
 
         const FileSys::PatchManager pm(system.GetApplicationProcessProgramID(),
                                        system.GetFileSystemController(),
                                        system.GetContentProvider());
         const auto metadata = pm.GetControlMetadata();
-        game_version = metadata.first != nullptr ? metadata.first->GetVersionString() : "";
-        if (game_version.empty()) {
-            system.GetAppLoader().ReadDisplayVersion(game_version);
+        request.version = metadata.first != nullptr ? metadata.first->GetVersionString() : "";
+        if (request.version.empty()) {
+            system.GetAppLoader().ReadDisplayVersion(request.version);
         }
 
-        const auto title_id = fmt::format("{:016X}", system.GetApplicationProcessProgramID());
-        if (const auto name = FetchFromCovers(title_id + ".txt", true)) {
-            if (auto stripped = Common::StripSpaces(*name); !stripped.empty()) {
-                game_title = std::move(stripped);
+        request.title_id = fmt::format("{:016X}", system.GetApplicationProcessProgramID());
+        request.start_time = std::chrono::duration_cast<std::chrono::seconds>(
+                                 std::chrono::system_clock::now().time_since_epoch())
+                                 .count();
+        {
+            std::lock_guard lock{mutex};
+            if (quit) {
+                return;
             }
+            request.generation = ++generation;
+            pending = std::move(request);
         }
-        if (FetchFromCovers(title_id + ".png", false)) {
-            UpdateGameStatus(fmt::format("https://{}{}{}.png", COVERS_HOST, COVERS_PATH, title_id),
-                             true);
-            return;
-        }
-
-        const std::string icon_name = GetGameString(game_title);
-        const std::string boxart_path = fmt::format("{}{}.png", BOXART_PATH, icon_name);
-        UpdateGameStatus(fmt::format("https://{}{}", BOXART_HOST, boxart_path),
-                         RemoteImageExists(BOXART_HOST, boxart_path));
+        cv.notify_one();
         return;
     }
 
@@ -181,6 +193,73 @@ void DiscordImpl::Update() {
     activity.start_timestamp = start_time;
     activity.status_display_type = Ipc::StatusDisplayType::Name;
     activity.buttons.push_back({DOWNLOAD_BUTTON_TEXT, DOWNLOAD_BUTTON_URL});
+    std::lock_guard lock{mutex};
+    if (quit) {
+        return;
+    }
+    ++generation;
+    pending.reset();
     ipc.SetActivity(activity);
 }
+
+bool DiscordImpl::LookupCurrent(std::uint64_t lookup_generation) {
+    std::lock_guard lock{mutex};
+    return !quit && generation == lookup_generation;
+}
+
+bool DiscordImpl::ResolveLookup(const Lookup& lookup, Ipc::Activity& activity) {
+    if (!LookupCurrent(lookup.generation)) {
+        return false;
+    }
+    std::string title = lookup.title;
+    if (const auto name = FetchFromCovers(lookup.title_id + ".txt", true)) {
+        if (auto stripped = Common::StripSpaces(*name); !stripped.empty()) {
+            title = std::move(stripped);
+        }
+    }
+    if (!LookupCurrent(lookup.generation)) {
+        return false;
+    }
+    if (FetchFromCovers(lookup.title_id + ".png", false)) {
+        activity = BuildInGameActivity(
+            title, lookup.version, lookup.start_time,
+            fmt::format("https://{}{}{}.png", COVERS_HOST, COVERS_PATH, lookup.title_id), true);
+        return true;
+    }
+    if (!LookupCurrent(lookup.generation)) {
+        return false;
+    }
+    const std::string icon_name = GetGameString(title);
+    const std::string boxart_path = fmt::format("{}{}.png", BOXART_PATH, icon_name);
+    const bool has_boxart = RemoteImageExists(BOXART_HOST, boxart_path);
+    activity = BuildInGameActivity(title, lookup.version, lookup.start_time,
+                                   fmt::format("https://{}{}", BOXART_HOST, boxart_path),
+                                   has_boxart);
+    return true;
+}
+
+void DiscordImpl::Run() {
+    for (;;) {
+        Lookup lookup;
+        {
+            std::unique_lock lock{mutex};
+            cv.wait(lock, [this] { return quit || pending.has_value(); });
+            if (quit) {
+                return;
+            }
+            lookup = std::move(*pending);
+            pending.reset();
+        }
+        Ipc::Activity activity;
+        if (!ResolveLookup(lookup, activity)) {
+            continue;
+        }
+        std::lock_guard lock{mutex};
+        if (quit || lookup.generation != generation) {
+            continue;
+        }
+        ipc.SetActivity(activity);
+    }
+}
+
 }

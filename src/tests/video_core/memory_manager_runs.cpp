@@ -4,9 +4,12 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <atomic>
+#include <chrono>
 #include <exception>
 #include <limits>
 #include <random>
+#include <thread>
 #include <tuple>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -14,7 +17,7 @@
 #include "core/core.h"
 #include "core/device_memory.h"
 #include "tests/core/system_test_context.h"
-#include "video_core/control/channel_state.h"
+#include "video_core/control.h"
 #include "video_core/dma_pusher.h"
 #include "video_core/memory_manager.h"
 #include "video_core/nx2_perf.h"
@@ -298,6 +301,31 @@ TEST_CASE("ReadU32 with a page cache reads what Read<u32> reads", "[memory_manag
     }
 }
 
+TEST_CASE("ReadU64 with a page cache reads what Read<u64> reads", "[memory_manager]") {
+    ScopedSystemTestContext context;
+    Core::System system;
+    Core::DeviceMemory physical;
+    Tegra::MaxwellDeviceMemoryManager device_memory{physical};
+    NullRasterizer rasterizer;
+    Tegra::MemoryManager memory{system, device_memory, 32, 1ULL << 31, 16};
+    memory.BindRasterizer(&rasterizer);
+
+    constexpr GPUVAddr window = 0x4000'0000;
+    constexpr u64 small_page = 0x1000;
+    memory.Map(window, 0x1000'0000, small_page, Tegra::PTEKind::PITCH, false);
+    memory.Map(window + small_page, 0x3000'0000, small_page, Tegra::PTEKind::PITCH, false);
+    for (u64 offset = 0; offset < 2 * small_page; offset += sizeof(u64)) {
+        memory.Write<u64>(window + offset, 0xa5a5000000000000ULL + offset);
+    }
+
+    Tegra::MemoryManager::ReadPageCache cache{};
+    for (const u64 offset : {u64{0}, u64{4}, u64{8}, u64{0xff8}, u64{0xffc}, u64{0x1000},
+                             u64{0x10}, u64{0x1ff8}, u64{0x1ffc}, u64{0x2000}}) {
+        CAPTURE(offset);
+        CHECK(memory.ReadU64(window + offset, cache) == memory.Read<u64>(window + offset));
+    }
+}
+
 TEST_CASE("MemoryManager: IsMappedContinuouslyTo matches direct check across big and small pages",
           "[memory_manager]") {
     ScopedSystemTestContext context;
@@ -361,4 +389,23 @@ TEST_CASE("MemoryManager: IsMappedContinuouslyTo matches direct check across big
 
     constexpr DAddr invalid_dev = DAddr{1} << Tegra::MaxwellDeviceMemoryManager::AS_BITS;
     CHECK_FALSE(memory.IsMappedContinuouslyTo(base, invalid_dev, small_page));
+}
+
+TEST_CASE("Device unmaps wait for deferred page count changes", "[memory_manager]") {
+    Core::DeviceMemory physical;
+    Tegra::MaxwellDeviceMemoryManager device_memory{physical};
+    NullRasterizer rasterizer;
+    device_memory.BindInterface(&rasterizer);
+
+    device_memory.BeginDeferredCachedUpdates();
+    std::atomic<bool> unmapped{};
+    std::thread unmapper{[&] {
+        device_memory.Unmap(0x10000, 0x1000);
+        unmapped = true;
+    }};
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK_FALSE(unmapped);
+    device_memory.EndDeferredCachedUpdates();
+    unmapper.join();
+    REQUIRE(unmapped);
 }

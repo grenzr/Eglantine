@@ -20,14 +20,12 @@ public:
         }
         Common::FS::SetEdenPath(Common::FS::EdenPath::NANDDir, directory);
         Settings::values.memory_layout_mode.SetValue(Settings::MemoryLayout::Memory_4Gb);
-        Settings::values.use_multi_core.SetValue(false);
     }
 
     ~ScopedSystemTestContext() {
         Common::FS::SetEdenPath(Common::FS::EdenPath::NANDDir, previous_nand);
         Settings::values.current_user = previous_user;
         Settings::values.memory_layout_mode.SetValue(previous_memory);
-        Settings::values.use_multi_core.SetValue(previous_multicore);
         std::error_code error;
         std::filesystem::remove_all(directory, error);
     }
@@ -40,7 +38,6 @@ private:
         Common::FS::GetEdenPath(Common::FS::EdenPath::NANDDir);
     const s32 previous_user = Settings::values.current_user.GetValue();
     const Settings::MemoryLayout previous_memory = Settings::values.memory_layout_mode.GetValue();
-    const bool previous_multicore = Settings::values.use_multi_core.GetValue();
     const std::filesystem::path directory =
         std::filesystem::temp_directory_path() /
         ("hwacod-system-test-" +

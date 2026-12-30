@@ -1,64 +1,63 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
+
+#include <QDir>
 #include <QFileInfo>
-#include <qnamespace.h>
-#include "mod_select_dialog.h"
-#include "ui_mod_select_dialog.h"
+#include <QUrl>
+#include <QVariantMap>
 
-ModSelectDialog::ModSelectDialog(const QStringList& mods, QWidget* parent)
-    : QDialog(parent), ui(new Ui::ModSelectDialog) {
-    ui->setupUi(this);
+#include "yuzu/configuration/addon/mod_select_dialog.h"
 
-    item_model = new QStandardItemModel(ui->treeView);
-    ui->treeView->setModel(item_model);
+ModSelectDialog::ModSelectDialog(const QStringList& mods, QWidget* parent) : QmlDialog(parent) {
+    setObjectName(QStringLiteral("modSelectDialog"));
+    setWindowTitle(tr("Import Mods"));
 
-    qRegisterMetaType<QList<QStandardItem*>>("QList<QStandardItem*>");
-
-    for (const auto& mod : mods) {
-        const auto basename = QFileInfo(mod).fileName();
-
-        auto* const first_item = new QStandardItem;
-        first_item->setText(basename);
-        first_item->setData(mod);
-
-        first_item->setCheckable(true);
-        first_item->setCheckState(Qt::Checked);
-
-        item_model->appendRow(first_item);
+    mods_.reserve(static_cast<size_t>(mods.size()));
+    for (const QString& mod : mods) {
+        mods_.push_back({QFileInfo(mod).fileName(), mod, true});
     }
-
-    ui->treeView->expandAll();
-
-    int rows = item_model->rowCount();
-    int height = 4 + ui->treeView->contentsMargins().top() * 4 +
-                 ui->treeView->contentsMargins().bottom() * 4;
-    int width = 0;
-
-    for (int i = 0; i < rows; ++i) {
-        height += ui->treeView->sizeHintForRow(i);
-        width = qMax(width, item_model->item(i)->sizeHint().width());
-    }
-
-    width +=
-        ui->treeView->contentsMargins().left() * 4 + ui->treeView->contentsMargins().right() * 4;
-    ui->treeView->setMinimumHeight(qMin(height, 600));
-    ui->treeView->setMinimumWidth(qMax(width, 540));
-    adjustSize();
-
-    connect(this, &QDialog::accepted, this, [this]() {
-        QStringList selected_mods;
-
-        for (qsizetype i = 0; i < item_model->rowCount(); ++i) {
-            auto* const item = item_model->item(i);
-            if (item->checkState() == Qt::Checked)
-                selected_mods << item->data().toString();
-        }
-
-        emit modsSelected(selected_mods);
+    std::ranges::sort(mods_, [](const Mod& lhs, const Mod& rhs) {
+        return QString::compare(lhs.name, rhs.name, Qt::CaseInsensitive) < 0;
     });
+
+    connect(this, &QDialog::accepted, this, [this] { emit modsSelected(SelectedMods()); });
+
+    Expose(QStringLiteral("modSelect"), this);
+    LoadQml(QUrl{QStringLiteral("qrc:/qml/ModSelect.qml")});
 }
 
-ModSelectDialog::~ModSelectDialog() {
-    delete ui;
+ModSelectDialog::~ModSelectDialog() = default;
+
+QVariantList ModSelectDialog::mods() const {
+    QVariantList list;
+    list.reserve(static_cast<qsizetype>(mods_.size()));
+    for (const Mod& mod : mods_) {
+        QVariantMap entry;
+        entry.insert(QStringLiteral("name"), mod.name);
+        entry.insert(QStringLiteral("path"), QDir::toNativeSeparators(mod.path));
+        entry.insert(QStringLiteral("checked"), mod.checked);
+        list.push_back(entry);
+    }
+    return list;
+}
+
+QStringList ModSelectDialog::SelectedMods() const {
+    QStringList selected;
+    for (const Mod& mod : mods_) {
+        if (mod.checked) {
+            selected.push_back(mod.path);
+        }
+    }
+    return selected;
+}
+
+void ModSelectDialog::setChecked(int index, bool checked) {
+    if (index < 0 || index >= static_cast<int>(mods_.size()) ||
+        mods_[static_cast<size_t>(index)].checked == checked) {
+        return;
+    }
+    mods_[static_cast<size_t>(index)].checked = checked;
+    emit modsChanged();
 }

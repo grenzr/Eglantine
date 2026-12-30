@@ -4,70 +4,57 @@
 // SPDX-FileCopyrightText: Copyright 2018 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include <algorithm>
-#include <cstddef>
-#include <cstring>
-#include <iterator>
+#include <array>
+#include <memory>
+#include <string>
 #include <utility>
+#include <vector>
 
-#include "common/logging.h"
 #include "core/file_sys/partition_filesystem.h"
 #include "core/file_sys/vfs/vfs_offset.h"
+#include "core/file_sys/xspe_pfs.h"
 #include "core/loader/loader.h"
 
 namespace FileSys {
-
-bool PartitionFilesystem::Header::HasValidMagicValue() const {
-    return magic == Common::MakeMagic('H', 'F', 'S', '0') ||
-           magic == Common::MakeMagic('P', 'F', 'S', '0');
+namespace {
+constexpr u32 PfsHeaderBytes = 0x10;
+constexpr u8 HfsEntryBytes = 0x40;
 }
 
 PartitionFilesystem::PartitionFilesystem(VirtualFile file) {
-    if (file->GetSize() < sizeof(Header)) {
+    std::array<u8, PfsHeaderBytes> header{};
+    if (file->GetSize() < header.size() || header.size() != file->ReadObject(&header)) {
         status = Loader::ResultStatus::ErrorBadPFSHeader;
         return;
     }
 
-    if (sizeof(Header) != file->ReadObject(&pfs_header)) {
+    xspe_pfs_bind(header.data(), header.size());
+    const u32 table_bytes = xspe_pfs_table_bytes(0);
+    if (table_bytes == 0) {
         status = Loader::ResultStatus::ErrorBadPFSHeader;
         return;
     }
 
-    if (!pfs_header.HasValidMagicValue()) {
-        status = Loader::ResultStatus::ErrorBadPFSHeader;
-        return;
-    }
-
-    is_hfs = pfs_header.magic == Common::MakeMagic('H', 'F', 'S', '0');
-
-    std::size_t entry_size = is_hfs ? sizeof(HFSEntry) : sizeof(PFSEntry);
-    std::size_t metadata_size =
-        sizeof(Header) + (pfs_header.num_entries * entry_size) + pfs_header.strtab_size;
-
-    std::vector<u8> file_data = file->ReadBytes(metadata_size);
-    const std::size_t total_size = file_data.size();
-    file_data.push_back(0);
-
-    if (total_size != metadata_size) {
+    const std::vector<u8> table = file->ReadBytes(table_bytes);
+    if (table.size() != table_bytes) {
         status = Loader::ResultStatus::ErrorIncorrectPFSFileSize;
         return;
     }
 
-    std::size_t entries_offset = sizeof(Header);
-    std::size_t strtab_offset = entries_offset + (pfs_header.num_entries * entry_size);
-    content_offset = strtab_offset + pfs_header.strtab_size;
-    for (u16 i = 0; i < pfs_header.num_entries; i++) {
-        FSEntry entry;
+    xspe_pfs_bind(table.data(), table.size());
+    is_hfs = xspe_pfs_entry_bytes(0) == HfsEntryBytes;
+    const u32 count = xspe_pfs_count(0);
+    for (u32 i = 0; i < count; i++) {
+        const u64 offset = xspe_pfs_file_offset(0, i);
+        const u64 size = xspe_pfs_file_size(0, i);
+        std::string name(reinterpret_cast<const char*>(table.data()) + xspe_pfs_file_name(0, i),
+                         xspe_pfs_name_length(0, i));
 
-        memcpy(&entry, &file_data[entries_offset + (i * entry_size)], sizeof(FSEntry));
-        std::string name(
-            reinterpret_cast<const char*>(&file_data[strtab_offset + entry.strtab_offset]));
+        offsets.insert_or_assign(name, offset);
+        sizes.insert_or_assign(name, size);
 
-        offsets.insert_or_assign(name, content_offset + entry.offset);
-        sizes.insert_or_assign(name, entry.size);
-
-        pfs_files.emplace_back(std::make_shared<OffsetVfsFile>(
-            file, entry.size, content_offset + entry.offset, std::move(name)));
+        pfs_files.emplace_back(
+            std::make_shared<OffsetVfsFile>(file, size, offset, std::move(name)));
     }
 
     status = Loader::ResultStatus::Success;

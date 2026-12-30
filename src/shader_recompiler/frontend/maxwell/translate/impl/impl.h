@@ -67,7 +67,7 @@ struct TranslatorVisitor {
     void SetAddress(u32 address);
 
 #define INST(name, cute, encode) void name(u64 insn);
-#include "shader_recompiler/frontend/maxwell/maxwell.inc"
+#include "shader_recompiler/frontend/maxwell/sm53_opcodes.inc"
 #undef INST
 
     [[nodiscard]] IR::U32 X(IR::Reg reg);

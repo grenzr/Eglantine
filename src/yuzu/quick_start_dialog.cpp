@@ -42,8 +42,7 @@ QuickStartDialog::QuickStartDialog(QWidget* parent, QuickStartSetup setup)
     view->setSource(QUrl{QStringLiteral("qrc:/qml/QuickStart.qml")});
 
     auto* layout = new QVBoxLayout(this);
-    layout->setContentsMargins(TitleBarCornerRadius, 0, TitleBarCornerRadius,
-                               TitleBarCornerRadius);
+    layout->setContentsMargins(0, 0, 0, 0);
     layout->addWidget(view);
 
     connect(model.get(), &QuickStartModel::finished, this, &QDialog::accept);

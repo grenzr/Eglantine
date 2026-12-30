@@ -19,6 +19,7 @@
 
 #include "common/common_types.h"
 #include "common/logging.h"
+#include "common/switches.h"
 
 namespace VideoCommon::Nx2DrawStats {
 
@@ -58,12 +59,18 @@ inline constexpr std::array<const char*, static_cast<size_t>(Site::Count)> SiteN
     "lock: PrepareDraw",      "lock: inline memory",  "lock: invalidation",
     "lock: CPU write fault"};
 
-inline const bool g_bind_stats_enabled = std::getenv("EDEN_NX2_BIND_STATS") != nullptr;
+inline bool g_bind_stats_enabled{};
+inline const Common::Switch::Latch g_bind_stats_enabled_latch{[] {
+    g_bind_stats_enabled = Common::Switch::Get("EDEN_NX2_BIND_STATS") != nullptr;
+}};
 
-inline const bool g_bind_stats_hash = [] {
-    const char* value = std::getenv("EDEN_NX2_BIND_STATS");
-    return value != nullptr && value[0] == 'h';
-}();
+inline bool g_bind_stats_hash{};
+inline const Common::Switch::Latch g_bind_stats_hash_latch{[] {
+    g_bind_stats_hash = [] {
+        const char* value = Common::Switch::Get("EDEN_NX2_BIND_STATS");
+        return value != nullptr && value[0] == 'h';
+    }();
+}};
 
 [[nodiscard]] inline bool Enabled() {
     return g_bind_stats_enabled;
@@ -104,17 +111,22 @@ inline thread_local Site t_find_site = Site::FindBufferOther;
 
 class FindCaller {
 public:
-    explicit FindCaller(Site site) : previous{t_find_site} {
-        t_find_site = site;
+    explicit FindCaller(Site site) : previous{t_find_site}, enabled{Enabled()} {
+        if (enabled) {
+            t_find_site = site;
+        }
     }
     ~FindCaller() {
-        t_find_site = previous;
+        if (enabled) {
+            t_find_site = previous;
+        }
     }
     FindCaller(const FindCaller&) = delete;
     FindCaller& operator=(const FindCaller&) = delete;
 
 private:
     Site previous;
+    bool enabled;
 };
 
 class Timer {

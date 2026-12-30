@@ -12,6 +12,8 @@ class QEvent;
 
 namespace WindowChrome {
 bool HandleResizeEvent(QWidget* window, QEvent* event);
+bool CanDecorate(QWidget* window);
+bool IsDecorated(const QWidget* window);
 void AttachRoundedBackground(QWidget* window);
 void PrepareWindow(QWidget* window);
 void MarkDecorated(QWidget* window);

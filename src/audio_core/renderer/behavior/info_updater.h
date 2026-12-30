@@ -9,7 +9,7 @@
 #include <span>
 
 #include "common/common_types.h"
-#include "core/hle/service/audio/errors.h"
+#include "core/hle/service/audio_types.h"
 
 namespace Kernel {
 class KProcess;

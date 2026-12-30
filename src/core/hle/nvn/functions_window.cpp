@@ -19,10 +19,10 @@
 #include "common/logging.h"
 #include "common/nx2_sampler.h"
 #include "common/settings.h"
+#include "common/switches.h"
 #include "core/core.h"
 #include "core/core_timing.h"
 #include "core/debugger/det_log.h"
-#include "core/det_mode.h"
 #include "core/hle/kernel/k_hardware_timer.h"
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/kernel/k_thread.h"
@@ -474,13 +474,16 @@ void nvnWindowGetNumActiveTextures(Call& c) {
     c.ret.SetU32(it != c.runtime.windows.end() ? it->second.active_count : 0);
 }
 
-u64 HostNanoseconds(const Call& c) {
-    if (c.system != nullptr && Core::Det::ModeActive()) {
-        return static_cast<u64>(c.system->CoreTiming().GetGlobalTimeNs().count());
-    }
+constexpr u64 OnDisplay = ~u64{0};
+
+u64 HostNanoseconds() {
     return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                 std::chrono::steady_clock::now().time_since_epoch())
                                 .count());
+}
+
+u64 HostNanoseconds(const Call&) {
+    return HostNanoseconds();
 }
 
 WindowSlotRelease SlotRelease(Call& c, u64 window, const Runtime::WindowState& state, u32 slot) {
@@ -507,7 +510,7 @@ WindowSlotRelease SlotRelease(Call& c, u64 window, const Runtime::WindowState& s
 
 int TryAcquireSlot(Call& c, u64 window, u64 sync, u64* wait_ns) {
     const u64 completed = c.rec.CompletedSeq();
-    const u64 now = HostNanoseconds(c);
+    const u64 now = HostNanoseconds();
     std::scoped_lock lock{c.runtime.window_mutex};
     const auto it = c.runtime.windows.find(window);
     if (it == c.runtime.windows.end()) {
@@ -713,16 +716,13 @@ PresentPaceInputs PaceInputsFor(Call& c, s32 present_interval) {
         .use_speed_limit = Settings::values.use_speed_limit.GetValue(),
         .speed_limit_percent = Settings::SpeedLimit(),
         .video_framerate = Settings::values.use_video_framerate.GetValue() && video,
+        .immediate_vsync = Settings::values.vsync_mode.GetValue() == Settings::VSyncMode::Immediate,
     };
 }
 
 void PacePresent(Call& c, const PresentPaceInputs& pace) {
     const PacePlan plan = PlanPresentPacing(pace);
-    if (plan.mode == PaceMode::SpeedLimiter) {
-        c.system->SpeedLimiter().DoSpeedLimiting(c.system->CoreTiming().GetGlobalTimeUs());
-        return;
-    }
-    if (plan.mode == PaceMode::None || Core::Det::ModeActive()) {
+    if (plan.mode == PaceMode::None) {
         return;
     }
     const auto interval = plan.interval;
@@ -745,9 +745,9 @@ void WaitPresentDepth(Call& c, u64 seq) {
         std::scoped_lock lock{c.runtime.window_mutex};
         if (!c.runtime.present_depth_read) {
             c.runtime.present_depth_read = true;
-            const char* value = std::getenv("EDEN_NX2_MAX_FRAMES_IN_FLIGHT");
+            const char* value = Common::Switch::Get("EDEN_NX2_MAX_FRAMES_IN_FLIGHT");
             if (value == nullptr) {
-                value = std::getenv("EDEN_NX2_TRY_MAX_FRAMES_IN_FLIGHT");
+                value = Common::Switch::Get("EDEN_NX2_TRY_MAX_FRAMES_IN_FLIGHT");
             }
             const Kernel::KProcess* const process =
                 c.system ? c.system->ApplicationProcess() : nullptr;
@@ -763,10 +763,10 @@ void WaitPresentDepth(Call& c, u64 seq) {
                 c.runtime.present_depth.emplace(*n);
                 LOG_INFO(Core, "[nvn] MAX_FRAMES_IN_FLIGHT: a present waits until at most {} "
                                "earlier present(s) are unfinished on the GPU (source: {})",
-                         *n, value == nullptr ? "default" : "environment");
+                         *n, value == nullptr ? "default" : "switch");
             } else if (value != nullptr) {
                 LOG_INFO(Core, "[nvn] MAX_FRAMES_IN_FLIGHT: extra GPU wait disabled by "
-                               "environment ('{}')",
+                               "switch ('{}')",
                          value);
             }
         }
@@ -821,11 +821,8 @@ void nvnQueuePresentTexture(Call& c) {
             Runtime::WindowState& state = it->second;
             state.acquired_mask &= ~(1u << slot);
             ++state.presents;
-            const u64 now = HostNanoseconds(c);
-            const u64 period = ScaledDisplayPeriodNs(
-                DisplayPeriodNs(pace.display_hz) *
-                    static_cast<u64>(std::max(pace.present_interval, 0)),
-                pace);
+            const u64 now = HostNanoseconds();
+            const u64 period = WindowSlotPeriodNs(pace);
             const u64 display = state.last_display_ns == 0 ? now : std::max(state.last_display_ns + period, now);
             if (state.displayed_slot >= 0 && state.displayed_slot != slot &&
                 state.displayed_slot < 4) {
@@ -862,8 +859,7 @@ void nvnQueuePresentTexture(Call& c) {
             if (boot.First()) {
                 frame_interval = {};
             }
-            frame_interval.Update(c.system->ApplicationMemory(), *process,
-                                  Core::Det::PacingNow(*c.system));
+            frame_interval.Update(c.system->ApplicationMemory(), *process, entered);
         }
         Common::FrameStats::AddStall(
             Common::FrameStats::Cause::GuestPace,
@@ -879,8 +875,7 @@ void nvnQueuePresentTexture(Call& c) {
         if (const auto* const process = c.system->ApplicationProcess(); process != nullptr) {
             if (const u64 address = process->GetOotDeltaAddress(); address != 0) {
                 c.system->ApplicationMemory().Write32(
-                    address,
-                    std::bit_cast<u32>(oot_frame_delta.Update(Core::Det::PacingNow(*c.system))));
+                    address, std::bit_cast<u32>(oot_frame_delta.Update(entered)));
             }
         }
     }

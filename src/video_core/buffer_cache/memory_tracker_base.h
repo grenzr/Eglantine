@@ -10,6 +10,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <deque>
 #include <limits>
@@ -82,6 +83,7 @@ public:
     }
 
     void MarkRegionAsCpuModified(VAddr dirty_cpu_addr, u64 query_size) {
+        ++external_cpu_dirty_serial;
         if (FitsSingleWord(dirty_cpu_addr, query_size)) {
             const size_t page = dirty_cpu_addr >> HIGHER_PAGE_BITS;
             if (Manager* const manager = page < NUM_HIGH_PAGES ? top_tier[page] : nullptr) {
@@ -111,8 +113,29 @@ public:
         });
     }
 
+    void MarkRegionAsWrittenTracked(VAddr dirty_cpu_addr, u64 query_size) {
+        if (query_size == 0) {
+            return;
+        }
+        ++cpu_epoch;
+        if (FitsSingleWord(dirty_cpu_addr, query_size)) {
+            const size_t page = dirty_cpu_addr >> HIGHER_PAGE_BITS;
+            if (Manager* const manager = page < NUM_HIGH_PAGES ? top_tier[page] : nullptr) {
+                manager->MarkWrittenTracked(dirty_cpu_addr, query_size);
+                NoteTrackedWrite(dirty_cpu_addr, query_size);
+                return;
+            }
+        }
+        IteratePages<false>(dirty_cpu_addr, query_size,
+                            [](Manager* manager, u64 offset, size_t size) {
+                                manager->MarkWrittenTracked(manager->cpu_addr + offset, size);
+                            });
+        NoteTrackedWrite(dirty_cpu_addr, query_size);
+    }
+
     void MarkRegionAsGpuModified(VAddr dirty_cpu_addr, u64 query_size) noexcept {
         ++gpu_epoch;
+        ++gpu_dirty_serial;
         IteratePages<true>(dirty_cpu_addr, query_size, [](Manager* manager, u64 offset, size_t size) {
             manager->ChangeRegionState(Type::GPU, true, manager->cpu_addr + offset, size);
         });
@@ -126,6 +149,7 @@ public:
 
     void UnmarkRegionAsGpuModified(VAddr dirty_cpu_addr, u64 query_size) noexcept {
         ++gpu_epoch;
+        ++gpu_dirty_serial;
         IteratePages<true>(dirty_cpu_addr, query_size, [](Manager* manager, u64 offset, size_t size) {
             manager->ChangeRegionState(Type::GPU, false, manager->cpu_addr + offset, size);
         });
@@ -138,6 +162,7 @@ public:
     }
 
     void CachedCpuWrite(VAddr dirty_cpu_addr, u64 query_size) {
+        ++external_cpu_dirty_serial;
         static constexpr bool reuse_clean = true;
         if (reuse_clean) {
             ++cpu_epoch;
@@ -151,6 +176,7 @@ public:
 
     void FlushCachedWrites(VAddr query_cpu_addr, u64 query_size) noexcept {
         ++cpu_epoch;
+        ++external_cpu_dirty_serial;
         IteratePages<false>(query_cpu_addr, query_size, [](Manager* manager, [[maybe_unused]] u64 offset, [[maybe_unused]] size_t size) {
             manager->FlushCachedWrites();
         });
@@ -158,6 +184,7 @@ public:
 
     void FlushCachedWrites() noexcept {
         ++cpu_epoch;
+        ++external_cpu_dirty_serial;
         for (auto id : cached_pages) {
             top_tier[id]->FlushCachedWrites();
         }
@@ -174,6 +201,7 @@ public:
     template <typename Func>
     void ForEachDownloadRange(VAddr query_cpu_range, u64 query_size, bool clear, Func&& func) {
         gpu_epoch += clear ? 1 : 0;
+        gpu_dirty_serial += clear ? 1 : 0;
         IteratePages<false>(query_cpu_range, query_size, [&func, clear](Manager* manager, u64 offset, size_t size) {
             manager->ForEachModifiedRange(Type::GPU, clear, manager->cpu_addr + offset, size, func);
         });
@@ -189,6 +217,7 @@ public:
     template <typename Func>
     void ForEachDownloadRangeAndClear(VAddr query_cpu_range, u64 query_size, Func&& func) {
         ++gpu_epoch;
+        ++gpu_dirty_serial;
         IteratePages<false>(query_cpu_range, query_size, [&func](Manager* manager, u64 offset, size_t size) {
             manager->ForEachModifiedRange(Type::GPU, true, manager->cpu_addr + offset, size, func);
         });
@@ -233,6 +262,58 @@ public:
             }
         }
         return true;
+    }
+
+    [[nodiscard]] u64 ExternalCpuDirtySerial() const noexcept {
+        return external_cpu_dirty_serial;
+    }
+
+    [[nodiscard]] u64 TrackedWriteSerial() const noexcept {
+        return tracked_write_serial;
+    }
+
+    [[nodiscard]] u64 GpuDirtySerial() const noexcept {
+        return gpu_dirty_serial;
+    }
+
+    void NoteExternalCpuWrite() noexcept {
+        ++cpu_epoch;
+        ++external_cpu_dirty_serial;
+    }
+
+    void NoteTrackedWrite(VAddr addr, u64 size) noexcept {
+        if (size == 0) {
+            return;
+        }
+        ++cpu_epoch;
+        tracked_writes[++tracked_write_serial & (TrackedWriteRingSize - 1)] = {addr, addr + size};
+    }
+
+    [[nodiscard]] bool TrackedWritesCleanSince(u64 saved_tracked_serial, VAddr addr,
+                                               u64 size) const noexcept {
+        const u64 diff = tracked_write_serial - saved_tracked_serial;
+        if (diff == 0 || size == 0) {
+            return true;
+        }
+        if (diff > TrackedWriteRingSize) {
+            return false;
+        }
+        const VAddr end = addr + size;
+        for (u64 s = saved_tracked_serial + 1; s <= tracked_write_serial; ++s) {
+            const TrackedWrite& w = tracked_writes[s & (TrackedWriteRingSize - 1)];
+            if (w.begin < end && addr < w.end) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    [[nodiscard]] bool CleanSince(u64 saved_ext_serial, u64 saved_tracked_serial, VAddr addr,
+                                  u64 size) const noexcept {
+        if (external_cpu_dirty_serial != saved_ext_serial) {
+            return false;
+        }
+        return TrackedWritesCleanSince(saved_tracked_serial, addr, size);
     }
 
 private:
@@ -367,6 +448,15 @@ private:
     DeviceTracker* device_tracker = nullptr;
     u64 cpu_epoch{};
     u64 gpu_epoch{};
+    u64 external_cpu_dirty_serial{1};
+    u64 tracked_write_serial{0};
+    u64 gpu_dirty_serial{1};
+    static constexpr size_t TrackedWriteRingSize = 64;
+    struct TrackedWrite {
+        VAddr begin{};
+        VAddr end{};
+    };
+    std::array<TrackedWrite, TrackedWriteRingSize> tracked_writes{};
 };
 
 }

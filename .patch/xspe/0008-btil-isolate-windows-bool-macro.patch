@@ -1,0 +1,46 @@
+--- a/tools/btil/src/builtin.c
++++ b/tools/btil/src/builtin.c
+@@ -16,3 +16,6 @@
+ #define WIN32_LEAN_AND_MEAN
++#pragma push_macro("BOOL")
++#undef BOOL
+ #include <windows.h>
++#pragma pop_macro("BOOL")
+ #endif
+--- a/tools/btil/src/digest.c
++++ b/tools/btil/src/digest.c
+@@ -38,4 +38,7 @@
+ #define WIN32_LEAN_AND_MEAN
++#pragma push_macro("BOOL")
++#undef BOOL
+ #include <windows.h>
+ #include <process.h>
++#pragma pop_macro("BOOL")
+ #else
+--- a/tools/btil/src/pack.c
++++ b/tools/btil/src/pack.c
+@@ -43,3 +43,6 @@
+ #define PACK_WIN32
++#pragma push_macro("BOOL")
++#undef BOOL
+ #include <windows.h>
++#pragma pop_macro("BOOL")
+ #elif defined(__unix__) || defined(__APPLE__) || defined(__HAIKU__)
+--- a/tools/btil/src/runcache.c
++++ b/tools/btil/src/runcache.c
+@@ -82,3 +82,6 @@
+ #include <sys/stat.h>
++#pragma push_macro("BOOL")
++#undef BOOL
+ #include <windows.h>
++#pragma pop_macro("BOOL")
+ #endif
+--- a/tools/btil/src/worker.c
++++ b/tools/btil/src/worker.c
+@@ -77,3 +77,6 @@
+ #include <process.h>
++#pragma push_macro("BOOL")
++#undef BOOL
+ #include <windows.h>
++#pragma pop_macro("BOOL")
+ #endif

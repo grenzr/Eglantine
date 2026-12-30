@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "common/logging.h"
+#include "common/switches.h"
 #include "video_core/renderer_vulkan/nvn/nvn_bindless.h"
 #include "video_core/renderer_vulkan/nvn/nvn_draw.h"
 #include "video_core/renderer_vulkan/nvn/nvn_texture_layout.h"
@@ -711,7 +712,7 @@ void DrawContext::BindlessSync(bool force, DrawPlan* plan) {
 void DrawContext::BindlessPrime(DrawPlan& plan) {
     BindlessState& state = bindless;
     static const u64 budget_bytes = [] {
-        const char* text = std::getenv("EDEN_NX2_NVN_BINDLESS_PRIME_MB");
+        const char* text = Common::Switch::Get("EDEN_NX2_NVN_BINDLESS_PRIME_MB");
         return (text ? std::strtoull(text, nullptr, 10) : 128ull) << 20;
     }();
     constexpr u32 BUDGET_COUNT = 256;

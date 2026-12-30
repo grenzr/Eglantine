@@ -32,7 +32,7 @@
 #include "core/file_sys/registered_cache.h"
 #include "core/file_sys/romfs.h"
 #include "core/file_sys/romfs_factory.h"
-#include "core/file_sys/system_archive/system_archive.h"
+#include "core/file_sys/system_archive.h"
 #include "core/file_sys/vfs/vfs_real.h"
 #include "core/file_sys/vfs/vfs_vector.h"
 #include "core/loader/nup.h"
@@ -349,6 +349,7 @@ TEST_CASE("NUP reads zstd members above the memory cache through a temporary fil
             REQUIRE(count == std::min(chunk.size(), large.size() - offset));
             REQUIRE(chunk.compare(0, count, large, offset, count) == 0);
         }
+        REQUIRE(file->Read(nullptr, 0, 0) == 0);
         REQUIRE(file->Read(reinterpret_cast<u8*>(chunk.data()), 10, large.size()) == 0);
     }
 }
@@ -912,6 +913,41 @@ TEST_CASE("NUP loader exposes title and publisher through control data", "[nup]"
             FileSys::Nup::EditResult::Success);
     INFO(error);
     check("Edited", "Edited Inc");
+}
+
+TEST_CASE("NUP loader reads the update ExeFS for one-shot extraction", "[nup]") {
+    TempDir t;
+    const auto root = t.path / "Game";
+    MakeDump(root);
+    const auto valid_npdm = [](u64 id) {
+        std::string npdm(0x300, '\0');
+        const auto put = [&npdm](size_t at, u64 value, size_t bytes) {
+            for (size_t i = 0; i < bytes; ++i) {
+                npdm[at + i] = static_cast<char>(value >> (8 * i));
+            }
+        };
+        npdm.replace(0, 4, "META");
+        put(0x70, 0x80, 4);
+        put(0x74, 0x40, 4);
+        put(0x78, 0xC0, 4);
+        put(0x7C, 0x240, 4);
+        npdm.replace(0x80, 4, "ACI0");
+        put(0x90, id, 8);
+        npdm.replace(0x2C0, 4, "ACID");
+        return npdm;
+    };
+    Put(root / "updates/131072/exefs/main.npdm", valid_npdm(TitleId));
+    const auto archive = t.path / "Game.nup";
+    REQUIRE(FileSys::Nup::PackDump(root, archive) == FileSys::Nup::PackResult::Success);
+
+    FileSys::RealVfsFilesystem real;
+    Core::System system;
+    system.SetContentProvider(std::make_unique<FileSys::ContentProviderUnion>());
+    Loader::AppLoader_NUP loader{real.OpenFile(archive.string(), FileSys::OpenMode::Read)};
+    FileSys::VirtualDir exefs;
+    REQUIRE(loader.ReadExeFS(system, exefs) == Loader::ResultStatus::Success);
+    REQUIRE(exefs != nullptr);
+    REQUIRE(Read(exefs->GetFile("main")) == "update 2 main");
 }
 
 TEST_CASE("NUP loader reads base metadata when the program boots from the update", "[nup]") {

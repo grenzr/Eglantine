@@ -4,7 +4,7 @@
 #include <random>
 #include <vector>
 #include <catch2/catch_test_macros.hpp>
-#include "video_core/host1x/codecs/vp9.h"
+#include "video_core/host1x/codecs.h"
 
 namespace {
 void WriteSample(Tegra::Decoders::VpxRangeEncoder& encoder, unsigned seed, int count) {

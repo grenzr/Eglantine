@@ -6,9 +6,9 @@ index 28ebcc0..cd8c546 100644
  snx_sailgen_a64_risc(snx_recompiler_core la64)
  snx_sailgen_a32_risc(snx_recompiler_core la64)
  
-+if(CMAKE_C_COMPILER_ID STREQUAL "Clang" AND CMAKE_C_COMPILER_VERSION VERSION_GREATER_EQUAL 22
++if(CMAKE_C_COMPILER_ID STREQUAL "Clang" AND CMAKE_C_COMPILER_VERSION VERSION_GREATER_EQUAL 20
 +   AND CMAKE_C_COMPILER_VERSION VERSION_LESS 24)
-+    # Clang 22 and 23 crash selecting x86 instructions for the generated Thumb STM at -O3.
++    # Clang 20 to 23 crash selecting x86 instructions for the generated Thumb STM at -O3.
 +    get_target_property(snx_thumb_emitters snx_recompiler_core SOURCES)
 +    list(FILTER snx_thumb_emitters INCLUDE REGEX "_arm\\.c$")
 +    set_source_files_properties(${snx_thumb_emitters} PROPERTIES COMPILE_OPTIONS "-O1")

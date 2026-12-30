@@ -8,6 +8,7 @@
 #include <cstring>
 
 #include "common/common_types.h"
+#include "common/switches.h"
 #include "video_core/host_shaders/nvn_astc_bc_comp_spv.h"
 #include "video_core/host_shaders/nvn_astc_decoder_comp_spv.h"
 #include "video_core/renderer_vulkan/nvn/nvn_astc_gpu.h"
@@ -96,7 +97,7 @@ AstcGpuDecoder::Level AstcGpuDecoder::Level::Columns(u32 x, u32 width) const {
 
 bool AstcGpuDecoder::Supported(const Device& device) {
     static const bool disabled = [] {
-        const char* value = std::getenv("EDEN_NX2_NVN_NO_ASTC_GPU");
+        const char* value = Common::Switch::Get("EDEN_NX2_NVN_NO_ASTC_GPU");
         return value != nullptr && *value != '\0' && std::strcmp(value, "0") != 0;
     }();
     if (disabled || !device.IsKhrPushDescriptorSupported() || device.MaxPushDescriptors() < 2) {

@@ -96,8 +96,6 @@ public:
     KernelCore(KernelCore&&) = delete;
     KernelCore& operator=(KernelCore&&) = delete;
 
-    void SetMulticore(bool is_multicore);
-
     void Initialize();
 
     void Shutdown();
@@ -229,12 +227,7 @@ public:
 
     void ShutdownCores();
 
-    bool IsMulticore() const;
-
     bool IsShuttingDown() const;
-
-    bool IsPhantomModeForSingleCore() const;
-    void SetIsPhantomModeForSingleCore(bool value);
 
     Core::System& System();
     const Core::System& System() const;

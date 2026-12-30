@@ -24,6 +24,7 @@
 #include "common/common_funcs.h"
 #include "common/common_types.h"
 #include "common/math_util.h"
+#include "common/switches.h"
 #include "video_core/engines/const_buffer_info.h"
 #include "video_core/engines/engine_interface.h"
 #include "video_core/engines/engine_upload.h"
@@ -3103,6 +3104,7 @@ public:
         void SetInlineIndexBuffer(Maxwell3D& maxwell3d, u32 method, const u32* base_start, u32 amount);
         void DrawBegin(Maxwell3D& maxwell3d);
         void AddInstances(Maxwell3D& maxwell3d, u32 repeats);
+        void AddDeferredInstances(Maxwell3D& maxwell3d, u32 count) noexcept;
         void DrawEnd(Maxwell3D& maxwell3d, u32 instance_count = 1, bool force_draw = false);
         void DrawIndexSmall(Maxwell3D& maxwell3d, u32 argument);
         void DrawTexture(Maxwell3D& maxwell3d);
@@ -3190,6 +3192,8 @@ public:
     void ReplayConstBufferWords(Core::System& system, std::span<const u64> entries);
     void CallConstBufferWords(Core::System& system, const u32* methods, const u32* arguments,
                               u32 count);
+    void WriteConstBufferBlock(Core::System& system, u16 slot_mask, const u8* slot_last,
+                               const u32* words, u32 count);
 
     size_t CallStateMethodRun(const u64* entry, size_t max_words, bool tagged = false);
     void CallStateMethodBlock(u32 method, const u32* arguments, u32 count);
@@ -3315,7 +3319,7 @@ private:
 
     static bool SkipSameValueWrites() {
         static const bool skip = [] {
-            const char* value = std::getenv("EDEN_NX2_SKIP_SAME");
+            const char* value = Common::Switch::Get("EDEN_NX2_SKIP_SAME");
             return value == nullptr || value[0] != '0';
         }();
         return skip;
@@ -3362,7 +3366,7 @@ private:
     size_t recent_write_index = 0;
     const bool record_write_history{
 #ifdef NDEBUG
-        std::getenv("EDEN_NX2_3D_HISTORY") != nullptr
+        Common::Switch::Get("EDEN_NX2_3D_HISTORY") != nullptr
 #else
         true
 #endif
@@ -3388,14 +3392,18 @@ private:
     bool current_macro_dirty{};
 
     struct FrontState;
+    struct FrontJitCtx;
     FrontState& Front(Core::System& system, VideoCommon::GpuSplit& split);
+    void SyncFastMasks(FrontState& state, u32 method) const;
     void ReleaseFront();
     void FrontWrite(VideoCommon::GpuSplit& split, FrontState& state, u32 method, u32 argument,
                     bool is_last_call, bool from_macro);
+    void FrontFlushInstances(VideoCommon::GpuSplit& split, FrontState& state);
     void FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& split, FrontState& state,
                        std::span<const u32> borrowed = {});
     void FrontTrackInstanceLoop(FrontState& state, u32 method, u32 value);
-    bool FrontSkipsLoopWrite(FrontState& state, u32 method, u32 value, bool shadow_kept);
+    bool FrontSkipsLoopWrite(FrontState& state, u32 method, u32 value, bool shadow_kept,
+                             bool from_macro);
     void FrontDmaRead(VideoCommon::GpuSplit& split, FrontState& state, u32 macro, u32 method,
                       u32 count);
     bool IsIndirectDrawMacro(FrontState& state, u32 method);
@@ -3409,7 +3417,6 @@ private:
     VideoCommon::SplitWriteTracker::Effect ComputeFrontDrawEffect(VideoCommon::GpuSplit &split,
                                                                   FrontState &state);
     void FrontVerify(VideoCommon::GpuSplit& split, FrontState& state);
-    void FinishFrontMacro(Core::System& system);
     std::unique_ptr<FrontState> front;
     bool front_macros{};
     struct ControlWrite {

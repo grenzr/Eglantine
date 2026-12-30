@@ -439,9 +439,9 @@ Sw2MotionSample Sw2GyroProcessor::Process(const Sw2MotionSample& raw, s16 mag_x,
     }
 
     if (!orientation_valid && accel_norm > 0.25f) {
-        const f32 ax = raw.accel_x / accel_norm;
-        const f32 ay = raw.accel_y / accel_norm;
-        const f32 az = raw.accel_z / accel_norm;
+        const f32 ax = -raw.accel_x / accel_norm;
+        const f32 ay = -raw.accel_y / accel_norm;
+        const f32 az = -raw.accel_z / accel_norm;
         const f32 roll = std::atan2(ay, az);
         const f32 pitch = std::atan2(-ax, std::sqrt(ay * ay + az * az));
         const f32 cr = std::cos(roll * 0.5f);
@@ -460,9 +460,9 @@ Sw2MotionSample Sw2GyroProcessor::Process(const Sw2MotionSample& raw, s16 mag_x,
     };
 
     if (orientation_valid && accel_norm > 0.6f && accel_norm < 1.4f) {
-        const f32 ax = raw.accel_x / accel_norm;
-        const f32 ay = raw.accel_y / accel_norm;
-        const f32 az = raw.accel_z / accel_norm;
+        const f32 ax = -raw.accel_x / accel_norm;
+        const f32 ay = -raw.accel_y / accel_norm;
+        const f32 az = -raw.accel_z / accel_norm;
         const f32 vx = 2.0f * (q_wxyz[1] * q_wxyz[3] - q_wxyz[0] * q_wxyz[2]);
         const f32 vy = 2.0f * (q_wxyz[0] * q_wxyz[1] + q_wxyz[2] * q_wxyz[3]);
         const f32 vz = q_wxyz[0] * q_wxyz[0] - q_wxyz[1] * q_wxyz[1] - q_wxyz[2] * q_wxyz[2] +
@@ -476,7 +476,8 @@ Sw2MotionSample Sw2GyroProcessor::Process(const Sw2MotionSample& raw, s16 mag_x,
     }
 
     f32 yaw_corr_dps = 0.0f;
-    if (cfg.mode == Sw2GyroMode::NineAxisAssist && mag_valid && orientation_valid) {
+    if (cfg.mode == Sw2GyroMode::NineAxisAssist && mag_valid && mag_cal.valid &&
+        orientation_valid) {
         const std::array<f32, 3> m_local{
             (static_cast<f32>(mag_x) - mag_cal.offset[0]) * mag_cal.scale[0],
             (static_cast<f32>(mag_y) - mag_cal.offset[1]) * mag_cal.scale[1],

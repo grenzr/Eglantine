@@ -98,6 +98,24 @@ constexpr auto SettingNames = std::to_array<std::string_view>({
     "dump_macros", "use_dev_keys",
 });
 
+constexpr auto GraphicsSettingNames = std::to_array<std::string_view>({
+    "renderer_backend", "graphics_path", "resolution_setup", "use_docked_mode", "use_vsync",
+    "vsync_mode", "frame_pacing_mode", "scaling_filter", "upscaler", "anti_aliasing",
+    "aspect_ratio", "max_anisotropy", "accelerate_astc", "astc_recompression",
+    "use_disk_shader_cache", "use_vulkan_driver_pipeline_cache", "graphics_pipeline_library",
+    "use_asynchronous_gpu_emulation", "gpu_accuracy", "dma_accuracy", "gpu_fence_behavior",
+    "nvdec_emulation", "sync_memory_operations", "async_presentation",
+    "use_asynchronous_shaders", "vram_usage_mode", "vram_reserve_mib", "mesh_shader_mode",
+    "enable_compute_pipelines", "use_reactive_flushing", "barrier_feedback_loops",
+    "enable_buffer_history", "cold_hint_mode", "vertex_input_dynamic_state",
+    "sample_shading_fraction", "emulate_bgr565", "fix_bloom_effects", "force_max_clock",
+    "use_video_framerate", "mkw_30fps", "mkw_60fps", "mkw_dynamic_fps", "hyrule_dynamic_fps",
+    "hyrule_30fps", "nvidia_dlss", "nvidia_dlss_quality", "frame_gen", "frame_gen_type",
+    "frame_gen_multiplier", "frame_gen_target_rate", "frame_gen_queue_target",
+    "disable_shader_loop_safety_checks", "disable_buffer_reorder", "disable_macro_jit",
+    "disable_macro_hle", "nvn_hle",
+});
+
 constexpr auto ThreadNames = std::to_array<std::string_view>({
     "main", "AudioManager", "AudioRenderSystemManager", "BugReportUpload", "CPUCore_0",
     "CPUCore_1", "CPUCore_2", "CPUCore_3", "CPUCore_4", "CPUCore_5", "CPUCore_6", "CPUCore_7",
@@ -367,6 +385,32 @@ std::string Today() {
                        static_cast<unsigned>(day.month()), static_cast<unsigned>(day.day()));
 }
 
+std::optional<json> SettingValue(std::string_view name) {
+    if (name == "nvn_hle") {
+        return Settings::ResolveNvnHle().hle;
+    }
+    if (name == "astc_recompression") {
+        return static_cast<u32>(Settings::GetAstcRecompression());
+    }
+    const auto& settings = Settings::values.linkage.by_key;
+    const std::string key{name == "renderer_backend" ? std::string_view{"backend"} : name};
+    const auto found = settings.find(key);
+    if (found == settings.end()) {
+        return std::nullopt;
+    }
+    const std::string value = found->second->ToString();
+    if (value == "true" || value == "false") {
+        return value == "true";
+    }
+    s64 number{};
+    const char* const end = value.data() + value.size();
+    const auto [stopped, error] = std::from_chars(value.data(), end, number);
+    if (error == std::errc{} && stopped == end) {
+        return number;
+    }
+    return std::nullopt;
+}
+
 json ChangedSettings() {
     json out = json::object();
     size_t count = 0;
@@ -375,7 +419,8 @@ json ChangedSettings() {
         if (count >= MaxSettings) {
             break;
         }
-        const auto found = settings.find(std::string{name});
+        const std::string key{name == "renderer_backend" ? std::string_view{"backend"} : name};
+        const auto found = settings.find(key);
         if (found == settings.end()) {
             continue;
         }
@@ -392,6 +437,16 @@ json ChangedSettings() {
         } else if (error == std::errc{} && stopped == end) {
             out[std::string{name}] = number;
             ++count;
+        }
+    }
+    return out;
+}
+
+json EffectiveGraphicsSettings() {
+    json out = json::object();
+    for (const std::string_view name : GraphicsSettingNames) {
+        if (const auto value = SettingValue(name)) {
+            out[std::string{name}] = *value;
         }
     }
     return out;
@@ -452,6 +507,76 @@ std::string CodeForKind(std::string_view text, std::string_view kind) {
         return std::string{text};
     }
     return {};
+}
+
+std::string SessionId(std::string_view text) {
+    if (!text.starts_with("0x") || text.size() < 3 || text.size() > 18 ||
+        !IsHex(text.substr(2))) {
+        return {};
+    }
+    std::string out{"0x"};
+    for (const char c : text.substr(2)) {
+        out.push_back(Lower(c));
+    }
+    return out;
+}
+
+constexpr auto SessionEvents = std::to_array<std::string_view>({
+    "launch", "shutdown_requested", "force_stop", "shutdown_complete", "abandoned",
+});
+
+constexpr auto FailureKinds = std::to_array<std::string_view>({
+    "crash", "device_lost", "out_of_memory", "freeze", "launch_failed",
+});
+constexpr auto GpuBreadcrumbKinds = std::to_array<std::string_view>({
+    "submit", "fence", "allocation", "pipeline", "vram",
+});
+
+bool IsGpuToken(std::string_view text, size_t maximum) {
+    if (text.empty() || text.size() > maximum) {
+        return false;
+    }
+    return std::ranges::all_of(text, [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+               (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-';
+    });
+}
+
+bool ParseU64(std::string_view text, u64& value) {
+    const auto [end, error] =
+        std::from_chars(text.data(), text.data() + text.size(), value);
+    return error == std::errc{} && end == text.data() + text.size();
+}
+
+bool ParseHexU64(std::string_view text, u64& value) {
+    if (!text.starts_with("0x") || text.size() < 3 || text.size() > 18 ||
+        !IsHex(text.substr(2))) {
+        return false;
+    }
+    const auto [end, error] =
+        std::from_chars(text.data() + 2, text.data() + text.size(), value, 16);
+    return error == std::errc{} && end == text.data() + text.size();
+}
+
+bool IsIpcToken(std::string_view text, size_t maximum) {
+    if (text.size() > maximum) {
+        return false;
+    }
+    return std::ranges::all_of(text, [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+               (c >= '0' && c <= '9') || c == '_' || c == ':' || c == '.' || c == '-' ||
+               c == '<' || c == '>' || c == '~' || c == ',' || c == '*';
+    });
+}
+
+std::string_view NextToken(std::string_view& rest) {
+    while (!rest.empty() && rest.front() == ' ') {
+        rest.remove_prefix(1);
+    }
+    const size_t space = rest.find(' ');
+    const std::string_view token = rest.substr(0, space);
+    rest.remove_prefix(space == std::string_view::npos ? rest.size() : space + 1);
+    return token;
 }
 
 std::string Source(std::string_view text) {
@@ -1115,7 +1240,12 @@ json BuildReport(const SessionFacts& facts) {
           {"gpu_api", GpuApi(facts.gpu_api)}}},
         {"failure", EmptyFailure()},
         {"settings", ChangedSettings()},
+        {"graphics", EffectiveGraphicsSettings()},
     };
+    if (HostOs() == "windows") {
+        out["hardware"]["commit_used_gib"] = RoundedGiB(memory.CommitUsedMemory);
+        out["hardware"]["commit_limit_gib"] = RoundedGiB(memory.CommitLimitMemory);
+    }
     if (const u64 family = facts.program_id >> 48; family == 0x0100 || family == 0x0400) {
         out["game"] = {{"program_id", fmt::format("{:016X}", facts.program_id)},
                        {"version", Version(facts.game_version)}};
@@ -1177,9 +1307,17 @@ std::optional<PendingReport> ReadPendingReport(const std::filesystem::path& path
     json failure = EmptyFailure();
     json primary_frames = json::array();
     json extra_threads = json::array();
+    json session_events = json::array();
+    json ipc_calls = json::array();
+    json gpu_breadcrumbs = json::array();
+    json failed_api = json::object();
+    json first_failure = json::object();
     bool primary_thread_seen = false;
     std::string kind;
+    std::string session_id;
     bool presented = false;
+    bool session_force_stopped = false;
+    bool session_after_shutdown = false;
     while (!record.empty()) {
         const std::string_view line = next_line();
         const std::string_view key = line.substr(0, line.find(' '));
@@ -1235,6 +1373,148 @@ std::optional<PendingReport> ReadPendingReport(const std::filesystem::path& path
             }
         } else if (key == "presented") {
             presented = true;
+        } else if (key == "session") {
+            session_id = SessionId(value);
+            if (session_id.empty()) {
+                return std::nullopt;
+            }
+        } else if (key == "force_stopped") {
+            session_force_stopped = true;
+        } else if (key == "after_shutdown") {
+            session_after_shutdown = true;
+        } else if (key == "session_event") {
+            const size_t space = value.find(' ');
+            if (space == std::string_view::npos || session_events.size() >= 32) {
+                continue;
+            }
+            s64 number = 0;
+            const std::string_view seconds = value.substr(0, space);
+            const auto [end, error] =
+                std::from_chars(seconds.data(), seconds.data() + seconds.size(), number);
+            const std::string_view event = value.substr(space + 1);
+            if (error != std::errc{} || end != seconds.data() + seconds.size() ||
+                number < 0 || number > 86400 || !Holds(SessionEvents, event)) {
+                continue;
+            }
+            session_events.push_back(
+                {{"at_s", number}, {"event", std::string{event}}});
+        } else if (key == "first_kind") {
+            if (Holds(FailureKinds, value)) {
+                first_failure["kind"] = std::string{value};
+            }
+        } else if (key == "first_code") {
+            first_failure["code"] = std::string{value};
+        } else if (key == "first_where") {
+            first_failure["where"] = Source(value);
+        } else if (key == "first_thread") {
+            first_failure["thread"] = Thread(value);
+        } else if (key == "first_access") {
+            first_failure["access"] = std::string{value};
+        } else if (key == "first_error") {
+            first_failure["error"] = std::string{value};
+        } else if (key == "first_gpu_fault") {
+            first_failure["gpu_fault"] = std::string{value};
+        } else if (key == "first_at_s") {
+            s64 number = 0;
+            const auto [end, error] =
+                std::from_chars(value.data(), value.data() + value.size(), number);
+            if (error == std::errc{} && end == value.data() + value.size() && number >= 0 &&
+                number <= 86400) {
+                first_failure["at_s"] = number;
+            }
+        } else if (key == "ipc") {
+            if (ipc_calls.size() >= 24) {
+                continue;
+            }
+            std::string_view rest = value;
+            const std::string_view seconds = NextToken(rest);
+            const std::string_view service = NextToken(rest);
+            const std::string_view command_text = NextToken(rest);
+            const std::string_view result_text = NextToken(rest);
+            std::string_view function = NextToken(rest);
+            s64 at_s = 0;
+            const auto [at_end, at_error] =
+                std::from_chars(seconds.data(), seconds.data() + seconds.size(), at_s);
+            u32 command = 0;
+            const auto [cmd_end, cmd_error] = std::from_chars(
+                command_text.data(), command_text.data() + command_text.size(), command);
+            u32 result = 0;
+            bool result_ok = result_text.starts_with("0x");
+            if (result_ok) {
+                const auto [res_end, res_error] =
+                    std::from_chars(result_text.data() + 2, result_text.data() + result_text.size(),
+                                    result, 16);
+                result_ok = res_error == std::errc{} &&
+                            res_end == result_text.data() + result_text.size();
+            }
+            if (function == "-") {
+                function = {};
+            }
+            if (at_error != std::errc{} || at_end != seconds.data() + seconds.size() ||
+                at_s < 0 || at_s > 86400 || !IsIpcToken(service, 64) || service.empty() ||
+                cmd_error != std::errc{} ||
+                cmd_end != command_text.data() + command_text.size() || !result_ok ||
+                !IsIpcToken(function, 96)) {
+                continue;
+            }
+            ipc_calls.push_back({
+                {"at_s", at_s},
+                {"service", std::string{service}},
+                {"command", command},
+                {"result", result},
+                {"function", std::string{function}},
+            });
+        } else if (key == "gpu") {
+            if (gpu_breadcrumbs.size() >= 24) {
+                continue;
+            }
+            std::string_view rest = value;
+            const std::string_view seconds = NextToken(rest);
+            const std::string_view breadcrumb_kind = NextToken(rest);
+            const std::string_view api = NextToken(rest);
+            const std::string_view result = NextToken(rest);
+            const std::string_view hash_text = NextToken(rest);
+            const std::string_view size_text = NextToken(rest);
+            const std::string_view budget_text = NextToken(rest);
+            const std::string_view tick_text = NextToken(rest);
+            u64 seconds_value = 0;
+            u64 hash = 0;
+            u64 size_bytes = 0;
+            u64 budget_bytes = 0;
+            u64 tick = 0;
+            if (!ParseU64(seconds, seconds_value) || seconds_value > 86400 ||
+                !Holds(GpuBreadcrumbKinds, breadcrumb_kind) || !IsGpuToken(api, 64) ||
+                !IsGpuToken(result, 64) || !ParseHexU64(hash_text, hash) ||
+                !ParseU64(size_text, size_bytes) || size_bytes > (u64{1} << 50) ||
+                !ParseU64(budget_text, budget_bytes) || budget_bytes > (u64{1} << 50) ||
+                !ParseU64(tick_text, tick)) {
+                continue;
+            }
+            gpu_breadcrumbs.push_back({
+                {"at_s", seconds_value},
+                {"kind", std::string{breadcrumb_kind}},
+                {"api", std::string{api}},
+                {"result", std::string{result}},
+                {"hash", hash_text},
+                {"size_bytes", size_bytes},
+                {"budget_bytes", budget_bytes},
+                {"tick", tick},
+            });
+        } else if (key == "api_failure") {
+            std::string_view rest = value;
+            const std::string_view api = NextToken(rest);
+            const std::string_view result = NextToken(rest);
+            const std::string_view bytes_text = NextToken(rest);
+            u64 allocation_bytes = 0;
+            if (IsGpuToken(api, 64) && IsGpuToken(result, 64) &&
+                ParseU64(bytes_text, allocation_bytes) &&
+                allocation_bytes <= (u64{1} << 50)) {
+                failed_api = {
+                    {"api", std::string{api}},
+                    {"result", std::string{result}},
+                    {"allocation_bytes", allocation_bytes},
+                };
+            }
         } else if (key == "frame") {
             if (!extra_threads.empty()) {
                 auto& frames = extra_threads.back()["frames"];
@@ -1316,6 +1596,74 @@ std::optional<PendingReport> ReadPendingReport(const std::filesystem::path& path
     }
     report.body["kind"] = kind;
     report.body["failure"] = std::move(failure);
+    if (!session_id.empty()) {
+        report.body["session"] = {
+            {"id", session_id},
+            {"force_stopped", session_force_stopped},
+            {"after_shutdown", session_after_shutdown},
+            {"events", std::move(session_events)},
+        };
+    }
+    if (first_failure.contains("kind") && first_failure.contains("code")) {
+        const std::string first_kind = first_failure.value("kind", std::string{});
+        const std::string first_code = CodeForKind(
+            first_failure.value("code", std::string{}), first_kind);
+        std::string where = first_failure.value("where", std::string{});
+        where = Source(where);
+        const std::string thread =
+            Thread(first_failure.value("thread", std::string{}));
+        std::string first_access = first_failure.value("access", std::string{});
+        std::string first_error = first_failure.value("error", std::string{});
+        if (!Holds(FaultAccessValues, first_access)) {
+            first_access.clear();
+        }
+        if (!Holds(FaultErrorValues, first_error)) {
+            first_error.clear();
+        }
+        if (first_kind == "crash") {
+            if (first_error.empty()) {
+                first_error = DefaultFaultError(first_code);
+            }
+            if (first_access.empty()) {
+                first_access = "unknown";
+            }
+        } else {
+            first_access.clear();
+            first_error.clear();
+        }
+        std::string first_gpu_fault = first_failure.value("gpu_fault", std::string{});
+        if (!Holds(GpuFaultValues, first_gpu_fault)) {
+            first_gpu_fault.clear();
+        }
+        if (first_kind == "device_lost") {
+            if (first_gpu_fault.empty()) {
+                first_gpu_fault = "unavailable";
+            }
+        } else {
+            first_gpu_fault.clear();
+        }
+        if (!first_code.empty()) {
+            report.body["first_failure"] = {
+                {"kind", first_kind},
+                {"code", first_code},
+                {"where", where},
+                {"thread", thread},
+                {"access", first_access},
+                {"error", first_error},
+                {"gpu_fault", first_gpu_fault},
+                {"at_s", first_failure.value("at_s", 0)},
+            };
+        }
+    }
+    if (!ipc_calls.empty()) {
+        report.body["ipc"] = std::move(ipc_calls);
+    }
+    if (!gpu_breadcrumbs.empty()) {
+        report.body["gpu_breadcrumbs"] = std::move(gpu_breadcrumbs);
+    }
+    if (!failed_api.empty()) {
+        report.body["failed_api"] = std::move(failed_api);
+    }
     if (presented && report.body.value("state", "") == "loading") {
         report.body["state"] = "running";
     }
@@ -1694,6 +2042,10 @@ void RemoveSentReport(std::string_view id) {
 
 std::vector<std::string_view> ReportedSettings() {
     return {SettingNames.begin(), SettingNames.end()};
+}
+
+std::vector<std::string_view> ReportedGraphicsSettings() {
+    return {GraphicsSettingNames.begin(), GraphicsSettingNames.end()};
 }
 
 }

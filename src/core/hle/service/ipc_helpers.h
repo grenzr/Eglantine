@@ -22,8 +22,7 @@
 
 namespace IPC {
 
-constexpr Result ResultNotSupported{ErrorModule::HIPC, 1};
-constexpr Result ResultSessionClosed{ErrorModule::HIPC, 301};
+#include "core/hle/results/ipc_helpers.inc"
 
 struct ResponseBuilder {
     enum class Flags : u32 {

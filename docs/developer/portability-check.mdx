@@ -10,9 +10,9 @@ using the compile commands already in `build/compile_commands.json`. It is meant
 to run before a push so that errors another platform's build would report show
 up on your machine in a few seconds per file, without a full build.
 
-The tracked `hooks/pre-push` hook runs `--target auto --warnings` before every push once the hooks are
+The tracked `hooks/pre-push` hook runs `--target auto --warnings --progress` before every push once the hooks are
 enabled, which configuring the build does ([setup per system](./local-checks)). `auto` means `host`, plus `windows` when the Windows SDK
-is found. At the end it lists each platform and says which ones were not checked. Errors block the push; warnings are only printed. `git push --no-verify` skips the check.
+is found. It prints the number of compiler checks and an update every ten seconds while they run. At the end it lists each platform and says which ones were not checked. Errors block the push; warnings are only printed. `git push --no-verify` skips the check.
 The other targets run only when you start them yourself. The [agent guard](./agent-guard) runs the same
 check while an agent is still working, so it can fix what it broke.
 

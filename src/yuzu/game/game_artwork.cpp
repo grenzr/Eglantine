@@ -9,12 +9,12 @@
 #include <QFileInfo>
 #include <QImage>
 #include <QMenu>
-#include <QMessageBox>
 
 #include "qt_common/config/uisettings.h"
 #include "qt_common/util/game_art.h"
 #include "yuzu/game/game_artwork.h"
 #include "yuzu/util/icon_search.h"
+#include "yuzu/util/qml_message_box.h"
 
 namespace {
 
@@ -106,7 +106,7 @@ void GameArtwork::ChooseFile(bool hero, u64 program_id) {
     }
     const QImage image(path);
     if (image.isNull()) {
-        QMessageBox::warning(
+        QmlMessageBox::warning(
             dialog_parent, tr("Artwork"),
             tr("\"%1\" could not be loaded as an image.").arg(QFileInfo(path).fileName()));
         return;
@@ -130,7 +130,7 @@ void GameArtwork::Reset(bool hero, u64 program_id) {
 
 void GameArtwork::SaveHero(u64 program_id, const QByteArray& image) {
     if (!QtCommon::GameArt::SaveHero(program_id, image)) {
-        QMessageBox::warning(dialog_parent, tr("Artwork"), tr("The banner could not be saved."));
+        QmlMessageBox::warning(dialog_parent, tr("Artwork"), tr("The banner could not be saved."));
         return;
     }
     emit HeroChanged(program_id);
@@ -138,7 +138,7 @@ void GameArtwork::SaveHero(u64 program_id, const QByteArray& image) {
 
 void GameArtwork::SaveIcon(u64 program_id, const QByteArray& png) {
     if (!QtCommon::GameArt::SaveIcon(program_id, png)) {
-        QMessageBox::warning(dialog_parent, tr("Artwork"), tr("The icon could not be saved."));
+        QmlMessageBox::warning(dialog_parent, tr("Artwork"), tr("The icon could not be saved."));
         return;
     }
     emit IconChanged(program_id);

@@ -16,6 +16,7 @@
 
 #include "common/common_types.h"
 #include "common/logging.h"
+#include "common/switches.h"
 
 namespace VideoCommon::Nx2GpuLatency {
 
@@ -31,7 +32,7 @@ inline void NoteGuestWait() {
 
 [[nodiscard]] inline std::chrono::microseconds Latency() {
     static const std::chrono::microseconds latency{[] {
-        const char* const value = std::getenv("EDEN_NX2_GPU_LATENCY_US");
+        const char* const value = Common::Switch::Get("EDEN_NX2_GPU_LATENCY_US");
         return value != nullptr ? std::strtol(value, nullptr, 10) : 3000L;
     }()};
     return latency;

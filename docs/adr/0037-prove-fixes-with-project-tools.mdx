@@ -1,0 +1,37 @@
+---
+title: "ADR 0037: Prove fixes, with the project's own languages"
+sidebar_label: "0024 Prove fixes"
+---
+
+# ADR 0037: Prove fixes, with the project's own languages
+
+- Status: Accepted
+- Date: 2026-12-22
+
+## Context
+
+Most reported bugs are visual or performance problems that leave no trace in the log. Fixes were called
+done after a clean log or one good screenshot, and came back. Reviewers kept repeating the same
+corrections to agents. A first attempt at formal verification also brought in TLA+ and with it a Java
+runtime, which nothing else in the project needs.
+
+## Decision
+
+- A game bug counts as fixed when `tools/nx2/prove_fix.py` shows it without the fix and not with it, often
+  enough that luck explains the difference at most 5% of the time. Other results are reported as what
+  they are.
+- Image detectors and formal models are C++ in the `tests` tree. Orchestration stays in Python, like the
+  other tools in `tools/nx2`.
+- `tools/stack-lint.py` rejects other languages and runtimes. Kotlin and Gradle stay limited to Android,
+  `.ts` to Qt translations. Existing uses of other tools are listed in the script.
+- `tools/formal-coverage.py` fails when code changes under a formal model.
+- Each user correction becomes a check, or a rule if nothing can check it. See
+  [Corrections](../policies/Corrections).
+
+## Consequences
+
+- Proving a fix needs a scene that can be reached again and takes several minutes of GPU time.
+- A proof covers one GPU, driver and operating system. Others need their own runs.
+- The C++ explorer has fewer features than a dedicated model checker: no liveness checks and no symmetry
+  reduction. Models have to stay small.
+- Bringing in another language needs a change to the lint and to this record.

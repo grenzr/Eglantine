@@ -113,6 +113,20 @@ class AdminUiMixin:
                 "fault_error": row[34] or "",
                 "gpu_fault": row[35] or "",
                 "thread_count": row[36] or 0,
+                "force_stopped": bool(row[37]),
+                "after_shutdown": bool(row[38]),
+                "first_failure_kind": row[39] or "",
+                "first_failure_code": row[40] or "",
+                "ipc_count": row[41] or 0,
+                "gpu_breadcrumb_count": row[42] or 0,
+                "gpu_last_kind": row[43] or "",
+                "gpu_last_api": row[44] or "",
+                "gpu_last_result": row[45] or "",
+                "commit_used_gib": row[46] or 0,
+                "commit_limit_gib": row[47] or 0,
+                "failed_api": row[48] or "",
+                "failed_result": row[49] or "",
+                "allocation_bytes": row[50] or 0,
                 "state": row[17] or "",
                 "build_channel": row[18] or "",
                 "log_bytes": row[19] or 0,
@@ -147,9 +161,11 @@ class AdminUiMixin:
                     for key in (
                         "id", "kind", "build_tag", "program_id", "game_title", "outcome",
                         "status", "status_label", "assignee", "notes", "notes_updated_by",
-                        "description", "fault_access", "fault_error", "gpu_fault", "os", "os_version",
-                        "arch", "gpu", "gpu_driver", "gpu_api", "cpu", "state",
-                        "build_channel",
+                        "description", "fault_access", "fault_error", "gpu_fault",
+                        "first_failure_kind", "first_failure_code", "gpu_last_kind",
+                        "gpu_last_api", "gpu_last_result", "failed_api", "failed_result",
+                        "os", "os_version", "arch", "gpu", "gpu_driver", "gpu_api",
+                        "cpu", "state", "build_channel",
                     )
                 ).casefold()
                 if q not in haystack:
@@ -266,8 +282,6 @@ class AdminUiMixin:
             "th a{color:inherit;}tr:hover td{background:#faf7fa;}tr:last-child td{border-bottom:0;}"
             ".table-wrap{overflow:auto;max-height:calc(100vh - 15rem);border:1px solid #e0e1e8;"
             "border-radius:10px;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.04);}"
-            ".desc{max-width:22rem;overflow-wrap:anywhere;}"
-            ".notes-preview{max-width:18rem;overflow-wrap:anywhere;}"
             ".muted{color:#666;}"
             ".sub{display:block;color:#777;font-size:.78rem;line-height:1.25;margin-top:.15rem;}"
             ".mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.85em;}"
@@ -281,6 +295,28 @@ class AdminUiMixin:
             "textarea{width:100%;min-height:5rem;resize:vertical;}"
             ".triage-form{display:flex;flex-wrap:wrap;gap:.7rem 1.2rem;align-items:center;"
             "margin:.6rem 0;}"
+            ".member-menu{position:relative;display:inline-block;}"
+            ".member-menu>summary{display:inline-flex;align-items:center;gap:.4rem;"
+            "padding:.38rem .6rem;border:1px solid #bbb;border-radius:6px;background:#fff;"
+            "cursor:pointer;list-style:none;font-size:.9rem;white-space:nowrap;}"
+            ".member-menu>summary::-webkit-details-marker{display:none;}"
+            ".member-menu[open]>summary{border-color:#9f2d5a;box-shadow:0 0 0 2px rgba(159,45,90,.14);}"
+            ".caret{font-size:.7rem;color:#666;margin-left:.1rem;}"
+            ".member-list{position:absolute;z-index:30;left:0;top:calc(100% + .25rem);"
+            "min-width:15rem;max-height:22rem;overflow:auto;background:#fff;"
+            "border:1px solid #d5d6de;border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.14);"
+            "padding:.3rem;}"
+            ".member-option{display:flex;width:100%;align-items:center;gap:.55rem;"
+            "padding:.36rem .45rem;border:0;border-radius:5px;background:#fff;text-align:left;"
+            "font-size:.88rem;white-space:nowrap;cursor:pointer;}"
+            ".member-option:hover,.member-option:focus{background:#f3f4f7;}"
+            ".member-option.selected{font-weight:700;background:#faf7fa;}"
+            ".member-option .muted{font-weight:400;}"
+            ".member-empty{padding:.35rem .45rem;font-size:.85rem;margin:0;}"
+            ".avatar{width:20px;height:20px;border-radius:50%;overflow:hidden;flex:0 0 20px;"
+            "background:#e3e4ec;display:inline-flex;align-items:center;justify-content:center;}"
+            ".avatar img{width:100%;height:100%;display:block;object-fit:cover;}"
+            ".assignee-cell{display:inline-flex;align-items:center;gap:.4rem;}"
             ".message{border:1px solid #e0e1e8;border-radius:8px;padding:.65rem .8rem;margin:.6rem 0;"
             "background:#fafafc;}"
             ".message-maintainer{border-left:4px solid #9f2d5a;}"
@@ -364,6 +400,12 @@ class AdminUiMixin:
         os_filter = query.get("os", [""])[0]
         status_filter = query.get("status", [""])[0]
         assignee_filter = query.get("assignee", [""])[0]
+        members = self.github_org_members()
+        include_me = (
+            self.identity.get("login", "")
+            if self.identity.get("via") == "github"
+            else ""
+        )
         sort = query.get("sort", ["received"])[0]
         if sort not in REPORT_SORT_FIELDS:
             sort = "received"
@@ -432,18 +474,6 @@ class AdminUiMixin:
             gpu_detail = " · ".join(
                 part for part in (item["gpu_driver"], item["gpu_api"]) if part
             )
-            description = (
-                html.escape(item["description"])
-                if item["description"]
-                else '<span class="muted">—</span>'
-            )
-            if item["notes"].strip():
-                note_text = item["notes"].strip()
-                if len(note_text) > 120:
-                    note_text = note_text[:120] + "…"
-                notes_preview = html.escape(note_text)
-            else:
-                notes_preview = '<span class="muted">—</span>'
             outcome = (
                 html.escape(item["outcome"])
                 if item["outcome"]
@@ -463,7 +493,8 @@ class AdminUiMixin:
                 f'{html.escape(item["status_label"])}</span>'
             )
             assignee = (
-                html.escape(item["assignee"])
+                f'<span class="assignee-cell">{self.render_avatar(item["assignee"])}'
+                f'<span>{html.escape(item["assignee"])}</span></span>'
                 if item["assignee"]
                 else '<span class="muted">—</span>'
             )
@@ -490,8 +521,6 @@ class AdminUiMixin:
                 + (f'<span class="sub">{html.escape(gpu_detail)}</span>' if gpu_detail else "")
                 + "</td>"
                 f'<td>{game}</td>'
-                f'<td class="desc">{description}</td>'
-                f'<td class="notes-preview">{notes_preview}</td>'
                 f'<td>{item["attachment_count"]}</td>'
                 f'<td>{log_count(item["log_warnings"], "warning")}</td>'
                 f'<td>{log_count(item["log_errors"], "error")}</td>'
@@ -530,8 +559,6 @@ class AdminUiMixin:
             + sort_header("OS", "os")
             + sort_header("GPU", "gpu")
             + sort_header("Game", "game")
-            + sort_header("Description", "description")
-            + sort_header("Notes", "notes")
             + sort_header("Images", "images")
             + sort_header("Warn", "warnings")
             + sort_header("Errors", "errors")
@@ -549,9 +576,9 @@ class AdminUiMixin:
             'placeholder="Search ID, OS, GPU, game, status, assignee, description...">'
             + select("kind", "Kind", kind, kind_options)
             + select("status", "Status", status_current, status_options)
-            + f'<label class="muted">Assignee <input type="text" name="assignee" '
-            f'value="{html.escape(assignee_filter)}" placeholder="GitHub login" maxlength="39">'
-            "</label>"
+            + self.render_member_menu(
+                assignee_filter, members, "Any assignee", include_me
+            )
             + select("os", "OS", os_filter, os_options)
             + extra_hidden
             + hidden_sort

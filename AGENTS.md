@@ -4,6 +4,10 @@ Read and follow the AI policy found in `docs/policies/AI.mdx`, and the coding po
 
 When the user asks, you may create local commits, open pull requests, or file issues on their behalf. Follow the [AI policy](docs/policies/AI.mdx) and use the [default PR template](.github/PULL_REQUEST_TEMPLATE.md) for pull requests. Push commits only when the user explicitly authorizes it.
 
+## Version control
+
+Use Git for version-control operations in this checkout.
+
 ## Fix what the checks find
 
 - Before you say you are done with a code change, its errors and warnings must be fixed. In Claude Code the [agent guard](docs/developer/agent-guard.mdx) hands them to you, and in OpenCode the [hook bridge](docs/developer/opencode-hooks.mdx) does; every other agent runs `python3 -I tools/agent-guard.py check` itself.
@@ -54,6 +58,12 @@ Use these as the primary Switch 2/NX2 HLE references before adding or changing h
 
 Mesa, the Vulkan spec, ScarletNX, xspe, ucas and Amberlith are read from local checkouts tracked in `tools/references.json`. Run `python3 -I tools/references.py status` to see where they are and whether they moved past the commit our facts were checked at, `grep <name> <pattern>` to search and `cite <name> <path>:<line>` for a permanent link. If one is missing or its drive is not mounted, tell the user; do not answer from memory as if it were verified. See `docs/developer/references.mdx`.
 
+## Desktop UI source map
+
+- Before changing a desktop UI control or page, consult [the UI source map](docs/developer/ui-map.mdx) and [file index](docs/developer/ui-file-index.mdx). Search by visible text or keyword with `python3 -I tools/ui_map.py find "<text>"`; follow the related files and page owners to the implementation and tests.
+- After changing an indexed UI file, review the map and run `python3 -I tools/ui_map.py update`, then `python3 -I tools/ui_map.py check`. For partially staged changes, use `update --staged` and stage both `tools/ui-map.json` and `docs/developer/ui-file-index.mdx` after review. The pre-commit hook checks the staged inventory; CI and the knowledge check check the working tree.
+- The index extracts static text and relationships; dynamically assembled labels and indirect behavior may require following the source beyond the search results.
+
 ## Where to start, by symptom
 
 | Symptom | Map section or skill | References |
@@ -90,11 +100,12 @@ Mesa, the Vulkan spec, ScarletNX, xspe, ucas and Amberlith are read from local c
 Documentation is part of the change, not a follow-up. Whenever a change alters
 user-visible or developer-facing behavior, settings, defaults, commands, paths,
 environment variables, or workflows, update the matching page under `docs/` in
-the same commit. If no page exists, add one and link it from `docs/index.mdx`
+the same commit. If no page exists, add one, add its doc id to
+`docs/_sidebars.json` under the right category, and link it from `docs/index.mdx`
 and the relevant user or developer index. Verify claims against the current
-source and run `python3 -I tools/knowledge.py check`, which finds paths, links, test
-tags and switches that no longer exist. All documentation content
-lives under `docs/`. The site rebuild runs through
+source and run `python3 -I tools/knowledge.py check`, which finds paths, links,
+sidebar gaps, test tags and switches that no longer exist. All documentation
+content lives under `docs/`. The site rebuild runs through
 `.github/workflows/docs-dispatch.yml` when documentation changes reach
 `nx2` or `nx2-experimental`.
 

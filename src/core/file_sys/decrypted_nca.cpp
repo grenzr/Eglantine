@@ -7,12 +7,11 @@
 #include <map>
 #include <optional>
 
-#include <openssl/evp.h>
-
 #include "common/alignment.h"
 #include "common/logging.h"
 #include "core/crypto/aes_util.h"
 #include "core/crypto/key_manager.h"
+#include "core/crypto/sha_util.h"
 #include "core/file_sys/card_image.h"
 #include "core/file_sys/decrypted_nca.h"
 #include "core/file_sys/fssystem/fssystem_aes_ctr_counter_extended_storage.h"
@@ -101,9 +100,8 @@ private:
 };
 
 bool Sha256(const void* data, std::size_t size, Hash& out) {
-    unsigned int length = 0;
-    return EVP_Digest(data, size, out.value.data(), &length, EVP_sha256(), nullptr) == 1 &&
-           length == out.value.size();
+    out.value = Core::Crypto::Sha256::Hash(data, size);
+    return true;
 }
 
 using RightsId = std::array<u8, NcaHeader::RightsIdSize>;

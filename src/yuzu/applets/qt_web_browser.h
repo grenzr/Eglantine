@@ -7,12 +7,16 @@
 #pragma once
 
 #include <atomic>
+#include <functional>
+#include <map>
 #include <thread>
 
 #include <QObject>
 
 #ifdef YUZU_USE_QT_WEB_ENGINE
-#include <QWebEngineView>
+#include <QQuickWidget>
+#include <QUrl>
+#include <QVariant>
 #endif
 
 #include "core/frontend/applets/web_browser.h"
@@ -44,22 +48,28 @@ enum class UserAgent {
     WifiWebAuthApplet,
 };
 
-class QWebEngineProfile;
-class QWebEngineSettings;
+class QQuickWebEngineProfile;
 
-class QtNXWebEngineView : public QWebEngineView {
+class QtNXWebEngineView : public QQuickWidget {
     Q_OBJECT
 
 public:
+    using ScriptCallback = std::function<void(const QVariant&)>;
+
     explicit QtNXWebEngineView(QWidget* parent, Core::System& system,
                                InputCommon::InputSubsystem* input_subsystem_);
     ~QtNXWebEngineView() override;
 
+    void RunJavaScript(const QString& source, ScriptCallback callback = {});
+
+    void setZoomFactor(qreal factor);
+
+    Q_INVOKABLE void scriptFinished(int token, const QVariant& result);
+    Q_INVOKABLE void windowCloseRequested(const QUrl& page_url);
+
     void LoadLocalWebPage(const std::string& main_url, const std::string& additional_args);
 
     void LoadExternalWebPage(const std::string& main_url, const std::string& additional_args);
-
-    void SetBackgroundColor(QColor color);
 
     void SetUserAgent(UserAgent user_agent);
 
@@ -105,6 +115,8 @@ private:
 
     void FocusFirstLinkElement();
 
+    void Load(const QUrl& url);
+
     InputCommon::InputSubsystem* input_subsystem;
     std::unique_ptr<UrlRequestInterceptor> url_interceptor;
     std::unique_ptr<InputInterpreter> input_interpreter;
@@ -114,8 +126,9 @@ private:
         Service::AM::Frontend::WebExitReason::EndButtonPressed};
     std::string last_url{"http://localhost/"};
     bool is_local{};
-    QWebEngineProfile* default_profile;
-    QWebEngineSettings* global_settings;
+    QQuickWebEngineProfile* default_profile;
+    std::map<int, ScriptCallback> script_callbacks;
+    int next_script_token{};
 };
 
 #endif

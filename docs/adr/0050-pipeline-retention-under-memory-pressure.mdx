@@ -1,0 +1,11 @@
+---
+title: Release cold preloaded graphics pipelines under host memory pressure
+---
+
+# Release cold preloaded graphics pipelines under host memory pressure
+
+Preloading graphics pipelines reduces compilation hitches but retains host and driver memory even for pipelines the current session has never used. Keeping every preloaded pipeline under memory pressure competes with guest memory and compiled CPU code.
+
+On hosts with at most 18 GiB of physical RAM, histories with more than 4,096 entries and at least 256 entries from the last session preload only those recent entries. The other cached pipelines remain available for on-demand builds, but are not built in the background. This avoids spending startup time and memory on older scenes; returning to those scenes can cause additional compilation pauses. Smaller histories retain their existing preload behavior.
+
+On the emulated Vulkan GPU, low host memory permits eviction after 600 frames of disuse, including pipelines preloaded but never used in this session. The current pipeline and recently used pipelines remain protected, and GPU work completes before retired pipelines are destroyed. A later draw can rebuild an evicted pipeline from the guest. The persistent pipeline cache is retained. This trades possible later compilation hitches for lower memory pressure; normal retention remains unchanged when memory is not low.

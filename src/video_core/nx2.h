@@ -25,9 +25,15 @@
 namespace Tegra {
 
 inline std::atomic<bool> g_nx2_ampere{false};
+inline std::atomic<bool> g_nx2_compute_mapping_sized{false};
 
 inline constexpr u64 Nx2WrittenPageBits = 12;
 inline std::array<std::atomic<u64>, (u64{1} << (36 - Nx2WrittenPageBits)) / 64> g_nx2_gpu_written_pages{};
+inline std::atomic<u64> g_nx2_gpu_written_generation{1};
+
+[[nodiscard]] inline u64 Nx2GpuWrittenGeneration() noexcept {
+    return g_nx2_gpu_written_generation.load(std::memory_order_acquire);
+}
 
 inline constexpr u64 Nx2WrittenRegionBits = 20;
 inline std::array<std::atomic<u64>, (u64{1} << (36 - Nx2WrittenRegionBits)) / 64>
@@ -37,6 +43,7 @@ inline void Nx2MarkGpuWritten(u64 device_address, u64 size) {
     if (size == 0) {
         return;
     }
+    bool added = false;
     {
         const u64 last_region =
             std::min<u64>((device_address + size - 1) >> Nx2WrittenRegionBits,
@@ -46,7 +53,9 @@ inline void Nx2MarkGpuWritten(u64 device_address, u64 size) {
             auto& word = g_nx2_gpu_written_regions[region / 64];
             const u64 bit = u64{1} << (region % 64);
             if ((word.load(std::memory_order_relaxed) & bit) == 0) {
-                word.fetch_or(bit, std::memory_order_relaxed);
+                if ((word.fetch_or(bit, std::memory_order_relaxed) & bit) == 0) {
+                    added = true;
+                }
             }
         }
     }
@@ -58,9 +67,14 @@ inline void Nx2MarkGpuWritten(u64 device_address, u64 size) {
         const u64 mask = (bits == 64 ? ~u64{0} : (u64{1} << bits) - 1) << first_bit;
         auto& word = g_nx2_gpu_written_pages[page / 64];
         if ((word.load(std::memory_order_relaxed) & mask) != mask) {
-            word.fetch_or(mask, std::memory_order_relaxed);
+            if ((word.fetch_or(mask, std::memory_order_relaxed) & mask) != mask) {
+                added = true;
+            }
         }
         page += bits;
+    }
+    if (added) {
+        g_nx2_gpu_written_generation.fetch_add(1, std::memory_order_release);
     }
 }
 
@@ -215,6 +229,7 @@ inline void Nx2ClearGpuWrittenPages() {
         word.store(0, std::memory_order_relaxed);
     }
     g_nx2_has_command_list_pages.store(false, std::memory_order_relaxed);
+    g_nx2_gpu_written_generation.fetch_add(1, std::memory_order_release);
     for (auto& word : g_nx2_graphics_writer_shaders) {
         word.store(0, std::memory_order_relaxed);
     }
@@ -271,6 +286,34 @@ inline void Nx2ClearAsyncReports() {
         return false;
     }
     return (g_nx2_gpu_written_pages[page / 64].load(std::memory_order_relaxed) >> (page % 64)) & 1;
+}
+
+[[nodiscard]] inline bool Nx2MayBeGpuWritten(u64 device_address, u64 size) {
+    if (size == 0) {
+        return false;
+    }
+    const u64 first = device_address >> Nx2WrittenPageBits;
+    const u64 last = (device_address + size - 1) >> Nx2WrittenPageBits;
+    if (last < first || last >= g_nx2_gpu_written_pages.size() * 64) {
+        return true;
+    }
+    const u64 first_word = first >> 6;
+    const u64 last_word = last >> 6;
+    const u64 first_mask = ~u64{0} << (first & 63);
+    const u64 last_mask = ~u64{0} >> (63 - (last & 63));
+    if (first_word == last_word) [[likely]] {
+        return (g_nx2_gpu_written_pages[first_word].load(std::memory_order_relaxed) &
+                (first_mask & last_mask)) != 0;
+    }
+    if ((g_nx2_gpu_written_pages[first_word].load(std::memory_order_relaxed) & first_mask) != 0) {
+        return true;
+    }
+    for (u64 w = first_word + 1; w < last_word; ++w) {
+        if (g_nx2_gpu_written_pages[w].load(std::memory_order_relaxed) != 0) {
+            return true;
+        }
+    }
+    return (g_nx2_gpu_written_pages[last_word].load(std::memory_order_relaxed) & last_mask) != 0;
 }
 
 inline constexpr size_t Nx2MaxSemaphoreRegions = 32;
@@ -510,6 +553,33 @@ inline std::vector<std::pair<u64, u64>> Nx2SparseDataRanges(u64 gpu_address, u64
         }
     }
     return ranges;
+}
+
+inline bool Nx2InSparseRegionUnion(u64 gpu_address, u64 size) {
+    if (size == 0 || gpu_address + size <= g_nx2_sparse_low.load(std::memory_order_relaxed) ||
+        gpu_address >= g_nx2_sparse_high.load(std::memory_order_relaxed)) [[likely]] {
+        return false;
+    }
+    std::scoped_lock lk{g_nx2_sparse_state_mutex};
+    auto it = g_nx2_sparse_state.upper_bound(gpu_address);
+    if (it == g_nx2_sparse_state.begin()) {
+        return false;
+    }
+    --it;
+    u64 current = gpu_address;
+    const u64 end = gpu_address + size;
+    while (current < end) {
+        if (it == g_nx2_sparse_state.end()) {
+            return false;
+        }
+        const u64 region_end = it->first + it->second.size;
+        if (current < it->first || current >= region_end) {
+            return false;
+        }
+        current = region_end;
+        ++it;
+    }
+    return true;
 }
 
 inline bool Nx2InSparseRegion(u64 gpu_address, u64 size) {

@@ -9,27 +9,30 @@ C.CheckBox {
 
     property string toolTip: ""
     property Item tooltipHost: null
+    property color labelColor: theme.text
+    property color indicatorBorderColor: theme.controlBorder
+    property color indicatorFocusColor: root.checked ? theme.highlightedText : theme.focus
 
     hoverEnabled: true
     padding: 0
-    spacing: 8
+    spacing: theme.spacing
     font.pixelSize: theme.fontSize
 
     indicator: Rectangle {
-        implicitWidth: 16
-        implicitHeight: 16
+        implicitWidth: theme.indicatorSize
+        implicitHeight: theme.indicatorSize
         x: root.leftPadding
         y: root.topPadding + (root.availableHeight - height) / 2
-        radius: 4
-        color: theme.base
-        border.width: root.visualFocus ? 2 : 1
-        border.color: !root.enabled ? theme.midlight
-                                    : (root.checked || root.hovered ? theme.highlight : theme.mid)
+        radius: theme.smallRadius
+        color: root.checked ? (root.enabled ? theme.highlight : theme.disabledText) : theme.base
+        border.width: root.visualFocus ? theme.focusWidth : (theme.border.a > 0 ? 1 : 0)
+        border.color: root.visualFocus ? root.indicatorFocusColor
+                                       : (root.enabled ? root.indicatorBorderColor : theme.border)
         Text {
             anchors.centerIn: parent
             visible: root.checked
             text: "\u2713"
-            color: root.enabled ? theme.highlight : theme.disabledText
+            color: root.enabled ? theme.highlightedText : theme.base
             font.pixelSize: 12
             font.bold: true
         }
@@ -42,21 +45,12 @@ C.CheckBox {
             x: root.indicator.width + root.spacing
             width: Math.max(0, root.width - x)
             text: root.text
-            color: root.enabled ? theme.text : theme.disabledText
-            font.pixelSize: theme.fontSize
+            color: root.enabled ? root.labelColor : theme.disabledText
+            font: root.font
             wrapMode: Text.WordWrap
             verticalAlignment: Text.AlignVCenter
         }
     }
 
-    HoverHandler {
-        id: hover
-    }
-
-    SettingsToolTip {
-        host: root.tooltipHost ? root.tooltipHost : root.parent
-        anchorItem: root
-        active: hover.hovered && root.toolTip.length > 0
-        text: root.toolTip
-    }
+    ControlToolTip { control: root }
 }

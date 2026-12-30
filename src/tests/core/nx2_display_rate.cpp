@@ -72,7 +72,8 @@ TEST_CASE("NX2 display rate: the vi2 save state keeps the rate and reads older s
         saved.version = version;
         auto writer = Common::SaveState::Archive::ForWrite();
         REQUIRE(saved.Serialize(writer));
-        auto reader = Common::SaveState::Archive::ForRead(writer.TakeBuffer());
+        const auto buffer = writer.TakeBuffer();
+        auto reader = Common::SaveState::Archive::ForRead(buffer);
         Nx2Vi2State loaded{};
         REQUIRE(loaded.Serialize(reader));
         REQUIRE(reader.Remaining() == 0);

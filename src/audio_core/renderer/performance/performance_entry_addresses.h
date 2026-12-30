@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "audio_core/common/common.h"
+#include "audio_core/common.h"
 
 namespace AudioCore::Renderer {
 

@@ -21,6 +21,7 @@
 
 #include "common/background_writer.h"
 #include "common/loading_signal.h"
+#include "common/switches.h"
 #include "common/logging.h"
 #include "common/polyfill_thread.h"
 #include "common/thread.h"
@@ -34,16 +35,13 @@ namespace Common::FrameStats {
 namespace {
 
 const char* Env() {
-    const char* value = std::getenv("EDEN_NX2_FRAME_STATS");
+    const char* value = Common::Switch::Get("EDEN_NX2_FRAME_STATS");
     return (value == nullptr || value[0] == '\0' || (value[0] == '0' && value[1] == '\0')) ? nullptr
                                                                                               : value;
 }
 
 double NanosecondsPerTick() {
 #if defined(__x86_64__) || defined(_M_X64)
-    if (Env() == nullptr) {
-        return 0.0;
-    }
     const auto begin = std::chrono::steady_clock::now();
     const u64 first = Detail::Ticks();
     auto now = begin;
@@ -164,14 +162,23 @@ void FlushWindow(State& state) {
 namespace Detail {
 std::atomic<u64> g_present_count{};
 std::atomic<u64> g_last_present_ns{};
-const bool g_enabled = Env() != nullptr;
-const double g_ns_per_tick = NanosecondsPerTick();
+std::atomic<bool> g_enabled{};
+std::atomic<double> g_ns_per_tick{1.0};
 std::array<std::atomic<u64>, CauseCount> g_stall_ns{};
 std::array<std::atomic<u64>, CounterCount> g_counters{};
 std::atomic<u64> g_present_crop{};
 }
 
 namespace {
+
+const Common::Switch::Latch g_enabled_latch{[] {
+    const bool enabled = Env() != nullptr;
+    if (enabled) {
+        static const double ns_per_tick = NanosecondsPerTick();
+        Detail::g_ns_per_tick.store(ns_per_tick, std::memory_order_relaxed);
+    }
+    Detail::g_enabled.store(enabled, std::memory_order_relaxed);
+}};
 
 std::array<IdleClock, GuestCores> g_guest_idle{};
 
@@ -389,7 +396,7 @@ std::optional<SlowFrameTracker::Slow> SlowFrameTracker::Note(u32 frame_us, u64 n
 }
 
 void NotePresentCrop(u32 width, u32 height) {
-    if (Detail::g_enabled) {
+    if (Enabled()) {
         Detail::g_present_crop.store(u64{width} << 32 | height, std::memory_order_relaxed);
     }
 }
@@ -406,7 +413,7 @@ void OnPresent(std::chrono::steady_clock::time_point now) {
     SampleGuest();
     NoteAlwaysOn(now, present);
     StartGpuMonitor();
-    if (!Detail::g_enabled) {
+    if (!Enabled()) {
         return;
     }
     State& state = GetState();
@@ -521,7 +528,7 @@ u64 LastPresentNs() noexcept {
 }
 
 void DumpNow(const std::filesystem::path& directory) {
-    if (!Detail::g_enabled) {
+    if (!Enabled()) {
         return;
     }
     State& state = GetState();

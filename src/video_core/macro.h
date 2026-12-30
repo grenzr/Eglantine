@@ -247,6 +247,11 @@ struct MacroEngine {
 
 };
 
+struct NativeMacroStarts {
+    std::array<u32, 0x80> starts{};
+    std::array<u8, 0x80> bound{};
+};
+
 struct NativeMacroContext {
     MacroEngine engine{true};
     std::array<u32, 0x80> positions{};

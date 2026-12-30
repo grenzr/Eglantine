@@ -5,15 +5,17 @@
 
 #include "qt_common/abstract/progress.h"
 
-#include <QProgressDialog>
+class QWidget;
+class QmlProgressDialog;
 
 namespace QtCommon::Frontend {
 
-class WidgetsProgressDialog : public QtProgressDialog {
+class QmlFrontendProgressDialog : public QtProgressDialog {
     Q_OBJECT
 public:
-    WidgetsProgressDialog(const QString& labelText, const QString& cancelButtonText, int minimum,
-                          int maximum, QWidget* parent = nullptr, Qt::WindowFlags f = {});
+    QmlFrontendProgressDialog(const QString& labelText, const QString& cancelButtonText,
+                              int minimum, int maximum, QWidget* parent = nullptr,
+                              Qt::WindowFlags f = {});
 
     bool wasCanceled() const override;
     void setWindowModality(Qt::WindowModality modality) override;
@@ -31,7 +33,6 @@ public slots:
     void show() override;
 
 private:
-    QProgressDialog* m_dialog;
+    QmlProgressDialog* m_dialog;
 };
-
 }

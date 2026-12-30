@@ -16,11 +16,27 @@
 
 Launch Eglantine with a fresh configuration. The Quick Start window opens before the main window. Use **Next** and **Back**, or click a step in the sidebar. **Add Folder...** opens the game-folder chooser. **Import data** runs the selected emulator import. **Finish** saves the choices. Reopen with **Help → Quick Start...**.
 
-## Driving it
+## Driving it with quickstart-ui-tests
 
-The QML Quick Start dialog has no dedicated widget test target. Open it with
-`--quickstart` (or a fresh configuration) and verify the pages, import state,
-theme preview restore, game list refresh and settings save path.
+The wizard is `qrc:/qml/QuickStart.qml` hosted in a `QQuickWidget`
+(`quickStartView`) inside `QuickStartDialog`; all state and actions live in
+`QuickStartModel`, exposed to QML as the `quickStart` context property. The
+tests drive the model (the same calls the QML buttons make) and check that the
+QML loads without errors. Build and run:
+
+```sh
+cmake -S . -B build -DYUZU_QT_UI_TESTS=ON
+cmake --build build --target quickstart-ui-tests
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+  EGLANTINE_UI_EVIDENCE_DIR=/tmp/eglantine-quickstart-ui \
+  ./build/bin/quickstart-ui-tests
+```
+
+The executable creates its own temporary `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME` and working directory before calling `Common::FS::CreateEdenPaths()`, so it never reads or writes the user's real Eglantine or legacy emulator data. Test functions: `dialogLoadsQmlWizard`, `controllerIconsAndAccessibility`, `wizardAppliesSettingsAndNavigates`, `unchangedControllerIsNotApplied`, `importShowsBusyAndErrorStates`, `cancelRestoresThemePreview`, `gamesRefreshShowsScanningAndResults`, `configReloadReplacesListValues`, `themePreviewsApplyAcrossThemes`.
+
+Selectors: dialog `quickStartDialog` (title `Quick Start`), view `quickStartView`, model context property `quickStart`. Model API used by the QML and the tests: `steps`, `themes`, `emulators`, `gameFolders`, `games`, `controllers`, `startImport`, `setImportStrategy`, `installKeys`, `installFirmwareFolder`, `installFirmwareZip`, `previewTheme`, `finish`, `skip`.
+
+Evidence in `EGLANTINE_UI_EVIDENCE_DIR`: `quickstart-welcome.png`, `quickstart-import-failed.png`, the five `quickstart-theme-<id>.png` captures and `quickstart.txt`.
 
 ## Production wiring
 
@@ -29,8 +45,8 @@ theme preview restore, game list refresh and settings save path.
 ## Gotchas
 
 - The wizard is disabled while emulation is running and during game boot.
-- The theme preview changes real `UISettings::values.theme` and calls `UpdateUITheme()`; `QuickStartDialog::reject()` restores the preview base theme.
-- Import completion is reported on the main thread after `ReloadAfterImport()`; do not navigate or close while `quickImportProgress` is visible.
+- The theme preview changes real `UISettings::values.theme` and calls `UpdateUITheme()`; `QuickStartDialog::reject()` restores the preview base theme through `QuickStartModel::skip()`.
+- Import completion is reported on the main thread after `ReloadAfterImport()`; the dialog ignores close and Escape while `QuickStartModel::importing()` is true.
 - `QtConfig::ReloadAllValues()` clears list-like UI settings before reading, otherwise imported game folders, favorites, shortcuts and skipped prompts accumulate.
 - The Firmware & keys page is optional and never required to finish; Switch 2 games do not need keys or firmware. Installing keys refreshes the games list.
 - Documentation screenshots live in `docs/user/images/first-run/` and are embedded in `docs/user/FirstRun.mdx`; update them when the Quick Start pages change.

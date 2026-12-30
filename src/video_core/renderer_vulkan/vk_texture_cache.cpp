@@ -27,6 +27,7 @@
 #include "common/game_presets.h"
 #include "common/literals.h"
 #include "common/settings.h"
+#include "common/switches.h"
 
 #include "video_core/renderer_vulkan/vk_texture_cache.h"
 #include "video_core/vr_replay_plan.h"
@@ -216,7 +217,7 @@ enum class SparseTilesMode {
 
 [[nodiscard]] SparseTilesMode SparseTilesModeOf(const Device& device) {
     static const char force_aliased = [] {
-        const char* value = std::getenv("EDEN_NX2_SPARSE_ALIASED");
+        const char* value = Common::Switch::Get("EDEN_NX2_SPARSE_ALIASED");
         return value == nullptr ? '\0' : value[0];
     }();
     if (!device.IsSparseResidencyImage2DSupported()) {
@@ -334,7 +335,7 @@ constexpr std::array<VkFormat, 2> OpaqueAstcViewFormats{VK_FORMAT_BC1_RGBA_UNORM
 
 [[nodiscard]] u64 TrimmedAstcArrayLimit(const Device& device) {
     static const u64 forced = [] {
-        const char* value = std::getenv("EDEN_NX2_ASTC_ARRAY_MIB");
+        const char* value = Common::Switch::Get("EDEN_NX2_ASTC_ARRAY_MIB");
         return value != nullptr ? std::strtoull(value, nullptr, 10) << 20 : 0ULL;
     }();
     if (forced != 0) {
@@ -1165,7 +1166,7 @@ void UseBc3ForSwitch2OnSmallCards(const Device& device) {
     }
     const u64 budget = device.GetDeviceMemoryBudget();
     const u64 memory = budget != 0 ? budget : device.GetDeviceLocalMemory();
-    const char* keep = std::getenv("EDEN_NX2_KEEP_ASTC");
+    const char* keep = Common::Switch::Get("EDEN_NX2_KEEP_ASTC");
     if (memory >= 20_GiB || (keep != nullptr && keep[0] == '1')) {
         return;
     }
@@ -1200,7 +1201,7 @@ TextureCacheRuntime::TextureCacheRuntime(const Device& device_, Scheduler& sched
                                     compute_pass_descriptor_queue);
             const bool amd_proprietary = device.GetDriverID() == VK_DRIVER_ID_AMD_PROPRIETARY;
             bool fused = !amd_proprietary;
-            if (const char* fusion = std::getenv("EDEN_NX2_ASTC_FUSED"); fusion != nullptr) {
+            if (const char* fusion = Common::Switch::Get("EDEN_NX2_ASTC_FUSED"); fusion != nullptr) {
                 fused = fusion[0] != '0';
             } else if (amd_proprietary) {
                 LOG_WARNING(Render_Vulkan,
@@ -1585,7 +1586,7 @@ void TextureCacheRuntime::EraseResolveShadow(VkImage msaa_image) {
 }
 
 void TextureCacheRuntime::BarrierFeedbackLoop() {
-    static const bool always = std::getenv("EDEN_NX2_FEEDBACK_ALWAYS") != nullptr;
+    static const bool always = Common::Switch::Get("EDEN_NX2_FEEDBACK_ALWAYS") != nullptr;
     if (!always && scheduler.IsRenderPassActive() && !scheduler.RenderPassWroteDepthStencil()) {
         return;
     }
@@ -1737,7 +1738,7 @@ void TextureCacheRuntime::ReinterpretImage(Image& dst, Image& src,
 
 bool TextureCacheRuntime::WantsTemporalUpscaleDepth() const {
     static const bool force_standin = [] {
-        const char* const value = std::getenv("EDEN_NX2_DLSS_REPLACEMENT");
+        const char* const value = Common::Switch::Get("EDEN_NX2_DLSS_REPLACEMENT");
         return value && std::string_view{value} == "standin";
     }();
     return !force_standin && !fsr3_unsupported;
@@ -1750,7 +1751,7 @@ bool TextureCacheRuntime::UsesNvidiaDlss() const {
     }
 #ifdef EGLANTINE_STREAMLINE
     static const bool force_fsr = [] {
-        const char* const value = std::getenv("EDEN_NX2_DLSS_REPLACEMENT");
+        const char* const value = Common::Switch::Get("EDEN_NX2_DLSS_REPLACEMENT");
         return value && std::string_view{value} == "fsr";
     }();
     return !force_fsr && !dlss_unsupported && Streamline::IsDlssAvailable();
@@ -1828,7 +1829,7 @@ bool TextureCacheRuntime::UpscaleWithFsr3(Framebuffer* dst_framebuffer, ImageVie
             return false;
         }
     }
-    static const char* const sharpen_override = std::getenv("EDEN_NX2_TEMPORAL_SHARPEN");
+    static const char* const sharpen_override = Common::Switch::Get("EDEN_NX2_TEMPORAL_SHARPEN");
     const int slider = Settings::values.fsr_sharpening_slider.GetValue();
     bool sharpen =
         slider < 200 && Settings::GetCurrentProgramID() != VideoCommon::LegendsZA::ProgramId;
@@ -1905,7 +1906,7 @@ void TextureCacheRuntime::DrawUpscaledOutput(Framebuffer* dst_framebuffer, VkIma
 #ifdef EGLANTINE_STREAMLINE
 StreamlineDlssUpscaler* TextureCacheRuntime::DlssUpscaler() {
     static const bool force_fsr = [] {
-        const char* const value = std::getenv("EDEN_NX2_DLSS_REPLACEMENT");
+        const char* const value = Common::Switch::Get("EDEN_NX2_DLSS_REPLACEMENT");
         return value && std::string_view{value} == "fsr";
     }();
     if (force_fsr || dlss_unsupported) {
@@ -2285,7 +2286,7 @@ bool TextureCacheRuntime::TemporalUpscale(Framebuffer* dst_framebuffer, ImageVie
         .end = {static_cast<s32>(output_extent.width), static_cast<s32>(output_extent.height)},
     };
     const auto tuned = [](const char* name, f32 fallback) {
-        const char* value = std::getenv(name);
+        const char* value = Common::Switch::Find(name);
         return value ? static_cast<f32>(std::strtod(value, nullptr)) : fallback;
     };
     static const f32 current_weight = tuned("EDEN_NX2_TEMPORAL_WEIGHT", 0.1f);
@@ -2302,7 +2303,7 @@ bool TextureCacheRuntime::TemporalUpscale(Framebuffer* dst_framebuffer, ImageVie
                                       kernel_scale, clip_width, clip_motion, kernel_motion,
                                       render_size, {output_extent.width, output_extent.height},
                                       {history_size.width, history_size.height});
-    static const char* const sharpen_override = std::getenv("EDEN_NX2_TEMPORAL_SHARPEN");
+    static const char* const sharpen_override = Common::Switch::Get("EDEN_NX2_TEMPORAL_SHARPEN");
     const int slider = Settings::values.fsr_sharpening_slider.GetValue();
     bool sharpen =
         slider < 200 && Settings::GetCurrentProgramID() != VideoCommon::LegendsZA::ProgramId;
@@ -2971,7 +2972,7 @@ void TextureCacheRuntime::LogMemoryStatistics() const {
 
 bool TextureCacheRuntime::UseOpaqueAstcFormat() const {
     static const bool enabled = [] {
-        const char* value = std::getenv("EDEN_NX2_ASTC_BC1");
+        const char* value = Common::Switch::Get("EDEN_NX2_ASTC_BC1");
         return value == nullptr || value[0] != '0';
     }();
     return enabled && !device.IsOptimalAstcSupported() &&
@@ -5004,7 +5005,7 @@ Sampler::Sampler(TextureCacheRuntime& runtime, const Tegra::Texture::TSCEntry& t
     if (tsc.mipmap_filter != TextureMipmapFilter::None) {
         min_lod = tsc.MinLod();
         max_lod = tsc.MaxLod();
-        if (static const bool force_lod0 = std::getenv("EDEN_NX2_FORCE_LOD0") != nullptr; force_lod0) {
+        if (static const bool force_lod0 = Common::Switch::Get("EDEN_NX2_FORCE_LOD0") != nullptr; force_lod0) {
             min_lod = 0.0f;
             max_lod = 0.25f;
         }
@@ -5422,7 +5423,7 @@ struct TranscodeMeter {
 
     void Note(u64 traffic, u64 output, bool was_chunked, u64 in_flight, u64 resident) {
         static const bool enabled = [] {
-            const char* value = std::getenv("EDEN_NX2_TRANSCODE_LOG");
+            const char* value = Common::Switch::Get("EDEN_NX2_TRANSCODE_LOG");
             return value == nullptr || value[0] != '0';
         }();
         if (!enabled) {

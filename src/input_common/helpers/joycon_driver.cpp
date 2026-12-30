@@ -10,6 +10,7 @@
 #include "common/logging.h"
 #include "common/scope_exit.h"
 #include "common/swap.h"
+#include "common/switches.h"
 #include "common/thread.h"
 #include "input_common/helpers/joycon_driver.h"
 #include "input_common/helpers/joycon_protocol/calibration.h"
@@ -49,7 +50,7 @@ Common::Input::DriverResult JoyconDriver::RequestDeviceAccess(SDL_hid_device_inf
         return Common::Input::DriverResult::UnsupportedControllerType;
     }
 
-    const char* keep_alive_port = std::getenv("EGLANTINE_RIGHT_JOYCON_KEEPALIVE_PORT");
+    const char* keep_alive_port = Common::Switch::Get("EGLANTINE_RIGHT_JOYCON_KEEPALIVE_PORT");
     keep_alive = handle_device_type == ControllerType::Right && keep_alive_port &&
                  std::to_string(port) == keep_alive_port &&
                  device_info->bus_type != SDL_HID_API_BUS_USB;

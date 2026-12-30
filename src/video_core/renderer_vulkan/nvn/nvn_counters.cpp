@@ -14,7 +14,6 @@
 #include "common/loading_signal.h"
 #include "common/logging.h"
 #include "common/settings.h"
-#include "core/det_mode.h"
 #include "video_core/host_shaders/nvn_counter_comp_spv.h"
 #include "video_core/nvn/guest_memory.h"
 #include "video_core/nvn/timestamp_mode.h"
@@ -43,7 +42,7 @@ void Barrier(vk::CommandBuffer cmd, VkPipelineStageFlags src_stage, VkPipelineSt
         const char* const value = std::getenv("EDEN_NX2_NVN_TS_IDLE");
         return value == nullptr || std::string_view{value} != "count";
     }();
-    return enabled && !Core::Det::ModeActive() &&
+    return enabled && !false &&
            VideoCommon::Nvn::CurrentTimestampMode() == VideoCommon::Nvn::TimestampMode::Real;
 }
 
@@ -102,7 +101,7 @@ CounterEngine::CounterEngine(
         valid_bits = families[device.GetGraphicsFamily()].timestampValidBits;
     }
     timestamp_mask = valid_bits >= 64 ? ~u64{0} : (u64{1} << valid_bits) - 1;
-    wants_gpu_spans.store(timestamp_mask != 0 && !Core::Det::ModeActive(),
+    wants_gpu_spans.store(timestamp_mask != 0 && !false,
                           std::memory_order_relaxed);
 
     VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
@@ -718,7 +717,7 @@ void CounterEngine::CompleteReports(CounterFlight& flight, VideoCommon::Nvn::Gue
         VideoCommon::Nvn::CurrentTimestampMode() == VideoCommon::Nvn::TimestampMode::Legacy;
     const bool switch2 = Settings::CurrentProgramIsSwitch2();
     const auto clock = Settings::values.gpu_clock.GetValue();
-    const bool deterministic = Core::Det::ModeActive();
+    const bool deterministic = false;
     std::unique_lock timestamp_lock{timestamp_mutex, std::defer_lock};
     if (!flight.timestamps.empty()) {
         timestamp_lock.lock();

@@ -218,6 +218,9 @@ protected:
 template <>
 void Setting<CpuBackend, true>::LoadString(const std::string& input);
 
+template <>
+void Setting<RendererBackend, true>::LoadString(const std::string& input);
+
 template <typename Type, bool ranged = false>
 class SwitchableSetting : virtual public Setting<Type, ranged> {
 public:

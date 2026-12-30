@@ -81,7 +81,7 @@ VIDEO_DECODE_PREFIXES = (
 )
 WAIT_FUNCTIONS = (
     ("src/core/hle/kernel/physical_core.cpp", "PhysicalCore::Idle"),
-    ("src/core/cpu_manager.cpp", "CpuManager::MultiCoreRunIdleThread"),
+    ("src/core/cpu_manager.cpp", "CpuManager::RunIdleThread"),
     ("src/core/hle/kernel/k_spin_lock.cpp", "KSpinLock::Lock"),
     ("src/common/helper_team.cpp", "SpinPause"),
     ("src/common/progress_counter.h", "CpuRelax"),

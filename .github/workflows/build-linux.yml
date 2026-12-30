@@ -110,7 +110,7 @@ jobs:
             sudo autoconf cmake git glslang-tools libglu1-mesa-dev \
             libpulse-dev libtool libudev-dev libxkbcommon-x11-0 \
             mesa-common-dev nasm ninja-build qt6-base-private-dev qt6-declarative-dev \
-            qt6-charts-dev qt6-tools-dev libdrm-dev libx11-dev \
+            qt6-tools-dev libdrm-dev libx11-dev \
             pkg-config zlib1g-dev libva-dev libvdpau-dev \
             spirv-tools spirv-headers libusb-1.0-0-dev libdbus-1-dev \
             libboost-dev libboost-fiber-dev libboost-context-dev \
@@ -126,7 +126,6 @@ jobs:
           host: linux
           target: desktop
           arch: linux_gcc_64
-          modules: qtcharts
           cache: true
 
       - name: Install Qt on Linux ARM64
@@ -137,7 +136,6 @@ jobs:
           host: linux_arm64
           target: desktop
           arch: linux_gcc_arm64
-          modules: qtcharts
           cache: true
 
       # Every Linux build uses the pinned Clang from the LLVM apt repo: Ubuntu's own clang 18 cannot
@@ -190,8 +188,6 @@ jobs:
             -DYUZU_USE_BUNDLED_SDL3=ON
             -DYUZU_USE_BUNDLED_OPENSSL=ON
             -DYUZU_USE_BUNDLED_FFMPEG=ON
-            -DVulkanHeaders_FORCE_BUNDLED=ON
-            -DVulkanUtilityLibraries_FORCE_BUNDLED=ON
             -DENABLE_QT_TRANSLATION=ON
             "-DENABLE_UPDATE_CHECKER=$UPDATE_CHECKER"
             -DEGLANTINE_UPDATE_REPO=${{ github.repository }}

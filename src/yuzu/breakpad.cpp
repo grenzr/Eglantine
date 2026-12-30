@@ -56,10 +56,10 @@ void InstallCrashHandler() {
 #if defined(_WIN32)
     static google_breakpad::ExceptionHandler eh{
         dump_path, nullptr,
-        [](const wchar_t*, const wchar_t*, void*, EXCEPTION_POINTERS*, MDRawAssertionInfo*,
-           bool) {
-            Common::CrashRecord::WriteHere(Common::CrashRecord::Kind::Crash,
-                                           std::source_location::current(), "minidump");
+        [](const wchar_t*, const wchar_t*, void*, EXCEPTION_POINTERS* exception,
+           MDRawAssertionInfo*, bool) {
+            Common::CrashRecord::WriteException(Common::CrashRecord::Kind::Crash, exception,
+                                                "minidump");
             return true;
         },
         nullptr, google_breakpad::ExceptionHandler::HANDLER_ALL};

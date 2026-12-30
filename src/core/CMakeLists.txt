@@ -17,8 +17,8 @@ add_library(core STATIC
     arm/exclusive_monitor.h
     arm/symbols.cpp
     arm/symbols.h
-    constants.cpp
     constants.h
+    constants.lisp
     core.cpp
     core.h
     game_settings.cpp
@@ -39,8 +39,6 @@ add_library(core STATIC
     host_wait_margin.h
     cpu_manager.cpp
     cpu_manager.h
-    det_mode.cpp
-    det_mode.h
     late_frame_watch.cpp
     late_frame_watch.h
     launch_params.cpp
@@ -84,6 +82,10 @@ add_library(core STATIC
     crypto/ncz_decompressor.h
     crypto/partition_data_manager.cpp
     crypto/partition_data_manager.h
+    crypto/sha_util.cpp
+    crypto/sha_util.h
+    crypto/xspe_crypto.cpp
+    crypto/xspe_crypto.h
     crypto/xts_encryption_layer.cpp
     crypto/xts_encryption_layer.h
     debugger/debugger.cpp
@@ -126,12 +128,10 @@ add_library(core STATIC
     file_sys/fs_path_utility.h
     file_sys/fs_save_data_types.h
     file_sys/fs_string_util.h
-    file_sys/fsa/fs_i_directory.h
-    file_sys/fsa/fs_i_file.h
-    file_sys/fsa/fs_i_filesystem.h
+    file_sys/fsa.h
     file_sys/fsmitm_romfsbuild.cpp
     file_sys/fsmitm_romfsbuild.h
-    file_sys/fssrv/fssrv_sf_path.h
+    file_sys/fssrv.h
     file_sys/fssystem/fs_i_storage.h
     file_sys/fssystem/fs_types.h
     file_sys/fssystem/fssystem_aes_ctr_counter_extended_storage.cpp
@@ -183,6 +183,7 @@ add_library(core STATIC
     file_sys/nca_metadata.h
     file_sys/partition_filesystem.cpp
     file_sys/partition_filesystem.h
+    file_sys/xspe_pfs.h
     file_sys/patch_manager.cpp
     file_sys/patch_manager.h
     file_sys/program_metadata.cpp
@@ -208,30 +209,8 @@ add_library(core STATIC
     file_sys/sdmc_factory.h
     file_sys/submission_package.cpp
     file_sys/submission_package.h
-    file_sys/system_archive/data/font_chinese_simplified.cpp
-    file_sys/system_archive/data/font_chinese_simplified.h
-    file_sys/system_archive/data/font_chinese_traditional.cpp
-    file_sys/system_archive/data/font_chinese_traditional.h
-    file_sys/system_archive/data/font_extended_chinese_simplified.cpp
-    file_sys/system_archive/data/font_extended_chinese_simplified.h
-    file_sys/system_archive/data/font_korean.cpp
-    file_sys/system_archive/data/font_korean.h
-    file_sys/system_archive/data/font_nintendo_extended.cpp
-    file_sys/system_archive/data/font_nintendo_extended.h
-    file_sys/system_archive/data/font_standard.cpp
-    file_sys/system_archive/data/font_standard.h
-    file_sys/system_archive/mii_model.cpp
-    file_sys/system_archive/mii_model.h
-    file_sys/system_archive/ng_word.cpp
-    file_sys/system_archive/ng_word.h
-    file_sys/system_archive/shared_font.cpp
-    file_sys/system_archive/shared_font.h
-    file_sys/system_archive/system_archive.cpp
-    file_sys/system_archive/system_archive.h
-    file_sys/system_archive/system_version.cpp
-    file_sys/system_archive/system_version.h
-    file_sys/system_archive/time_zone_binary.cpp
-    file_sys/system_archive/time_zone_binary.h
+    file_sys/system_archive.cpp
+    file_sys/system_archive.h
     file_sys/vfs/vfs.cpp
     file_sys/vfs/vfs.h
     file_sys/vfs/vfs_cached.cpp
@@ -278,11 +257,8 @@ add_library(core STATIC
     frontend/graphics_context.h
     hle/api_version.h
     hle/ipc.h
-    hle/kernel/board/nintendo/nx/k_memory_layout.cpp
-    hle/kernel/board/nintendo/nx/k_memory_layout.h
-    hle/kernel/board/nintendo/nx/k_system_control.cpp
-    hle/kernel/board/nintendo/nx/k_system_control.h
-    hle/kernel/board/nintendo/nx/secure_monitor.h
+    hle/kernel/board.cpp
+    hle/kernel/board.h
     hle/kernel/code_set.cpp
     hle/kernel/code_set.h
     hle/kernel/global_scheduler_context.cpp
@@ -497,660 +473,117 @@ add_library(core STATIC
     hle/nvn/sdk_impl_table.h
     hle/nvn/thunk_encoding.cpp
     hle/nvn/thunk_encoding.h
-    hle/service/acc/acc.cpp
-    hle/service/acc/acc.h
-    hle/service/acc/async_context.cpp
-    hle/service/acc/async_context.h
-    hle/service/acc/errors.h
-    hle/service/acc/profile_manager.cpp
-    hle/service/acc/profile_manager.h
-    hle/service/am/am.cpp
-    hle/service/am/am.h
-    hle/service/am/am_results.h
-    hle/service/am/am_types.h
-    hle/service/am/applet.cpp
-    hle/service/am/applet.h
-    hle/service/am/applet_manager.cpp
-    hle/service/am/applet_data_broker.cpp
-    hle/service/am/applet_data_broker.h
-    hle/service/am/applet_manager.h
-    hle/service/am/button_poller.cpp
-    hle/service/am/button_poller.h
-    hle/service/am/display_layer_manager.cpp
-    hle/service/am/display_layer_manager.h
-    hle/service/am/event_observer.cpp
-    hle/service/am/event_observer.h
-    hle/service/am/frontend/applet_cabinet.cpp
-    hle/service/am/frontend/applet_cabinet.h
-    hle/service/am/frontend/applet_controller.cpp
-    hle/service/am/frontend/applet_controller.h
-    hle/service/am/frontend/applet_error.cpp
-    hle/service/am/frontend/applet_error.h
-    hle/service/am/frontend/applet_general.cpp
-    hle/service/am/frontend/applet_general.h
-    hle/service/am/frontend/applet_mii_edit.cpp
-    hle/service/am/frontend/applet_mii_edit.h
-    hle/service/am/frontend/applet_mii_edit_types.h
-    hle/service/am/frontend/applet_net_connect.cpp
-    hle/service/am/frontend/applet_net_connect.h
-    hle/service/am/frontend/applet_profile_select.cpp
-    hle/service/am/frontend/applet_profile_select.h
-    hle/service/am/frontend/applet_software_keyboard.cpp
-    hle/service/am/frontend/applet_software_keyboard.h
-    hle/service/am/frontend/applet_software_keyboard_types.h
-    hle/service/am/frontend/applet_web_browser.cpp
-    hle/service/am/frontend/applet_web_browser.h
-    hle/service/am/frontend/applet_web_browser_types.h
-    hle/service/am/frontend/applets.cpp
-    hle/service/am/frontend/applets.h
-    hle/service/am/hid_registration.cpp
-    hle/service/am/hid_registration.h
-    hle/service/am/library_applet_storage.cpp
-    hle/service/am/library_applet_storage.h
-    hle/service/am/lifecycle_manager.cpp
-    hle/service/am/lifecycle_manager.h
-    hle/service/am/process_creation.cpp
-    hle/service/am/process_creation.h
-    hle/service/am/process_holder.cpp
-    hle/service/am/process_holder.h
-    hle/service/am/service/all_system_applet_proxies_service.cpp
-    hle/service/am/service/all_system_applet_proxies_service.h
-    hle/service/am/service/applet_common_functions.cpp
-    hle/service/am/service/applet_common_functions.h
-    hle/service/am/service/application_accessor.cpp
-    hle/service/am/service/application_accessor.h
-    hle/service/am/service/application_creator.cpp
-    hle/service/am/service/application_creator.h
-    hle/service/am/service/application_functions.cpp
-    hle/service/am/service/application_functions.h
-    hle/service/am/service/application_proxy.cpp
-    hle/service/am/service/graphics_scaling_parameters_functions.h
-    hle/service/am/service/performance_functions.h
-    hle/service/am/service/application_proxy.h
-    hle/service/am/service/application_proxy_service.cpp
-    hle/service/am/service/application_proxy_service.h
-    hle/service/am/service/audio_controller.cpp
-    hle/service/am/service/audio_controller.h
-    hle/service/am/service/common_state_getter.cpp
-    hle/service/am/service/common_state_getter.h
-    hle/service/am/service/cradle_firmware_updater.cpp
-    hle/service/am/service/cradle_firmware_updater.h
-    hle/service/am/service/debug_functions.cpp
-    hle/service/am/service/debug_functions.h
-    hle/service/am/service/display_controller.cpp
-    hle/service/am/service/display_controller.h
-    hle/service/am/service/global_state_controller.cpp
-    hle/service/am/service/global_state_controller.h
-    hle/service/am/service/home_menu_functions.cpp
-    hle/service/am/service/home_menu_functions.h
-    hle/service/am/service/library_applet_accessor.cpp
-    hle/service/am/service/library_applet_accessor.h
-    hle/service/am/service/library_applet_creator.cpp
-    hle/service/am/service/library_applet_creator.h
-    hle/service/am/service/library_applet_proxy.cpp
-    hle/service/am/service/library_applet_proxy.h
-    hle/service/am/service/library_applet_self_accessor.cpp
-    hle/service/am/service/library_applet_self_accessor.h
-    hle/service/am/service/lock_accessor.cpp
-    hle/service/am/service/lock_accessor.h
-    hle/service/am/service/overlay_functions.cpp
-    hle/service/am/service/overlay_functions.h
-    hle/service/am/service/overlay_applet_proxy.cpp
-    hle/service/am/service/overlay_applet_proxy.h
-    hle/service/am/service/process_winding_controller.cpp
-    hle/service/am/service/process_winding_controller.h
-    hle/service/am/service/self_controller.cpp
-    hle/service/am/service/self_controller.h
-    hle/service/am/service/storage.cpp
-    hle/service/am/service/storage.h
-    hle/service/am/service/storage_accessor.cpp
-    hle/service/am/service/storage_accessor.h
-    hle/service/am/service/system_applet_proxy.cpp
-    hle/service/am/service/system_applet_proxy.h
-    hle/service/am/service/window_controller.cpp
-    hle/service/am/service/window_controller.h
-    hle/service/am/window_system.cpp
-    hle/service/am/window_system.h
-    hle/service/aoc/addon_content_manager.cpp
-    hle/service/aoc/addon_content_manager.h
-    hle/service/aoc/purchase_event_manager.cpp
-    hle/service/aoc/purchase_event_manager.h
-    hle/service/apm/apm.cpp
-    hle/service/apm/apm.h
-    hle/service/apm/apm_controller.cpp
-    hle/service/apm/apm_controller.h
-    hle/service/apm/apm_interface.cpp
-    hle/service/apm/apm_interface.h
-    hle/service/audio/audio_controller.cpp
-    hle/service/audio/audio_controller.h
-    hle/service/audio/audio_device.cpp
-    hle/service/audio/audio_device.h
-    hle/service/audio/audio_in_manager.cpp
-    hle/service/audio/audio_in_manager.h
-    hle/service/audio/audio_in.cpp
-    hle/service/audio/audio_in.h
-    hle/service/audio/audio_out_manager.cpp
-    hle/service/audio/audio_out_manager.h
-    hle/service/audio/audio_out.cpp
-    hle/service/audio/audio_out.h
-    hle/service/audio/audio_renderer_manager.cpp
-    hle/service/audio/audio_renderer_manager.h
-    hle/service/audio/nx2_audio_device_manager.h
-    hle/service/audio/nx2_hwacod.h
-    hle/service/audio/nx2_audio_user_client.h
-    hle/service/audio/audio_renderer.cpp
-    hle/service/audio/audio_renderer.h
-    hle/service/audio/audio.cpp
-    hle/service/audio/audio.h
-    hle/service/audio/errors.h
-    hle/service/audio/final_output_recorder_manager_for_applet.cpp
-    hle/service/audio/final_output_recorder_manager_for_applet.h
-    hle/service/audio/final_output_recorder_manager.cpp
-    hle/service/audio/final_output_recorder_manager.h
-    hle/service/audio/hardware_opus_decoder_manager.cpp
-    hle/service/audio/hardware_opus_decoder_manager.h
-    hle/service/audio/hardware_opus_decoder.cpp
-    hle/service/audio/hardware_opus_decoder.h
-    hle/service/bcat/backend/backend.cpp
-    hle/service/bcat/backend/backend.h
-    hle/service/bcat/bcat.cpp
-    hle/service/bcat/bcat.h
-    hle/service/bcat/bcat_result.h
-    hle/service/bcat/bcat_service.cpp
-    hle/service/bcat/bcat_service.h
-    hle/service/bcat/bcat_types.h
-    hle/service/bcat/bcat_util.h
-    hle/service/bcat/delivery_cache_directory_service.cpp
-    hle/service/bcat/delivery_cache_directory_service.h
-    hle/service/bcat/delivery_cache_file_service.cpp
-    hle/service/bcat/delivery_cache_file_service.h
-    hle/service/bcat/delivery_cache_progress_service.cpp
-    hle/service/bcat/delivery_cache_progress_service.h
-    hle/service/bcat/delivery_cache_storage_service.cpp
-    hle/service/bcat/delivery_cache_storage_service.h
-    hle/service/bcat/news/newly_arrived_event_holder.cpp
-    hle/service/bcat/news/newly_arrived_event_holder.h
-    hle/service/bcat/news/msgpack.cpp
-    hle/service/bcat/news/msgpack.h
-    hle/service/bcat/news/news_data_service.cpp
-    hle/service/bcat/news/news_data_service.h
-    hle/service/bcat/news/builtin_news.cpp
-    hle/service/bcat/news/builtin_news.h
-    hle/service/bcat/news/builtin_news_boundary.cpp
-    hle/service/bcat/news/builtin_news_boundary.h
-    hle/service/bcat/news/news_storage.cpp
-    hle/service/bcat/news/news_storage.h
-    hle/service/bcat/news/news_database_service.cpp
-    hle/service/bcat/news/news_database_service.h
-    hle/service/bcat/news/news_service.cpp
-    hle/service/bcat/news/news_service.h
-    hle/service/bcat/news/overwrite_event_holder.cpp
-    hle/service/bcat/news/overwrite_event_holder.h
-    hle/service/bcat/news/service_creator.cpp
-    hle/service/bcat/news/service_creator.h
-    hle/service/bcat/service_creator.cpp
-    hle/service/bcat/service_creator.h
-    hle/service/bpc/bpc.cpp
-    hle/service/bpc/bpc.h
-    hle/service/btdrv/btdrv.cpp
-    hle/service/btdrv/btdrv.h
-    hle/service/btm/btm.cpp
-    hle/service/btm/btm.h
-    hle/service/btm/btm_debug.cpp
-    hle/service/btm/btm_debug.h
-    hle/service/btm/btm_system.cpp
-    hle/service/btm/btm_system.h
-    hle/service/btm/btm_system_core.cpp
-    hle/service/btm/btm_system_core.h
-    hle/service/btm/btm_user.cpp
-    hle/service/btm/btm_user.h
-    hle/service/btm/btm_user_core.cpp
-    hle/service/btm/btm_user_core.h
-    hle/service/caps/caps.cpp
-    hle/service/caps/caps.h
-    hle/service/caps/caps_a.cpp
-    hle/service/caps/caps_a.h
-    hle/service/caps/caps_c.cpp
-    hle/service/caps/caps_c.h
-    hle/service/caps/caps_manager.cpp
-    hle/service/caps/caps_manager.h
-    hle/service/caps/caps_result.h
-    hle/service/caps/caps_sc.cpp
-    hle/service/caps/caps_sc.h
-    hle/service/caps/caps_ss.cpp
-    hle/service/caps/caps_ss.h
-    hle/service/caps/caps_su.cpp
-    hle/service/caps/caps_su.h
-    hle/service/caps/caps_types.h
-    hle/service/caps/caps_u.cpp
-    hle/service/caps/caps_u.h
+    hle/service/acc.cpp
+    hle/service/acc.h
+    hle/service/am.cpp
+    hle/service/am.h
+    hle/service/aoc.cpp
+    hle/service/aoc.h
+    hle/service/apm.cpp
+    hle/service/apm.h
+    hle/service/audio.cpp
+    hle/service/audio.h
+    hle/service/audio_types.h
+    hle/service/bcat.cpp
+    hle/service/bcat.h
+    hle/service/bpc.cpp
+    hle/service/bpc.h
+    hle/service/btdrv.cpp
+    hle/service/btdrv.h
+    hle/service/btm.cpp
+    hle/service/btm.h
+    hle/service/caps.cpp
+    hle/service/caps.h
     hle/service/cmif_serialization.h
     hle/service/cmif_types.h
-    hle/service/erpt/erpt.cpp
-    hle/service/erpt/erpt.h
-    hle/service/es/es.cpp
-    hle/service/es/es.h
-    hle/service/eupld/eupld.cpp
-    hle/service/eupld/eupld.h
-    hle/service/fatal/fatal.cpp
-    hle/service/fatal/fatal.h
-    hle/service/fatal/fatal_p.cpp
-    hle/service/fatal/fatal_p.h
-    hle/service/fatal/fatal_u.cpp
-    hle/service/fatal/fatal_u.h
-    hle/service/fgm/fgm.cpp
-    hle/service/fgm/fgm.h
-    hle/service/filesystem/filesystem.cpp
-    hle/service/filesystem/filesystem.h
-    hle/service/filesystem/fsp/fs_i_directory.cpp
-    hle/service/filesystem/fsp/fs_i_directory.h
-    hle/service/filesystem/fsp/fs_i_file.cpp
-    hle/service/filesystem/fsp/fs_i_file.h
-    hle/service/filesystem/fsp/fs_i_filesystem.cpp
-    hle/service/filesystem/fsp/fs_i_filesystem.h
-    hle/service/filesystem/fsp/fs_i_multi_commit_manager.cpp
-    hle/service/filesystem/fsp/fs_i_multi_commit_manager.h
-    hle/service/filesystem/fsp/fs_i_save_data_info_reader.cpp
-    hle/service/filesystem/fsp/fs_i_save_data_info_reader.h
-    hle/service/filesystem/fsp/fs_i_storage.cpp
-    hle/service/filesystem/fsp/fs_i_storage.h
-    hle/service/filesystem/fsp/fs_read_timing.h
-    hle/service/filesystem/fsp/fs_service_lock.h
-    hle/service/filesystem/fsp/fsp_ldr.cpp
-    hle/service/filesystem/fsp/fsp_ldr.h
-    hle/service/filesystem/fsp/fsp_pr.cpp
-    hle/service/filesystem/fsp/fsp_pr.h
-    hle/service/filesystem/fsp/fsp_srv.cpp
-    hle/service/filesystem/fsp/fsp_srv.h
-    hle/service/filesystem/fsp/fsp_types.h
-    hle/service/filesystem/fsp/save_data_transfer_prohibiter.cpp
-    hle/service/filesystem/fsp/save_data_transfer_prohibiter.h
-    hle/service/filesystem/romfs_controller.cpp
-    hle/service/filesystem/romfs_controller.h
-    hle/service/filesystem/save_data_controller.cpp
-    hle/service/filesystem/save_data_controller.h
-    hle/service/friend/friend.cpp
-    hle/service/friend/friend.h
-    hle/service/friend/friend_interface.cpp
-    hle/service/friend/friend_interface.h
-    hle/service/glue/arp.cpp
-    hle/service/glue/arp.h
-    hle/service/glue/bgtc.cpp
-    hle/service/glue/bgtc.h
-    hle/service/glue/ectx.cpp
-    hle/service/glue/ectx.h
-    hle/service/glue/errors.h
-    hle/service/glue/glue.cpp
-    hle/service/glue/glue.h
-    hle/service/glue/glue_manager.cpp
-    hle/service/glue/glue_manager.h
-    hle/service/glue/notif.cpp
-    hle/service/glue/notif.h
-    hle/service/glue/time/alarm_worker.cpp
-    hle/service/glue/time/alarm_worker.h
-    hle/service/glue/time/file_timestamp_worker.cpp
-    hle/service/glue/time/file_timestamp_worker.h
-    hle/service/glue/time/manager.cpp
-    hle/service/glue/time/manager.h
-    hle/service/glue/time/pm_state_change_handler.cpp
-    hle/service/glue/time/pm_state_change_handler.h
-    hle/service/glue/time/standard_steady_clock_resource.cpp
-    hle/service/glue/time/standard_steady_clock_resource.h
-    hle/service/glue/time/static.cpp
-    hle/service/glue/time/static.h
-    hle/service/glue/time/time_zone.cpp
-    hle/service/glue/time/time_zone.h
-    hle/service/glue/time/time_zone_binary.cpp
-    hle/service/glue/time/time_zone_binary.h
-    hle/service/glue/time/worker.cpp
-    hle/service/glue/time/worker.h
-    hle/service/grc/grc.cpp
-    hle/service/grc/grc.h
-    hle/service/hid/active_vibration_device_list.cpp
-    hle/service/hid/active_vibration_device_list.h
-    hle/service/hid/applet_resource.cpp
-    hle/service/hid/applet_resource.h
-    hle/service/hid/hid.cpp
-    hle/service/hid/hid.h
-    hle/service/hid/hid_debug_server.cpp
-    hle/service/hid/hid_debug_server.h
-    hle/service/hid/hid_server.cpp
-    hle/service/hid/hid_server.h
-    hle/service/hid/hid_system_server.cpp
-    hle/service/hid/hid_system_server.h
-    hle/service/hid/hidbus.cpp
-    hle/service/hid/hidbus.h
-    hle/service/hid/irs.cpp
-    hle/service/hid/irs.h
-    hle/service/hid/xcd.cpp
-    hle/service/hid/xcd.h
+    hle/service/erpt.cpp
+    hle/service/erpt.h
+    hle/service/es.cpp
+    hle/service/es.h
+    hle/service/eupld.cpp
+    hle/service/eupld.h
+    hle/service/fatal.cpp
+    hle/service/fatal.h
+    hle/service/fgm.cpp
+    hle/service/fgm.h
+    hle/service/filesystem.cpp
+    hle/service/filesystem_types.h
+    hle/service/filesystem.h
+    hle/service/friend.cpp
+    hle/service/friend.h
+    hle/service/glue.cpp
+    hle/service/glue.h
+    hle/service/grc.cpp
+    hle/service/grc.h
+    hle/service/hid.cpp
+    hle/service/hid.h
     hle/service/hle_ipc.cpp
     hle/service/hle_ipc.h
     hle/service/ipc_helpers.h
     hle/service/kernel_helpers.cpp
     hle/service/kernel_helpers.h
-    hle/service/lbl/lbl.cpp
-    hle/service/lbl/lbl.h
-    hle/service/ldn/lan_discovery.cpp
-    hle/service/ldn/lan_discovery.h
-    hle/service/ldn/ldn.cpp
-    hle/service/ldn/ldn.h
-    hle/service/ldn/ldn_results.h
-    hle/service/ldn/ldn_types.h
-    hle/service/ldn/monitor_service.cpp
-    hle/service/ldn/monitor_service.h
-    hle/service/ldn/sf_monitor_service.cpp
-    hle/service/ldn/sf_monitor_service.h
-    hle/service/ldn/sf_service.cpp
-    hle/service/ldn/sf_service.h
-    hle/service/ldn/sf_service_monitor.cpp
-    hle/service/ldn/sf_service_monitor.h
-    hle/service/ldn/system_local_communication_service.cpp
-    hle/service/ldn/system_local_communication_service.h
-    hle/service/ldn/user_local_communication_service.cpp
-    hle/service/ldn/user_local_communication_service.h
-    hle/service/ldr/ldr.cpp
-    hle/service/ldr/ldr.h
-    hle/service/lm/lm.cpp
-    hle/service/lm/lm.h
-    hle/service/mig/mig.cpp
-    hle/service/mig/mig.h
-    hle/service/mii/mii.cpp
-    hle/service/mii/mii.h
-    hle/service/mii/mii_database.cpp
-    hle/service/mii/mii_database.h
-    hle/service/mii/mii_database_manager.cpp
-    hle/service/mii/mii_database_manager.h
-    hle/service/mii/mii_manager.cpp
-    hle/service/mii/mii_manager.h
-    hle/service/mii/mii_result.h
-    hle/service/mii/mii_types.h
-    hle/service/mii/mii_util.h
-    hle/service/mii/types/char_info.cpp
-    hle/service/mii/types/char_info.h
-    hle/service/mii/types/core_data.cpp
-    hle/service/mii/types/core_data.h
-    hle/service/mii/types/raw_data.cpp
-    hle/service/mii/types/raw_data.h
-    hle/service/mii/types/store_data.cpp
-    hle/service/mii/types/store_data.h
-    hle/service/mii/types/ver3_store_data.cpp
-    hle/service/mii/types/ver3_store_data.h
-    hle/service/mm/mm_u.cpp
-    hle/service/mm/mm_u.h
-    hle/service/mnpp/mnpp.cpp
-    hle/service/mnpp/mnpp.h
-    hle/service/ncm/ncm.cpp
-    hle/service/ncm/ncm.h
-    hle/service/nfc/common/amiibo_crypto.cpp
-    hle/service/nfc/common/amiibo_crypto.h
-    hle/service/nfc/common/device.cpp
-    hle/service/nfc/common/device.h
-    hle/service/nfc/common/device_manager.cpp
-    hle/service/nfc/common/device_manager.h
-    hle/service/nfc/mifare_result.h
-    hle/service/nfc/mifare_types.h
-    hle/service/nfc/nfc.cpp
-    hle/service/nfc/nfc.h
-    hle/service/nfc/nfc_interface.cpp
-    hle/service/nfc/nfc_interface.h
-    hle/service/nfc/nfc_result.h
-    hle/service/nfc/nfc_types.h
-    hle/service/nfp/nfp.cpp
-    hle/service/nfp/nfp.h
-    hle/service/nfp/nfp_interface.cpp
-    hle/service/nfp/nfp_interface.h
-    hle/service/nfp/nfp_result.h
-    hle/service/nfp/nfp_types.h
-    hle/service/ngc/ngc.cpp
-    hle/service/ngc/ngc.h
-    hle/service/nifm/nifm.cpp
-    hle/service/nifm/nifm.h
-    hle/service/nim/nim.cpp
-    hle/service/nim/nim.h
-    hle/service/npns/npns.cpp
-    hle/service/npns/npns.h
-    hle/service/ns/account_proxy_interface.cpp
-    hle/service/ns/account_proxy_interface.h
-    hle/service/ns/application_manager_interface.cpp
-    hle/service/ns/application_manager_interface.h
-    hle/service/ns/application_version_interface.cpp
-    hle/service/ns/application_version_interface.h
-    hle/service/ns/async_result.cpp
-    hle/service/ns/async_result.h
-    hle/service/ns/content_management_interface.cpp
-    hle/service/ns/content_management_interface.h
-    hle/service/ns/develop_interface.cpp
-    hle/service/ns/develop_interface.h
-    hle/service/ns/document_interface.cpp
-    hle/service/ns/document_interface.h
-    hle/service/ns/download_task_interface.cpp
-    hle/service/ns/download_task_interface.h
-    hle/service/ns/dynamic_rights_interface.cpp
-    hle/service/ns/dynamic_rights_interface.h
-    hle/service/ns/ecommerce_interface.cpp
-    hle/service/ns/ecommerce_interface.h
-    hle/service/ns/factory_reset_interface.cpp
-    hle/service/ns/factory_reset_interface.h
-    hle/service/ns/language.cpp
-    hle/service/ns/language.h
-    hle/service/ns/ns.cpp
-    hle/service/ns/ns.h
-    hle/service/ns/ns_results.h
-    hle/service/ns/ns_types.h
-    hle/service/ns/font_merge.cpp
-    hle/service/ns/font_merge.h
-    hle/service/ns/platform_service_manager.cpp
-    hle/service/ns/platform_service_manager.h
-    hle/service/ns/query_service.cpp
-    hle/service/ns/query_service.h
-    hle/service/ns/read_only_application_control_data_interface.cpp
-    hle/service/ns/read_only_application_control_data_interface.h
-    hle/service/ns/read_only_application_record_interface.cpp
-    hle/service/ns/read_only_application_record_interface.h
-    hle/service/ns/service_getter_interface.cpp
-    hle/service/ns/service_getter_interface.h
-    hle/service/ns/system_update_control.cpp
-    hle/service/ns/system_update_control.h
-    hle/service/ns/system_update_interface.cpp
-    hle/service/ns/system_update_interface.h
-    hle/service/nvdrv/core/container.cpp
-    hle/service/nvdrv/core/container.h
-    hle/service/nvdrv/core/heap_mapper.cpp
-    hle/service/nvdrv/core/heap_mapper.h
-    hle/service/nvdrv/core/nvmap.cpp
-    hle/service/nvdrv/core/nvmap.h
-    hle/service/nvdrv/core/syncpoint_manager.cpp
-    hle/service/nvdrv/core/syncpoint_manager.h
-    hle/service/nvdrv/devices/nvdevice.h
-    hle/service/nvdrv/devices/nvdisp_disp0.cpp
-    hle/service/nvdrv/devices/nvdisp_disp0.h
-    hle/service/nvdrv/devices/nvhost_as_gpu.cpp
-    hle/service/nvdrv/devices/nvhost_as_gpu.h
-    hle/service/nvdrv/devices/nvhost_ctrl.cpp
-    hle/service/nvdrv/devices/nvhost_ctrl.h
-    hle/service/nvdrv/devices/nvhost_ctrl_gpu.cpp
-    hle/service/nvdrv/devices/nvhost_ctrl_gpu.h
-    hle/service/nvdrv/devices/nvhost_gpu.cpp
-    hle/service/nvdrv/devices/nvhost_gpu.h
-    hle/service/nvdrv/devices/nvhost_nvdec.cpp
-    hle/service/nvdrv/devices/nvhost_nvdec.h
-    hle/service/nvdrv/devices/nvhost_nvdec_common.cpp
-    hle/service/nvdrv/devices/nvhost_nvdec_common.h
-    hle/service/nvdrv/devices/nvhost_nvjpg.cpp
-    hle/service/nvdrv/devices/nvhost_nvjpg.h
-    hle/service/nvdrv/devices/nvhost_vic.cpp
-    hle/service/nvdrv/devices/nvhost_vic.h
-    hle/service/nvdrv/devices/nvmap.cpp
-    hle/service/nvdrv/devices/nvmap.h
-    hle/service/nvdrv/devices/nx2_stub_device.h
-    hle/service/nvdrv/ioctl_journal.cpp
-    hle/service/nvdrv/ioctl_journal.h
-    hle/service/nvdrv/ioctl_journal_boundary.cpp
-    hle/service/nvdrv/nvdata.h
-    hle/service/nvdrv/nvdrv.cpp
-    hle/service/nvdrv/nvdrv.h
-    hle/service/nvdrv/nvdrv_interface.cpp
-    hle/service/nvdrv/nvdrv_interface.h
-    hle/service/nvdrv/nvmemp.cpp
-    hle/service/nvdrv/nvmemp.h
-    hle/service/nvnflinger/binder.h
-    hle/service/nvnflinger/buffer_item.h
-    hle/service/nvnflinger/buffer_item_consumer.cpp
-    hle/service/nvnflinger/buffer_item_consumer.h
-    hle/service/nvnflinger/buffer_queue_consumer.cpp
-    hle/service/nvnflinger/buffer_queue_consumer.h
-    hle/service/nvnflinger/buffer_queue_core.cpp
-    hle/service/nvnflinger/buffer_queue_core.h
-    hle/service/nvnflinger/buffer_queue_defs.h
-    hle/service/nvnflinger/buffer_queue_producer.cpp
-    hle/service/nvnflinger/buffer_queue_producer.h
-    hle/service/nvnflinger/buffer_slot.h
-    hle/service/nvnflinger/buffer_transform_flags.h
-    hle/service/nvnflinger/consumer_base.cpp
-    hle/service/nvnflinger/consumer_base.h
-    hle/service/nvnflinger/consumer_listener.h
-    hle/service/nvnflinger/graphic_buffer_producer.cpp
-    hle/service/nvnflinger/graphic_buffer_producer.h
-    hle/service/nvnflinger/hardware_composer.cpp
-    hle/service/nvnflinger/hardware_composer.h
-    hle/service/nvnflinger/hos_binder_driver.cpp
-    hle/service/nvnflinger/hos_binder_driver.h
-    hle/service/nvnflinger/hos_binder_driver_server.cpp
-    hle/service/nvnflinger/hos_binder_driver_server.h
-    hle/service/nvnflinger/hwc_layer.h
-    hle/service/nvnflinger/nvnflinger.cpp
-    hle/service/nvnflinger/nvnflinger.h
-    hle/service/nvnflinger/parcel.h
-    hle/service/nvnflinger/pixel_format.h
-    hle/service/nvnflinger/producer_listener.h
-    hle/service/nvnflinger/status.h
-    hle/service/nvnflinger/surface_flinger.cpp
-    hle/service/nvnflinger/surface_flinger.h
-    hle/service/nvnflinger/ui/fence.h
-    hle/service/nvnflinger/ui/graphic_buffer.cpp
-    hle/service/nvnflinger/ui/graphic_buffer.h
-    hle/service/nvnflinger/window.h
-    hle/service/olsc/daemon_controller.cpp
-    hle/service/olsc/daemon_controller.h
-    hle/service/olsc/native_handle_holder.cpp
-    hle/service/olsc/native_handle_holder.h
-    hle/service/olsc/olsc_service_for_application.cpp
-    hle/service/olsc/olsc_service_for_application.h
-    hle/service/olsc/olsc_service_for_system_service.cpp
-    hle/service/olsc/olsc_service_for_system_service.h
-    hle/service/olsc/olsc.cpp
-    hle/service/olsc/olsc.h
-    hle/service/olsc/remote_storage_controller.cpp
-    hle/service/olsc/remote_storage_controller.h
-    hle/service/olsc/stopper_object.cpp
-    hle/service/olsc/stopper_object.h
-    hle/service/olsc/transfer_task_list_controller.cpp
-    hle/service/olsc/transfer_task_list_controller.h
-    hle/service/omm/omm.cpp
-    hle/service/omm/omm.h
-    hle/service/omm/operation_mode_manager.cpp
-    hle/service/omm/operation_mode_manager.h
-    hle/service/omm/policy_manager_system.cpp
-    hle/service/omm/policy_manager_system.h
-    hle/service/omm/power_state_interface.cpp
-    hle/service/omm/power_state_interface.h
-    hle/service/os/event.cpp
-    hle/service/os/event.h
-    hle/service/os/multi_wait.cpp
-    hle/service/os/multi_wait.h
-    hle/service/os/multi_wait_holder.cpp
-    hle/service/os/multi_wait_holder.h
-    hle/service/os/multi_wait_utils.h
-    hle/service/os/mutex.cpp
-    hle/service/os/mutex.h
-    hle/service/os/process.cpp
-    hle/service/os/process.h
-    hle/service/pcie/pcie.cpp
-    hle/service/pcie/pcie.h
-    hle/service/pctl/parental_control_service_factory.cpp
-    hle/service/pctl/parental_control_service_factory.h
-    hle/service/pctl/parental_control_service.cpp
-    hle/service/pctl/parental_control_service.h
-    hle/service/pctl/pctl.cpp
-    hle/service/pctl/pctl.h
-    hle/service/pctl/pctl_results.h
-    hle/service/pctl/pctl_types.h
-    hle/service/pcv/pcv.cpp
-    hle/service/pcv/pcv.h
-    hle/service/pm/pm.cpp
-    hle/service/pm/pm.h
-    hle/service/prepo/prepo.cpp
-    hle/service/prepo/prepo.h
-    hle/service/psc/ovln/ovln_types.h
-    hle/service/psc/ovln/receiver_service.cpp
-    hle/service/psc/ovln/receiver_service.h
-    hle/service/psc/ovln/receiver.cpp
-    hle/service/psc/ovln/receiver.h
-    hle/service/psc/ovln/sender_service.cpp
-    hle/service/psc/ovln/sender_service.h
-    hle/service/psc/ovln/sender.cpp
-    hle/service/psc/ovln/sender.h
-    hle/service/psc/pm_control.cpp
-    hle/service/psc/pm_control.h
-    hle/service/psc/pm_module.cpp
-    hle/service/psc/pm_module.h
-    hle/service/psc/pm_service.cpp
-    hle/service/psc/pm_service.h
-    hle/service/psc/psc.cpp
-    hle/service/psc/psc.h
-    hle/service/psc/time/alarms.cpp
-    hle/service/psc/time/alarms.h
-    hle/service/psc/time/clocks/context_writers.cpp
-    hle/service/psc/time/clocks/context_writers.h
-    hle/service/psc/time/clocks/ephemeral_network_system_clock_core.h
-    hle/service/psc/time/clocks/standard_local_system_clock_core.cpp
-    hle/service/psc/time/clocks/standard_local_system_clock_core.h
-    hle/service/psc/time/clocks/standard_network_system_clock_core.cpp
-    hle/service/psc/time/clocks/standard_network_system_clock_core.h
-    hle/service/psc/time/clocks/standard_steady_clock_core.cpp
-    hle/service/psc/time/clocks/standard_steady_clock_core.h
-    hle/service/psc/time/clocks/standard_user_system_clock_core.cpp
-    hle/service/psc/time/clocks/standard_user_system_clock_core.h
-    hle/service/psc/time/clocks/steady_clock_core.h
-    hle/service/psc/time/clocks/system_clock_core.cpp
-    hle/service/psc/time/clocks/system_clock_core.h
-    hle/service/psc/time/clocks/tick_based_steady_clock_core.cpp
-    hle/service/psc/time/clocks/tick_based_steady_clock_core.h
-    hle/service/psc/time/common.cpp
-    hle/service/psc/time/common.h
-    hle/service/psc/time/errors.h
-    hle/service/psc/time/manager.h
-    hle/service/psc/time/power_state_request_manager.cpp
-    hle/service/psc/time/power_state_request_manager.h
-    hle/service/psc/time/power_state_service.cpp
-    hle/service/psc/time/power_state_service.h
-    hle/service/psc/time/service_manager.cpp
-    hle/service/psc/time/service_manager.h
-    hle/service/psc/time/shared_memory.cpp
-    hle/service/psc/time/shared_memory.h
-    hle/service/psc/time/static.cpp
-    hle/service/psc/time/static.h
-    hle/service/psc/time/steady_clock.cpp
-    hle/service/psc/time/steady_clock.h
-    hle/service/psc/time/system_clock.cpp
-    hle/service/psc/time/system_clock.h
-    hle/service/psc/time/time_zone.cpp
-    hle/service/psc/time/time_zone.h
-    hle/service/psc/time/time_zone_service.cpp
-    hle/service/psc/time/time_zone_service.h
-    hle/service/ptm/psm.cpp
-    hle/service/ptm/psm.h
-    hle/service/ptm/ptm.cpp
-    hle/service/ptm/ptm.h
-    hle/service/ptm/ts.cpp
-    hle/service/ptm/ts.h
-    hle/service/ro/ro.cpp
-    hle/service/ro/ro.h
-    hle/service/ro/ro_nro_utils.cpp
-    hle/service/ro/ro_nro_utils.h
-    hle/service/ro/ro_results.h
-    hle/service/ro/ro_types.h
+    hle/service/lbl.cpp
+    hle/service/lbl.h
+    hle/service/ldn.cpp
+    hle/service/ldn.h
+    hle/service/ldr.cpp
+    hle/service/ldr.h
+    hle/service/lm.cpp
+    hle/service/lm.h
+    hle/service/mig.cpp
+    hle/service/mig.h
+    hle/service/mii.cpp
+    hle/service/mii.h
+    hle/service/mm.cpp
+    hle/service/mm.h
+    hle/service/mnpp.cpp
+    hle/service/mnpp.h
+    hle/service/ncm.cpp
+    hle/service/ncm.h
+    hle/service/nfc.cpp
+    hle/service/nfc.h
+    hle/service/nfc_types.h
+    hle/service/nfp.cpp
+    hle/service/nfp.h
+    hle/service/nfp_types.h
+    hle/service/ngc.cpp
+    hle/service/ngc.h
+    hle/service/nifm.cpp
+    hle/service/nifm.h
+    hle/service/nim.cpp
+    hle/service/nim.h
+    hle/service/npns.cpp
+    hle/service/npns.h
+    hle/service/ns.cpp
+    hle/service/ns.h
+    hle/service/nvdrv.cpp
+    hle/service/nvdrv_types.h
+    hle/service/nvdrv.h
+    hle/service/nvnflinger.h
+    hle/service/nvnflinger.cpp
+    hle/service/nvnflinger_types.h
+    hle/service/olsc.cpp
+    hle/service/olsc.h
+    hle/service/omm.cpp
+    hle/service/omm.h
+    hle/service/os.cpp
+    hle/service/os.h
+    hle/service/pcie.cpp
+    hle/service/pcie.h
+    hle/service/pctl.cpp
+    hle/service/pctl.h
+    hle/service/pcv.cpp
+    hle/service/pcv.h
+    hle/service/pm.cpp
+    hle/service/pm.h
+    hle/service/prepo.cpp
+    hle/service/prepo.h
+    hle/service/psc.h
+    hle/service/psc.cpp
+    hle/service/ptm.cpp
+    hle/service/ptm.h
+    hle/service/ro.cpp
+    hle/service/ro.h
     hle/service/server_manager.cpp
     hle/service/server_manager.h
     hle/service/service.cpp
@@ -1171,92 +604,29 @@ add_library(core STATIC
     hle/service/nx2_oot_time.h
     hle/service/services.cpp
     hle/service/services.h
-    hle/service/set/factory_settings_server.cpp
-    hle/service/set/factory_settings_server.h
-    hle/service/set/firmware_debug_settings_server.cpp
-    hle/service/set/firmware_debug_settings_server.h
-    hle/service/set/key_code_map.h
-    hle/service/set/setting_formats/appln_settings.cpp
-    hle/service/set/setting_formats/appln_settings.h
-    hle/service/set/setting_formats/device_settings.cpp
-    hle/service/set/setting_formats/device_settings.h
-    hle/service/set/setting_formats/private_settings.cpp
-    hle/service/set/setting_formats/private_settings.h
-    hle/service/set/setting_formats/system_settings.cpp
-    hle/service/set/setting_formats/system_settings.h
-    hle/service/set/settings.cpp
-    hle/service/set/settings.h
-    hle/service/set/settings_server.cpp
-    hle/service/set/settings_server.h
-    hle/service/set/settings_types.h
-    hle/service/set/system_settings_server.cpp
-    hle/service/set/system_settings_server.h
-    hle/service/sm/sm.cpp
-    hle/service/sm/sm.h
-    hle/service/sm/sm_controller.cpp
-    hle/service/sm/sm_controller.h
-    hle/service/sockets/bsd.cpp
-    hle/service/sockets/bsd.h
-    hle/service/sockets/nsd.cpp
-    hle/service/sockets/nsd.h
-    hle/service/sockets/sfdnsres.cpp
-    hle/service/sockets/sfdnsres.h
-    hle/service/sockets/sockets.cpp
-    hle/service/sockets/sockets.h
-    hle/service/sockets/sockets_translate.cpp
-    hle/service/sockets/sockets_translate.h
-    hle/service/spl/spl.cpp
-    hle/service/spl/spl.h
-    hle/service/spl/spl_module.cpp
-    hle/service/spl/spl_module.h
-    hle/service/spl/spl_results.h
-    hle/service/spl/spl_types.h
-    hle/service/ssl/cert_store.cpp
-    hle/service/ssl/cert_store.h
-    hle/service/ssl/ssl.cpp
-    hle/service/ssl/ssl.h
-    hle/service/ssl/ssl_backend.h
-    hle/service/ssl/ssl_types.h
-    hle/service/tma/tma.cpp
-    hle/service/tma/tma.h
-    hle/service/usb/usb.cpp
-    hle/service/usb/usb.h
-    hle/service/vi/application_display_service.cpp
-    hle/service/vi/application_display_service.h
-    hle/service/vi/application_root_service.cpp
-    hle/service/vi/application_root_service.h
-    hle/service/vi/conductor.cpp
-    hle/service/vi/conductor.h
-    hle/service/vi/container.cpp
-    hle/service/vi/container.h
-    hle/service/vi/display.h
-    hle/service/vi/display_list.h
-    hle/service/vi/layer.h
-    hle/service/vi/layer_list.h
-    hle/service/vi/manager_display_service.cpp
-    hle/service/vi/manager_display_service.h
-    hle/service/vi/manager_root_service.cpp
-    hle/service/vi/manager_root_service.h
-    hle/service/vi/service_creator.cpp
-    hle/service/vi/service_creator.h
-    hle/service/vi/shared_buffer_manager.cpp
-    hle/service/vi/shared_buffer_manager.h
-    hle/service/vi/system_display_service.cpp
-    hle/service/vi/system_display_service.h
-    hle/service/vi/system_root_service.cpp
-    hle/service/vi/system_root_service.h
-    hle/service/vi/vi.cpp
-    hle/service/vi/vi.h
-    hle/service/vi/vi_results.h
-    hle/service/vi/vi_types.h
-    hle/service/vi/vsync_manager.cpp
-    hle/service/vi/vsync_manager.h
-    hle/service/gpio/gpio.cpp
-    hle/service/gpio/gpio.h
-    hle/service/i2c/i2c.cpp
-    hle/service/i2c/i2c.h
-    hle/service/wlan/wlan.cpp
-    hle/service/wlan/wlan.h
+    hle/service/set.cpp
+    hle/service/set.h
+    hle/service/sm.cpp
+    hle/service/sm.h
+    hle/service/sockets.cpp
+    hle/service/sockets.h
+    hle/service/spl.cpp
+    hle/service/spl.h
+    hle/service/ssl.cpp
+    hle/service/ssl.h
+    hle/service/tma.cpp
+    hle/service/tma.h
+    hle/service/usb.cpp
+    hle/service/usb.h
+    hle/service/vi.cpp
+    hle/service/vi.h
+    hle/service/gpio.cpp
+    hle/service/gpio.h
+    hle/service/i2c.cpp
+    hle/service/i2c.h
+    hle/service/wlan.cpp
+    hle/service/wlan.h
+    internal_network/bounded_query.h
     internal_network/emu_net_state.cpp
     internal_network/emu_net_state.h
     internal_network/network.cpp
@@ -1358,8 +728,6 @@ else()
         debugger/nx2_debug_tools.cpp
         file_sys/extraction_boundary.cpp
         file_sys/nup_writer.cpp
-        hle/service/bcat/news/builtin_news_boundary.cpp
-        hle/service/nvdrv/ioctl_journal_boundary.cpp
         launch_timestamp_cache_json.cpp
         loader/nx.cpp
         reporter_json.cpp
@@ -1368,8 +736,70 @@ else()
     )
 endif()
 
+add_library(xspe_fonts STATIC
+    "${DECLARATIVE_GENERATED_DIR}/core/file_sys/system_archive/xspe_plfont.c")
+target_compile_options(xspe_fonts PRIVATE $<IF:$<C_COMPILER_ID:MSVC>,/w,-w>)
+target_link_libraries(core PRIVATE xspe_fonts)
+
 target_include_directories(core PRIVATE ${OPUS_INCLUDE_DIRS})
-target_link_libraries(core PUBLIC common PRIVATE audio_core hid_core network video_core nx_tzdb tz)
+target_link_libraries(core PUBLIC common tz PRIVATE audio_core hid_core network video_core nx_tzdb)
+
+generate_xspe_engine(pfs xspe_pfs src/core/file_sys/partition_filesystem.lisp core/file_sys/xspe_pfs.c
+    --include core/file_sys/pfs_memory.h
+    --package lib
+    --source lib/package.lisp
+    --source "${PROJECT_SOURCE_DIR}/src/common/xspe_no_plan.lisp"
+    --source lib/util.lisp
+    --extract os/horizon/loader/pfs.lisp
+        at16 at32 at64 pfs-files-max pfs-strings-max pfs-entry-bytes pfs-count pfs-table-bytes pfs-entry
+        pfs-file-offset pfs-file-size pfs-file-name pfs-name-length)
+
+add_library(core_constants STATIC "${DECLARATIVE_GENERATED_DIR}/core/constants_data.c")
+target_link_libraries(core PRIVATE core_constants)
+
+generate_xspe_engine(aes xspe_aes src/core/crypto/aes_engine.lisp core/crypto/xspe_aes.c
+    --include core/crypto/aes_memory.h
+    --source lib/package.lisp
+    --source "${PROJECT_SOURCE_DIR}/src/common/xspe_no_plan.lisp"
+    --source lib/util.lisp
+    --source lib/hosts.lisp
+    --source core/crypto/aes-modes.lisp
+    --source core/crypto/mac.lisp)
+
+if (ANDROID)
+    set(crypto_processor "${ANDROID_ABI}")
+elseif (APPLE AND CMAKE_OSX_ARCHITECTURES)
+    set(crypto_processor "${CMAKE_OSX_ARCHITECTURES}")
+else()
+    set(crypto_processor "${CMAKE_SYSTEM_PROCESSOR}")
+endif()
+set(crypto_isa "")
+if (crypto_processor MATCHES "^(x86_64|amd64|AMD64)$")
+    set(crypto_isa x86)
+    set(crypto_definition XSPE_CRYPTO_KERNELS_X86)
+elseif (crypto_processor MATCHES "^(aarch64|arm64|ARM64|arm64-v8a)$")
+    set(crypto_isa a64)
+    set(crypto_definition XSPE_CRYPTO_KERNELS_A64)
+endif()
+if (crypto_isa)
+    generate_declarative("${DECLARATIVE_CODEGEN_DIR}/cryptohw.py"
+        --ctil "${ctil_program}"
+        --xspe "${xspe_SOURCE_DIR}"
+        --isa ${crypto_isa}
+        --output "${DECLARATIVE_GENERATED_DIR}/core/crypto/xspe_kernels.h")
+    set_property(SOURCE crypto/xspe_crypto.cpp APPEND PROPERTY COMPILE_DEFINITIONS ${crypto_definition})
+endif()
+
+add_library(xspe_formats STATIC "${DECLARATIVE_GENERATED_DIR}/core/file_sys/xspe_pfs.c"
+    "${DECLARATIVE_GENERATED_DIR}/core/crypto/xspe_aes.c")
+set_target_properties(xspe_formats PROPERTIES C_STANDARD 11)
+target_include_directories(xspe_formats PRIVATE
+    "${PROJECT_SOURCE_DIR}/src"
+    "${xspe_SOURCE_DIR}/tools/ctil/resolute/common"
+    "${xspe_SOURCE_DIR}/tools/btil/src")
+target_compile_options(xspe_formats PRIVATE $<$<COMPILE_LANGUAGE:C>:$<IF:$<C_COMPILER_ID:MSVC>,/w,-w>>)
+target_link_libraries(xspe_formats PRIVATE common)
+target_link_libraries(core PRIVATE xspe_formats)
 if (MSVC)
     target_link_libraries(core PRIVATE getopt)
 endif()
@@ -1382,6 +812,7 @@ endif()
 
 target_link_libraries(core PRIVATE
     OpenSSL::SSL
+    OpenSSL::Crypto
     fmt::fmt
     nlohmann_json::nlohmann_json
     RenderDoc::API
@@ -1399,6 +830,7 @@ if (HAS_NCE)
     set(CMAKE_ASM_FLAGS "${CFLAGS} -x assembler-with-cpp")
 
     target_sources(core PRIVATE
+        arm/nce/a64_decode.h
         arm/nce/arm_nce_asm_definitions.h
         arm/nce/arm_nce.cpp
         arm/nce/arm_nce.h
@@ -1408,14 +840,12 @@ if (HAS_NCE)
         arm/nce/interpreter_visitor.cpp
         arm/nce/interpreter_visitor.h
         arm/nce/patcher.cpp
-        arm/nce/patcher.h
-        arm/nce/visitor_base.h)
+        arm/nce/patcher.h)
     target_link_libraries(core PRIVATE merry::oaknut)
 
     set_property(SOURCE
         arm/nce/arm_nce.cpp
         arm/nce/patcher.cpp
-        hle/service/ro/ro.cpp
         loader/deconstructed_rom_directory.cpp
         loader/nro.cpp
         loader/nso.cpp
@@ -1424,6 +854,8 @@ endif()
 
 if (ENABLE_SCARLETNX)
     target_sources(core PRIVATE
+        arm/scarletnx/arm_scarletnx_32.cpp
+        arm/scarletnx/arm_scarletnx_32.h
         arm/scarletnx/arm_scarletnx_64.cpp
         arm/scarletnx/arm_scarletnx_64.h
         arm/scarletnx/scarletnx_api.h
@@ -1431,9 +863,11 @@ if (ENABLE_SCARLETNX)
         arm/scarletnx/scarletnx_fault.h
         arm/scarletnx/scarletnx_jit_budget.h
         arm/scarletnx/scarletnx_process.cpp
-        arm/scarletnx/scarletnx_process.h)
+        arm/scarletnx/scarletnx_process.h
+        arm/scarletnx/scarletnx_stack.h)
     set_property(SOURCE hle/kernel/k_process.cpp APPEND PROPERTY COMPILE_DEFINITIONS HAS_SCARLETNX=1)
-    set_property(SOURCE hle/kernel/k_process.cpp arm/scarletnx/arm_scarletnx_64.cpp
+    set_property(SOURCE hle/kernel/k_process.cpp arm/scarletnx/arm_scarletnx_32.cpp
+                 arm/scarletnx/arm_scarletnx_64.cpp
                  arm/scarletnx/scarletnx_process.cpp APPEND PROPERTY INCLUDE_DIRECTORIES
                  ${SCARLETNX_INCLUDE_DIRS})
     target_link_libraries(core PRIVATE ScarletNX::recompiler)
@@ -1453,21 +887,12 @@ if (ARCHITECTURE_x86_64 OR ARCHITECTURE_arm64 OR ARCHITECTURE_riscv64 OR ARCHITE
         arm/dynarmic/jit_block_journal.cpp
         arm/dynarmic/jit_block_journal.h
         arm/dynarmic/nvn_scalar_svc.h
-        hle/service/jit/jit_code_memory.cpp
-        hle/service/jit/jit_code_memory.h
-        hle/service/jit/jit_context.cpp
-        hle/service/jit/jit_context.h
-        hle/service/jit/jit.cpp
-        hle/service/jit/jit.h)
+        hle/service/jit.cpp
+        hle/service/jit.h
+        hle/service/jit.h)
     target_link_libraries(core PRIVATE dynarmic::dynarmic)
 endif()
 
-if (TARGET OpenSSL::SSL)
-    target_sources(core PRIVATE hle/service/ssl/ssl_backend_openssl.cpp)
-    target_link_libraries(core PRIVATE OpenSSL::SSL OpenSSL::Crypto)
-else()
-    target_sources(core PRIVATE hle/service/ssl/ssl_backend_none.cpp)
-endif()
 
 if (ENABLE_LTO AND NOT MSVC)
     set_source_files_properties(hle/kernel/kernel.cpp PROPERTIES COMPILE_OPTIONS -fno-lto)

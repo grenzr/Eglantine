@@ -59,6 +59,8 @@ public:
 
     virtual void RequestStallHalt() {}
 
+    virtual void PrepareCode(u64 address, std::size_t size) {}
+
     virtual bool CompileAhead() {
         return false;
     }

@@ -9,13 +9,14 @@
 
 #include <cstdlib>
 
+#include "common/switches.h"
 #include "video_core/textures/workers.h"
 
 namespace Tegra::Texture {
 
 Common::ThreadWorker& GetThreadWorkers() {
     static Common::ThreadWorker workers{[] {
-        if (const char* text = std::getenv("EDEN_NX2_TRANSCODE_THREADS")) {
+        if (const char* text = Common::Switch::Get("EDEN_NX2_TRANSCODE_THREADS")) {
             return (std::max)(static_cast<u32>(std::strtoul(text, nullptr, 10)), 1U);
         }
         return (std::max)(std::thread::hardware_concurrency() / 4, 2U);

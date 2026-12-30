@@ -62,6 +62,10 @@ class SystemInfoDialogFragment : DialogFragment() {
 
             appendLine("=== ${getString(R.string.gpu_information)} ===")
             try {
+                if (!NativeLibrary.isVulkanAvailable()) {
+                    appendLine(getString(R.string.vulkan_unavailable))
+                }
+
                 val gpuModel = NativeLibrary.getGpuModel()
                 appendLine("${getString(R.string.gpu_model)}: $gpuModel")
 

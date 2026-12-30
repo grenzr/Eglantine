@@ -7,39 +7,23 @@
 #include "yuzu/nup_dialogs.h"
 
 #include <QBuffer>
-#include <QCheckBox>
 #include <QCloseEvent>
-#include <QDragEnterEvent>
-#include <QDropEvent>
-#include <QMimeData>
-#include <QMouseEvent>
-#include <QPaintEvent>
-#include <QDialogButtonBox>
 #include <QFile>
 #include <QFileDialog>
-#include <QFontMetrics>
-#include <QFormLayout>
-#include <QHBoxLayout>
 #include <QImage>
-#include <QImageReader>
-#include <QLabel>
-#include <QLineEdit>
 #include <QPainter>
-#include <QPainterPath>
-#include <QProgressBar>
-#include <QPushButton>
-#include <QRadioButton>
-#include <QStyle>
-#include <QToolButton>
+#include <QQmlEngine>
+#include <QQuickWidget>
 #include <QUrl>
-#include <QVBoxLayout>
+#include <QVariantMap>
 
 #include <algorithm>
 #include <array>
 
 #include "common/fs/path_util.h"
-#include "qt_common/icons.h"
 #include "yuzu/util/icon_search.h"
+#include "yuzu/util/image_store_provider.h"
+#include "yuzu/util/image_tools.h"
 
 namespace {
 
@@ -58,21 +42,6 @@ QPixmap PixmapFromBytes(const std::vector<u8>& bytes) {
     QPixmap pixmap;
     pixmap.loadFromData(bytes.data(), static_cast<uint>(bytes.size()));
     return pixmap;
-}
-
-QPixmap RoundedPreview(const QPixmap& source, int size) {
-    const qreal ratio = 2.0;
-    QPixmap out(QSize(size, size) * ratio);
-    out.setDevicePixelRatio(ratio);
-    out.fill(Qt::transparent);
-    QPainter painter(&out);
-    painter.setRenderHint(QPainter::Antialiasing);
-    painter.setRenderHint(QPainter::SmoothPixmapTransform);
-    QPainterPath clip;
-    clip.addRoundedRect(QRectF(0, 0, size, size), size / 8.0, size / 8.0);
-    painter.setClipPath(clip);
-    painter.drawPixmap(QRectF(0, 0, size, size), source, source.rect());
-    return out;
 }
 
 QByteArray EncodeIconData(const QByteArray& raw) {
@@ -134,383 +103,234 @@ bool IsEditableLanguage(const std::string& tag) {
                                [&](const auto& language) { return tag == language.tag; });
 }
 
-QString DroppedImage(const QMimeData* mime) {
-    if (mime == nullptr) {
-        return {};
-    }
-    for (const auto& url : mime->urls()) {
-        if (url.isLocalFile() && !QImageReader(url.toLocalFile()).format().isEmpty()) {
-            return url.toLocalFile();
-        }
-    }
-    return {};
 }
 
+NupIconDialog::NupIconDialog(QWidget* parent)
+    : QmlDialog(parent), images{new ImageStoreProvider}, icon_search{new IconSearch(this)} {
+    View()->engine()->addImageProvider(QStringLiteral("nupicon"), images);
+    connect(icon_search, &IconSearch::RunningChanged, this, [this](bool running) {
+        is_searching = running;
+        emit searchingChanged();
+    });
+    connect(icon_search, &IconSearch::IconSelected, this, &NupIconDialog::OnIconFound);
 }
 
-IconDropZone::IconDropZone(int size, QWidget* parent) : QWidget(parent) {
-    setFixedSize(size, size);
-    setAcceptDrops(true);
-    setCursor(Qt::PointingHandCursor);
-    setToolTip(tr("Drop an image here or click to browse"));
+NupIconDialog::~NupIconDialog() = default;
+
+QString NupIconDialog::DisplayName() const {
+    return name_text.trimmed();
 }
 
-void IconDropZone::SetIcon(const QPixmap& new_icon) {
-    icon = new_icon;
-    update();
+QPixmap NupIconDialog::CurrentIcon() const {
+    return current_icon;
 }
 
-void IconDropZone::paintEvent(QPaintEvent*) {
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing);
-    const QRectF area = QRectF(rect()).adjusted(1, 1, -1, -1);
-    const bool active = dragging || hovered;
-    if (!icon.isNull()) {
-        painter.drawPixmap(0, 0, RoundedPreview(icon, width()));
-        if (active) {
-            painter.setBrush(QColor(0, 0, 0, 120));
-            painter.setPen(Qt::NoPen);
-            painter.drawRoundedRect(area, width() / 8.0, width() / 8.0);
-            painter.setPen(Qt::white);
-            painter.drawText(area, Qt::AlignCenter | Qt::TextWordWrap, tr("Drop to replace"));
-        }
+void NupIconDialog::setName(const QString& value) {
+    if (name_text == value) {
         return;
     }
-    const auto accent = palette().color(QPalette::Highlight);
-    QPen pen(active ? accent : palette().color(QPalette::Mid), 2, Qt::DashLine);
-    painter.setPen(pen);
-    QColor fill = active ? accent : palette().color(QPalette::Mid);
-    fill.setAlpha(active ? 40 : 20);
-    painter.setBrush(fill);
-    painter.drawRoundedRect(area, width() / 8.0, width() / 8.0);
-    painter.setPen(palette().color(QPalette::PlaceholderText));
-    painter.drawText(area.adjusted(8, 8, -8, -8), Qt::AlignCenter | Qt::TextWordWrap,
-                     dragging ? tr("Release to use this image")
-                              : tr("Drop an icon here\nor click to browse"));
+    name_text = value;
+    emit nameChanged();
 }
 
-void IconDropZone::dragEnterEvent(QDragEnterEvent* event) {
-    if (!DroppedImage(event->mimeData()).isEmpty()) {
-        dragging = true;
-        event->acceptProposedAction();
-        update();
+void NupIconDialog::setPublisher(const QString& value) {
+    if (publisher_text == value) {
+        return;
+    }
+    publisher_text = value;
+    emit publisherChanged();
+}
+
+QString NupIconDialog::droppedImage(const QVariant& urls) const {
+    return ImageTools::DroppedImagePath(urls);
+}
+
+void NupIconDialog::chooseIcon() {
+    const auto path = QFileDialog::getOpenFileName(
+        this, tr("Choose Icon"), {}, tr("Images (*.png *.jpg *.jpeg *.bmp *.webp);;All Files (*)"));
+    if (!path.isEmpty()) {
+        setIconFromFile(path);
     }
 }
 
-void IconDropZone::dragLeaveEvent(QDragLeaveEvent*) {
-    dragging = false;
-    update();
-}
-
-void IconDropZone::dropEvent(QDropEvent* event) {
-    dragging = false;
-    update();
-    if (const auto path = DroppedImage(event->mimeData()); !path.isEmpty()) {
-        event->acceptProposedAction();
-        emit FileDropped(path);
+void NupIconDialog::setIconFromFile(const QString& path) {
+    const auto encoded = EncodeIcon(path);
+    if (encoded.isEmpty()) {
+        SetHint(tr("That file could not be read as an image."));
+        return;
     }
+    custom_icon = encoded;
+    OnCustomIcon();
+    UpdateIconPreview();
 }
 
-void IconDropZone::mouseReleaseEvent(QMouseEvent* event) {
-    if (event->button() == Qt::LeftButton && rect().contains(event->position().toPoint())) {
-        emit Clicked();
+void NupIconDialog::findIcon() {
+    icon_search->Start(name_text);
+}
+
+void NupIconDialog::OnIconFound(const QByteArray& png, const QString& resolved_title) {
+    const auto encoded = EncodeIconData(png);
+    if (encoded.isEmpty()) {
+        SetHint(tr("The icon that was found could not be read."));
+        return;
     }
+    custom_icon = encoded;
+    OnCustomIcon();
+    if (!resolved_title.isEmpty()) {
+        setName(resolved_title);
+    }
+    UpdateIconPreview();
 }
 
-void IconDropZone::enterEvent(QEnterEvent*) {
-    hovered = true;
-    update();
+void NupIconDialog::ShowIcon(const QPixmap& pixmap, const QString& hint) {
+    current_icon = pixmap;
+    icon_hint = hint;
+    images->Set(QStringLiteral("icon"),
+                ImageTools::RoundedImage(pixmap.toImage(), PreviewSize * 2, 1.0 / 8.0));
+    ++icon_revision;
+    emit iconChanged();
 }
 
-void IconDropZone::leaveEvent(QEvent*) {
-    hovered = false;
-    update();
+void NupIconDialog::SetHint(const QString& hint) {
+    icon_hint = hint;
+    emit iconChanged();
 }
 
 NupMetadataDialog::NupMetadataDialog(const std::filesystem::path& source,
                                      const std::filesystem::path& archive, u64 needed_bytes,
                                      u64 available_bytes, QWidget* parent)
-    : QDialog(parent), detected(FileSys::Nup::ProbeMetadata(source)) {
+    : NupIconDialog(parent), detected(FileSys::Nup::ProbeMetadata(source)) {
+    setObjectName(QStringLiteral("nupMetadataDialog"));
     setWindowTitle(tr("Convert to NUP"));
     setMinimumWidth(520);
 
-    icon_preview = new IconDropZone(PreviewSize);
-    connect(icon_preview, &IconDropZone::Clicked, this, &NupMetadataDialog::ChooseIcon);
-    connect(icon_preview, &IconDropZone::FileDropped, this, &NupMetadataDialog::SetIconFromFile);
-    icon_hint = new QLabel;
-    icon_hint->setWordWrap(true);
-    icon_hint->setEnabled(false);
-    auto* choose_icon = new QPushButton(tr("Choose Icon..."));
-    find_icon = new QPushButton(tr("Find Icon Online..."));
-    reset_icon = new QPushButton(tr("Use Detected"));
-    icon_search = new IconSearch(this);
-    connect(choose_icon, &QPushButton::clicked, this, &NupMetadataDialog::ChooseIcon);
-    connect(find_icon, &QPushButton::clicked, this, &NupMetadataDialog::FindIcon);
-    connect(icon_search, &IconSearch::RunningChanged, this, [this](bool running) {
-        find_icon->setEnabled(!running);
-        find_icon->setText(running ? tr("Searching...") : tr("Find Icon Online..."));
-    });
-    connect(icon_search, &IconSearch::IconSelected, this, &NupMetadataDialog::OnIconFound);
-    connect(reset_icon, &QPushButton::clicked, this, &NupMetadataDialog::ResetIcon);
-
-    auto* icon_buttons = new QVBoxLayout;
-    icon_buttons->addWidget(choose_icon);
-    icon_buttons->addWidget(find_icon);
-    if (!detected.icon.empty()) {
-        icon_buttons->addWidget(reset_icon);
-    } else {
-        reset_icon->hide();
-    }
-    icon_buttons->addWidget(icon_hint);
-    icon_buttons->addStretch();
-    auto* icon_row = new QHBoxLayout;
-    icon_row->setSpacing(16);
-    icon_row->addWidget(icon_preview, 0, Qt::AlignTop);
-    icon_row->addLayout(icon_buttons, 1);
-
-    name_edit = new QLineEdit(QString::fromStdString(detected.title_name));
-    name_edit->setPlaceholderText(tr("Name shown in the game list"));
-    name_edit->setClearButtonEnabled(true);
-
-    publisher_edit = new QLineEdit(QString::fromStdString(detected.publisher));
-    publisher_edit->setPlaceholderText(tr("Publisher shown in the game list"));
-    publisher_edit->setClearButtonEnabled(true);
-
-    version_auto = new QRadioButton;
-    if (detected.display_version.empty()) {
-        version_auto->setText(tr("Auto-detect (nothing found in the dump)"));
-    } else {
-        version_auto->setText(tr("Auto-detect: %1 (from %2)")
-                                  .arg(QString::fromStdString(detected.display_version),
-                                       QString::fromStdString(detected.version_source)));
-    }
-    version_manual = new QRadioButton(tr("Set manually:"));
-    version_edit = new QLineEdit;
-    version_edit->setPlaceholderText(tr("e.g. 1.2.0"));
-    version_auto->setChecked(true);
-    connect(version_auto, &QRadioButton::toggled, this, &NupMetadataDialog::UpdateVersionEnabled);
-    auto* manual_row = new QHBoxLayout;
-    manual_row->addWidget(version_manual);
-    manual_row->addWidget(version_edit, 1);
-    auto* version_box = new QVBoxLayout;
-    version_box->setSpacing(6);
-    version_box->addWidget(version_auto);
-    version_box->addLayout(manual_row);
-
-    auto* form = new QFormLayout;
-    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-    form->setHorizontalSpacing(16);
-    form->setVerticalSpacing(14);
-    form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-    form->addRow(tr("Icon"), icon_row);
-    form->addRow(tr("Name"), name_edit);
-    form->addRow(tr("Publisher"), publisher_edit);
-    form->addRow(tr("Version"), version_box);
-
-    auto* paths = new QLabel(tr("<b>Source</b><br>%1<br><b>Target</b><br>%2")
-                                 .arg(ToQString(source).toHtmlEscaped(),
-                                      ToQString(archive).toHtmlEscaped()));
-    paths->setTextFormat(Qt::RichText);
-    paths->setWordWrap(true);
-    paths->setTextInteractionFlags(Qt::TextSelectableByMouse);
-
-    auto* space = new QLabel(tr("Approximate space needed: %1 MB. Free on the target volume: "
-                                "%2 MB.")
-                                 .arg(Megabytes(needed_bytes), Megabytes(available_bytes)));
-    space->setWordWrap(true);
+    setName(QString::fromStdString(detected.title_name));
+    setPublisher(QString::fromStdString(detected.publisher));
+    paths_text = tr("<b>Source</b><br>%1<br><b>Target</b><br>%2")
+                     .arg(ToQString(source).toHtmlEscaped(), ToQString(archive).toHtmlEscaped());
+    space_text = tr("Approximate space needed: %1 MB. Free on the target volume: "
+                    "%2 MB.")
+                     .arg(Megabytes(needed_bytes), Megabytes(available_bytes));
     if (available_bytes < needed_bytes) {
-        space->setText(space->text() + QLatin1Char(' ') +
-                       tr("Free space is less than the estimate."));
+        space_text += QLatin1Char(' ') + tr("Free space is less than the estimate.");
     }
-
-    low_storage = new QCheckBox(tr("Low storage: delete the original files as they are packed "
-                                   "(cannot be undone)"));
-
-    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
-    auto* convert = buttons->addButton(tr("Convert"), QDialogButtonBox::AcceptRole);
-    convert->setDefault(true);
-    connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
-
-    auto* separator = new QFrame;
-    separator->setFrameShape(QFrame::HLine);
-    separator->setFrameShadow(QFrame::Sunken);
-
-    auto* layout = new QVBoxLayout(this);
-    layout->setContentsMargins(20, 20, 20, 16);
-    layout->setSpacing(14);
-    layout->addLayout(form);
-    layout->addWidget(separator);
-    layout->addWidget(paths);
-    layout->addWidget(space);
-    layout->addWidget(low_storage);
-    layout->addSpacing(4);
-    layout->addWidget(buttons);
 
     UpdateIconPreview();
-    UpdateVersionEnabled();
+    LoadQml(QUrl{QStringLiteral("qrc:/qml/NupMetadata.qml")});
 }
 
 NupMetadataDialog::~NupMetadataDialog() = default;
 
+QString NupMetadataDialog::versionAutoText() const {
+    if (detected.display_version.empty()) {
+        return tr("Auto-detect (nothing found in the dump)");
+    }
+    return tr("Auto-detect: %1 (from %2)")
+        .arg(QString::fromStdString(detected.display_version),
+             QString::fromStdString(detected.version_source));
+}
+
+void NupMetadataDialog::setVersionManual(bool value) {
+    if (version_manual == value) {
+        return;
+    }
+    version_manual = value;
+    emit versionChanged();
+}
+
+void NupMetadataDialog::setVersion(const QString& value) {
+    if (version_text == value) {
+        return;
+    }
+    version_text = value;
+    emit versionChanged();
+}
+
+void NupMetadataDialog::setDeleteSources(bool value) {
+    if (delete_sources == value) {
+        return;
+    }
+    delete_sources = value;
+    emit deleteSourcesChanged();
+}
+
 FileSys::Nup::Metadata NupMetadataDialog::Metadata() const {
     FileSys::Nup::Metadata result;
-    if (const auto name = name_edit->text().trimmed().toStdString(); name != detected.title_name) {
-        result.title_name = name;
+    if (const auto title = name().trimmed().toStdString(); title != detected.title_name) {
+        result.title_name = title;
     }
-    if (const auto publisher = publisher_edit->text().trimmed().toStdString();
-        publisher != detected.publisher) {
-        result.publisher = publisher;
+    if (const auto value = publisher().trimmed().toStdString(); value != detected.publisher) {
+        result.publisher = value;
     }
     if (!custom_icon.isEmpty()) {
         result.icon.assign(custom_icon.begin(), custom_icon.end());
     }
-    if (version_manual->isChecked()) {
-        result.display_version = version_edit->text().trimmed().toStdString();
+    if (version_manual) {
+        result.display_version = version_text.trimmed().toStdString();
     }
     return result;
 }
 
 bool NupMetadataDialog::DeleteSources() const {
-    return low_storage->isChecked();
+    return delete_sources;
 }
 
-QString NupMetadataDialog::DisplayName() const {
-    return name_edit->text().trimmed();
-}
-
-QPixmap NupMetadataDialog::CurrentIcon() const {
-    return current_icon;
-}
-
-void NupMetadataDialog::ChooseIcon() {
-    const auto path = QFileDialog::getOpenFileName(
-        this, tr("Choose Icon"), {}, tr("Images (*.png *.jpg *.jpeg *.bmp *.webp);;All Files (*)"));
-    if (!path.isEmpty()) {
-        SetIconFromFile(path);
-    }
-}
-
-void NupMetadataDialog::SetIconFromFile(const QString& path) {
-    const auto encoded = EncodeIcon(path);
-    if (encoded.isEmpty()) {
-        icon_hint->setText(tr("That file could not be read as an image."));
-        return;
-    }
-    custom_icon = encoded;
-    UpdateIconPreview();
-}
-
-void NupMetadataDialog::FindIcon() {
-    icon_search->Start(name_edit->text());
-}
-
-void NupMetadataDialog::OnIconFound(const QByteArray& png, const QString& resolved_title) {
-    const auto encoded = EncodeIconData(png);
-    if (encoded.isEmpty()) {
-        icon_hint->setText(tr("The icon that was found could not be read."));
-        return;
-    }
-    custom_icon = encoded;
-    if (!resolved_title.isEmpty()) {
-        name_edit->setText(resolved_title);
-    }
-    UpdateIconPreview();
-}
-
-void NupMetadataDialog::ResetIcon() {
+void NupMetadataDialog::resetIcon() {
     custom_icon.clear();
     UpdateIconPreview();
 }
 
 void NupMetadataDialog::UpdateIconPreview() {
     QPixmap pixmap;
+    QString hint;
     if (!custom_icon.isEmpty()) {
         pixmap.loadFromData(custom_icon);
-        icon_hint->setText(tr("Custom icon, stored as %1x%1 JPEG.").arg(IconSize));
+        hint = tr("Custom icon, stored as %1x%1 JPEG.").arg(IconSize);
     } else if (!detected.icon.empty()) {
         pixmap = PixmapFromBytes(detected.icon);
-        icon_hint->setText(tr("Icon found in the dump."));
+        hint = tr("Icon found in the dump.");
     } else {
-        icon_hint->setText(tr("No icon found in the dump. Add one, or the NUP will have none."));
+        hint = tr("No icon found in the dump. Add one, or the NUP will have none.");
     }
-    current_icon = pixmap;
-    reset_icon->setEnabled(!custom_icon.isEmpty());
-    icon_preview->SetIcon(pixmap);
-}
-
-void NupMetadataDialog::UpdateVersionEnabled() {
-    version_edit->setEnabled(version_manual->isChecked());
-    if (version_manual->isChecked()) {
-        version_edit->setFocus();
-    }
+    ShowIcon(pixmap, hint);
 }
 
 NupProgressDialog::NupProgressDialog(const QString& operation, const QString& title,
-                                       const QPixmap& icon, QWidget* parent)
-    : QDialog(parent, Qt::Dialog | Qt::CustomizeWindowHint | Qt::WindowTitleHint) {
+                                     const QPixmap& icon, QWidget* parent)
+    : QmlDialog(parent) {
+    setObjectName(QStringLiteral("nupProgressDialog"));
+    setWindowFlags(Qt::Dialog | Qt::CustomizeWindowHint | Qt::WindowTitleHint);
     setWindowTitle(operation);
     setModal(true);
     setMinimumWidth(480);
 
-    auto* header = new QHBoxLayout;
-    header->setSpacing(14);
-    if (!icon.isNull()) {
-        auto* icon_label = new QLabel;
-        icon_label->setFixedSize(56, 56);
-        icon_label->setPixmap(RoundedPreview(icon, 56));
-        header->addWidget(icon_label);
+    title_text = title.isEmpty() ? operation : title;
+    has_icon = !icon.isNull();
+    status_text = tr("Preparing...");
+    if (has_icon) {
+        auto* images = new ImageStoreProvider;
+        images->Set(QStringLiteral("icon"),
+                    ImageTools::RoundedImage(icon.toImage(), 112, 1.0 / 8.0));
+        View()->engine()->addImageProvider(QStringLiteral("nupprogress"), images);
     }
-    auto* title_label = new QLabel(title.isEmpty() ? operation : title);
-    QFont font = title_label->font();
-    font.setBold(true);
-    font.setPointSizeF(font.pointSizeF() * 1.2);
-    title_label->setFont(font);
-    title_label->setWordWrap(true);
-    status = new QLabel(tr("Preparing..."));
-    status->setEnabled(false);
-    auto* titles = new QVBoxLayout;
-    titles->setSpacing(2);
-    titles->addStretch();
-    titles->addWidget(title_label);
-    titles->addWidget(status);
-    titles->addStretch();
-    header->addLayout(titles, 1);
-
-    bar = new QProgressBar;
-    bar->setRange(0, 1000);
-    bar->setTextVisible(false);
-    bar->setFixedHeight(14);
-    bar->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-
-    details = new QLabel;
-    details->setAlignment(Qt::AlignCenter);
-    details->setMinimumHeight(QFontMetrics(details->font()).height() * 2 + 4);
-
-    cancel = new QPushButton(tr("Cancel"));
-    connect(cancel, &QPushButton::clicked, this, &NupProgressDialog::CancelRequested);
-    auto* button_row = new QHBoxLayout;
-    button_row->addStretch();
-    button_row->addWidget(cancel);
-
-    auto* layout = new QVBoxLayout(this);
-    layout->setContentsMargins(24, 24, 24, 20);
-    layout->setSpacing(14);
-    layout->addLayout(header);
-    layout->addWidget(bar);
-    layout->addWidget(details);
-    layout->addLayout(button_row);
+    LoadQml(QUrl{QStringLiteral("qrc:/qml/NupProgress.qml")});
     timer.start();
+}
+
+void NupProgressDialog::requestCancel() {
+    if (!cancelling) {
+        emit CancelRequested();
+    }
 }
 
 void NupProgressDialog::SetProgress(const FileSys::Nup::PackProgress& progress) {
     if (cancelling) {
         return;
     }
-    const double fraction =
+    fraction =
         progress.bytes_total == 0 ? 0.0 : double(progress.bytes_done) / progress.bytes_total;
-    bar->setValue(static_cast<int>(fraction * 1000));
-    status->setText(tr("%1%").arg(fraction * 100, 0, 'f', 1));
+    is_indeterminate = false;
+    status_text = tr("%1%").arg(fraction * 100, 0, 'f', 1);
 
     QString text = tr("%1 / %2 MB  -  %3 / %4 files")
                        .arg(Megabytes(progress.bytes_done), Megabytes(progress.bytes_total))
@@ -525,31 +345,33 @@ void NupProgressDialog::SetProgress(const FileSys::Nup::PackProgress& progress) 
                     .arg(remaining / 60)
                     .arg(remaining % 60, 2, 10, QLatin1Char('0'));
     }
-    details->setText(text);
+    details_text = text;
+    emit stateChanged();
 }
 
 void NupProgressDialog::SetByteProgress(u64 done, u64 total, const QString& timing) {
     if (cancelling) {
         return;
     }
-    const double fraction = total == 0 ? 0.0 : double(done) / total;
-    bar->setRange(0, total == 0 || done >= total ? 0 : 1000);
-    bar->setValue(static_cast<int>(std::min(999.0, fraction * 1000)));
-    status->setText(total == 0 ? tr("Preparing...")
-                              : done >= total ? tr("Finishing...")
-                                              : tr("%1%").arg(fraction * 100, 0, 'f', 1));
+    const double value = total == 0 ? 0.0 : double(done) / total;
+    is_indeterminate = total == 0 || done >= total;
+    fraction = std::min(0.999, value);
+    status_text = total == 0 ? tr("Preparing...")
+                  : done >= total ? tr("Finishing...")
+                                  : tr("%1%").arg(value * 100, 0, 'f', 1);
     QString text = timing;
     if (total != 0) {
         text.prepend(tr("%1 / %2 MB\n").arg(Megabytes(done), Megabytes(total)));
     }
-    details->setText(text);
+    details_text = text;
+    emit stateChanged();
 }
 
 void NupProgressDialog::SetCancelling() {
     cancelling = true;
-    cancel->setEnabled(false);
-    status->setText(tr("Cancelling..."));
-    bar->setRange(0, 0);
+    status_text = tr("Cancelling...");
+    is_indeterminate = true;
+    emit stateChanged();
 }
 
 void NupProgressDialog::Finish() {
@@ -575,132 +397,62 @@ void NupProgressDialog::reject() {
 }
 
 NupEditDialog::NupEditDialog(const std::filesystem::path& archive, QWidget* parent)
-    : QDialog(parent), current(FileSys::Nup::ProbeNupMetadata(archive)) {
+    : NupIconDialog(parent), current(FileSys::Nup::ProbeNupMetadata(archive)) {
+    setObjectName(QStringLiteral("nupEditDialog"));
     setWindowTitle(tr("Edit NUP Metadata"));
     setMinimumWidth(520);
 
-    icon_preview = new IconDropZone(PreviewSize);
-    connect(icon_preview, &IconDropZone::Clicked, this, &NupEditDialog::ChooseIcon);
-    connect(icon_preview, &IconDropZone::FileDropped, this, &NupEditDialog::SetIconFromFile);
-    icon_hint = new QLabel;
-    icon_hint->setWordWrap(true);
-    icon_hint->setEnabled(false);
-    auto* choose_icon = new QPushButton(tr("Choose Icon..."));
-    find_icon = new QPushButton(tr("Find Icon Online..."));
-    clear_icon = new QPushButton(tr("Remove Icon"));
-    icon_search = new IconSearch(this);
-    connect(choose_icon, &QPushButton::clicked, this, &NupEditDialog::ChooseIcon);
-    connect(find_icon, &QPushButton::clicked, this, &NupEditDialog::FindIcon);
-    connect(icon_search, &IconSearch::RunningChanged, this, [this](bool running) {
-        find_icon->setEnabled(!running);
-        find_icon->setText(running ? tr("Searching...") : tr("Find Icon Online..."));
-    });
-    connect(icon_search, &IconSearch::IconSelected, this, &NupEditDialog::OnIconFound);
-    connect(clear_icon, &QPushButton::clicked, this, &NupEditDialog::ClearIcon);
-
-    auto* icon_buttons = new QVBoxLayout;
-    icon_buttons->addWidget(choose_icon);
-    icon_buttons->addWidget(find_icon);
-    icon_buttons->addWidget(clear_icon);
-    icon_buttons->addWidget(icon_hint);
-    icon_buttons->addStretch();
-    auto* icon_row = new QHBoxLayout;
-    icon_row->setSpacing(16);
-    icon_row->addWidget(icon_preview, 0, Qt::AlignTop);
-    icon_row->addLayout(icon_buttons, 1);
-
-    name_edit = new QLineEdit(QString::fromStdString(current.title_name));
-    name_edit->setPlaceholderText(tr("Name shown in the game list"));
-    name_edit->setClearButtonEnabled(true);
-
-    publisher_edit = new QLineEdit(QString::fromStdString(current.publisher));
-    publisher_edit->setPlaceholderText(tr("Publisher shown in the game list"));
-    publisher_edit->setClearButtonEnabled(true);
-
-    version_edit = new QLineEdit(QString::fromStdString(current.display_version));
-    version_edit->setPlaceholderText(tr("e.g. 1.2.0"));
-    version_edit->setClearButtonEnabled(true);
-
-    auto* form = new QFormLayout;
-    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-    form->setHorizontalSpacing(16);
-    form->setVerticalSpacing(14);
-    form->addRow(tr("Icon"), icon_row);
-    localized_toggle = new QToolButton;
-    localized_toggle->setCheckable(true);
-    localized_toggle->setAutoRaise(true);
-    localized_toggle->setIcon(QtCommon::Icons::Get(QStringLiteral("languages")));
-    auto* name_row = new QHBoxLayout;
-    name_row->setSpacing(6);
-    name_row->addWidget(name_edit, 1);
-    name_row->addWidget(localized_toggle);
-
-    localized_panel = new QWidget;
-    auto* localized_form = new QFormLayout(localized_panel);
-    localized_form->setContentsMargins(0, 0, 0, 0);
-    localized_form->setVerticalSpacing(8);
-    int localized_set = 0;
+    setName(QString::fromStdString(current.title_name));
+    setPublisher(QString::fromStdString(current.publisher));
+    version_text = QString::fromStdString(current.display_version);
+    path_text = tr("<b>File</b><br>%1").arg(ToQString(archive).toHtmlEscaped());
     for (const auto& language : LocalizedLanguages) {
-        auto* field = new QLineEdit;
-        field->setClearButtonEnabled(true);
-        for (const auto& [tag, name] : current.localized_titles) {
+        QString text;
+        for (const auto& [tag, title] : current.localized_titles) {
             if (tag == language.tag) {
-                field->setText(QString::fromStdString(name));
+                text = QString::fromStdString(title);
                 ++localized_set;
             }
         }
-        localized_form->addRow(tr(language.name), field);
-        localized_edits.emplace_back(language.tag, field);
+        localized_edits.emplace_back(language.tag, text);
     }
-    const auto update_placeholders = [this] {
-        const QString fallback = name_edit->text().trimmed();
-        for (const auto& [tag, field] : localized_edits) {
-            field->setPlaceholderText(fallback.isEmpty() ? tr("Same as Name") : fallback);
-        }
-    };
-    connect(name_edit, &QLineEdit::textChanged, this, update_placeholders);
-    update_placeholders();
-    localized_panel->setVisible(false);
-    connect(localized_toggle, &QToolButton::toggled, this, [this](bool shown) {
-        localized_panel->setVisible(shown);
-        layout()->activate();
-        resize(width(), minimumSizeHint().height());
-    });
-    localized_toggle->setToolTip(localized_set > 0
-                                     ? tr("Localized names (%1 set)").arg(localized_set)
-                                     : tr("Localized names"));
-
-    form->addRow(tr("Name"), name_row);
-    form->addRow(QString{}, localized_panel);
-    form->addRow(tr("Publisher"), publisher_edit);
-    form->addRow(tr("Version"), version_edit);
-
-    auto* path_label = new QLabel(tr("<b>File</b><br>%1").arg(ToQString(archive).toHtmlEscaped()));
-    path_label->setTextFormat(Qt::RichText);
-    path_label->setWordWrap(true);
-    path_label->setTextInteractionFlags(Qt::TextSelectableByMouse);
-
-    auto* hint = new QLabel(tr("Empty fields remove that metadata. The change is written in place;"
-                               " game data is untouched."));
-    hint->setWordWrap(true);
-    hint->setEnabled(false);
-
-    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
-    connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
-
-    auto* layout = new QVBoxLayout(this);
-    layout->setContentsMargins(20, 20, 20, 16);
-    layout->setSpacing(14);
-    layout->addLayout(form);
-    layout->addWidget(path_label);
-    layout->addWidget(hint);
-    layout->addWidget(buttons);
 
     UpdateIconPreview();
+    LoadQml(QUrl{QStringLiteral("qrc:/qml/NupEdit.qml")});
 }
 
 NupEditDialog::~NupEditDialog() = default;
+
+void NupEditDialog::setVersion(const QString& value) {
+    if (version_text == value) {
+        return;
+    }
+    version_text = value;
+    emit versionChanged();
+}
+
+QVariantList NupEditDialog::localized() const {
+    QVariantList list;
+    for (std::size_t i = 0; i < localized_edits.size(); ++i) {
+        list.append(QVariantMap{
+            {QStringLiteral("tag"), QString::fromLatin1(LocalizedLanguages[i].tag)},
+            {QStringLiteral("label"), tr(LocalizedLanguages[i].name)},
+            {QStringLiteral("text"), localized_edits[i].second},
+        });
+    }
+    return list;
+}
+
+void NupEditDialog::setLocalized(int index, const QString& value) {
+    if (index < 0 || index >= static_cast<int>(localized_edits.size())) {
+        return;
+    }
+    localized_edits[static_cast<std::size_t>(index)].second = value;
+}
+
+void NupEditDialog::fitHeight(int height) {
+    resize(width(), std::max(height, minimumHeight()));
+}
 
 FileSys::Nup::MetadataEdit NupEditDialog::Edit() const {
     FileSys::Nup::MetadataEdit edit;
@@ -709,84 +461,41 @@ FileSys::Nup::MetadataEdit NupEditDialog::Edit() const {
     } else if (!custom_icon.isEmpty()) {
         edit.icon = std::vector<u8>(custom_icon.begin(), custom_icon.end());
     }
-    if (const auto name = name_edit->text().trimmed().toStdString(); name != current.title_name) {
-        edit.title_name = name;
+    if (const auto title = name().trimmed().toStdString(); title != current.title_name) {
+        edit.title_name = title;
     }
-    std::vector<std::pair<std::string, std::string>> localized;
+    std::vector<std::pair<std::string, std::string>> localized_titles;
     for (const auto& entry : current.localized_titles) {
         if (!IsEditableLanguage(entry.first)) {
-            localized.push_back(entry);
+            localized_titles.push_back(entry);
         }
     }
-    for (const auto& [tag, field] : localized_edits) {
-        if (const auto name = field->text().trimmed().toStdString(); !name.empty()) {
-            localized.emplace_back(tag, name);
+    for (const auto& [tag, text] : localized_edits) {
+        if (const auto title = text.trimmed().toStdString(); !title.empty()) {
+            localized_titles.emplace_back(tag, title);
         }
     }
     auto stored = current.localized_titles;
-    auto wanted = localized;
+    auto wanted = localized_titles;
     std::ranges::sort(stored);
     std::ranges::sort(wanted);
     if (stored != wanted) {
-        edit.localized_titles = std::move(localized);
+        edit.localized_titles = std::move(localized_titles);
     }
-    if (const auto publisher = publisher_edit->text().trimmed().toStdString();
-        publisher != current.publisher) {
-        edit.publisher = publisher;
+    if (const auto value = publisher().trimmed().toStdString(); value != current.publisher) {
+        edit.publisher = value;
     }
-    if (const auto version = version_edit->text().trimmed().toStdString();
-        version != current.display_version) {
-        edit.display_version = version;
+    if (const auto value = version_text.trimmed().toStdString(); value != current.display_version) {
+        edit.display_version = value;
     }
     return edit;
 }
 
-QString NupEditDialog::DisplayName() const {
-    return name_edit->text().trimmed();
-}
-
-QPixmap NupEditDialog::CurrentIcon() const {
-    return current_icon;
-}
-
-void NupEditDialog::ChooseIcon() {
-    const auto path = QFileDialog::getOpenFileName(
-        this, tr("Choose Icon"), {}, tr("Images (*.png *.jpg *.jpeg *.bmp *.webp);;All Files (*)"));
-    if (!path.isEmpty()) {
-        SetIconFromFile(path);
-    }
-}
-
-void NupEditDialog::SetIconFromFile(const QString& path) {
-    const auto encoded = EncodeIcon(path);
-    if (encoded.isEmpty()) {
-        icon_hint->setText(tr("That file could not be read as an image."));
-        return;
-    }
-    custom_icon = encoded;
+void NupEditDialog::OnCustomIcon() {
     remove_icon = false;
-    UpdateIconPreview();
 }
 
-void NupEditDialog::FindIcon() {
-    icon_search->Start(name_edit->text());
-}
-
-void NupEditDialog::OnIconFound(const QByteArray& png, const QString& resolved_title) {
-    const auto encoded = EncodeIconData(png);
-    if (encoded.isEmpty()) {
-        icon_hint->setText(tr("The icon that was found could not be read."));
-        return;
-    }
-    custom_icon = encoded;
-    remove_icon = false;
-    if (!resolved_title.isEmpty()) {
-        name_edit->setText(resolved_title);
-    }
-    UpdateIconPreview();
-}
-
-void NupEditDialog::ClearIcon() {
+void NupEditDialog::clearIcon() {
     custom_icon.clear();
     remove_icon = true;
     UpdateIconPreview();
@@ -794,17 +503,17 @@ void NupEditDialog::ClearIcon() {
 
 void NupEditDialog::UpdateIconPreview() {
     QPixmap pixmap;
+    QString hint;
     if (remove_icon) {
-        icon_hint->setText(tr("Icon will be removed."));
+        hint = tr("Icon will be removed.");
     } else if (!custom_icon.isEmpty()) {
         pixmap.loadFromData(custom_icon);
-        icon_hint->setText(tr("Custom icon, stored as %1x%1 JPEG.").arg(IconSize));
+        hint = tr("Custom icon, stored as %1x%1 JPEG.").arg(IconSize);
     } else if (!current.icon.empty()) {
         pixmap = PixmapFromBytes(current.icon);
-        icon_hint->setText(tr("Current icon in the NUP."));
+        hint = tr("Current icon in the NUP.");
     } else {
-        icon_hint->setText(tr("No icon in the NUP. Add one, or it will have none."));
+        hint = tr("No icon in the NUP. Add one, or it will have none.");
     }
-    current_icon = pixmap;
-    icon_preview->SetIcon(pixmap);
+    ShowIcon(pixmap, hint);
 }

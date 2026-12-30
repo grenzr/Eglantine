@@ -4,32 +4,20 @@
 import QtQuick
 
 SettingsPage {
-    spacing: 12
+    spacing: theme.contentPadding
 
     SettingsCard {
         visible: page.compilationRows.length > 0
         title: qsTr("Compilation")
 
-        Repeater {
-            model: page.compilationRows
-            delegate: SettingRow {
-                required property var modelData
-                row: modelData
-            }
-        }
+        SettingsRows { model: page.compilationRows }
     }
 
     SettingsCard {
         visible: page.cacheRows.length > 0
         title: qsTr("Caches")
 
-        Repeater {
-            model: page.cacheRows
-            delegate: SettingRow {
-                required property var modelData
-                row: modelData
-            }
-        }
+        SettingsRows { model: page.cacheRows }
     }
 
     Item {

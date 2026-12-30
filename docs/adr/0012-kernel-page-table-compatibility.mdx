@@ -38,7 +38,18 @@ destination state unchecked. The destination page tracker is notified through
 Locking the page table before creating the page-table updater differs from Nintendo's
 ordering but matches the rest of `KPageTableBase`.
 
+Nintendo's `Separate` operation does not exist here. It splits large page table entries
+before a partial unmap. Our page table has one entry for every 4 KiB page, so there is
+nothing to split and a partial unmap cannot fail for lack of a page table page.
+
+`FinalizeUpdate` frees no pages. Page tables live in host memory, so no operation puts a
+page on the updater's list, and `FinalizeUpdate` asserts that the list is empty.
+
+Instruction cache invalidation walks a copy of the process list.
+`KernelCore::GetProcessList` makes that copy under the list lock and holds a reference to
+each process, so the walk needs no lock of its own.
+
 ## Consequences
 
-These compatibility choices remain intentional. Unimplemented pieces tracked by the
-former TODOs are recorded in issue #1059 rather than as code comments.
+These compatibility choices remain intentional. Page tables that move into guest memory
+would have to free their pages in `FinalizeUpdate` and bring `Separate` back.

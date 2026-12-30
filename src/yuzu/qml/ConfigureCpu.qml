@@ -4,69 +4,20 @@
 import QtQuick
 
 SettingsPage {
-    spacing: 12
+    spacing: theme.contentPadding
 
     SettingsCard {
-        title: qsTr("General")
+        visible: page.cpuRows.length > 0
+        title: qsTr("CPU")
 
-        Repeater {
-            model: page.accuracyRows
-            delegate: SettingRow {
-                required property var modelData
-                row: modelData
-            }
-        }
-
-        Text {
-            width: parent.width
-            visible: true
-            text: qsTr("We recommend setting accuracy to \"Auto\".")
-            color: theme.disabledText
-            font.pixelSize: theme.fontSize
-            wrapMode: Text.WordWrap
-        }
-
-        Repeater {
-            model: page.generalRows
-            delegate: SettingRow {
-                required property var modelData
-                row: modelData
-            }
-        }
+        SettingsRows { model: page.cpuRows }
     }
 
     SettingsCard {
-        visible: page.showBackend
-        title: qsTr("CPU Backend")
+        visible: page.memoryRows.length > 0
+        title: qsTr("Clocks & Memory")
 
-        Repeater {
-            model: page.backendRows
-            delegate: SettingRow {
-                required property var modelData
-                row: modelData
-            }
-        }
-    }
-
-    SettingsCard {
-        visible: page.unsafeVisible
-        title: qsTr("Unsafe CPU Optimization Settings")
-
-        Text {
-            width: parent.width
-            text: qsTr("These settings reduce accuracy for speed.")
-            color: theme.disabledText
-            font.pixelSize: theme.fontSize
-            wrapMode: Text.WordWrap
-        }
-
-        Repeater {
-            model: page.unsafeRows
-            delegate: SettingRow {
-                required property var modelData
-                row: modelData
-            }
-        }
+        SettingsRows { model: page.memoryRows }
     }
 
     Item {

@@ -6,6 +6,15 @@ New entries go under `## [Unreleased]`; `tools/ci/bump-version.sh` turns them in
 
 ## [Unreleased]
 
+- Emulation is always multicore. The **Multicore CPU Emulation** and **Custom CPU Ticks** settings,
+  the `-s`/`--singlecore` option and deterministic mode (`EDEN_NX2_DETERMINISTIC`) are gone.
+- 32-bit games run on Android again, with the ScarletNX CPU backend. 64-bit games still use NCE.
+- 32-bit games start on AArch64 Linux, where they needed a 39-bit fastmem arena that is not reserved.
+- The free stand-ins for the console's shared fonts are now Noto Sans JP, SC, TC and KR, so
+  Japanese, Chinese and Korean text has glyphs without firmware. The full Noto Sans fills in
+  Latin, Greek and Cyrillic letters in the standard font.
+  Delete the `fonts` folder in the cache directory to re-extract fonts extracted earlier.
+
 ## [1.2.1] - 2026-12-28
 
 ### Fixes and improvements

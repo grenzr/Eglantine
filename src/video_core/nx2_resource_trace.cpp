@@ -18,6 +18,7 @@
 #include "common/fs/path_util.h"
 #include "common/logging.h"
 #include "common/settings.h"
+#include "common/switches.h"
 #include "video_core/nx2_knobs.h"
 #include "video_core/texture_cache/image_base.h"
 
@@ -87,7 +88,7 @@ u64 NewIdentity() {
 }
 
 void TickFrame() {
-    static const char* const env = std::getenv("EDEN_NX2_TERRAIN_TRACE");
+    static const char* const env = Common::Switch::Get("EDEN_NX2_TERRAIN_TRACE");
     const bool requested =
         (env && env[0] != '\0') || Settings::GetDebugKnobAt(Nx2Knob::TerrainTrace);
     std::scoped_lock lock{mutex};

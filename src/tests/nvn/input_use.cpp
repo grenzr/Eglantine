@@ -83,3 +83,16 @@ TEST_CASE("NVN input use gives a missing input the type its program reads", "[nv
     CHECK(types[2] == Value(AttributeType::Float));
     CHECK(types[3] == Value(AttributeType::SignedInt));
 }
+
+TEST_CASE("NVN input use fills only the missing inputs its interface reads", "[nvn]") {
+    const InputUse use{.integers = 0b0110U, .floats = 0b0100U};
+    Types types{};
+    types.fill(Value(AttributeType::Disabled));
+    types[3] = Value(AttributeType::SignedInt);
+    use.FillMissing(types, 0b0111U);
+    CHECK(types[0] == Value(AttributeType::Float));
+    CHECK(types[1] == Value(AttributeType::UnsignedInt));
+    CHECK(types[2] == Value(AttributeType::Float));
+    CHECK(types[3] == Value(AttributeType::SignedInt));
+    CHECK(types[4] == Value(AttributeType::Disabled));
+}

@@ -31,12 +31,6 @@ If you're having issues with building, always consult that ebuild.
 
 macOS is largely untested. Expect crashes, significant Vulkan issues, and other fun stuff.
 
-:::warning[OpenGL is unavailable]
-
-The current CMake configuration disables `ENABLE_OPENGL` on Apple platforms. Vulkan is the available graphics backend in this build configuration.
-
-:::
-
 </TabItem>
 <TabItem value="openindiana" label="OpenIndiana">
 
@@ -223,7 +217,7 @@ When CMake invokes certain file syscalls - it may sometimes cause crashes or cor
 
 ## Source verification
 
-The macOS OpenGL build limitation above is confirmed by the `ENABLE_OPENGL` option in the root `CMakeLists.txt`. The remaining distribution-specific package availability, driver behavior, build workarounds, and platform stability reports are not established by the current emulator source.
+The distribution-specific package availability, driver behavior, build workarounds, and platform stability reports are not established by the current emulator source.
 
 ### Unverified
 

@@ -49,6 +49,8 @@ public:
     static void ReadGlobalSettingEarly(const std::string& config_name,
                                        Settings::BasicSetting& setting);
 
+    static void ReadSwitchesEarly(const std::string& config_name);
+
 protected:
     explicit Config(ConfigType config_type = ConfigType::GlobalConfig);
 

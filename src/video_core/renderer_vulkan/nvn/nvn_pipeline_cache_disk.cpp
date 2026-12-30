@@ -4,6 +4,7 @@
 
 
 #include <bit>
+#include <cstring>
 #include <exception>
 #include <iterator>
 #include <fstream>
@@ -123,29 +124,28 @@ void PipelineCache::Impl::WriteVkCache() {
     if (vk_cache.Read(&size, nullptr) != VK_SUCCESS || size == 0) {
         return;
     }
-    std::vector<u8> data(size);
-    const VkResult result = vk_cache.Read(&size, data.data());
+    constexpr size_t HEADER = VK_CACHE_MAGIC.size() + sizeof(u32) + sizeof(u64) + sizeof(u32);
+    std::vector<u8> file(HEADER + size);
+    const VkResult result = vk_cache.Read(&size, file.data() + HEADER);
     if (result != VK_SUCCESS && result != VK_INCOMPLETE) {
         return;
     }
-    data.resize(size);
-    std::vector<u8> file;
-    file.reserve(VK_CACHE_MAGIC.size() + 16 + data.size());
-    const auto put = [&file](const void* bytes, size_t count) {
-        const auto* const first = static_cast<const u8*>(bytes);
-        file.insert(file.end(), first, first + count);
+    file.resize(HEADER + size);
+    size_t offset = 0;
+    const auto put = [&file, &offset](const void* bytes, size_t count) {
+        std::memcpy(file.data() + offset, bytes, count);
+        offset += count;
     };
     const u32 version = VK_CACHE_VERSION;
-    const u64 payload_size = data.size();
-    const u32 crc = Disk::Crc32(data);
+    const u64 payload_size = size;
+    const u32 crc = Disk::Crc32(std::span<const u8>{file}.subspan(HEADER));
     put(VK_CACHE_MAGIC.data(), VK_CACHE_MAGIC.size());
     put(&version, sizeof(version));
     put(&payload_size, sizeof(payload_size));
     put(&crc, sizeof(crc));
-    put(data.data(), data.size());
     if (Disk::WriteFileAtomic(vk_cache_path, file)) {
         new_since_vk_write.fetch_sub(claimed);
-        LOG_INFO(Render_Vulkan, "[nvn] driver pipeline cache written: {} bytes", data.size());
+        LOG_INFO(Render_Vulkan, "[nvn] driver pipeline cache written: {} bytes", size);
     } else {
         LOG_ERROR(Render_Vulkan, "[nvn] driver pipeline cache {} could not be written",
                   vk_cache_path.string());
@@ -206,7 +206,7 @@ void PipelineCache::Impl::QueueSavedRecipe(Map& pending, const Key& key,
             SCOPE_EXIT {
                 if (portable) {
                     {
-                        std::scoped_lock lock{pipeline_mutex};
+                        std::scoped_lock pending_lock{pipeline_mutex};
                         --portable_pending;
                     }
                     portable_cv.notify_one();

@@ -6976,7 +6976,7 @@ TEST_CASE("nvn memory: a pool inside an imported chunk keeps the raw table and t
     constexpr u64 REGION_VA = 0x3000'0000;
     constexpr u32 CPU_CACHED = 0x22;
     FakeMemory memory;
-    memory.Add(REGION_VA, 4_MiB, 64_KiB);
+    memory.Add(REGION_VA, 16_MiB, 64_KiB);
     Nvn::Context::Impl impl(*vulkan->device, vulkan->submit_mutex, nullptr,
                             {.background_backing = false});
     impl.guest.store(&memory);
@@ -6998,6 +6998,7 @@ TEST_CASE("nvn memory: a pool inside an imported chunk keeps the raw table and t
     create(1, 0, 1_MiB);
     REQUIRE(impl.RawGlobalMemoryTable().entries.size() == 1);
     REQUIRE(impl.import_chunks.size() == 1);
+    CHECK(impl.import_chunks.front()->size == 4_MiB);
     CHECK(resolve(0, 256) == 1);
     const u64 rebuilds = impl.stats.raw_global_rebuilds.load();
     const u64 pool_generation = impl.pool_generation.load();
@@ -7228,6 +7229,8 @@ TEST_CASE("nvn memory: split pools share the imported blocks of the guest memory
     };
     check(1, VA);
     CHECK(impl.host_window_imports.load() == 1);
+    REQUIRE(impl.host_windows.size() == 1);
+    CHECK(impl.host_windows.front()->size == 2_MiB);
     check(2, VA + 2 * RUN);
     CHECK(impl.host_window_imports.load() == 1);
     impl.PrepareHostWindows(VA + 4 * RUN, 2 * RUN);
@@ -7602,6 +7605,19 @@ TEST_CASE("NVN tracked textures upload straight from imported guest memory",
     REQUIRE(backed());
     u64 seq = 0;
 
+    constexpr u64 WARM_UP = 3_MiB;
+    context.CreateTexture(
+        MakeTexture(12, PHYSICAL_POOL, WARM_UP, NVN_FORMAT_RGBA8, SIDE, SIDE / 2));
+    for (u32 i = 1; i <= 10000 && context.Stats().untile_gpu_direct == 0; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        const std::vector<u8> bytes(TILE, static_cast<u8>(i));
+        tracked.CpuWriteBytes(PHYSICAL_VA + WARM_UP, bytes.data(), bytes.size());
+        std::vector<u64> list;
+        Push(list, VC::Op::CopyTextureToBuffer, CopyToBuffer(READBACK_VA, 12, SIDE, SIDE / 2));
+        Run(context, seq, std::move(list));
+    }
+    const u64 warm_up_uploads = context.Stats().uploads;
+
     const auto put_tile = [&](u64 tile, u8 seed) {
         std::vector<u8> texels(TILE);
         for (u32 i = 0; i < texels.size(); ++i) {
@@ -7638,7 +7654,7 @@ TEST_CASE("NVN tracked textures upload straight from imported guest memory",
         SKIP("the device did not import the split pool");
     }
     CHECK(context.Stats().sparse_imported_tiles == 3);
-    CHECK(context.Stats().uploads == 3);
+    CHECK(context.Stats().uploads == warm_up_uploads + 3);
 
     const auto d = put_tile(21, 201);
     context.MapVirtual(VIRTUAL_POOL, {{2 * TILE, PHYSICAL_POOL, 21 * TILE, TILE}});

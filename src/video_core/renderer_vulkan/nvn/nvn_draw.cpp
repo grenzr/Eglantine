@@ -16,8 +16,10 @@
 #include "common/diag_request.h"
 #include "common/loading_signal.h"
 #include "common/frame_stats.h"
+#include "common/host_compile_clock.h"
 #include "common/logging.h"
 #include "common/scope_exit.h"
+#include "common/switches.h"
 #include "shader_recompiler/stage.h"
 #include "video_core/nvn/state_layouts.h"
 #include "video_core/nvn/timestamp_mode.h"
@@ -547,16 +549,31 @@ bool DrawContext::Handle(const VC::RecordHeader* header) {
         if (fits(sizeof(VC::SetViewportSwizzlesPayload))) {
             using Swizzle = std::array<u8, 4>;
             constexpr Swizzle identity{0, 2, 4, 6};
+            constexpr Swizzle negative_y{0, 3, 4, 6};
             const auto* p = VC::RecordPayload<VC::SetViewportSwizzlesPayload>(header);
-            for (const Swizzle& swizzle :
-                 Array<VC::SetViewportSwizzlesPayload, Swizzle>(header, p, p->count)) {
-                if (swizzle != identity) {
-                    host->HostUnsupported(
-                        "SetViewportSwizzles",
-                        fmt::format("viewport swizzle {} {} {} {} is not applied", swizzle[0],
-                                    swizzle[1], swizzle[2], swizzle[3]));
-                    break;
+            const auto values =
+                Array<VC::SetViewportSwizzlesPayload, Swizzle>(header, p, p->count);
+            u32 negated = viewports_y_negated;
+            const Swizzle* unsupported = nullptr;
+            for (u32 i = 0;
+                 i < values.size() && p->first < MAX_VIEWPORTS && i < MAX_VIEWPORTS - p->first;
+                 ++i) {
+                const u32 bit = 1u << (p->first + i);
+                negated = values[i] == negative_y ? negated | bit : negated & ~bit;
+                if (values[i] != identity && values[i] != negative_y && !unsupported) {
+                    unsupported = &values[i];
                 }
+            }
+            if (unsupported) {
+                const Swizzle& swizzle = *unsupported;
+                host->HostUnsupported(
+                    "SetViewportSwizzles",
+                    fmt::format("viewport swizzle {} {} {} {} is not applied", swizzle[0],
+                                swizzle[1], swizzle[2], swizzle[3]));
+            }
+            if (negated != viewports_y_negated) {
+                viewports_y_negated = negated;
+                dynamic_dirty |= DIRTY_VIEWPORT;
             }
         }
         return true;
@@ -1074,7 +1091,7 @@ void DrawContext::DecideTargetScale() {
                              has_depth ? &depth : nullptr, impl.rescale_scene_sizes)) {
         ++impl.stats.rescale_native_passes;
         static const bool rescale_trace = [] {
-            const char* const value = std::getenv("EDEN_NX2_RESCALE_TRACE");
+            const char* const value = Common::Switch::Get("EDEN_NX2_RESCALE_TRACE");
             return value != nullptr && value[0] == '1';
         }();
         if (rescale_trace) [[unlikely]] {
@@ -1528,6 +1545,7 @@ bool DrawContext::BeginPass(bool read_only_depth) {
     // barrier flush below orders the copies before the draws).
     PrefetchMirrors();
     host->HostTransitionMany(transition_scratch);
+    KeepSplitVertexRanges();
     host->HostFlushBarrier();
     StageVertexRanges();
 
@@ -2419,6 +2437,57 @@ void DrawContext::StageVertexRanges() {
     counters.vertex_stage_bytes += bytes;
 }
 
+void DrawContext::KeepSplitVertexRanges() {
+    split_uploads.clear();
+    u64 bytes = 0;
+    for (const WantedRange& wanted : split_wanted) {
+        const auto it = impl.pools.find(wanted.pool_serial);
+        if (it == impl.pools.end() || !it->second || wanted.offset >= it->second->size) {
+            continue;
+        }
+        split_uploads.push_back({it->second.get(), wanted.offset, wanted.size});
+        bytes += wanted.size;
+        if (bytes >= VTX_MIRROR_COPY_BYTES) {
+            break;
+        }
+    }
+    split_wanted.clear();
+    host->HostKeepSplitMirrors(split_uploads);
+}
+
+bool DrawContext::SplitVertexServes(BufferRef& ref, u64 size, VtxCov& found) {
+    constexpr u64 MAX_RANGE_BYTES = u64{16} << 20;
+    constexpr size_t MAX_WANTED = 4096;
+    found = VtxCov::Device;
+    if (!impl.vtx_mirror || size == 0 || size > MAX_RANGE_BYTES) {
+        return false;
+    }
+    Pool& pool = *ref.pool;
+    if (HasOverlappingShadow(pool, ref.pool_offset, ref.pool_offset + size)) {
+        found = VtxCov::Shadowed;
+        return false;
+    }
+    switch (host->HostSplitMirror(pool, ref.pool_offset, size)) {
+    case SplitMirror::Current:
+        ref.buffer = pool.Handle();
+        ref.offset = ref.pool_offset;
+        ref.direct_imported = false;
+        impl.stats.vram_bindings.fetch_add(1, std::memory_order_relaxed);
+        impl.stats.vram_vertex_ranges.fetch_add(1, std::memory_order_relaxed);
+        found = VtxCov::Mirror;
+        return true;
+    case SplitMirror::Stale:
+        if (split_wanted.size() < MAX_WANTED) {
+            split_wanted.push_back({pool.serial, ref.pool_offset, size});
+        }
+        found = VtxCov::MirrorStale;
+        return false;
+    case SplitMirror::Unfit:
+        break;
+    }
+    return false;
+}
+
 void DrawContext::VtxCovNoteScan(std::span<const u64> ahead) {
     stage_outcomes.clear();
     stage_unscanned = VtxCov::NotScanned;
@@ -3001,6 +3070,7 @@ void DrawContext::HoldSceneStart(u64 frame) {
     const auto scanned = std::chrono::steady_clock::now();
     size_t unfinished = 0;
     {
+        const Common::HostCompileClock::Scope compiling{Common::g_replay_compile_clock};
         const Common::FrameStats::AlwaysOnStall wait{Common::FrameStats::Cause::PipelineCompile};
         unfinished = resources.Cache().WaitForBatch(
             batch, std::max(scene_start.Remaining() - (scanned - start), std::chrono::nanoseconds{}));
@@ -3463,6 +3533,7 @@ std::shared_ptr<GraphicsPipeline> DrawContext::ResolvePipeline(u32 mode, u32 ele
     const auto lookup_start = std::chrono::steady_clock::now();
     std::shared_ptr<GraphicsPipeline> result;
     {
+        const Common::HostCompileClock::Scope compiling{Common::g_replay_compile_clock};
         const Common::FrameStats::AlwaysOnStall lookup{Common::FrameStats::Cause::PipelineCompile};
         result = resources.Cache().GetGraphics(
             request, may_skip ? &awaiting_async : nullptr,
@@ -3886,8 +3957,9 @@ VkViewport DrawContext::HostViewport(u32 index) const {
         const VC::ViewportRect& r = viewports[index];
         rect = {r.x, r.y, (std::max)(r.width, 1.0f), (std::max)(r.height, 1.0f)};
     }
-    const ViewportRect placed =
-        ToVulkanViewport(rect, fixed.window_origin == 0, Debug::Get().flip_viewport);
+    const bool y_negated = (viewports_y_negated & (1u << index)) != 0;
+    const ViewportRect placed = ToVulkanViewport(rect, fixed.window_origin == 0,
+                                                 Debug::Get().flip_viewport != y_negated);
     const VkViewport viewport{
         .x = placed.x,
         .y = placed.y,
@@ -4521,6 +4593,27 @@ bool DrawContext::PrepareDraw(u32 mode, u32 element_count, const IndexRange* ind
     const bool direct_mirror = DirectVertexMirror(impl);
     const bool use_staged = (direct_mirror || !staged_vertex.empty()) && !pass_shader_writes;
     const bool vtxcov = impl.vtxcov_diag || impl.vtxcov != 0;
+    u32 split_streams = 0;
+    const auto serve_split = [&](BufferRef& ref, u64 size, bool is_index) {
+        VtxCov found;
+        if (SplitVertexServes(ref, size, found)) {
+            ++(is_index ? counters.index_stage_binds : counters.vertex_stage_binds);
+        }
+        if (impl.vtxcov_diag) {
+            impl.NoteVtxCov(is_index, found, size);
+        }
+    };
+    for (u32 mask = used_streams; mask != 0; mask &= mask - 1) {
+        const u32 s = static_cast<u32>(std::countr_zero(mask));
+        if (vertex[s].pool != nullptr && vertex[s].direct_imported) {
+            serve_split(vertex[s], vertex_buffers[s].size, false);
+            split_streams |= 1u << s;
+        }
+    }
+    const bool split_index = index && index_ref.pool != nullptr && index_ref.direct_imported;
+    if (split_index) {
+        serve_split(index_ref, index->bytes, true);
+    }
     if (use_staged || vtxcov) {
         const auto take_staged = [&](BufferRef& ref, u64 address, u64 size, VtxCov& found) {
             found = VtxCov::Other;
@@ -4558,6 +4651,9 @@ bool DrawContext::PrepareDraw(u32 mode, u32 element_count, const IndexRange* ind
         for (u32 mask = used_streams; mask != 0; mask &= mask - 1) {
             const u32 s = static_cast<u32>(std::countr_zero(mask));
             const u64 size = vertex_buffers[s].size;
+            if ((split_streams >> s) & 1) {
+                continue;
+            }
             if (vertex[s].pool == nullptr) {
                 if (impl.vtxcov_diag && ((inpass_arena_streams >> s) & 1)) {
                     impl.NoteVtxCov(false, VtxCov::Device, size);
@@ -4581,7 +4677,7 @@ bool DrawContext::PrepareDraw(u32 mode, u32 element_count, const IndexRange* ind
                 impl.NoteVtxCov(false, reason, size);
             }
         }
-        if (index) {
+        if (index && !split_index) {
             if (index_ref.pool == nullptr) {
                 if (impl.vtxcov_diag && inpass_arena_index) {
                     impl.NoteVtxCov(true, VtxCov::Device, index->bytes);

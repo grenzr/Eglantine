@@ -4,133 +4,105 @@
 // SPDX-FileCopyrightText: Copyright 2018 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include <mutex>
-#include <QApplication>
-#include <QDialogButtonBox>
-#include <QHeaderView>
-#include <QLabel>
-#include <QLineEdit>
-#include <QScrollArea>
-#include <QStandardItemModel>
-#include <QTreeView>
-#include <QVBoxLayout>
+#include <QCoreApplication>
+#include <QKeyEvent>
+#include <QPixmap>
+#include <QQmlEngine>
+#include <QQuickImageProvider>
+#include <QQuickWidget>
+#include <QUrl>
+#include <QVariantMap>
 #include "common/fs/path_util.h"
 #include "common/string_util.h"
 #include "core/constants.h"
 #include "core/core.h"
-#include "core/hle/service/acc/profile_manager.h"
+#include "core/hle/service/acc.h"
 #include "yuzu/applets/qt_profile_select.h"
 #include "yuzu/main_window.h"
 #include "yuzu/util/controller_navigation.h"
 
 namespace {
-QString FormatUserEntryText(const QString& username, Common::UUID uuid) {
-    return QtProfileSelectionDialog::tr(
-               "%1\n%2", "%1 is the profile username, %2 is the formatted UUID (e.g. "
-                         "00112233-4455-6677-8899-AABBCCDDEEFF))")
-        .arg(username, QString::fromStdString(uuid.FormattedString()));
-}
-
-QString GetImagePath(Common::UUID uuid) {
+QString GetImagePath(const QString& formatted_uuid) {
     const auto path =
         Common::FS::GetEdenPath(Common::FS::EdenPath::NANDDir) /
-        fmt::format("system/save/8000000000000010/su/avators/{}.jpg", uuid.FormattedString());
+        fmt::format("system/save/8000000000000010/su/avators/{}.jpg", formatted_uuid.toStdString());
     return QString::fromStdString(Common::FS::PathToUTF8String(path));
 }
 
-QPixmap GetIcon(Common::UUID uuid) {
-    QPixmap icon{GetImagePath(uuid)};
+class ProfileAvatarProvider final : public QQuickImageProvider {
+public:
+    ProfileAvatarProvider() : QQuickImageProvider{QQuickImageProvider::Pixmap} {}
 
-    if (!icon) {
-        icon.fill(Qt::black);
-        icon.loadFromData(Core::Constants::ACCOUNT_BACKUP_JPEG.data(),
-                          static_cast<u32>(Core::Constants::ACCOUNT_BACKUP_JPEG.size()));
+    QPixmap requestPixmap(const QString& id, QSize* size, const QSize& requested) override {
+        QPixmap icon{GetImagePath(id)};
+        if (!icon) {
+            icon = QPixmap{64, 64};
+            icon.fill(Qt::black);
+            icon.loadFromData(Core::Constants::ACCOUNT_BACKUP_JPEG.data(),
+                              static_cast<u32>(Core::Constants::ACCOUNT_BACKUP_JPEG.size()));
+        }
+        const QSize target =
+            requested.isValid() && !requested.isEmpty() ? requested : QSize{64, 64};
+        icon = icon.scaled(target, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        if (size) {
+            *size = icon.size();
+        }
+        return icon;
     }
-
-    return icon.scaled(64, 64, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-}
+};
 }
 
 QtProfileSelectionDialog::QtProfileSelectionDialog(
     Core::System& system, QWidget* parent,
     const Core::Frontend::ProfileSelectParameters& parameters)
-    : QDialog(parent), profile_manager{system.GetProfileManager()} {
-    outer_layout = new QVBoxLayout(this);
-
-    instruction_label = new QLabel();
-
-    scroll_area = new QScrollArea;
-
-    buttons = new QDialogButtonBox(QDialogButtonBox::Cancel | QDialogButtonBox::Ok);
-    connect(buttons, &QDialogButtonBox::accepted, this, &QtProfileSelectionDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, this, &QtProfileSelectionDialog::reject);
-
-    outer_layout->addWidget(instruction_label);
-    outer_layout->addWidget(scroll_area);
-    outer_layout->addWidget(buttons);
-
-    layout = new QVBoxLayout(scroll_area);
-    tree_view = new QTreeView;
-    item_model = new QStandardItemModel(tree_view);
-    tree_view->setModel(item_model);
+    : QmlDialog(parent), profile_manager{system.GetProfileManager()} {
+    setObjectName(QStringLiteral("profileSelectionDialog"));
     controller_navigation = new ControllerNavigation(system.HIDCore(), this);
 
-    tree_view->setAlternatingRowColors(true);
-    tree_view->setSelectionMode(QHeaderView::SingleSelection);
-    tree_view->setSelectionBehavior(QHeaderView::SelectRows);
-    tree_view->setVerticalScrollMode(QHeaderView::ScrollPerPixel);
-    tree_view->setHorizontalScrollMode(QHeaderView::ScrollPerPixel);
-    tree_view->setSortingEnabled(true);
-    tree_view->setEditTriggers(QHeaderView::NoEditTriggers);
-    tree_view->setUniformRowHeights(true);
-    tree_view->setIconSize({64, 64});
-    tree_view->setContextMenuPolicy(Qt::NoContextMenu);
-
-    item_model->insertColumns(0, 1);
-    item_model->setHeaderData(0, Qt::Horizontal, tr("Users"));
-
-    qRegisterMetaType<QList<QStandardItem*>>("QList<QStandardItem*>");
-
-    layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(0);
-    layout->addWidget(tree_view);
-
-    connect(tree_view, &QTreeView::clicked, this, &QtProfileSelectionDialog::SelectUser);
-    connect(tree_view, &QTreeView::doubleClicked, this, &QtProfileSelectionDialog::accept);
-    connect(controller_navigation, &ControllerNavigation::TriggerKeyboardEvent,
+    connect(controller_navigation, &ControllerNavigation::TriggerKeyboardEvent, this,
             [this](Qt::Key key) {
                 if (!this->isActiveWindow()) {
                     return;
                 }
-                QKeyEvent* event = new QKeyEvent(QEvent::KeyPress, key, Qt::NoModifier);
-                QCoreApplication::postEvent(tree_view, event);
-                SelectUser(tree_view->currentIndex());
+                QCoreApplication::postEvent(View(),
+                                            new QKeyEvent(QEvent::KeyPress, key, Qt::NoModifier));
             });
 
     const auto& profiles = profile_manager.GetAllUsers();
+    int index = 0;
     for (const auto& user : profiles) {
         Service::Account::ProfileBase profile{};
-        if (!profile_manager.GetProfileBase(user, profile))
+        if (!profile_manager.GetProfileBase(user, profile)) {
             continue;
+        }
 
         const auto username = Common::StringFromFixedZeroTerminatedBuffer(
             reinterpret_cast<const char*>(profile.username.data()), profile.username.size());
 
-        list_items.push_back(QList<QStandardItem*>{new QStandardItem{
-            GetIcon(user), FormatUserEntryText(QString::fromStdString(username), user)}});
+        QVariantMap entry;
+        entry.insert(QStringLiteral("index"), index++);
+        entry.insert(QStringLiteral("name"), QString::fromStdString(username));
+        entry.insert(QStringLiteral("uuid"), QString::fromStdString(user.FormattedString()));
+        entry.insert(QStringLiteral("text"),
+                     tr("%1\n%2", "%1 is the profile username, %2 is the formatted UUID (e.g. "
+                                  "00112233-4455-6677-8899-AABBCCDDEEFF))")
+                         .arg(QString::fromStdString(username),
+                              QString::fromStdString(user.FormattedString())));
+        users_.append(entry);
     }
-
-    for (const auto& item : list_items)
-        item_model->appendRow(item);
 
     SetWindowTitle(parameters);
     SetDialogPurpose(parameters);
+
+    View()->engine()->addImageProvider(QStringLiteral("profileavatar"), new ProfileAvatarProvider);
+    Expose(QStringLiteral("profiles"), this);
+    LoadQml(QUrl{QStringLiteral("qrc:/qml/ProfileSelect.qml")});
     resize(550, 400);
 }
 
 QtProfileSelectionDialog::~QtProfileSelectionDialog() {
     controller_navigation->UnloadController();
-};
+}
 
 int QtProfileSelectionDialog::exec() {
     if (profile_manager.GetUserCount() == 1) {
@@ -153,8 +125,12 @@ int QtProfileSelectionDialog::GetIndex() const {
     return user_index;
 }
 
-void QtProfileSelectionDialog::SelectUser(const QModelIndex& index) {
-    user_index = index.row();
+void QtProfileSelectionDialog::setCurrentIndex(int index) {
+    if (index < 0 || index >= users_.size() || index == user_index) {
+        return;
+    }
+    user_index = index;
+    emit currentIndexChanged();
 }
 
 void QtProfileSelectionDialog::SetWindowTitle(
@@ -194,35 +170,35 @@ void QtProfileSelectionDialog::SetDialogPurpose(
 
     switch (parameters.purpose) {
     case UserSelectionPurpose::GameCardRegistration:
-        instruction_label->setText(tr("Who will receive the points?"));
+        instruction_ = tr("Who will receive the points?");
         return;
     case UserSelectionPurpose::EShopLaunch:
-        instruction_label->setText(tr("Who is using Nintendo eShop?"));
+        instruction_ = tr("Who is using Nintendo eShop?");
         return;
     case UserSelectionPurpose::EShopItemShow:
-        instruction_label->setText(tr("Who is making this purchase?"));
+        instruction_ = tr("Who is making this purchase?");
         return;
     case UserSelectionPurpose::PicturePost:
-        instruction_label->setText(tr("Who is posting?"));
+        instruction_ = tr("Who is posting?");
         return;
     case UserSelectionPurpose::NintendoAccountLinkage:
-        instruction_label->setText(tr("Select a user to link to a Nintendo Account."));
+        instruction_ = tr("Select a user to link to a Nintendo Account.");
         return;
     case UserSelectionPurpose::SettingsUpdate:
-        instruction_label->setText(tr("Change settings for which user?"));
+        instruction_ = tr("Change settings for which user?");
         return;
     case UserSelectionPurpose::SaveDataDeletion:
-        instruction_label->setText(tr("Format data for which user?"));
+        instruction_ = tr("Format data for which user?");
         return;
     case UserSelectionPurpose::UserMigration:
-        instruction_label->setText(tr("Which user will be transferred to another console?"));
+        instruction_ = tr("Which user will be transferred to another console?");
         return;
     case UserSelectionPurpose::SaveDataTransfer:
-        instruction_label->setText(tr("Send save data for which user?"));
+        instruction_ = tr("Send save data for which user?");
         return;
     case UserSelectionPurpose::General:
     default:
-        instruction_label->setText(tr("Select a user:"));
+        instruction_ = tr("Select a user:");
         return;
     }
 }

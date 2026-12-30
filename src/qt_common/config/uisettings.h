@@ -64,13 +64,14 @@ struct Theme {
     const char* id;
     bool dark;
     bool branded;
+    bool high_contrast;
     u32 gpu_fast_color = 0;
     u32 gpu_accurate_color = 0;
 };
 
 inline constexpr char system_theme[] = "system";
 inline constexpr char default_theme[] = "system";
-extern const std::array<Theme, 5> themes;
+#include "qt_common/config/ui_tables.inc"
 const Theme& GetTheme(std::string_view id);
 QPalette MakePalette(const Theme& theme);
 
@@ -86,238 +87,59 @@ struct GameDir {
     }
 };
 
+struct GameEntry {
+    QString path;
+    u64 program_id{};
+
+    bool operator==(const GameEntry&) const = default;
+};
+
+struct IconSizeRange {
+    u32 minimum;
+    u32 normal;
+    u32 maximum;
+};
+
+inline constexpr IconSizeRange TreeIconPercent{5, 10, 20};
+inline constexpr IconSizeRange GridIconPercent{10, 14, 35};
+inline constexpr IconSizeRange CarouselIconPercent{30, 60, 90};
+
+constexpr u32 MaxGameIconSize = 256;
+inline constexpr IconSizeRange TreeIconPixels{64, 64, MaxGameIconSize};
+inline constexpr IconSizeRange GridIconPixels{64, 128, MaxGameIconSize};
+inline constexpr IconSizeRange CarouselIconPixels{64, 256, 512};
+
+constexpr IconSizeRange RelativeIconRange(Settings::GameListMode mode) {
+    switch (mode) {
+    case Settings::GameListMode::GridView:
+        return GridIconPercent;
+    case Settings::GameListMode::CarouselView:
+        return CarouselIconPercent;
+    default:
+        return TreeIconPercent;
+    }
+}
+
 struct Values {
-    Settings::Linkage linkage{1000, Settings::RestartRequirement::None};
-
-    QByteArray geometry;
-    QByteArray state;
-
-    QByteArray renderwindow_geometry;
-
-    QByteArray gamelist_header_state;
-    QSize game_properties_size;
-
-    Setting<bool> single_window_mode{linkage, true, "singleWindowMode", Category::Ui};
-    Setting<bool> fullscreen{linkage, false, "fullscreen", Category::Ui};
-    Setting<bool> fill_display_in_fullscreen{linkage, false, "fillDisplayInFullscreen", Category::Ui};
-    Setting<bool> show_filter_bar{linkage, true, "showFilterBar", Category::Ui};
-    Setting<bool> show_status_bar{linkage, true, "showStatusBar", Category::Ui};
-    Setting<bool> show_session_timer{linkage, true, "showSessionTimer", Category::Ui};
-
-    SwitchableSetting<ConfirmStop> confirm_before_stopping{linkage,
-                                                           ConfirmStop::Ask_Always,
-                                                           "confirmStop",
-                                                           Category::UiGeneral,
-                                                           Settings::Specialization::Default,
-                                                           true,
-                                                           true};
-
-    Setting<bool> first_start{linkage, true, "firstStart", Category::Ui};
-    Setting<bool> quickstart_completed{linkage, true, "quickstart_completed", Category::UiGeneral};
-    std::set<u64> skipped_recommended_settings;
-    bool skip_hardware_warning{false};
-    Setting<bool> pause_when_in_background{linkage,
-                                           false,
-                                           "pauseWhenInBackground",
-                                           Category::UiGeneral,
-                                           Settings::Specialization::Default,
-                                           true,
-                                           true};
-    Setting<bool> mute_when_in_background{linkage,
-                                          false,
-                                          "muteWhenInBackground",
-                                          Category::UiAudio,
-                                          Settings::Specialization::Default,
-                                          true,
-                                          true};
-    Setting<bool> hide_mouse{
-        linkage, true, "hideInactiveMouse", Category::UiGeneral, Settings::Specialization::Default,
-        true,    true};
-    bool has_broken_vulkan = false;
-
-    Setting<bool> select_user_on_boot{linkage,
-                                      false,
-                                      "select_user_on_boot",
-                                      Category::UiGeneral,
-                                      Settings::Specialization::Default,
-                                      true,
-                                      true};
-    Setting<bool> start_in_home_menu{linkage, false, "start_in_home_menu", Category::UiGeneral};
-
-    Setting<bool> check_for_updates{linkage, true, "check_for_updates", Category::UiGeneral};
-
-
-    Setting<Settings::UpdateChannel> update_channel{linkage, Settings::UpdateChannel::Unset,
-                                                    "update_channel", Category::UiGeneral};
-    Setting<Settings::UpdateVariant> update_variant{linkage, Settings::UpdateVariant::Auto,
-                                                    "update_variant", Category::UiGeneral};
-    Setting<std::string> skipped_update{linkage, {}, "skipped_update", Category::Ui};
-
-    SwitchableSetting<bool> enable_gamemode{linkage,
-#ifndef _MSC_VER
-                                            true,
-#else
-                                            false,
-#endif
-                                            "enable_gamemode", Category::UiGeneral};
-#ifdef __unix__
-    SwitchableSetting<bool> gui_force_x11{linkage,
-                                          false,
-                                          "gui_force_x11",
-                                          Category::UiGeneral,
-                                          Settings::Specialization::Default,
-                                          true,
-                                          false,
-                                          static_cast<Settings::BasicSetting*>(nullptr),
-                                          Settings::RestartRequirement::Emulator};
-#endif
-
-    Setting<bool> custom_window_decoration{
-        linkage,
-#ifdef Q_OS_MACOS
-        false,
-#else
-        true,
-#endif
-        "custom_window_decoration",
-        Category::UiGeneral,
-        Settings::Specialization::Default,
-        true,
-        true,
-        static_cast<Settings::BasicSetting*>(nullptr),
-        Settings::RestartRequirement::Emulator};
-
-    Setting<bool> enable_discord_presence{linkage, true, "enable_discord_presence", Category::Ui};
-
-    Setting<bool> show_console{linkage, false, "showConsole", Category::Ui};
-
-    Setting<bool> enable_screenshot_save_as{linkage, false, "enable_screenshot_save_as",
-                                            Category::Screenshots};
-    Setting<u32> screenshot_height{linkage, 0, "screenshot_height", Category::Screenshots};
-
-    std::string roms_path;
-    std::string game_dir_deprecated;
-    bool game_dir_deprecated_deepscan;
-    QVector<GameDir> game_dirs;
-    QStringList recent_files;
-    Setting<std::string> language{linkage, {}, "language", Category::Paths};
-
-    Setting<std::string> steamgriddb_api_key{linkage, {}, "steamgriddb_api_key", Category::Ui};
-
-    std::string theme;
-
-    std::vector<Shortcut> shortcuts;
-
-    Setting<u32> callout_flags{linkage, 0, "calloutFlags", Category::Ui};
-
-    Setting<std::string> multiplayer_nickname{linkage, {}, "nickname", Category::Multiplayer};
-    Setting<std::string> multiplayer_filter_text{linkage, {}, "filter_text", Category::Multiplayer};
-    Setting<bool> multiplayer_filter_games_owned{linkage, false, "filter_games_owned",
-                                                 Category::Multiplayer};
-    Setting<bool> multiplayer_filter_hide_empty{linkage, false, "filter_games_hide_empty",
-                                                Category::Multiplayer};
-    Setting<bool> multiplayer_filter_hide_full{linkage, false, "filter_games_hide_full",
-                                               Category::Multiplayer};
-    Setting<std::string> multiplayer_ip{linkage, {}, "ip", Category::Multiplayer};
-    Setting<u16, true> multiplayer_port{linkage,    24872,  0,
-                                        UINT16_MAX, "port", Category::Multiplayer};
-    Setting<std::string> multiplayer_room_nickname{
-        linkage, {}, "room_nickname", Category::Multiplayer};
-    Setting<std::string> multiplayer_room_name{linkage, {}, "room_name", Category::Multiplayer};
-    Setting<u8, true> multiplayer_max_player{linkage, 8, 0, 8, "max_player", Category::Multiplayer};
-    Setting<u16, true> multiplayer_room_port{linkage,    24872,       0,
-                                             UINT16_MAX, "room_port", Category::Multiplayer};
-    Setting<u8, true> multiplayer_host_type{linkage, 0, 0, 1, "host_type", Category::Multiplayer};
-    Setting<unsigned long long> multiplayer_game_id{linkage, {}, "game_id", Category::Multiplayer};
-    Setting<std::string> multiplayer_room_description{
-        linkage, {}, "room_description", Category::Multiplayer};
-    std::pair<std::vector<std::string>, std::vector<std::string>> multiplayer_ban_list;
-
-    Setting<bool> show_add_ons{linkage, true, "show_add_ons", Category::UiGameList};
-    Setting<u32, true> game_icon_size{linkage, 64, 0, 512, "game_icon_size", Category::UiGameList};
-    Setting<u32, true> grid_icon_size{linkage, 128, 0, 512, "grid_icon_size", Category::UiGameList};
-    Setting<u32, true> carousel_icon_size{
-        linkage, 256, 0, 512, "carousel_icon_size", Category::UiGameList};
-    Setting<u32, true> folder_icon_size{
-        linkage, 48, 8, 512, "folder_icon_size", Category::UiGameList};
-    Setting<u8> row_1_text_id{linkage, 3, "row_1_text_id", Category::UiGameList};
-    Setting<u8> row_2_text_id{linkage, 2, "row_2_text_id", Category::UiGameList};
-    Setting<Settings::GameListMode> game_list_mode{linkage, Settings::GameListMode::TreeView,
-                                                   "game_list_mode", Category::UiGameList};
-    Setting<bool> show_game_name{linkage, true, "show_game_name", Category::UiGameList};
-    Setting<bool> game_icon_borders{linkage, true, "game_icon_borders", Category::UiGameList};
-    Setting<u8> game_cartridge_kind{linkage, 0, "game_cartridge_kind", Category::UiGameList};
-    Setting<bool> carousel_banner_background{linkage, false, "carousel_banner_background",
-                                             Category::UiGameList};
-    Setting<u8> carousel_side_count{linkage, 6, "carousel_side_count", Category::UiGameList};
-    Setting<u32, true> home_details_panel_width{
-        linkage, 340, 280, 800, "home_details_panel_width", Category::UiGameList};
-    Setting<u32, true> home_customize_panel_width{
-        linkage, 340, 280, 800, "home_customize_panel_width", Category::UiGameList};
-    Setting<std::string> home_background{linkage, {}, "home_background", Category::UiGameList};
-    QStringList recent_home_backgrounds;
-    Setting<u8> home_background_kind{linkage, 0, "home_background_kind", Category::UiGameList};
-    Setting<std::string> home_background_color{linkage, "#313946", "home_background_color",
-                                               Category::UiGameList};
-    Setting<std::string> home_background_color2{linkage, "#15171e", "home_background_color2",
-                                                Category::UiGameList};
-
-    std::atomic_bool is_game_list_reload_pending{false};
-    Setting<bool> cache_game_list{linkage, true, "cache_game_list", Category::UiGameList};
-    Setting<bool> favorites_expanded{linkage, true, "favorites_expanded", Category::UiGameList};
-    QVector<u64> favorited_ids;
-    QMap<u64, QDir> ryujinx_link_paths;
-
-    Setting<bool> show_shader_status_overlay{linkage, false, "show_shader_status_overlay",
-                                             Category::UiGameList};
-
-    Setting<bool> show_perf_overlay{linkage, false, "show_perf_overlay", Category::UiGameList};
-    Setting<std::string> perf_overlay_layout{
-        linkage, "stats,graph,-specs,resources,-temps,threads,limiter", "perf_overlay_layout",
-        Category::UiGameList};
-    Setting<u8> perf_overlay_position{linkage, 0, "perf_overlay_position", Category::UiGameList};
-
-    Setting<bool> show_size{linkage, true, "show_size", Category::UiGameList};
-    Setting<bool> show_types{linkage, true, "show_types", Category::UiGameList};
-
-    Setting<bool> show_play_time{linkage, true, "show_play_time", Category::UiGameList};
-
-    Setting<bool> show_path{linkage, true, "show_path", Category::UiGameList};
-
-    Setting<bool> show_fw_warning{linkage, true, "show_fw_warning", Category::Miscellaneous};
-    Setting<bool> check_legacy_paths{linkage, true, "check_legacy_paths", Category::UiGeneral};
-
-    bool configuration_applied;
-    bool reset_to_defaults;
-    bool shortcut_already_warned{false};
+#include "qt_common/config/uisettings_values.inc"
 };
 
 extern Values values;
 
 u32 CalculateWidth(u32 height, Settings::AspectRatio ratio);
 
-constexpr u32 MinGameIconSize = 64;
-constexpr u32 MaxGameIconSize = 256;
-constexpr u32 GameIconSizeStep = 32;
-
-constexpr u32 MaxGameIconSizeForMode(Settings::GameListMode mode) {
-    return mode == Settings::GameListMode::CarouselView ? 512 : MaxGameIconSize;
-}
-
-Settings::Setting<u32, true>& GameIconSizeSetting(Settings::GameListMode mode);
-u32 GameIconSize(Settings::GameListMode mode);
-u32 GameIconSize();
+IconSizeRange IconRange(Settings::GameListMode mode);
+Settings::Setting<u32, true>& IconSizeSetting(Settings::GameListMode mode);
+Settings::Setting<u32, true>& FixedIconSizeSetting(Settings::GameListMode mode);
+Settings::Setting<u32, true>& IconPercentSetting(Settings::GameListMode mode);
 
 void SaveWindowState();
 void RestoreWindowState(std::unique_ptr<QtConfig>& qtConfig);
-
-extern const std::array<Shortcut, 39> default_hotkeys;
 
 }
 
 Q_DECLARE_METATYPE(UISettings::GameDir*);
 
-Q_DECLARE_METATYPE(Settings::CpuAccuracy);
 Q_DECLARE_METATYPE(Settings::GpuAccuracy);
 Q_DECLARE_METATYPE(Settings::DmaAccuracy);
 Q_DECLARE_METATYPE(Settings::FullscreenMode);

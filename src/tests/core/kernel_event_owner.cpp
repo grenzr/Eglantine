@@ -12,7 +12,7 @@
 #include "core/hle/kernel/k_resource_limit.h"
 #include "core/hle/kernel/k_thread.h"
 #include "core/hle/kernel/kernel.h"
-#include "core/hle/service/os/mutex.h"
+#include "core/hle/service/os.h"
 #include "core/hle/service/server_manager.h"
 #include "tests/core/system_test_context.h"
 

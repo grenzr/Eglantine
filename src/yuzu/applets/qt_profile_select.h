@@ -6,21 +6,13 @@
 
 #pragma once
 
-#include <vector>
-#include <QDialog>
-#include <QList>
+#include <QString>
+#include <QVariantList>
 #include "core/frontend/applets/profile_select.h"
+#include "yuzu/util/qml_dialog.h"
 
 class ControllerNavigation;
 class MainWindow;
-class QDialogButtonBox;
-class QGraphicsScene;
-class QLabel;
-class QScrollArea;
-class QStandardItem;
-class QStandardItemModel;
-class QTreeView;
-class QVBoxLayout;
 
 namespace Core {
 class System;
@@ -30,8 +22,12 @@ namespace Service::Account {
 class ProfileManager;
 }
 
-class QtProfileSelectionDialog final : public QDialog {
+class QtProfileSelectionDialog final : public QmlDialog {
     Q_OBJECT
+
+    Q_PROPERTY(QString instruction READ instruction CONSTANT)
+    Q_PROPERTY(QVariantList users READ users CONSTANT)
+    Q_PROPERTY(int currentIndex READ currentIndex WRITE setCurrentIndex NOTIFY currentIndexChanged)
 
 public:
     explicit QtProfileSelectionDialog(Core::System& system, QWidget* parent,
@@ -44,25 +40,27 @@ public:
 
     int GetIndex() const;
 
-private:
-    void SelectUser(const QModelIndex& index);
+    [[nodiscard]] QString instruction() const {
+        return instruction_;
+    }
+    [[nodiscard]] QVariantList users() const {
+        return users_;
+    }
+    [[nodiscard]] int currentIndex() const {
+        return user_index;
+    }
+    void setCurrentIndex(int index);
 
+signals:
+    void currentIndexChanged();
+
+private:
     void SetWindowTitle(const Core::Frontend::ProfileSelectParameters& parameters);
     void SetDialogPurpose(const Core::Frontend::ProfileSelectParameters& parameters);
 
     int user_index = 0;
-
-    QVBoxLayout* layout;
-    QTreeView* tree_view;
-    QStandardItemModel* item_model;
-    QGraphicsScene* scene;
-
-    std::vector<QList<QStandardItem*>> list_items;
-
-    QVBoxLayout* outer_layout;
-    QLabel* instruction_label;
-    QScrollArea* scroll_area;
-    QDialogButtonBox* buttons;
+    QString instruction_;
+    QVariantList users_;
 
     Service::Account::ProfileManager& profile_manager;
     ControllerNavigation* controller_navigation = nullptr;

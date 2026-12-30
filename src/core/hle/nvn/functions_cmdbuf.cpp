@@ -2,9 +2,14 @@
 // SPDX-FileCopyrightText: Copyright 2026 Vortex727 (FUKKO)
 // SPDX-License-Identifier: GPL-3.0-or-later AND MIT
 
+#include <algorithm>
+#include <array>
 #include <atomic>
+#include <cstddef>
+#include <vector>
 
 #include "common/boot_counter.h"
+#include "common/div_ceil.h"
 #include "common/logging.h"
 #include "core/hle/nvn/hle_call.h"
 #include "video_core/nvn/record.h"
@@ -132,6 +137,224 @@ void nvnCommandBufferClearBuffer(Call& c) {
     const u64 address = c.args.NextU64();
     const u64 size = c.args.NextU64();
     c.rec.ClearBuffer(cmd, address, size, c.args.NextU32());
+}
+
+struct GuestDirtyTileMapParameters {
+    u64 texture;
+    u64 view;
+    VC::CopyRegion region;
+    u32 clear_index_mask;
+    u32 color_count;
+    u64 address;
+    u32 row_stride;
+    u32 slice_stride;
+    u64 counter_address;
+    u64 color_table;
+    u64 color_result;
+    u32 color_stride;
+    u32 tile_width;
+    u32 tile_height;
+    u32 flags;
+    u32 depth_mask;
+    u32 stencil_mask;
+    std::array<u8, 4> expand;
+    u32 reserved;
+};
+static_assert(offsetof(GuestDirtyTileMapParameters, clear_index_mask) == 0x28);
+static_assert(offsetof(GuestDirtyTileMapParameters, address) == 0x30);
+static_assert(offsetof(GuestDirtyTileMapParameters, color_table) == 0x48);
+static_assert(offsetof(GuestDirtyTileMapParameters, color_stride) == 0x58);
+static_assert(offsetof(GuestDirtyTileMapParameters, flags) == 0x64);
+static_assert(offsetof(GuestDirtyTileMapParameters, expand) == 0x70);
+static_assert(sizeof(GuestDirtyTileMapParameters) == 0x78);
+
+constexpr u32 DirtyTileMapBitmask = 1;
+constexpr u32 DefaultDirtyTileSize = 16;
+constexpr u64 MaxDirtyTileMapBytes = 1 << 20;
+
+#define DIRTY_TILE_FIELD(member) offsetof(GuestDirtyTileMapParameters, member)
+
+template <typename T>
+void SetDirtyTileField(Call& c, u64 params, size_t offset, T value) {
+    c.Store<T>(params + offset, value);
+}
+
+template <typename T>
+void GetDirtyTileField(Call& c, u64 params, size_t offset) {
+    if (const u64 out = c.args.NextPointer(); out != 0) {
+        c.Store<T>(out, c.Load<T>(params + offset));
+    }
+}
+
+void nvnDirtyTileMapParametersSetDefaults(Call& c) {
+    GuestDirtyTileMapParameters params{};
+    params.color_stride = 1;
+    params.tile_width = DefaultDirtyTileSize;
+    params.tile_height = DefaultDirtyTileSize;
+    c.Store(c.args.NextPointer(), params);
+}
+
+void nvnDirtyTileMapParametersSetTexture(Call& c) {
+    const u64 params = c.args.NextPointer();
+    SetDirtyTileField(c, params, DIRTY_TILE_FIELD(texture), c.args.NextPointer());
+    SetDirtyTileField(c, params, DIRTY_TILE_FIELD(view), c.args.NextPointer());
+    if (const u64 region = c.args.NextPointer(); region != 0) {
+        SetDirtyTileField(c, params, DIRTY_TILE_FIELD(region), c.Load<VC::CopyRegion>(region));
+    }
+}
+
+void nvnDirtyTileMapParametersSetInputs(Call& c) {
+    const u64 params = c.args.NextPointer();
+    SetDirtyTileField(c, params, DIRTY_TILE_FIELD(flags), c.args.NextU32());
+    SetDirtyTileField(c, params, DIRTY_TILE_FIELD(clear_index_mask), c.args.NextU32());
+    SetDirtyTileField(c, params, DIRTY_TILE_FIELD(tile_width), c.args.NextU32());
+    SetDirtyTileField(c, params, DIRTY_TILE_FIELD(tile_height), c.args.NextU32());
+}
+
+void nvnDirtyTileMapParametersSetOutputs(Call& c) {
+    const u64 params = c.args.NextPointer();
+    SetDirtyTileField(c, params, DIRTY_TILE_FIELD(address), c.args.NextU64());
+    SetDirtyTileField(c, params, DIRTY_TILE_FIELD(row_stride), c.args.NextU32());
+    SetDirtyTileField(c, params, DIRTY_TILE_FIELD(slice_stride), c.args.NextU32());
+    SetDirtyTileField(c, params, DIRTY_TILE_FIELD(counter_address), c.args.NextU64());
+}
+
+void nvnDirtyTileMapParametersSetConstantColorTable(Call& c) {
+    const u64 params = c.args.NextPointer();
+    SetDirtyTileField(c, params, DIRTY_TILE_FIELD(color_table), c.args.NextU64());
+    SetDirtyTileField(c, params, DIRTY_TILE_FIELD(color_count), c.args.NextU32());
+    SetDirtyTileField(c, params, DIRTY_TILE_FIELD(color_stride), c.args.NextU32());
+    SetDirtyTileField(c, params, DIRTY_TILE_FIELD(color_result), c.args.NextU64());
+}
+
+void nvnDirtyTileMapParametersSetDepthStencilMask(Call& c) {
+    const u64 params = c.args.NextPointer();
+    SetDirtyTileField(c, params, DIRTY_TILE_FIELD(depth_mask), c.args.NextU32());
+    SetDirtyTileField(c, params, DIRTY_TILE_FIELD(stencil_mask), c.args.NextU32());
+}
+
+void nvnDirtyTileMapParametersSetExpandFootprint(Call& c) {
+    const u64 params = c.args.NextPointer();
+    for (size_t i = 0; i < 4; ++i) {
+        SetDirtyTileField(c, params, DIRTY_TILE_FIELD(expand) + i,
+                          static_cast<u8>(c.args.NextU32()));
+    }
+}
+
+void nvnDirtyTileMapParametersGetTexture(Call& c) {
+    const u64 params = c.args.NextPointer();
+    GetDirtyTileField<u64>(c, params, DIRTY_TILE_FIELD(texture));
+    GetDirtyTileField<u64>(c, params, DIRTY_TILE_FIELD(view));
+    GetDirtyTileField<VC::CopyRegion>(c, params, DIRTY_TILE_FIELD(region));
+}
+
+void nvnDirtyTileMapParametersGetInputs(Call& c) {
+    const u64 params = c.args.NextPointer();
+    GetDirtyTileField<u32>(c, params, DIRTY_TILE_FIELD(flags));
+    GetDirtyTileField<u32>(c, params, DIRTY_TILE_FIELD(clear_index_mask));
+    GetDirtyTileField<u32>(c, params, DIRTY_TILE_FIELD(tile_width));
+    GetDirtyTileField<u32>(c, params, DIRTY_TILE_FIELD(tile_height));
+}
+
+void nvnDirtyTileMapParametersGetOutputs(Call& c) {
+    const u64 params = c.args.NextPointer();
+    GetDirtyTileField<u64>(c, params, DIRTY_TILE_FIELD(address));
+    GetDirtyTileField<u32>(c, params, DIRTY_TILE_FIELD(row_stride));
+    GetDirtyTileField<u32>(c, params, DIRTY_TILE_FIELD(slice_stride));
+    GetDirtyTileField<u64>(c, params, DIRTY_TILE_FIELD(counter_address));
+}
+
+void nvnDirtyTileMapParametersGetConstantColorTable(Call& c) {
+    const u64 params = c.args.NextPointer();
+    GetDirtyTileField<u64>(c, params, DIRTY_TILE_FIELD(color_table));
+    GetDirtyTileField<u32>(c, params, DIRTY_TILE_FIELD(color_count));
+    GetDirtyTileField<u32>(c, params, DIRTY_TILE_FIELD(color_stride));
+    GetDirtyTileField<u64>(c, params, DIRTY_TILE_FIELD(color_result));
+}
+
+void nvnDirtyTileMapParametersGetDepthStencilMask(Call& c) {
+    const u64 params = c.args.NextPointer();
+    GetDirtyTileField<u32>(c, params, DIRTY_TILE_FIELD(depth_mask));
+    GetDirtyTileField<u32>(c, params, DIRTY_TILE_FIELD(stencil_mask));
+}
+
+void nvnDirtyTileMapParametersGetExpandFootprint(Call& c) {
+    const u64 params = c.args.NextPointer();
+    for (size_t i = 0; i < 4; ++i) {
+        GetDirtyTileField<u8>(c, params, DIRTY_TILE_FIELD(expand) + i);
+    }
+}
+
+#undef DIRTY_TILE_FIELD
+
+void RecordDirtyTileMap(Call& c, u64 cmd, const GuestDirtyTileMapParameters& p) {
+    if (p.region.width <= 0 || p.region.height <= 0 || p.tile_width == 0 || p.tile_height == 0) {
+        return;
+    }
+    if ((p.flags & DirtyTileMapBitmask) == 0) {
+        NVN_LOG_ONCE(once, "[nvn] a dirty tile map with flags {:#x} is not supported, not written",
+                     p.flags);
+        return;
+    }
+    const u64 tiles = Common::DivCeil<u64>(static_cast<u32>(p.region.width), p.tile_width);
+    const u64 rows = Common::DivCeil<u64>(static_cast<u32>(p.region.height), p.tile_height);
+    const u64 slices = p.region.depth >= 2 ? static_cast<u32>(p.region.depth) : 1;
+    const u64 row_bytes = Common::DivCeil<u64>(tiles, 8U);
+    const u64 row_stride = p.row_stride != 0 ? p.row_stride : row_bytes;
+    const u64 slice_stride = p.slice_stride != 0 ? p.slice_stride : row_stride * rows;
+    if (row_stride < row_bytes || rows * slices > MaxDirtyTileMapBytes ||
+        row_stride * rows > MaxDirtyTileMapBytes) {
+        NVN_LOG_ONCE(once, "[nvn] a dirty tile map of {}x{}x{} tiles with stride {} is not written",
+                     tiles, rows, slices, row_stride);
+        return;
+    }
+    std::vector<u8> row(row_bytes, 0xFF);
+    if (tiles % 8 != 0) {
+        row.back() = static_cast<u8>((1U << (tiles % 8)) - 1);
+    }
+    const bool packed = row_stride - row_bytes < sizeof(u32);
+    std::vector<u8> map;
+    if (packed) {
+        map.resize(row_stride * (rows - 1) + row_bytes);
+        for (u64 y = 0; y < rows; ++y) {
+            std::ranges::copy(row, map.begin() + static_cast<std::ptrdiff_t>(y * row_stride));
+        }
+    }
+    for (u64 z = 0; p.address != 0 && z < slices; ++z) {
+        const u64 slice = p.address + z * slice_stride;
+        if (packed) {
+            c.rec.WriteBuffer(cmd, slice, map);
+            continue;
+        }
+        for (u64 y = 0; y < rows; ++y) {
+            c.rec.WriteBuffer(cmd, slice + y * row_stride, row);
+        }
+    }
+    if (p.counter_address != 0) {
+        constexpr std::array<u8, sizeof(u32)> AnyDirty{1, 0, 0, 0};
+        c.rec.WriteBuffer(cmd, p.counter_address, AnyDirty);
+    }
+}
+
+void nvnCommandBufferComputeDirtyTileMapEx(Call& c) {
+    const u64 cmd = c.args.NextPointer();
+    RecordDirtyTileMap(c, cmd, c.Load<GuestDirtyTileMapParameters>(c.args.NextPointer()));
+}
+
+void nvnCommandBufferComputeDirtyTileMap(Call& c) {
+    const u64 cmd = c.args.NextPointer();
+    GuestDirtyTileMapParameters params{};
+    params.texture = c.args.NextPointer();
+    params.view = c.args.NextPointer();
+    params.region = c.Load<VC::CopyRegion>(c.args.NextPointer());
+    params.clear_index_mask = c.args.NextU32();
+    params.address = c.args.NextU64();
+    params.row_stride = c.args.NextU32();
+    params.slice_stride = c.args.NextU32();
+    params.tile_width = DefaultDirtyTileSize;
+    params.tile_height = DefaultDirtyTileSize;
+    params.flags = DirtyTileMapBitmask;
+    RecordDirtyTileMap(c, cmd, params);
 }
 
 void nvnCommandBufferCopyBufferToBuffer(Call& c) {
@@ -551,6 +774,21 @@ void RegisterCommandBufferFunctions(Registry& registry) {
     registry.Add<&nvnCommandBufferClearTextureInteger>("nvnCommandBufferClearTexturei");
     registry.Add<&nvnCommandBufferClearTextureInteger>("nvnCommandBufferClearTextureui");
     NVN_HLE(registry, nvnCommandBufferClearBuffer);
+    NVN_HLE(registry, nvnCommandBufferComputeDirtyTileMap);
+    NVN_HLE(registry, nvnCommandBufferComputeDirtyTileMapEx);
+    NVN_HLE(registry, nvnDirtyTileMapParametersGetConstantColorTable);
+    NVN_HLE(registry, nvnDirtyTileMapParametersGetDepthStencilMask);
+    NVN_HLE(registry, nvnDirtyTileMapParametersGetExpandFootprint);
+    NVN_HLE(registry, nvnDirtyTileMapParametersGetInputs);
+    NVN_HLE(registry, nvnDirtyTileMapParametersGetOutputs);
+    NVN_HLE(registry, nvnDirtyTileMapParametersGetTexture);
+    NVN_HLE(registry, nvnDirtyTileMapParametersSetConstantColorTable);
+    NVN_HLE(registry, nvnDirtyTileMapParametersSetDefaults);
+    NVN_HLE(registry, nvnDirtyTileMapParametersSetDepthStencilMask);
+    NVN_HLE(registry, nvnDirtyTileMapParametersSetExpandFootprint);
+    NVN_HLE(registry, nvnDirtyTileMapParametersSetInputs);
+    NVN_HLE(registry, nvnDirtyTileMapParametersSetOutputs);
+    NVN_HLE(registry, nvnDirtyTileMapParametersSetTexture);
     NVN_HLE(registry, nvnCommandBufferCopyBufferToBuffer);
     NVN_HLE(registry, nvnCommandBufferCopyBufferToTexture);
     NVN_HLE(registry, nvnCommandBufferCopyTextureToBuffer);

@@ -16,8 +16,10 @@
 #include <fmt/format.h>
 
 #include "common/fs/path_util.h"
+#include "common/galaxy_mouse.h"
 #include "common/joycon2_mouse.h"
 #include "common/logging.h"
+#include "input_common/drivers/raw_mouse_win.h"
 #include "common/param_package.h"
 #include "common/settings.h"
 #include "common/thread.h"
@@ -29,6 +31,23 @@ namespace {
 
 std::mutex g_sw2_instance_mutex;
 Switch2Native* g_sw2_instance{nullptr};
+
+void Sw2BridgeLogSink(int level, const char* message) {
+    if (message == nullptr) {
+        return;
+    }
+    switch (level) {
+    case SW2_LOG_LEVEL_ERROR:
+        LOG_ERROR(Input, "{}", message);
+        break;
+    case SW2_LOG_LEVEL_WARNING:
+        LOG_WARNING(Input, "{}", message);
+        break;
+    default:
+        LOG_INFO(Input, "{}", message);
+        break;
+    }
+}
 
 enum Sw2BtnId : int {
     BtnY = 0,
@@ -253,6 +272,39 @@ bool RunSwitch2RumbleTest(Sw2RumbleTestKind kind) {
     return g_sw2_instance != nullptr && g_sw2_instance->StartRumbleTest(kind);
 }
 
+bool StartSwitch2FinderTap(std::uint32_t slot) {
+    std::scoped_lock lk{g_sw2_instance_mutex};
+    return g_sw2_instance != nullptr && g_sw2_instance->StartFinderMode(slot, Sw2FinderMode::Tap);
+}
+
+bool StartSwitch2FinderHold(std::uint32_t slot) {
+    std::scoped_lock lk{g_sw2_instance_mutex};
+    return g_sw2_instance != nullptr && g_sw2_instance->StartFinderMode(slot, Sw2FinderMode::Hold);
+}
+
+bool StartSwitch2FinderRing(std::uint32_t slot, std::uint32_t duration_ms) {
+    std::scoped_lock lk{g_sw2_instance_mutex};
+    return g_sw2_instance != nullptr &&
+           g_sw2_instance->StartFinderMode(slot, Sw2FinderMode::Ring, duration_ms);
+}
+
+void StopSwitch2Finder() {
+    std::scoped_lock lk{g_sw2_instance_mutex};
+    if (g_sw2_instance) {
+        g_sw2_instance->StopFinder();
+    }
+}
+
+bool IsSwitch2FinderActive() {
+    std::scoped_lock lk{g_sw2_instance_mutex};
+    return g_sw2_instance != nullptr && g_sw2_instance->IsFinderActive();
+}
+
+std::uint32_t GetSwitch2FinderTargetSlot() {
+    std::scoped_lock lk{g_sw2_instance_mutex};
+    return g_sw2_instance != nullptr ? g_sw2_instance->GetFinderTargetSlot() : 0u;
+}
+
 void StopSwitch2RumbleAll() {
     std::scoped_lock lk{g_sw2_instance_mutex};
     if (g_sw2_instance) {
@@ -306,6 +358,7 @@ void ApplySwitch2LiveSettings() {
 
 Switch2Native::Switch2Native(std::string input_engine_)
     : InputEngine(std::move(input_engine_)), runtime(std::make_unique<Sw2Bridge::Runtime>()) {
+    sw2_bridge_set_log_callback(&Sw2BridgeLogSink);
     for (std::size_t port = 0; port < MaxPorts; ++port) {
         for (const auto type :
              {PadType::Left, PadType::Right, PadType::Pro2, PadType::GameCube, PadType::ThirdParty}) {
@@ -324,6 +377,90 @@ Switch2Native::Switch2Native(std::string input_engine_)
         g_sw2_instance = this;
     }
 
+    Common::Input::GalaxyMouseModule::Instance().SetChimeCallback(
+        [this](Common::Input::GalaxySlotKind slot_kind) {
+            std::uint32_t target_slot = 0;
+            bool found = false;
+            {
+                std::scoped_lock lk{bindings_mutex};
+                for (const auto& b : bindings) {
+                    if (!b.occupied) {
+                        continue;
+                    }
+                    const bool exact =
+                        (slot_kind == Common::Input::GalaxySlotKind::P1Left && b.port == 0 &&
+                         b.pad_type == PadType::Left) ||
+                        (slot_kind == Common::Input::GalaxySlotKind::P1Right && b.port == 0 &&
+                         b.pad_type == PadType::Right) ||
+                        (slot_kind == Common::Input::GalaxySlotKind::P2CoStar && b.port == 1);
+                    if (exact) {
+                        target_slot = b.bridge_slot;
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found && (slot_kind == Common::Input::GalaxySlotKind::P1Left ||
+                               slot_kind == Common::Input::GalaxySlotKind::P1Right)) {
+                    for (const auto& b : bindings) {
+                        if (b.occupied && b.port == 0 &&
+                            (b.pad_type == PadType::Pro2 || b.pad_type == PadType::ThirdParty)) {
+                            target_slot = b.bridge_slot;
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (!found) {
+                return;
+            }
+            StartFinderMode(target_slot, Sw2FinderMode::Ring, 720u);
+        });
+
+    Common::Input::GalaxyMouseModule::Instance().SetRumbleForwardCallback(
+        [this](const Common::Input::GalaxyRumbleSample& sample) {
+            struct Target {
+                std::uint32_t slot;
+                std::uint32_t side;
+                bool is_jc2;
+            };
+            std::vector<Target> targets;
+            {
+                std::scoped_lock lk{bindings_mutex};
+                for (const auto& b : bindings) {
+                    if (!b.occupied || b.port != 0 ||
+                        (b.has_rumble == 0 && b.transport != SW2_TRANSPORT_USB)) {
+                        continue;
+                    }
+                    const bool is_jc2 =
+                        (b.pad_type == PadType::Left || b.pad_type == PadType::Right);
+                    const std::uint32_t side = (b.pad_type == PadType::Left)
+                                                   ? SW2_RUMBLE_SIDE_LEFT
+                                               : (b.pad_type == PadType::Right)
+                                                   ? SW2_RUMBLE_SIDE_RIGHT
+                                                   : SW2_RUMBLE_SIDE_BOTH;
+                    targets.push_back({b.bridge_slot, side, is_jc2});
+                }
+            }
+            if (targets.empty()) {
+                return;
+            }
+            const int nx2_mode = Settings::values.nx2_active_mode.load(std::memory_order_relaxed);
+            const u64 now = SteadyNowUs();
+            for (const auto& t : targets) {
+                const int pct = std::clamp(
+                    t.is_jc2 ? Settings::values.switch2_jc2_rumble_strength.GetValue()
+                             : Settings::values.switch2_pro2_rumble_strength.GetValue(),
+                    0, 150);
+                sw2_bridge_submit_vibration(t.slot, t.side, sample.low_amp, sample.low_freq,
+                                            sample.high_amp, sample.high_freq, nx2_mode,
+                                            static_cast<float>(pct) / 100.0f, now);
+                if (runtime) {
+                    runtime->WakeRumbleSlot(t.slot);
+                }
+            }
+        });
+
     ReloadLiveSettings();
     poll_thread = std::jthread([this](std::stop_token st) { PollThread(st); });
     LOG_INFO(Input, "Switch2Native driver started (ABI v{}, passive BLE + wired USB ready)",
@@ -337,6 +474,7 @@ void Switch2Native::EnsureRuntimeStarted() {
     runtime->SetScanMode(static_cast<std::uint32_t>(
         std::clamp(Settings::values.sw2_ble_scan_mode.GetValue(), 0, 2)));
     runtime->SetSleepOnSuspend(Settings::values.sw2_sleep_on_exit.GetValue());
+    runtime->SetHostBondEnabled(Settings::values.sw2_bond_to_host.GetValue());
     runtime->SetBleBackend(static_cast<Sw2Bridge::BleBackendKind>(
         std::clamp(Settings::values.sw2_ble_backend.GetValue(), 0, 1)));
     bool expected = false;
@@ -363,6 +501,8 @@ void Switch2Native::ApplyCalibrationsToSlot(SlotDspState& dsp, PadType ptype) co
 }
 
 Switch2Native::~Switch2Native() {
+    Common::Input::GalaxyMouseModule::Instance().SetChimeCallback({});
+    Common::Input::GalaxyMouseModule::Instance().SetRumbleForwardCallback({});
     test_generation.fetch_add(1, std::memory_order_acq_rel);
     sw2_bridge_set_test_mode(false);
     sw2_bridge_stop_all_vibration(SteadyNowUs());
@@ -553,6 +693,11 @@ void Switch2Native::PollThread(std::stop_token st) {
             static_cast<u64>(inactivity_min) * 60ULL * 1'000'000ULL;
 
         bool any_optical_active = false;
+        bool p1_gl_held = false;
+        bool p1_gr_held = false;
+        bool seen_p1_left_bat = false;
+        bool seen_p1_right_bat = false;
+        bool seen_p2_bat = false;
         std::array<int, MaxPorts> port_left_slot{};
         std::array<int, MaxPorts> port_right_slot{};
         port_left_slot.fill(-1);
@@ -691,6 +836,7 @@ void Switch2Native::PollThread(std::stop_token st) {
                 }
 
                 id = MakeIdentifier(b.port, b.pad_type);
+                b.c_pressed = (snap.buttons & SW2_BTN_C) != 0;
                 if (snap.seq != b.last_seq) {
                     b.last_seq = snap.seq;
                     should_emit = true;
@@ -756,6 +902,25 @@ void Switch2Native::PollThread(std::stop_token st) {
                 }
             }
 
+            if (assigned_port == 0) {
+                if ((snap.buttons & SW2_BTN_GL) != 0u) {
+                    p1_gl_held = true;
+                }
+                if ((snap.buttons & SW2_BTN_GR) != 0u) {
+                    p1_gr_held = true;
+                }
+                if (ptype == PadType::Left) {
+                    seen_p1_left_bat = true;
+                } else if (ptype == PadType::Right) {
+                    seen_p1_right_bat = true;
+                } else {
+                    seen_p1_left_bat = true;
+                    seen_p1_right_bat = true;
+                }
+            } else if (assigned_port == 1) {
+                seen_p2_bat = true;
+            }
+
             if (!should_emit) {
                 if (inactivity_limit_us > 0 && dsp.last_activity_us > 0 && !dsp.sleep_sent &&
                     snap.transport != SW2_TRANSPORT_USB &&
@@ -780,6 +945,18 @@ void Switch2Native::PollThread(std::stop_token st) {
                         Common::Input::JoyCon2MouseHub::Instance().ReportSample(
                             assigned_port, is_right ? 1 : 0, interp.dx, interp.dy,
                             snap.mouse_quality, snap.mouse_surface, interp.on_surface, mouse_btns);
+                        const f32 accel_norm = std::sqrt(snap.accel_x * snap.accel_x +
+                                                         snap.accel_y * snap.accel_y +
+                                                         snap.accel_z * snap.accel_z);
+                        const f32 gyro_mag_dps =
+                            (std::abs(snap.gyro_x) + std::abs(snap.gyro_y) + std::abs(snap.gyro_z)) *
+                            360.0f;
+                        const bool rail_match =
+                            accel_norm > 0.5f && (std::abs(snap.accel_z) / accel_norm) < 0.85f;
+                        Common::Input::GalaxyMouseModule::Instance().FeedJoyCon2Optical(
+                            assigned_port, is_right ? 1 : 0, static_cast<f64>(interp.dx),
+                            static_cast<f64>(interp.dy), interp.on_surface, rail_match,
+                            gyro_mag_dps, accel_norm, mouse_btns, now_us);
                     }
                     any_optical_active = true;
                 }
@@ -887,6 +1064,26 @@ void Switch2Native::PollThread(std::stop_token st) {
                 SetAxis(id, AxisTriggerR, snap.right_trigger);
             }
             SetBattery(id, BatteryFromPercent(snap.battery_percent, snap.charging));
+            if (assigned_port == 0 && ptype == PadType::Left) {
+                Common::Input::GalaxyMouseModule::Instance().UpdateSlotBattery(
+                    Common::Input::GalaxySlotKind::P1Left, snap.battery_percent,
+                    snap.charging != 0, true);
+            } else if (assigned_port == 0 && ptype == PadType::Right) {
+                Common::Input::GalaxyMouseModule::Instance().UpdateSlotBattery(
+                    Common::Input::GalaxySlotKind::P1Right, snap.battery_percent,
+                    snap.charging != 0, true);
+            } else if (assigned_port == 0) {
+                Common::Input::GalaxyMouseModule::Instance().UpdateSlotBattery(
+                    Common::Input::GalaxySlotKind::P1Left, snap.battery_percent,
+                    snap.charging != 0, true);
+                Common::Input::GalaxyMouseModule::Instance().UpdateSlotBattery(
+                    Common::Input::GalaxySlotKind::P1Right, snap.battery_percent,
+                    snap.charging != 0, true);
+            } else if (assigned_port == 1) {
+                Common::Input::GalaxyMouseModule::Instance().UpdateSlotBattery(
+                    Common::Input::GalaxySlotKind::P2CoStar, snap.battery_percent,
+                    snap.charging != 0, true);
+            }
 
             if (is_jc2 && snap.mouse_present != 0) {
                 const int side = is_right ? 1 : 0;
@@ -945,6 +1142,18 @@ void Switch2Native::PollThread(std::stop_token st) {
                     Common::Input::JoyCon2MouseHub::Instance().ReportSample(
                         assigned_port, side, opt_out.dx, opt_out.dy, snap.mouse_quality,
                         snap.mouse_surface, opt_out.on_surface, mouse_btns);
+                    const f32 accel_norm = std::sqrt(snap.accel_x * snap.accel_x +
+                                                     snap.accel_y * snap.accel_y +
+                                                     snap.accel_z * snap.accel_z);
+                    const f32 gyro_mag_dps =
+                        (std::abs(snap.gyro_x) + std::abs(snap.gyro_y) + std::abs(snap.gyro_z)) *
+                        360.0f;
+                    const bool rail_match =
+                        accel_norm > 0.5f && (std::abs(snap.accel_z) / accel_norm) < 0.85f;
+                    Common::Input::GalaxyMouseModule::Instance().FeedJoyCon2Optical(
+                        assigned_port, side, static_cast<f64>(opt_out.dx),
+                        static_cast<f64>(opt_out.dy), opt_out.on_surface, rail_match, gyro_mag_dps,
+                        accel_norm, mouse_btns, now_us);
                     if (opt_out.on_surface) {
                         any_optical_active = true;
                     }
@@ -1030,6 +1239,52 @@ void Switch2Native::PollThread(std::stop_token st) {
                 .delta_timestamp = final_motion.delta_us,
             };
             SetMotion(id, 0, motion);
+        }
+
+        auto& galaxy = Common::Input::GalaxyMouseModule::Instance();
+        galaxy.SetP1GripButtons(p1_gl_held, p1_gr_held);
+        if (!seen_p1_left_bat) {
+            galaxy.UpdateSlotBattery(Common::Input::GalaxySlotKind::P1Left, 0, false, false);
+        }
+        if (!seen_p1_right_bat) {
+            galaxy.UpdateSlotBattery(Common::Input::GalaxySlotKind::P1Right, 0, false, false);
+        }
+        if (!seen_p2_bat) {
+            galaxy.UpdateSlotBattery(Common::Input::GalaxySlotKind::P2CoStar, 0, false, false);
+        }
+        if (galaxy.IsActiveForCurrentTitle()) {
+            std::array<std::array<bool, 2>, 2> stops{{
+                {galaxy.ConsumePendingRumbleStop(0, 0), galaxy.ConsumePendingRumbleStop(0, 1)},
+                {galaxy.ConsumePendingRumbleStop(1, 0), galaxy.ConsumePendingRumbleStop(1, 1)},
+            }};
+            if (stops[0][0] || stops[0][1] || stops[1][0] || stops[1][1]) {
+                std::vector<std::pair<std::uint32_t, std::uint32_t>> stop_targets;
+                {
+                    std::scoped_lock lk{bindings_mutex};
+                    for (const auto& b : bindings) {
+                        if (!b.occupied || b.port >= 2) {
+                            continue;
+                        }
+                        const bool stop_l = stops[b.port][0];
+                        const bool stop_r = stops[b.port][1];
+                        if (b.pad_type == PadType::Left && stop_l) {
+                            stop_targets.emplace_back(b.bridge_slot, SW2_RUMBLE_SIDE_LEFT);
+                        } else if (b.pad_type == PadType::Right && stop_r) {
+                            stop_targets.emplace_back(b.bridge_slot, SW2_RUMBLE_SIDE_RIGHT);
+                        } else if (b.pad_type != PadType::Left && b.pad_type != PadType::Right &&
+                                   (stop_l || stop_r)) {
+                            stop_targets.emplace_back(b.bridge_slot, SW2_RUMBLE_SIDE_BOTH);
+                        }
+                    }
+                }
+                for (const auto& [s_slot, s_side] : stop_targets) {
+                    sw2_bridge_submit_vibration(s_slot, s_side, 0.0f, 160.0f, 0.0f, 320.0f, 0,
+                                                0.0f, now_us);
+                    if (runtime) {
+                        runtime->WakeRumbleSlot(s_slot);
+                    }
+                }
+            }
         }
 
         const auto wait_ms = (any_optical_active && opt_base_cfg.smoothing_1000hz)
@@ -1294,6 +1549,7 @@ void Switch2Native::ReloadLiveSettings() {
         runtime->SetScanMode(static_cast<std::uint32_t>(
             std::clamp(Settings::values.sw2_ble_scan_mode.GetValue(), 0, 2)));
         runtime->SetSleepOnSuspend(Settings::values.sw2_sleep_on_exit.GetValue());
+        runtime->SetHostBondEnabled(Settings::values.sw2_bond_to_host.GetValue());
         runtime->SetBleBackend(static_cast<Sw2Bridge::BleBackendKind>(
             std::clamp(Settings::values.sw2_ble_backend.GetValue(), 0, 1)));
     } else {
@@ -1319,6 +1575,12 @@ void Switch2Native::ReloadLiveSettings() {
                          hand_override != Common::Input::MouseHandOverride::Off);
     hub.SetSensitivityPercent(
         std::clamp(Settings::values.sw2_mouse_sensitivity.GetValue(), 1, 1000));
+    hub.SetAllSlotConfigs(Common::Input::JoyCon2MouseHub::DeserializeSlotConfigs(
+        Settings::values.sw2_mouse_slots_config.GetValue()));
+    if (hub.HasAnyRawPcMouseSlotConfigured() ||
+        Common::Input::GalaxyMouseModule::Instance().IsActiveForCurrentTitle()) {
+        RawMouseManager::Instance().Start();
+    }
     const int weak_pct = std::clamp(Settings::values.switch2_rumble_weak_boost.GetValue(), 0, 100);
     sw2_bridge_set_rumble_weak_boost(static_cast<float>(weak_pct) / 100.0f);
     pending_settings_reload.store(true, std::memory_order_release);
@@ -1344,6 +1606,7 @@ std::vector<Sw2DeviceInfo> Switch2Native::GetDeviceInfos() const {
             .worst_gap_ms = b.worst_gap_ms,
             .stalls_per_min = b.stalls_per_min,
             .on_surface = b.on_surface,
+            .c_pressed = b.c_pressed,
             .name = b.name,
         });
     }
@@ -1655,6 +1918,141 @@ bool Switch2Native::StartRumbleTest(Sw2RumbleTestKind kind) {
         LOG_INFO(Input, "[SW2 Rumble Diag] {} | {}", TestKindName(kind), summary);
     });
     return true;
+}
+
+bool Switch2Native::StartFinderMode(std::uint32_t slot, Sw2FinderMode mode,
+                                    std::uint32_t duration_ms) {
+    std::uint32_t target_kind = SW2_KIND_UNKNOWN;
+    bool found = false;
+    {
+        std::scoped_lock lk{bindings_mutex};
+        for (const auto& b : bindings) {
+            if (!b.occupied || b.bridge_slot != slot) {
+                continue;
+            }
+            if (b.kind == SW2_KIND_NSO_GAMECUBE || b.has_rumble == 0) {
+                return false;
+            }
+            target_kind = b.kind;
+            found = true;
+            break;
+        }
+    }
+    if (!found || mode == Sw2FinderMode::Idle) {
+        return false;
+    }
+
+    const std::uint32_t gen = test_generation.fetch_add(1, std::memory_order_acq_rel) + 1;
+    if (test_thread.joinable()) {
+        test_thread.request_stop();
+        test_thread.join();
+    }
+
+    finder_target_slot.store(slot, std::memory_order_release);
+    finder_active.store(true, std::memory_order_release);
+
+    test_thread = std::jthread([this, slot, target_kind, mode, duration_ms, gen](std::stop_token st) {
+        Common::SetCurrentThreadName("Switch2Finder");
+        Sw2FinderStateMachine sm{};
+        const std::uint64_t t0 = SteadyNowUs();
+        if (mode == Sw2FinderMode::Tap) {
+            sm.StartTap(slot, target_kind, t0);
+        } else if (mode == Sw2FinderMode::Hold) {
+            sm.StartHold(slot, target_kind, t0);
+        } else {
+            sm.StartRing(slot, target_kind, duration_ms, t0);
+        }
+
+        const bool is_pro = Sw2FinderStateMachine::IsProKind(target_kind);
+        sw2_bridge_set_test_mode(true);
+
+        const auto still_connected = [this, slot]() -> bool {
+            std::scoped_lock lk{bindings_mutex};
+            for (const auto& b : bindings) {
+                if (b.occupied && b.bridge_slot == slot) {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        const auto live_gain = [is_pro]() -> float {
+            const int pct = std::clamp(
+                is_pro ? Settings::values.switch2_pro2_rumble_strength.GetValue()
+                       : Settings::values.switch2_jc2_rumble_strength.GetValue(),
+                0, 150);
+            const int weak =
+                std::clamp(Settings::values.switch2_rumble_weak_boost.GetValue(), 0, 100);
+            sw2_bridge_set_rumble_weak_boost(static_cast<float>(weak) / 100.0f);
+            return static_cast<float>(pct) / 100.0f;
+        };
+
+        while (!st.stop_requested() && test_generation.load(std::memory_order_acquire) == gen) {
+            const std::uint64_t now_us = SteadyNowUs();
+            if (!still_connected()) {
+                sm.NotifyDisconnected(slot, now_us);
+            }
+            const Sw2FinderSample sample = sm.Sample(now_us);
+            if (sample.neutral_stop) {
+                sw2_bridge_submit_test_vibration(sample.slot, sample.side, 0.0f, 160.0f, 0.0f,
+                                                 320.0f, 0, live_gain(), now_us);
+                if (runtime) {
+                    runtime->WakeRumbleSlot(sample.slot);
+                }
+                break;
+            }
+            if (!sample.active) {
+                break;
+            }
+            sw2_bridge_submit_test_vibration(sample.slot, sample.side, sample.low_amp,
+                                             sample.low_freq, sample.high_amp, sample.high_freq, 0,
+                                             live_gain(), now_us);
+            if (runtime) {
+                runtime->WakeRumbleSlot(sample.slot);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+
+        const std::uint64_t stop_us = SteadyNowUs();
+        sw2_bridge_submit_test_vibration(slot, Sw2FinderStateMachine::SideForKind(target_kind),
+                                         0.0f, 160.0f, 0.0f, 320.0f, 0, 1.0f, stop_us);
+        sw2_bridge_stop_all_vibration(stop_us);
+        if (runtime) {
+            runtime->WakeRumbleSlot(slot);
+            runtime->WakeAllRumble();
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        if (test_generation.load(std::memory_order_acquire) == gen) {
+            sw2_bridge_set_test_mode(false);
+            finder_active.store(false, std::memory_order_release);
+        }
+    });
+    return true;
+}
+
+void Switch2Native::StopFinder() {
+    if (!finder_active.load(std::memory_order_acquire)) {
+        return;
+    }
+    test_generation.fetch_add(1, std::memory_order_acq_rel);
+    finder_active.store(false, std::memory_order_release);
+    if (test_thread.joinable()) {
+        test_thread.request_stop();
+        test_thread.join();
+    }
+    sw2_bridge_stop_all_vibration(SteadyNowUs());
+    if (runtime) {
+        runtime->WakeAllRumble();
+    }
+    sw2_bridge_set_test_mode(false);
+}
+
+bool Switch2Native::IsFinderActive() const {
+    return finder_active.load(std::memory_order_acquire);
+}
+
+std::uint32_t Switch2Native::GetFinderTargetSlot() const {
+    return finder_target_slot.load(std::memory_order_acquire);
 }
 
 }

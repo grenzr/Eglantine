@@ -56,10 +56,6 @@ public:
         return active_config;
     }
 
-    bool StrictContextRequired() const {
-        return strict_context_required;
-    }
-
     void SetConfig(const WindowConfig& val) {
         config = val;
     }
@@ -96,8 +92,6 @@ protected:
     std::pair<u32, u32> ClipToTouchScreen(u32 new_x, u32 new_y) const;
 
     WindowSystemInfo window_info;
-
-    bool strict_context_required = false;
 
 private:
     virtual void OnMinimalClientAreaChangeRequest(std::pair<u32, u32>) {

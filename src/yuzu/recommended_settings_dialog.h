@@ -8,14 +8,16 @@
 
 #include <set>
 #include <string>
-#include <utility>
 #include <vector>
-#include <QDialog>
+
+#include <QObject>
+#include <QString>
+#include <QVariantList>
+
+#include "yuzu/util/qml_dialog.h"
+#include "yuzu/util/qml_panel.h"
 
 class ControllerNavigation;
-class QCheckBox;
-class QGridLayout;
-class QPushButton;
 
 namespace Core::HID {
 class HIDCore;
@@ -25,7 +27,54 @@ namespace Settings {
 struct GamePreset;
 }
 
-class RecommendedSettingsList : public QWidget {
+struct RecommendedSettingText {
+    std::string key;
+    QString label;
+    QString current;
+    QString recommended;
+    bool already_set;
+};
+
+std::vector<RecommendedSettingText> DescribeSettings(const Settings::GamePreset& preset);
+
+class RecommendedSettingsModel : public QObject {
+    Q_OBJECT
+
+    Q_PROPERTY(QVariantList rows READ rows NOTIFY rowsChanged)
+    Q_PROPERTY(bool hasChanges READ HasChanges NOTIFY rowsChanged)
+    Q_PROPERTY(bool anySelected READ AnySelected NOTIFY selectionChanged)
+
+public:
+    explicit RecommendedSettingsModel(const Settings::GamePreset& preset,
+                                      QObject* parent = nullptr);
+    ~RecommendedSettingsModel() override;
+
+    void Refresh();
+
+    [[nodiscard]] QVariantList rows() const;
+    [[nodiscard]] std::set<std::string> SelectedKeys() const;
+    [[nodiscard]] bool HasChanges() const;
+    [[nodiscard]] bool AnySelected() const;
+
+    Q_INVOKABLE bool isActive(int index) const;
+    Q_INVOKABLE void setChecked(int index, bool checked);
+    Q_INVOKABLE void setAllChecked(bool checked);
+
+signals:
+    void rowsChanged();
+    void selectionChanged();
+
+private:
+    struct Row {
+        RecommendedSettingText text;
+        bool checked;
+    };
+
+    const Settings::GamePreset& preset;
+    std::vector<Row> row_list;
+};
+
+class RecommendedSettingsList : public QmlPanel {
     Q_OBJECT
 
 public:
@@ -43,13 +92,18 @@ signals:
     void SelectionChanged();
 
 private:
-    const Settings::GamePreset& preset;
-    QGridLayout* grid = nullptr;
-    std::vector<std::pair<std::string, QCheckBox*>> rows;
+    void UpdateHeight();
+
+    RecommendedSettingsModel* model;
 };
 
-class RecommendedSettingsDialog : public QDialog {
+class RecommendedSettingsDialog : public QmlDialog {
     Q_OBJECT
+
+    Q_PROPERTY(QString gameName READ gameName CONSTANT)
+    Q_PROPERTY(bool canSave READ canSave CONSTANT)
+    Q_PROPERTY(bool saveForGame READ saveForGameChecked WRITE setSaveForGame NOTIFY optionsChanged)
+    Q_PROPERTY(bool skipPrompt READ SkipPrompt WRITE setSkipPrompt NOTIFY optionsChanged)
 
 public:
     enum Choice { Apply = QDialog::Accepted, Keep = QDialog::Accepted + 1 };
@@ -62,12 +116,29 @@ public:
     bool SaveForGame() const;
     bool SkipPrompt() const;
 
-private:
-    void UpdateApplyButton();
+    [[nodiscard]] QString gameName() const {
+        return game_name;
+    }
+    [[nodiscard]] bool canSave() const {
+        return can_save;
+    }
+    [[nodiscard]] bool saveForGameChecked() const {
+        return save_for_game;
+    }
+    void setSaveForGame(bool value);
+    void setSkipPrompt(bool value);
 
-    RecommendedSettingsList* table = nullptr;
-    QCheckBox* save_for_game = nullptr;
-    QCheckBox* skip_prompt = nullptr;
-    QPushButton* apply_button = nullptr;
+    Q_INVOKABLE void apply();
+    Q_INVOKABLE void keep();
+
+signals:
+    void optionsChanged();
+
+private:
+    RecommendedSettingsModel* model;
+    QString game_name;
+    bool can_save;
+    bool save_for_game{};
+    bool skip_prompt{};
     ControllerNavigation* controller_navigation = nullptr;
 };

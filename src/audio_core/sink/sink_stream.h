@@ -17,7 +17,7 @@
 #include <span>
 #include <vector>
 
-#include "audio_core/common/common.h"
+#include "audio_core/common.h"
 #include "audio_core/sink/output_underrun.h"
 #include "audio_core/sink/sound_onset.h"
 #include "common/bounded_threadsafe_queue.h"

@@ -29,6 +29,10 @@ mapping from a semantic name to its Lucide source is in
 
 ## Adding an icon
 
+In QML, use `theme.iconUrl("keyboard", theme.text)` for a tinted icon.
+The URL includes the palette revision so a theme change refreshes cached
+images. Combo box options accept either a bundled glyph name or an image URL.
+
 1. Copy the matching Lucide SVG into `dist/icons/ui`.
 2. Replace `currentColor` with `#000000` and keep the 24x24 `viewBox`.
 3. Render it to a 512x512 PNG:

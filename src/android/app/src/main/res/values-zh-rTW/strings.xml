@@ -98,8 +98,6 @@
 
     <string name="use_sync_core">同步核心速度</string>
     <string name="use_sync_core_description">將核心速度與最大速度百分比同步，在不改變遊戲實際速度的情況下提高效能</string>
-    <string name="cpuopt_unsafe_host_mmu">啟用主機 MMU 模擬</string>
-    <string name="cpuopt_unsafe_host_mmu_description">此最佳化可加速客體程式的記憶體存取。啟用後，客體記憶體讀取/寫入將直接在記憶體中執行並利用主機的 MMU。停用此功能將強制所有記憶體存取使用軟體 MMU 模擬</string>
     <string name="debug_knobs">偵錯開關</string>
     <string name="debug_knobs_description">僅限開發用途</string>
     <string name="debug_knobs_hint">0 到 65535</string>
@@ -496,7 +494,6 @@
     <string name="slow_speed_limit">慢速模式</string>
     <string name="slow_speed_limit_description">當慢速模式開啟時，模擬器將會以此速度執行</string>
     <string name="cpu_backend">CPU 後端</string>
-    <string name="cpu_accuracy">CPU 準確度</string>
     <string name="value_with_units">%1$s%2$s</string>
 
     <string name="program_args">Homebrew 參數</string>
@@ -517,9 +514,6 @@
     <!-- CPU -->
     <string name="fast_cpu_time">CPU 時脈</string>
     <string name="fast_cpu_time_description">提高模擬 CPU 回報的時脈，可以減少某些 FPS 限制。較弱的 CPU 可能會出現效能下降的情況，部分遊戲可能會出現異常</string>
-    <string name="custom_cpu_ticks">自訂 CPU 時脈</string>
-    <string name="custom_cpu_ticks_description">自訂 CPU 時脈，更高的值可能提高效能，但也可能導致遊戲卡死。建議範圍為 77-21000</string>
-    <string name="cpu_ticks">時脈</string>
     <string name="memory_layout">記憶體布局</string>
     <string name="memory_layout_description">（實驗性）更改模擬記憶體布局，此設定不會提高效能，但可能有助於使用模組來提高解析度的遊戲的載入。不要在 RAM 為 8GB 或更少的手機上使用。若遊戲崩潰請將進階設定裡偵錯選項中的 CPU 後端改為 Dynarmic（JIT）</string>
 
@@ -631,7 +625,6 @@
     <string name="renderer_debug_description">將圖形 API 設為慢速偵錯模式</string>
     <string name="patch_old_qcom_drivers">BCn 區塊壓縮紋理修補</string>
     <string name="patch_old_qcom_drivers_description">覆寫 Adreno GPU 的 BCn 紋理格式自動偵測。通常會根據 Android 版本自動偵測（會在 API 28 以上的裝置自動啟用）</string>
-    <string name="fastmem">Fastmem</string>
 
     <string name="log">日誌</string>
     <string name="flush_by_line">按行寫入偵錯日誌</string>
@@ -1109,10 +1102,6 @@
     <string name="ratio_stretch">延展視窗</string>
 
     <!-- CPU Accuracy -->
-    <string name="cpu_accuracy_accurate">高準確度</string>
-    <string name="cpu_accuracy_unsafe">低準確度（不穩定）</string>
-    <string name="cpu_accuracy_paranoid">不合理</string>
-    <string name="cpu_accuracy_debugging">偵錯</string>
 
     <!-- Freedreno Settings -->
     <string name="freedreno_settings_title">Freedreno 設定</string>

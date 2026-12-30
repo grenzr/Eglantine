@@ -23,7 +23,7 @@
 
 #include "common/common_types.h"
 #include <ranges>
-#include "video_core/control/channel_state_cache.h"
+#include "video_core/control.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/rasterizer_interface.h"
 #include "video_core/shader_environment.h"
@@ -111,6 +111,8 @@ protected:
         return invalidation_serial.load(std::memory_order_acquire);
     }
 
+    [[nodiscard]] bool StagesClean() const noexcept;
+
     std::shared_ptr<const ShaderInfo> ComputeShader();
 
     void GetGraphicsEnvironments(GraphicsEnvironments& result,
@@ -131,7 +133,7 @@ private:
                                                     u64 map_serial, u64 inv_serial,
                                                     std::optional<VAddr>& out_cpu_addr);
     void CacheResolved(GPUVAddr shader_addr, size_t memory_id, u64 map_serial, u64 inv_serial,
-                       const std::shared_ptr<const ShaderInfo>& info) noexcept;
+                       VAddr cpu_addr, const std::shared_ptr<const ShaderInfo>& info) noexcept;
 
     void Register(const std::shared_ptr<const ShaderInfo>& data, VAddr addr, size_t size);
 
@@ -173,6 +175,7 @@ private:
         size_t memory_id{~size_t{0}};
         u64 map_serial{};
         u64 invalidation_serial{};
+        VAddr cpu_addr{};
         std::shared_ptr<const ShaderInfo> info;
     };
     std::array<ResolvedShaderCacheEntry, ResolvedShaderCacheSize> resolved_shader_cache{};

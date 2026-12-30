@@ -5,21 +5,9 @@
 #include <cmath>
 #include <string>
 
-#include <QAction>
-#include <QCheckBox>
-#include <QComboBox>
-#include <QDialogButtonBox>
-#include <QFrame>
-#include <QGridLayout>
-#include <QInputDialog>
-#include <QHBoxLayout>
-#include <QLabel>
-#include <QMenu>
-#include <QPushButton>
-#include <QScrollArea>
-#include <QSlider>
-#include <QToolButton>
-#include <QVBoxLayout>
+#include <QCoreApplication>
+#include <QUrl>
+#include <QVariantMap>
 
 #include "common/settings.h"
 #include "video_core/post_processing/fx_chain.h"
@@ -61,457 +49,353 @@ QString SlotLabel(const VideoCore::FxEffectDesc& effect, const std::string& tech
     return name + QStringLiteral(" · ") + QString::fromStdString(technique);
 }
 
+const VideoCore::FxUniformDesc* FindSlotUniform(int slot, const QString& name) {
+    const auto entries = VideoCore::FxChain::Instance().Entries();
+    if (slot < 0 || static_cast<size_t>(slot) >= entries.size()) {
+        return nullptr;
+    }
+    const VideoCore::FxEffectDesc* effect =
+        VideoCore::FindFxEffect(entries[static_cast<size_t>(slot)].file);
+    if (effect == nullptr) {
+        return nullptr;
+    }
+    return VideoCore::FindFxUniform(*effect, name.toStdString());
 }
 
-ConfigurePostProcessing::ConfigurePostProcessing(QWidget* parent) : QDialog(parent) {
+QVariantMap DescribeUniform(int index, const VideoCore::FxUniformDesc& uniform) {
+    const auto value = CurrentValue(index, uniform);
+    QVariantMap item;
+    item.insert(QStringLiteral("name"), QString::fromStdString(uniform.name));
+    item.insert(QStringLiteral("label"), QString::fromStdString(uniform.label));
+    item.insert(QStringLiteral("toolTip"), QString::fromStdString(uniform.tooltip));
+
+    if (uniform.ui_type == VideoCore::FxUiType::CheckBox) {
+        item.insert(QStringLiteral("kind"), QStringLiteral("check"));
+        item.insert(QStringLiteral("checked"), value[0] != 0.0f);
+        return item;
+    }
+
+    if (uniform.ui_type == VideoCore::FxUiType::Combo ||
+        uniform.ui_type == VideoCore::FxUiType::Radio) {
+        item.insert(QStringLiteral("kind"), QStringLiteral("combo"));
+        QVariantList options;
+        for (const auto& text : uniform.items) {
+            options.push_back(QVariantMap{{QStringLiteral("text"), QString::fromStdString(text)}});
+        }
+        if (options.isEmpty()) {
+            options.push_back(QVariantMap{
+                {QStringLiteral("text"),
+                 QCoreApplication::translate("ConfigurePostProcessing", "Enabled")}});
+            options.push_back(QVariantMap{
+                {QStringLiteral("text"),
+                 QCoreApplication::translate("ConfigurePostProcessing", "Disabled")}});
+        }
+        const int current = static_cast<int>(std::lround(value[0]));
+        item.insert(QStringLiteral("options"), options);
+        item.insert(QStringLiteral("current"),
+                    current >= 0 && current < options.size() ? current : -1);
+        return item;
+    }
+
+    item.insert(QStringLiteral("kind"), QStringLiteral("slider"));
+    QVariantList components;
+    const QString label = QString::fromStdString(uniform.label);
+    for (unsigned component = 0; component < uniform.components; ++component) {
+        QVariantMap entry;
+        entry.insert(QStringLiteral("label"),
+                     uniform.components > 1 ? label + QStringLiteral(" [%1]").arg(component)
+                                            : label);
+        entry.insert(QStringLiteral("steps"), SliderSteps(uniform));
+        entry.insert(QStringLiteral("value"),
+                     static_cast<int>(
+                         std::lround((value[component] - uniform.ui_min) / uniform.ui_step)));
+        entry.insert(QStringLiteral("text"), FormatValue(uniform, value[component]));
+        components.push_back(entry);
+    }
+    item.insert(QStringLiteral("components"), components);
+    return item;
+}
+
+}
+
+ConfigurePostProcessing::ConfigurePostProcessing(QWidget* parent) : QmlDialog(parent) {
+    setObjectName(QStringLiteral("postProcessingDialog"));
     setWindowTitle(tr("Post-Processing Effects"));
     setMinimumWidth(560);
     setMinimumHeight(460);
-
-    auto* root = new QVBoxLayout(this);
-
-    auto* description =
-        new QLabel(tr("Changes apply immediately while a game is running."), this);
-    description->setWordWrap(true);
-    root->addWidget(description);
-
-    enabled_box = new QCheckBox(tr("Enable post-processing"), this);
-    enabled_box->setChecked(Settings::values.post_shader_enabled.GetValue());
-    connect(enabled_box, &QCheckBox::toggled, this, [](bool checked) {
-        Settings::values.post_shader_enabled.SetValue(checked);
-    });
-    root->addWidget(enabled_box);
-
-    auto* preset_row = new QHBoxLayout();
-    preset_row->addWidget(new QLabel(tr("Preset:"), this));
-
-    preset_combo = new QComboBox(this);
-    preset_row->addWidget(preset_combo, 1);
-
-    auto* apply_button = new QPushButton(tr("Apply"), this);
-    connect(apply_button, &QPushButton::clicked, this, [this]() {
-        const QString name = preset_combo->currentData().toString();
-        if (name.isEmpty()) {
-            return;
-        }
-        VideoCore::ApplyFxPreset(name.toStdString());
-        ApplyStructuralChange();
-    });
-    preset_row->addWidget(apply_button);
-
-    auto* reset_button = new QPushButton(tr("Reset Values"), this);
-    reset_button->setToolTip(tr("Return every effect to the values the preset ships with."));
-    connect(reset_button, &QPushButton::clicked, this, [this]() {
-        const std::string active = VideoCore::GetActiveFxPreset();
-        if (active.empty()) {
-            return;
-        }
-        VideoCore::ApplyFxPreset(active);
-        ApplyStructuralChange();
-    });
-    preset_row->addWidget(reset_button);
-
-    auto* save_button = new QPushButton(tr("Save As..."), this);
-    connect(save_button, &QPushButton::clicked, this, [this]() {
-        bool accepted = false;
-        const QString name =
-            QInputDialog::getText(this, tr("Save Preset"), tr("Preset name:"), QLineEdit::Normal,
-                                  QString(), &accepted);
-        if (!accepted || name.trimmed().isEmpty()) {
-            return;
-        }
-        VideoCore::SaveFxPreset(name.trimmed().toStdString(), std::string());
-        PopulatePresetCombo();
-        RefreshPresetStatus();
-    });
-    preset_row->addWidget(save_button);
-
-    auto* clear_button = new QPushButton(tr("Clear"), this);
-    clear_button->setToolTip(tr("Remove every effect in use and deselect the preset."));
-    connect(clear_button, &QPushButton::clicked, this, [this]() {
-        VideoCore::FxChain::Instance().Clear();
-        VideoCore::SetActiveFxPreset(std::string());
-        preset_combo->setCurrentIndex(0);
-        ApplyStructuralChange();
-    });
-    preset_row->addWidget(clear_button);
-
-    root->addLayout(preset_row);
-
-    preset_status = new QLabel(this);
-    preset_status->setWordWrap(true);
-    root->addWidget(preset_status);
-
-    auto* scroll = new QScrollArea(this);
-    scroll->setWidgetResizable(true);
-    slots_container = new QWidget(scroll);
-    slots_layout = new QVBoxLayout(slots_container);
-    slots_layout->setAlignment(Qt::AlignTop);
-    scroll->setWidget(slots_container);
-    root->addWidget(scroll, 1);
-
-    auto* actions = new QHBoxLayout();
-
-    auto* add_button = new QPushButton(tr("Add Effect"), this);
-    auto* add_menu = new QMenu(add_button);
-    for (const auto& effect : VideoCore::GetFxCatalog()) {
-        if (!effect.Valid()) {
-            continue;
-        }
-        for (const auto& technique : effect.techniques) {
-            QAction* action = add_menu->addAction(SlotLabel(effect, technique));
-            action->setToolTip(QString::fromStdString(effect.description));
-            const std::string file = effect.file;
-            const std::string name = technique;
-            connect(action, &QAction::triggered, this, [this, file, name]() {
-                VideoCore::FxChain::Instance().Append(file, name);
-                ApplyStructuralChange();
-            });
-        }
-    }
-    add_button->setMenu(add_menu);
-    actions->addWidget(add_button);
-
-    actions->addStretch();
-    root->addLayout(actions);
-
-    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
-    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::close);
-    root->addWidget(buttons);
 
     VideoCore::ReloadFxCatalog();
     VideoCore::ReloadFxPresetCatalog();
     VideoCore::FxChain::Instance().LoadFromSettings();
     VideoCore::FxChain::Instance().DropUnknownEntries();
-    PopulatePresetCombo();
-    RebuildRows();
-    RefreshPresetStatus();
+    BuildEffectOptions();
+    PopulatePresets();
+
+    Expose(QStringLiteral("fx"), this);
+    LoadQml(QUrl{QStringLiteral("qrc:/qml/PostProcessing.qml")});
 }
 
 ConfigurePostProcessing::~ConfigurePostProcessing() = default;
 
-void ConfigurePostProcessing::ApplyStructuralChange() {
-    VideoCore::FxChain::Instance().StoreToSettings();
-    RebuildRows();
-    RefreshPresetStatus();
+bool ConfigurePostProcessing::effectsEnabled() const {
+    return Settings::values.post_shader_enabled.GetValue();
 }
 
-void ConfigurePostProcessing::PopulatePresetCombo() {
-    const QString previous = preset_combo->currentData().toString();
-    preset_combo->clear();
-    preset_combo->addItem(tr("None"), QString());
-
-    for (const auto& preset : VideoCore::GetFxPresetCatalog()) {
-        const QString name = QString::fromStdString(preset.name);
-        preset_combo->addItem(name, name);
-        preset_combo->setItemData(preset_combo->count() - 1,
-                                  QString::fromStdString(preset.description), Qt::ToolTipRole);
-    }
-
-    const int restored = preset_combo->findData(previous);
-    if (!previous.isEmpty() && restored >= 0) {
-        preset_combo->setCurrentIndex(restored);
+void ConfigurePostProcessing::setEffectsEnabled(bool enabled) {
+    if (effectsEnabled() == enabled) {
         return;
     }
-
-    const int active = preset_combo->findData(QString::fromStdString(VideoCore::GetActiveFxPreset()));
-    if (active >= 0) {
-        preset_combo->setCurrentIndex(active);
-        return;
-    }
-
-    preset_combo->setCurrentIndex(0);
+    Settings::values.post_shader_enabled.SetValue(enabled);
+    emit enabledChanged();
 }
 
-void ConfigurePostProcessing::RefreshPresetStatus() {
-    const std::string active = VideoCore::GetActiveFxPreset();
-    if (active.empty()) {
-        if (VideoCore::FxChain::Instance().Size() == 0) {
-            preset_status->setText(
-                tr("No effects in use. Pick a preset and press Apply, or add effects one "
-                   "by one."));
-            return;
-        }
-        preset_status->setText(tr("Custom chain. Pick a preset above and press Apply to replace it."));
-        return;
-    }
-
-    if (VideoCore::IsActiveFxPresetModified()) {
-        preset_status->setText(
-            tr("Active preset: %1 (modified). Press Reset Values to go back to how it ships.")
-                .arg(QString::fromStdString(active)));
-        return;
-    }
-
-    preset_status->setText(tr("Active preset: %1").arg(QString::fromStdString(active)));
-}
-
-void ConfigurePostProcessing::PopulateEffectCombo(QComboBox* combo,
-                                                  const VideoCore::FxChainEntry& entry) const {
-    combo->clear();
-    int selected = -1;
-
+void ConfigurePostProcessing::BuildEffectOptions() {
+    effect_options.clear();
     for (const auto& effect : VideoCore::GetFxCatalog()) {
         if (!effect.Valid()) {
             continue;
         }
         for (const auto& technique : effect.techniques) {
-            const QString key = QString::fromStdString(effect.file + "|" + technique);
-            combo->addItem(SlotLabel(effect, technique), key);
-            combo->setItemData(combo->count() - 1, QString::fromStdString(effect.description),
-                               Qt::ToolTipRole);
-            if (effect.file == entry.file && technique == entry.technique) {
-                selected = combo->count() - 1;
-            }
+            QVariantMap option;
+            option.insert(QStringLiteral("text"), SlotLabel(effect, technique));
+            option.insert(QStringLiteral("toolTip"), QString::fromStdString(effect.description));
+            option.insert(QStringLiteral("file"), QString::fromStdString(effect.file));
+            option.insert(QStringLiteral("technique"), QString::fromStdString(technique));
+            effect_options.push_back(option);
         }
-    }
-
-    if (selected >= 0) {
-        combo->setCurrentIndex(selected);
     }
 }
 
-void ConfigurePostProcessing::BuildUniformWidget(QWidget* parent, QVBoxLayout* layout, int index,
-                                                 const VideoCore::FxUniformDesc& uniform) {
-    const auto value = CurrentValue(index, uniform);
-    const QString label = QString::fromStdString(uniform.label);
-
-    if (uniform.ui_type == VideoCore::FxUiType::CheckBox) {
-        auto* box = new QCheckBox(label, parent);
-        box->setChecked(value[0] != 0.0f);
-        if (!uniform.tooltip.empty()) {
-            box->setToolTip(QString::fromStdString(uniform.tooltip));
-        }
-        const std::string name = uniform.name;
-        connect(box, &QCheckBox::toggled, this, [index, name](bool checked) {
-            std::array<float, 4> next{};
-            if (checked) {
-                next[0] = 1.0f;
-            }
-            VideoCore::FxChain::Instance().SetValue(static_cast<size_t>(index), name, next);
-            VideoCore::FxChain::Instance().StoreToSettings();
-        });
-        layout->addWidget(box);
-        return;
-    }
-
-    if (uniform.ui_type == VideoCore::FxUiType::Combo ||
-        uniform.ui_type == VideoCore::FxUiType::Radio) {
-        auto* row = new QHBoxLayout();
-        row->addWidget(new QLabel(label, parent));
-        auto* combo = new QComboBox(parent);
-        for (size_t i = 0; i < uniform.items.size(); ++i) {
-            combo->addItem(QString::fromStdString(uniform.items[i]), static_cast<int>(i));
-        }
-        if (combo->count() == 0) {
-            combo->addItem(tr("Enabled"), 1);
-            combo->addItem(tr("Disabled"), 0);
-        }
-        const int current = static_cast<int>(std::lround(value[0]));
-        if (current >= 0 && current < combo->count()) {
-            combo->setCurrentIndex(current);
-        }
-        if (!uniform.tooltip.empty()) {
-            combo->setToolTip(QString::fromStdString(uniform.tooltip));
-        }
-        const std::string name = uniform.name;
-        connect(combo, &QComboBox::currentIndexChanged, this, [index, name](int selected) {
-            std::array<float, 4> next{};
-            next[0] = static_cast<float>(selected);
-            VideoCore::FxChain::Instance().SetValue(static_cast<size_t>(index), name, next);
-            VideoCore::FxChain::Instance().StoreToSettings();
-        });
-        row->addWidget(combo, 1);
-        layout->addLayout(row);
-        return;
-    }
-
-    auto* grid = new QGridLayout();
-    for (unsigned component = 0; component < uniform.components; ++component) {
-        QString component_label = label;
-        if (uniform.components > 1) {
-            component_label = label + QStringLiteral(" [%1]").arg(component);
-        }
-
-        auto* name_label = new QLabel(component_label, parent);
-        auto* value_label = new QLabel(parent);
-        value_label->setMinimumWidth(64);
-        value_label->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        value_label->setText(FormatValue(uniform, value[component]));
-
-        auto* slider = new QSlider(Qt::Horizontal, parent);
-        slider->setMinimum(0);
-        slider->setMaximum(SliderSteps(uniform));
-        slider->setValue(
-            static_cast<int>(std::lround((value[component] - uniform.ui_min) / uniform.ui_step)));
-        if (!uniform.tooltip.empty()) {
-            slider->setToolTip(QString::fromStdString(uniform.tooltip));
-        }
-
-        const std::string name = uniform.name;
-        const auto desc = uniform;
-        connect(slider, &QSlider::valueChanged, this,
-                [index, name, desc, component, value_label](int steps) {
-                    auto next = CurrentValue(index, desc);
-                    next[component] = desc.ui_min + static_cast<float>(steps) * desc.ui_step;
-                    VideoCore::FxChain::Instance().SetValue(static_cast<size_t>(index), name, next);
-                    VideoCore::FxChain::Instance().StoreToSettings();
-                    value_label->setText(FormatValue(desc, next[component]));
-                });
-
-        grid->addWidget(name_label, static_cast<int>(component), 0);
-        grid->addWidget(slider, static_cast<int>(component), 1);
-        grid->addWidget(value_label, static_cast<int>(component), 2);
-    }
-    layout->addLayout(grid);
+bool ConfigurePostProcessing::hasUsableEffects() const {
+    return !effect_options.isEmpty();
 }
 
-QWidget* ConfigurePostProcessing::BuildSlot(int index, const VideoCore::FxChainEntry& entry) {
-    auto* group = new QFrame(slots_container);
-    group->setObjectName(QStringLiteral("fxSlot"));
-    group->setStyleSheet(QStringLiteral(
-        "QFrame#fxSlot { background-color: palette(alternate-base);"
-        " border: 1px solid palette(mid); border-radius: 6px; }"));
-    auto* layout = new QVBoxLayout(group);
-
-    auto* header = new QHBoxLayout();
-
-    auto* toggle = new QToolButton(group);
-    toggle->setArrowType(Qt::RightArrow);
-    toggle->setAutoRaise(true);
-    toggle->setCheckable(true);
-    header->addWidget(toggle);
-
-    auto* combo = new QComboBox(group);
-    PopulateEffectCombo(combo, entry);
-    connect(combo, &QComboBox::currentIndexChanged, this, [this, index, combo](int) {
-        const QString key = combo->currentData().toString();
-        const qsizetype separator = key.indexOf(QLatin1Char('|'));
-        if (separator < 0) {
-            return;
-        }
-        VideoCore::FxChain::Instance().Replace(static_cast<size_t>(index),
-                                               key.left(separator).toStdString(),
-                                               key.mid(separator + 1).toStdString());
-        ApplyStructuralChange();
-    });
-    header->addWidget(combo, 1);
-
-    auto* up_button = new QToolButton(group);
-    up_button->setText(QStringLiteral("▲"));
-    up_button->setEnabled(index > 0);
-    connect(up_button, &QToolButton::clicked, this, [this, index]() {
-        VideoCore::FxChain::Instance().Move(static_cast<size_t>(index), -1);
-        ApplyStructuralChange();
-    });
-    header->addWidget(up_button);
-
-    auto* down_button = new QToolButton(group);
-    down_button->setText(QStringLiteral("▼"));
-    down_button->setEnabled(static_cast<size_t>(index) + 1 < VideoCore::FxChain::Instance().Size());
-    connect(down_button, &QToolButton::clicked, this, [this, index]() {
-        VideoCore::FxChain::Instance().Move(static_cast<size_t>(index), 1);
-        ApplyStructuralChange();
-    });
-    header->addWidget(down_button);
-
-    auto* reset_button = new QToolButton(group);
-    reset_button->setText(QStringLiteral("⟲"));
-    reset_button->setToolTip(tr("Reset to defaults"));
-    connect(reset_button, &QToolButton::clicked, this, [this, index]() {
-        VideoCore::FxChain::Instance().ResetValues(static_cast<size_t>(index));
-        ApplyStructuralChange();
-    });
-    header->addWidget(reset_button);
-
-    auto* remove_button = new QToolButton(group);
-    remove_button->setText(QStringLiteral("✕"));
-    connect(remove_button, &QToolButton::clicked, this, [this, index]() {
-        VideoCore::FxChain::Instance().Remove(static_cast<size_t>(index));
-        ApplyStructuralChange();
-    });
-    header->addWidget(remove_button);
-
-    layout->addLayout(header);
-
-    auto* body = new QWidget(group);
-    auto* body_layout = new QVBoxLayout(body);
-    body_layout->setContentsMargins(0, 0, 0, 0);
-    body->setVisible(false);
-    layout->addWidget(body);
-
-    connect(toggle, &QToolButton::toggled, this, [toggle, body](bool open) {
-        body->setVisible(open);
-        if (open) {
-            toggle->setArrowType(Qt::DownArrow);
-        } else {
-            toggle->setArrowType(Qt::RightArrow);
-        }
-    });
-
-    const VideoCore::FxEffectDesc* effect = VideoCore::FindFxEffect(entry.file);
-    if (effect == nullptr) {
-        auto* missing =
-            new QLabel(tr("Effect '%1' was not found.").arg(QString::fromStdString(entry.file)),
-                       group);
-        missing->setWordWrap(true);
-        body_layout->addWidget(missing);
-        return group;
+void ConfigurePostProcessing::PopulatePresets() {
+    QString previous;
+    if (preset_index > 0 && preset_index < preset_list.size()) {
+        previous = preset_list[preset_index].toMap().value(QStringLiteral("name")).toString();
+    }
+    preset_list.clear();
+    preset_list.push_back(QVariantMap{{QStringLiteral("text"), tr("None")},
+                                      {QStringLiteral("name"), QString{}}});
+    for (const auto& preset : VideoCore::GetFxPresetCatalog()) {
+        const QString name = QString::fromStdString(preset.name);
+        preset_list.push_back(QVariantMap{
+            {QStringLiteral("text"), name},
+            {QStringLiteral("name"), name},
+            {QStringLiteral("toolTip"), QString::fromStdString(preset.description)}});
     }
 
-    if (!effect->error.empty()) {
-        auto* failed = new QLabel(
-            tr("Effect failed to compile:\n%1").arg(QString::fromStdString(effect->error)), group);
-        failed->setWordWrap(true);
-        body_layout->addWidget(failed);
-        return group;
-    }
-
-    std::string current_category;
-    for (const auto& uniform : effect->uniforms) {
-        if (uniform.category != current_category) {
-            current_category = uniform.category;
-            if (!current_category.empty()) {
-                auto* category = new QLabel(QString::fromStdString(current_category), group);
-                category->setStyleSheet(QStringLiteral("font-weight: bold;"));
-                body_layout->addWidget(category);
+    const auto find = [this](const QString& name) {
+        for (qsizetype i = 1; i < preset_list.size(); ++i) {
+            if (preset_list[i].toMap().value(QStringLiteral("name")).toString() == name) {
+                return static_cast<int>(i);
             }
         }
-        BuildUniformWidget(body, body_layout, index, uniform);
+        return -1;
+    };
+    preset_index = 0;
+    if (const int restored = previous.isEmpty() ? -1 : find(previous); restored >= 0) {
+        preset_index = restored;
+    } else if (const int active = find(QString::fromStdString(VideoCore::GetActiveFxPreset()));
+               active >= 0) {
+        preset_index = active;
     }
-
-    return group;
+    emit presetsChanged();
 }
 
-void ConfigurePostProcessing::RebuildRows() {
-    QLayoutItem* item = nullptr;
-    while ((item = slots_layout->takeAt(0)) != nullptr) {
-        if (item->widget() != nullptr) {
-            item->widget()->deleteLater();
-        }
-        delete item;
-    }
-
-    bool has_usable = false;
-    for (const auto& effect : VideoCore::GetFxCatalog()) {
-        if (effect.Valid()) {
-            has_usable = true;
-            break;
-        }
-    }
-
-    if (!has_usable) {
-        auto* empty = new QLabel(
-            tr("No usable ReShade FX effects were found. Place .fx files in the post_shaders "
-               "folder."),
-            slots_container);
-        empty->setWordWrap(true);
-        slots_layout->addWidget(empty);
+void ConfigurePostProcessing::setPresetIndex(int index) {
+    if (index < 0 || index >= preset_list.size() || index == preset_index) {
         return;
     }
+    preset_index = index;
+    emit presetsChanged();
+}
 
+QString ConfigurePostProcessing::presetStatus() const {
+    const std::string active = VideoCore::GetActiveFxPreset();
+    if (active.empty()) {
+        if (VideoCore::FxChain::Instance().Size() == 0) {
+            return tr("No effects in use. Pick a preset and press Apply, or add effects one "
+                      "by one.");
+        }
+        return tr("Custom chain. Pick a preset above and press Apply to replace it.");
+    }
+    if (VideoCore::IsActiveFxPresetModified()) {
+        return tr("Active preset: %1 (modified). Press Reset Values to go back to how it ships.")
+            .arg(QString::fromStdString(active));
+    }
+    return tr("Active preset: %1").arg(QString::fromStdString(active));
+}
+
+QVariantList ConfigurePostProcessing::chain() const {
+    QVariantList list;
     const auto entries = VideoCore::FxChain::Instance().Entries();
     for (size_t i = 0; i < entries.size(); ++i) {
-        slots_layout->addWidget(BuildSlot(static_cast<int>(i), entries[i]));
+        const auto& entry = entries[i];
+        const int index = static_cast<int>(i);
+        QVariantMap slot;
+        int selected = -1;
+        for (qsizetype option = 0; option < effect_options.size(); ++option) {
+            const QVariantMap map = effect_options[option].toMap();
+            if (map.value(QStringLiteral("file")).toString().toStdString() == entry.file &&
+                map.value(QStringLiteral("technique")).toString().toStdString() ==
+                    entry.technique) {
+                selected = static_cast<int>(option);
+                break;
+            }
+        }
+        slot.insert(QStringLiteral("option"), selected);
+        slot.insert(QStringLiteral("canMoveUp"), index > 0);
+        slot.insert(QStringLiteral("canMoveDown"), i + 1 < entries.size());
+
+        QString problem;
+        QVariantList uniforms;
+        const VideoCore::FxEffectDesc* effect = VideoCore::FindFxEffect(entry.file);
+        if (effect == nullptr) {
+            problem = tr("Effect '%1' was not found.").arg(QString::fromStdString(entry.file));
+        } else if (!effect->error.empty()) {
+            problem =
+                tr("Effect failed to compile:\n%1").arg(QString::fromStdString(effect->error));
+        } else {
+            std::string current_category;
+            for (const auto& uniform : effect->uniforms) {
+                if (uniform.category != current_category) {
+                    current_category = uniform.category;
+                    if (!current_category.empty()) {
+                        uniforms.push_back(QVariantMap{
+                            {QStringLiteral("kind"), QStringLiteral("category")},
+                            {QStringLiteral("label"), QString::fromStdString(current_category)}});
+                    }
+                }
+                uniforms.push_back(DescribeUniform(index, uniform));
+            }
+        }
+        slot.insert(QStringLiteral("problem"), problem);
+        slot.insert(QStringLiteral("uniforms"), uniforms);
+        list.push_back(slot);
     }
+    return list;
+}
+
+void ConfigurePostProcessing::ApplyStructuralChange() {
+    VideoCore::FxChain::Instance().StoreToSettings();
+    emit chainChanged();
+}
+
+void ConfigurePostProcessing::applyPreset() {
+    if (preset_index <= 0 || preset_index >= preset_list.size()) {
+        return;
+    }
+    const QString name = preset_list[preset_index].toMap().value(QStringLiteral("name")).toString();
+    VideoCore::ApplyFxPreset(name.toStdString());
+    ApplyStructuralChange();
+}
+
+void ConfigurePostProcessing::resetPresetValues() {
+    const std::string active = VideoCore::GetActiveFxPreset();
+    if (active.empty()) {
+        return;
+    }
+    VideoCore::ApplyFxPreset(active);
+    ApplyStructuralChange();
+}
+
+void ConfigurePostProcessing::savePreset(const QString& name) {
+    if (name.trimmed().isEmpty()) {
+        return;
+    }
+    VideoCore::SaveFxPreset(name.trimmed().toStdString(), std::string());
+    PopulatePresets();
+    emit chainChanged();
+}
+
+void ConfigurePostProcessing::clearChain() {
+    VideoCore::FxChain::Instance().Clear();
+    VideoCore::SetActiveFxPreset(std::string());
+    preset_index = 0;
+    emit presetsChanged();
+    ApplyStructuralChange();
+}
+
+void ConfigurePostProcessing::addEffect(int option) {
+    if (option < 0 || option >= effect_options.size()) {
+        return;
+    }
+    const QVariantMap map = effect_options[option].toMap();
+    VideoCore::FxChain::Instance().Append(
+        map.value(QStringLiteral("file")).toString().toStdString(),
+        map.value(QStringLiteral("technique")).toString().toStdString());
+    ApplyStructuralChange();
+}
+
+void ConfigurePostProcessing::replaceEffect(int slot, int option) {
+    if (slot < 0 || static_cast<size_t>(slot) >= VideoCore::FxChain::Instance().Size() ||
+        option < 0 || option >= effect_options.size()) {
+        return;
+    }
+    const QVariantMap map = effect_options[option].toMap();
+    VideoCore::FxChain::Instance().Replace(
+        static_cast<size_t>(slot), map.value(QStringLiteral("file")).toString().toStdString(),
+        map.value(QStringLiteral("technique")).toString().toStdString());
+    ApplyStructuralChange();
+}
+
+void ConfigurePostProcessing::moveEffect(int slot, int delta) {
+    if (slot < 0 || static_cast<size_t>(slot) >= VideoCore::FxChain::Instance().Size()) {
+        return;
+    }
+    VideoCore::FxChain::Instance().Move(static_cast<size_t>(slot), delta);
+    ApplyStructuralChange();
+}
+
+void ConfigurePostProcessing::resetEffect(int slot) {
+    if (slot < 0 || static_cast<size_t>(slot) >= VideoCore::FxChain::Instance().Size()) {
+        return;
+    }
+    VideoCore::FxChain::Instance().ResetValues(static_cast<size_t>(slot));
+    ApplyStructuralChange();
+}
+
+void ConfigurePostProcessing::removeEffect(int slot) {
+    if (slot < 0 || static_cast<size_t>(slot) >= VideoCore::FxChain::Instance().Size()) {
+        return;
+    }
+    VideoCore::FxChain::Instance().Remove(static_cast<size_t>(slot));
+    ApplyStructuralChange();
+}
+
+void ConfigurePostProcessing::setToggle(int slot, const QString& name, bool checked) {
+    if (FindSlotUniform(slot, name) == nullptr) {
+        return;
+    }
+    std::array<float, 4> next{};
+    if (checked) {
+        next[0] = 1.0f;
+    }
+    VideoCore::FxChain::Instance().SetValue(static_cast<size_t>(slot), name.toStdString(), next);
+    VideoCore::FxChain::Instance().StoreToSettings();
+}
+
+void ConfigurePostProcessing::setChoice(int slot, const QString& name, int index) {
+    if (FindSlotUniform(slot, name) == nullptr) {
+        return;
+    }
+    std::array<float, 4> next{};
+    next[0] = static_cast<float>(index);
+    VideoCore::FxChain::Instance().SetValue(static_cast<size_t>(slot), name.toStdString(), next);
+    VideoCore::FxChain::Instance().StoreToSettings();
+}
+
+QString ConfigurePostProcessing::setSlider(int slot, const QString& name, int component,
+                                           int steps) {
+    const VideoCore::FxUniformDesc* desc = FindSlotUniform(slot, name);
+    if (desc == nullptr || component < 0 || static_cast<unsigned>(component) >= desc->components) {
+        return {};
+    }
+    auto next = CurrentValue(slot, *desc);
+    next[static_cast<size_t>(component)] = desc->ui_min + static_cast<float>(steps) * desc->ui_step;
+    VideoCore::FxChain::Instance().SetValue(static_cast<size_t>(slot), name.toStdString(), next);
+    VideoCore::FxChain::Instance().StoreToSettings();
+    return FormatValue(*desc, next[static_cast<size_t>(component)]);
 }

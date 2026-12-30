@@ -583,7 +583,7 @@ SdkBlockShape SdkSelectShape(const SdkLayoutParams& p) {
         h = (h + p.block_h - 1) / p.block_h;
     }
     const SdkBlockShape blk = SdkAutoShape(p.dims, h, p.target == Target3D ? p.depth : 1);
-    if ((p.flags & 0x2200) == 0) {
+    if ((p.flags & (Layout::TexFlag::MinimalLayout | Layout::TexFlag::SingleGobLayout)) == 0) {
         return blk;
     }
     constexpr SdkBlockShape flat{0, 0, 0};

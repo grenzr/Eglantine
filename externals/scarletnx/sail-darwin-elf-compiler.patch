@@ -1,0 +1,29 @@
+--- a/src/common/cpu/recompiler/CMakeLists.txt
++++ b/src/common/cpu/recompiler/CMakeLists.txt
+@@ -71,4 +71,6 @@
+ endif()
+ if(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")
++    # The ELF triple already selects the architecture. Mach-O driver flags are invalid for it.
++    list(REMOVE_ITEM snx_rtlib_object_base -arch ${CMAKE_OSX_ARCHITECTURES})
+     if(IOS)
+         # the triple carries the version: Clang refuses -miphoneos-version-min (SNX_APPLE_FLAGS') beside an -elf one
+@@ -80,9 +82,11 @@
+         endif()
+     else()
++        list(FILTER snx_rtlib_object_base EXCLUDE REGEX "^-mmacosx-version-min=")
+         set(snx_rtlib_object_flags --target=arm64-apple-macos${CMAKE_OSX_DEPLOYMENT_TARGET}-elf)
+     endif()
+ endif()
++set(SNX_RTLIB_ELF_CC "${CMAKE_C_COMPILER}" CACHE FILEPATH "Compiler for the embedded Darwin runtime objects")
+ add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/rtlib${CMAKE_C_OUTPUT_EXTENSION}"
+-    COMMAND "${CMAKE_C_COMPILER}" ${snx_rtlib_object_base} ${snx_rtlib_object_flags} -I "${CMAKE_CURRENT_BINARY_DIR}"
++    COMMAND "${SNX_RTLIB_ELF_CC}" ${snx_rtlib_object_base} ${snx_rtlib_object_flags} -I "${CMAKE_CURRENT_BINARY_DIR}"
+         -I "${PROJECT_SOURCE_DIR}/src" -c "${CMAKE_CURRENT_SOURCE_DIR}/rtlib/rtlib.c"
+         -o "${CMAKE_CURRENT_BINARY_DIR}/rtlib${CMAKE_C_OUTPUT_EXTENSION}"
+@@ -98,5 +102,5 @@
+ # The AArch32 JIT loads it on powerpc64 alone (cpu/arm/exec.c)
+ add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/armlib${CMAKE_C_OUTPUT_EXTENSION}"
+-    COMMAND "${CMAKE_C_COMPILER}" ${snx_rtlib_flags} -I "${PROJECT_SOURCE_DIR}/src"
++    COMMAND "${SNX_RTLIB_ELF_CC}" ${snx_rtlib_flags} -I "${PROJECT_SOURCE_DIR}/src"
+         -c "${CMAKE_CURRENT_SOURCE_DIR}/rtlib/armlib.c"
+         -o "${CMAKE_CURRENT_BINARY_DIR}/armlib${CMAKE_C_OUTPUT_EXTENSION}"

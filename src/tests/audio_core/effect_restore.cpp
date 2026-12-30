@@ -9,18 +9,14 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "audio_core/adsp/apps/audio_renderer/command_list_processor.h"
-#include "audio_core/common/feature_support.h"
+#include "audio_core/adsp/apps/audio_renderer.h"
 #include "audio_core/renderer/behavior/behavior_info.h"
 #include "audio_core/renderer/behavior/info_updater.h"
 #include "audio_core/renderer/command/effect/delay.h"
 #include "audio_core/renderer/command/effect/i3dl2_reverb.h"
 #include "audio_core/renderer/command/effect/light_limiter.h"
 #include "audio_core/renderer/command/effect/reverb.h"
-#include "audio_core/renderer/effect/effect_context.h"
-#include "audio_core/renderer/effect/effect_info_base.h"
-#include "audio_core/renderer/effect/effect_result_state.h"
-#include "audio_core/renderer/effect/light_limiter.h"
+#include "audio_core/renderer/effect.h"
 
 namespace {
 

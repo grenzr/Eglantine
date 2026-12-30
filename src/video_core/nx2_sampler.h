@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include "common/switches.h"
+
 #ifdef __linux__
 
 #include <dlfcn.h>
@@ -35,7 +37,7 @@ class Sampler {
 public:
     static void MaybeStart() {
         static const bool enabled = [] {
-            const char* value = std::getenv("EDEN_NX2_SAMPLER");
+            const char* value = Common::Switch::Get("EDEN_NX2_SAMPLER");
             return value != nullptr && value[0] == '1';
         }();
         static std::once_flag once;

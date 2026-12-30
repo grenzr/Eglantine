@@ -23,6 +23,7 @@
 #include "common/fs/path_util.h"
 #include "common/frame_stats.h"
 #include "common/logging.h"
+#include "common/switches.h"
 
 namespace Common::DiagRequest {
 
@@ -54,7 +55,7 @@ Registry& GetRegistry() {
 bool TrySwitchDefaultEnabled(std::string_view name) {
     std::string env_name{"EDEN_NX2_"};
     env_name.append(name);
-    const char* value = std::getenv(env_name.c_str());
+    const char* value = Common::Switch::Find(env_name);
     if (value != nullptr) {
         return value[0] == '1';
     }
@@ -71,7 +72,7 @@ bool TrySwitchEnabledLocked(const Registry& registry, std::string_view name) {
 
 bool Enabled() {
     static const bool enabled = [] {
-        const char* value = std::getenv("EDEN_NX2_REQUESTS");
+        const char* value = Common::Switch::Get("EDEN_NX2_REQUESTS");
         return value == nullptr || std::string_view{value} != "0";
     }();
     return enabled;
@@ -204,7 +205,7 @@ bool TrySwitchEnabled(std::string_view name, bool recommended_value) {
     }
     std::string env_name{"EDEN_NX2_"};
     env_name.append(name);
-    if (const char* value = std::getenv(env_name.c_str()); value != nullptr) {
+    if (const char* value = Common::Switch::Find(env_name); value != nullptr) {
         return value[0] == '1';
     }
     return recommended_value;

@@ -24,7 +24,7 @@ comparison was recorded; the second diagnostic session had no runtime. The switc
 removed; build 261 restores the original projection.
 
 Build 261 replaces the two-frame entry with a 90-frame stability window and fixes the blank
-camera timeout ([ADR 0024](./adr/0024-vr-race-camera.mdx)). It also adds scene viewport statistics to `vr_drs`, without
+camera timeout ([ADR 0058](./adr/0058-vr-race-camera.mdx)). It also adds scene viewport statistics to `vr_drs`, without
 changing guest timing. The race intro now stays flat and enters stereo once; a race measured
 56 pairs a second at 72 Hz under the null runtime. The null runtime had no completion
 semaphore, so the first explicit copy-queue wait broke that test. The wait is required for

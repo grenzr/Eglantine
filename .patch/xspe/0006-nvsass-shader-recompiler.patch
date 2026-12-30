@@ -1,0 +1,127 @@
+--- a/src/isa/nvsass/gen/sm53-enc.lisp
++++ b/src/isa/nvsass/gen/sm53-enc.lisp
+@@ -258,3 +258,32 @@
+ (defsm53enc tld4s "11011111 f16:1 0 comp:2 aoffi:1 dc:1 . offset:13 rd2:8 rb:8 pred-not:1 pred:3 ra:8 rd:8" :sail "execute_TLD4" :form 0)
+ (defsm53enc tld4 "110010 comp:2 aoffi:2 ... dc:1 . offset:13 . mask:4 ttype:2 array:1 rb:8 pred-not:1 pred:3 ra:8 rd:8" :sail "execute_TLD4" :form 1)
+ (defsm53enc tld4-b "1101111011... dc:1 ......... min-lod:1 comp:2 aoffi:2 . mask:4 ttype:2 array:1 rb:8 pred-not:1 pred:3 ra:8 rd:8" :sail "execute_TLD4" :form 2)
++
++(defsm53enc cctlt "1110101111110..0............................ pred-not:1 pred:3 ................" :sail "execute_CCTLT" :form 0)
++(defsm53enc b2r "1111000010111............................... pred-not:1 pred:3 ........ rd:8" :sail "execute_B2R" :form 0)
++(defsm53enc depbar "1111000011110............................... pred-not:1 pred:3 ................" :sail "execute_DEPBAR" :form 0)
++(defsm53enc idp-i "0101001111011.... rc:8 ................... pred-not:1 pred:3 ra:8 rd:8" :sail "execute_IDP" :form 0)
++(defsm53enc idp-r "0101001111111.... rc:8 ........... rb:8 pred-not:1 pred:3 ra:8 rd:8" :sail "execute_IDP" :form 1)
++(defsm53enc lepc "0101000011010............................... pred-not:1 pred:3 ........ rd:8" :sail "execute_LEPC" :form 0)
++(defsm53enc nop "0101000010110............................... pred-not:1 pred:3 ................" :sail "execute_NOP" :form 0)
++(defsm53enc r2b "1111000011000............................... pred-not:1 pred:3 ra:8 ........" :sail "execute_R2B" :form 0)
++(defsm53enc stp "1110111010100............................... pred-not:1 pred:3 ra:8 rd:8" :sail "execute_STP" :form 0)
++(defsm53enc txa "1101111101000............................... pred-not:1 pred:3 ra:8 rd:8" :sail "execute_TXA" :form 0)
++(defsm53enc vote-vtg "0101000011100............................... pred-not:1 pred:3 ........ rd:8" :sail "execute_VOTE_VTG" :form 0)
++(defsm53enc getcrsptr "111000101100................................ pred-not:1 pred:3 ........ rd:8" :sail "execute_GETCRSPTR" :form 0)
++(defsm53enc getlmembase "111000101101................................ pred-not:1 pred:3 ........ rd:8" :sail "execute_GETLMEMBASE" :form 0)
++(defsm53enc longjmp "111000110001................................ pred-not:1 pred:3 ........... cc-test:5" :sail "execute_LONGJMP" :form 0)
++(defsm53enc plongjmp "111000101000........ target:24 pred-not:1 pred:3 .......... cbuf-form:1 ....." :sail "execute_PLONGJMP" :form 0)
++(defsm53enc ram "111000111000................................ pred-not:1 pred:3 ................" :sail "execute_RAM" :form 0)
++(defsm53enc rtt "111000110110................................ pred-not:1 pred:3 ................" :sail "execute_RTT" :form 0)
++(defsm53enc sam "111000110111................................ pred-not:1 pred:3 ................" :sail "execute_SAM" :form 0)
++(defsm53enc setcrsptr "111000101110................................ pred-not:1 pred:3 ra:8 ........" :sail "execute_SETCRSPTR" :form 0)
++(defsm53enc setlmembase "111000101111................................ pred-not:1 pred:3 ra:8 ........" :sail "execute_SETLMEMBASE" :form 0)
++(defsm53enc imadsp-cr "010010101........ rc:8 cbuf-bank:5 cbuf-offset:14 pred-not:1 pred:3 ra:8 rd:8" :sail "execute_IMADSP" :form 0)
++(defsm53enc imadsp-rc "010100101........ rc:8 cbuf-bank:5 cbuf-offset:14 pred-not:1 pred:3 ra:8 rd:8" :sail "execute_IMADSP" :form 1)
++(defsm53enc imadsp-r "010110101........ rc:8 ........... rb:8 pred-not:1 pred:3 ra:8 rd:8" :sail "execute_IMADSP" :form 2)
++(defsm53enc suatom-cas "111010101........................... rb:8 pred-not:1 pred:3 ra:8 rd:8" :sail "execute_SURFACE" :form 4)
++(defsm53enc vabsdiff4 "010100000........ rc:8 ........... rb:8 pred-not:1 pred:3 ra:8 rd:8" :sail "execute_VABSDIFF4" :form 0)
++(defsm53enc imadsp-i "0011010.1........ rc:8 imm:19 pred-not:1 pred:3 ra:8 rd:8" :sail "execute_IMADSP" :form 3)
++(defsm53enc ld "100......................................... pred-not:1 pred:3 ra:8 rd:8" :sail "execute_LD" :form 0)
++(defsm53enc st "101......................................... pred-not:1 pred:3 ra:8 rd:8" :sail "execute_ST" :form 0)
+--- a/src/isa/nvsass/gen/sm86-enc.lisp
++++ b/src/isa/nvsass/gen/sm86-enc.lisp
+@@ -364,3 +364,23 @@
+ (defsm86enc isberd "................................................ output:1 skew:1 access:2 mem-type:2 .................. imm:16 ........ ra:8 rd:8 pred-not:1 pred:3 100100100011" :sail "execute_ISBE" :form 0)
+ (defsm86enc isbewr "................................................ output:1 skew:1 access:2 mem-type:2 .................. imm:16 data:8 ra:8 ........ pred-not:1 pred:3 100100100111" :sail "execute_ISBE" :form 1)
+ (defsm86enc bar ".................................... bar-hi:13 mode:2 bar-lo:13 ................................................ pred-not:1 pred:3 101100011101" :sail "execute_BAR" :form 0)
++
++(defsm86enc bmsk-rr ".................................................... cw:1 ................................... rb:8 ra:8 rd:8 pred-not:1 pred:3 001000011011" :sail "execute_BMSK" :form 0)
++(defsm86enc idp2a-rr ".................................................. mode:2 c-neg:1 b-signed:1 a-signed:1 . rc:8 ........................ rb:8 ra:8 rd:8 pred-not:1 pred:3 001000100110" :sail "execute_IDP" :form 0)
++(defsm86enc hset2-rr "..................................... b90:1 f87w3:3 ...... b80:1 f76w4:4 f74w2:2 a-abs:1 a-neg:1 b71:1 f69w2:2 ..... b-neg:1 b-abs:1 f60w2:2 .................... rb:8 ra:8 rd:8 pred-not:1 pred:3 001000110011" :sail "execute_HSET2" :form 0)
++(defsm86enc hset2-ri "..................................... b90:1 f87w3:3 ...... b80:1 f76w4:4 f74w2:2 a-abs:1 a-neg:1 b71:1 f69w2:2 ..... imm:32 ra:8 rd:8 pred-not:1 pred:3 010000110011" :sail "execute_HSET2" :form 0)
++(defsm86enc hset2-rc ".................................... cbuf-cx:1 b90:1 f87w3:3 ...... b80:1 f76w4:4 f74w2:2 a-abs:1 a-neg:1 b71:1 f69w2:2 ..... c-neg:1 c-abs:1 f60w2:2 . cbuf-bank:5 cbuf-offset:16 ...... ra:8 rd:8 pred-not:1 pred:3 011000110011" :sail "execute_HSET2" :form 0)
++(defsm86enc tld-b "...................................... lod:3 ....... f16:1 ms:1 . aoffi:1 mask:4 rd2:8 dim:3 scr:1 .................... rb:8 ra:8 rd:8 pred-not:1 pred:3 001101100111" :sail "execute_TLD_B" :form 0)
++(defsm86enc tmml-b ".................................................. ndv:1 . mask:4 rd2:8 dim:3 ..................... rb:8 ra:8 rd:8 pred-not:1 pred:3 001101101010" :sail "execute_TMML_B" :form 0)
++(defsm86enc tmml-u ".................................... b91:1 ............. ndv:1 . mask:4 rd2:8 dim:3 ............... ua:6 rb:8 ra:8 rd:8 pred-not:1 pred:3 111101101001" :sail "execute_TMML_U" :form 0)
++(defsm86enc suatom-b "..................................... how:4 ........... atype:3 . rc:8 dim:3 ..................... rb:8 ra:8 rd:8 pred-not:1 pred:3 001110010100" :sail "execute_SURFACE" :form 4)
++(defsm86enc sust-b ".................................................... mask:4 rc:8 dim:3 ..................... data:8 ra:8 ........ pred-not:1 pred:3 100110011100" :sail "execute_SURFACE" :form 5)
++(defsm86enc sust-d ".................................................... atype:3 ba:1 ........ dim:3 .. handle:19 data:8 ra:8 ........ pred-not:1 pred:3 101110011101" :sail "execute_SURFACE" :form 6)
++(defsm86enc ldgdepbar "................................................................................................................ pred-not:1 pred:3 100110101111" :sail "execute_LDGDEPBAR" :form 0)
++(defsm86enc ldgsts ".................................... b91:1 pp-not:1 pp:3 .... fc:1 loc:1 ..... sz:3 sp2:2 dist:1 ua:6 rb-offset:20 ra-offset:12 ra:8 rd:8 pred-not:1 pred:3 111110101110" :sail "execute_LDGSTS" :form 0)
++(defsm86enc call-rel "..................................... pp-not:1 pp:3 depth:1 .... offset:48 .................. pred-not:1 pred:3 100101000100" :sail "execute_CALL" :form 0)
++(defsm86enc brx "..................................... pp-not:1 pp:3 depth:2 ... offset:48 .. ra:8 ........ pred-not:1 pred:3 100101001001" :sail "execute_BRX" :form 0)
++(defsm86enc ret "..................................... pp-not:1 pp:3 depth:1 abs-ret:1 ... offset:48 .. ra:8 ........ pred-not:1 pred:3 100101010000" :sail "execute_RET" :form 0)
++(defsm86enc brxu "..................................... pp-not:1 pp:3 depth:2 ... offset:48 cond:2 .. ua:6 ........ pred-not:1 pred:3 100101011000" :sail "execute_BRXU" :form 0)
++(defsm86enc trap "......................................... bpt:3 ............................................... sb:3 .................. pred-not:1 pred:3 100101011100" :sail "execute_BPT" :form 0)
++(defsm86enc bmov-pquad "........................................... pquad:1 ...................................................... cbu-state:6 .... barreg:4 pred-not:1 pred:3 111101010110" :sail "execute_BMOV_PQUAD" :form 0)
+--- a/src/isa/nvsass/sass128-io.lisp
++++ b/src/isa/nvsass/sass128-io.lisp
+@@ -172,7 +172,7 @@
+                      (when (and (= f73w3 5) (/= rd 255))
+                        (set-reg gpr (wrap 8 (+ rd 1)) (cbuf b (wrap 32 (+ a 4))))))))))
+ 
+-       (,uguard-mac uldc uldc-idx))))
++       (,uguard-mac s2ur uldc uldc-idx))))
+ 
+ (defmacro define-sass128-io-for-model ()
+   `(define-sass128-io ,(%sass128-sym (nvsass-sem-isa))))
+--- a/src/isa/nvsass/sass128-pred.lisp
++++ b/src/isa/nvsass/sass128-pred.lisp
+@@ -56,7 +56,8 @@
+   "Define ISETP, UISETP, PLOP3, UPLOP3, and PSETP semantics for 128-bit NVSASS model ISA."
+   (let* ((isa-sym (%sass128-sym isa))
+          (def-mac (%sass128-sym "DEF" isa-sym))
+-         (defalu-mac (%sass128-sym "DEF" isa-sym "-ALU")))
++         (defalu-mac (%sass128-sym "DEF" isa-sym "-ALU"))
++         (uguard-mac (%sass128-sym isa-sym "-UNIFORM-GUARD")))
+     `(progn
+        (,defalu-mac isetp (:doc "ISETP: a compared with b, combined with the predicate at 87")
+          (let* ((a op-a) (b op-b)
+@@ -72,6 +73,7 @@
+            (set-pred-at uni pred-dn (sass128-pred-combine bop cn acc))))
+ 
+        (,def-mac plop3 (:doc "PLOP3: two truth tables of three predicates") (sass128-plop3-body 0))
++       (,uguard-mac uplop3)
+        (,def-mac uplop3 (:doc "UPLOP3: PLOP3 of the uniform predicates") (sass128-plop3-body 1))
+ 
+        ;; UNVERIFIED: derived from ScarletNX sm86.sail execute_PSETP (boolean op combine inferred).
+--- a/src/isa/nvsass/sass128-warp.lisp
++++ b/src/isa/nvsass/sass128-warp.lisp
+@@ -89,6 +89,7 @@
+   "Define SHFL, VOTE, UVOTE, MATCH, and REDUX semantics for 128-bit NVSASS model ISA."
+   (let* ((isa-sym (%sass128-sym isa))
+          (def-mac (%sass128-sym "DEF" isa-sym))
++         (uguard-mac (%sass128-sym isa-sym "-UNIFORM-GUARD"))
+          (lane-fn (%sass128-sym isa-sym "-LANE"))
+          (wact (%sass128-gvar isa-sym "-WARP-ACTIVE"))
+          (wr0 (%sass128-gvar isa-sym "-WARP-R0"))
+@@ -102,6 +103,7 @@
+ 
+        (,def-mac vote (:doc "VOTE: warp predicate ballot into Rd and reduction into pred-d")
+          (sass128-vote-body ,isa-sym nil rd))
++       (,uguard-mac uvote redux)
+        (,def-mac uvote (:doc "UVOTE: warp predicate ballot into URd and reduction into UP")
+          (sass128-vote-body ,isa-sym t f16w6))
+ 
+--- a/src/isa/nvsass/sass128-flow.lisp
++++ b/src/isa/nvsass/sass128-flow.lisp
+@@ -16,12 +16,14 @@
+   (let* ((isa-sym (%sass128-sym isa))
+          (is-sm89 (eq isa-sym 'sm89))
+          (def-mac (%sass128-sym "DEF" isa-sym))
++         (uguard-mac (%sass128-sym isa-sym "-UNIFORM-GUARD"))
+          (done-slot (%sass128-sym isa-sym "-DONE"))
+          (killed-slot (%sass128-sym isa-sym "-KILLED"))
+          (pc-slot (%sass128-sym isa-sym "-PC"))
+          (stub-slot (%sass128-sym isa-sym "-STUB-ACTIVE")))
+     `(progn
+        ;; ---- shared no-ops, barriers, and geometry stubs ---------------------
++       (,uguard-mac brxu)
+        (,def-mac nop (:doc "NOP: no operation") nil)
+        (,def-mac depbar (:doc "DEPBAR: scoreboard dependency wait") nil)
+        (,def-mac bssy (:doc "BSSY: convergence barrier set") nil)

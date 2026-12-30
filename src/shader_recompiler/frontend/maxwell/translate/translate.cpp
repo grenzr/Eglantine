@@ -25,7 +25,7 @@ void Translate(Environment& env, IR::Block* block, u32 location_begin, u32 locat
     case Opcode::name:                                                                             \
         visitor.name(insn);                                                                        \
         break;
-#include "shader_recompiler/frontend/maxwell/maxwell.inc"
+#include "shader_recompiler/frontend/maxwell/sm53_opcodes.inc"
 #undef INST
             }
         }

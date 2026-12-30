@@ -21,9 +21,9 @@ constexpr s64 FRAME_60 = 16'666'666;
 
 }
 
-TEST_CASE("NVN present pacing: Auto cap leaves the pacing to the speed limiter", "[nvn][present]") {
+TEST_CASE("NVN present pacing: Auto cap does not pace the present", "[nvn][present]") {
     const auto plan = PlanPresentPacing({.present_interval = 1, .frame_rate_cap = 0});
-    REQUIRE(plan.mode == PaceMode::SpeedLimiter);
+    REQUIRE(plan.mode == PaceMode::None);
 }
 
 TEST_CASE("NVN present pacing: a fixed cap holds the present at the cap's period",
@@ -110,7 +110,7 @@ TEST_CASE("NVN present pacing: video playback runs at its intended rate", "[nvn]
                                               .use_speed_limit = true,
                                               .speed_limit_percent = 300,
                                               .video_framerate = false});
-        REQUIRE(other.mode == PaceMode::SpeedLimiter);
+        REQUIRE(other.mode == PaceMode::None);
     }
     SECTION("under a slow-motion limit the video keeps 100%") {
         const auto video = PlanPresentPacing({.present_interval = 1,
@@ -160,6 +160,46 @@ TEST_CASE("NVN present pacing: the speed limit scales the display's slot period"
     SECTION("a video with Sync to framerate of video playback runs at 100%") {
         REQUIRE(ScaledDisplayPeriodNs(PERIOD, {.speed_limit_percent = 300,
                                                .video_framerate = true}) == PERIOD);
+    }
+}
+
+TEST_CASE("NVN present pacing: Immediate vsync with no speed limit unlocks the window slots",
+          "[nvn][present]") {
+    using Core::NvnHle::WindowSlotPeriodNs;
+    constexpr u64 PERIOD = 16'666'667;
+    SECTION("FIFO and Mailbox keep the display period when the speed limit is off") {
+        REQUIRE(WindowSlotPeriodNs({.present_interval = 1,
+                                    .use_speed_limit = false,
+                                    .immediate_vsync = false}) == PERIOD);
+        REQUIRE(WindowSlotPeriodNs({.present_interval = 1,
+                                    .use_speed_limit = false}) == PERIOD);
+    }
+    SECTION("Immediate with the speed limit off releases slots on GPU completion") {
+        REQUIRE(WindowSlotPeriodNs({.present_interval = 1,
+                                    .use_speed_limit = false,
+                                    .immediate_vsync = true}) == 0);
+        REQUIRE(WindowSlotPeriodNs({.present_interval = 2,
+                                    .use_speed_limit = false,
+                                    .immediate_vsync = true}) == 0);
+    }
+    SECTION("a speed limit, cap or video keeps pacing Immediate presents") {
+        REQUIRE(WindowSlotPeriodNs({.present_interval = 1,
+                                    .use_speed_limit = true,
+                                    .immediate_vsync = true}) == PERIOD);
+        REQUIRE(WindowSlotPeriodNs({.present_interval = 1,
+                                    .frame_rate_cap = 60,
+                                    .use_speed_limit = false,
+                                    .immediate_vsync = true}) == PERIOD);
+        REQUIRE(WindowSlotPeriodNs({.present_interval = 1,
+                                    .use_speed_limit = false,
+                                    .video_framerate = true,
+                                    .immediate_vsync = true}) == PERIOD);
+    }
+    SECTION("a turbo limit still scales the Immediate slot period") {
+        REQUIRE(WindowSlotPeriodNs({.present_interval = 1,
+                                    .use_speed_limit = true,
+                                    .speed_limit_percent = 200,
+                                    .immediate_vsync = true}) == PERIOD / 2);
     }
 }
 

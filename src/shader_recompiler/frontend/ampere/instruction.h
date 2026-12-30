@@ -14,6 +14,8 @@
 #include <vector>
 
 #include "common/common_types.h"
+#include "common/switches.h"
+#include "shader_recompiler/frontend/ampere/sm86_isa.h"
 
 namespace Shader::Ampere {
 
@@ -36,22 +38,23 @@ constexpr u32 RootTableBytes = 0x100;
 constexpr u32 PackedRootTableBank = 17;
 
 [[nodiscard]] constexpr u32 ConstantBank(const Instruction& insn) noexcept {
-    const u32 bank = insn.Bits(54, 5);
+    const u32 bank = Sm86::CbufBankRaw(insn);
     return bank >= FirstRootTableBank ? PackedRootTableBank : bank;
 }
 
 [[nodiscard]] constexpr u32 ConstantOffset(const Instruction& insn) noexcept {
-    const u32 bank = insn.Bits(54, 5);
+    const u32 bank = Sm86::CbufBankRaw(insn);
     const u32 table_offset =
         bank >= FirstRootTableBank ? (bank - FirstRootTableBank) * RootTableBytes : 0;
-    return insn.Bits(38, 16) + table_offset;
+    return Sm86::CbufOffsetRaw(insn) + table_offset;
 }
 
 [[nodiscard]] constexpr u32 IndexedConstantOffset(const Instruction& insn) noexcept {
-    const u32 bank = insn.Bits(54, 5);
+    const u32 bank = Sm86::CbufBankRaw(insn);
     const u32 table_offset =
         bank >= FirstRootTableBank ? (bank - FirstRootTableBank) * RootTableBytes : 0;
-    return static_cast<u32>(static_cast<s32>(static_cast<s16>(insn.Bits(38, 16)))) + table_offset;
+    return static_cast<u32>(static_cast<s32>(static_cast<s16>(Sm86::CbufOffsetRaw(insn)))) +
+           table_offset;
 }
 
 enum class TessellationStage : u8 { None, Control, Evaluation };
@@ -73,14 +76,14 @@ struct NativeAmpereView {
 };
 
 inline bool LowerExtended() {
-    const char* value = std::getenv("EDEN_NX2_LOWER_EXTENDED");
+    const char* value = Common::Switch::Get("EDEN_NX2_LOWER_EXTENDED");
     return value == nullptr || value[0] != '0';
 }
 
 [[nodiscard]] inline std::optional<std::string_view> ResolveTensorMode(
     const LoweringOptions& options) {
     static const std::optional<std::string> forced_mode = []() -> std::optional<std::string> {
-        const char* value = std::getenv("EDEN_NX2_TENSOR");
+        const char* value = Common::Switch::Get("EDEN_NX2_TENSOR");
         return value ? std::optional<std::string>{value} : std::nullopt;
     }();
     if (forced_mode) {
@@ -94,7 +97,7 @@ inline bool LowerExtended() {
 
 inline bool StrongGlobalFence() {
     static const bool enabled = [] {
-        const char* value = std::getenv("EDEN_NX2_STRONG_GLOBAL_FENCE");
+        const char* value = Common::Switch::Get("EDEN_NX2_STRONG_GLOBAL_FENCE");
         return value != nullptr && value[0] == '1';
     }();
     return enabled;
@@ -116,13 +119,14 @@ constexpr u64 NativeAmpereCodeMagic = 0x455245504d41584eULL;
 
 [[nodiscard]] inline bool UsesNativeCodeAddress(std::span<const Instruction> code) {
     return std::ranges::any_of(code, [](const Instruction& insn) {
-        return insn.Bits(0, 12) == 0x34e && insn.Bits(16, 8) != 255 && insn.Bits(12, 4) != 15;
+        return Sm86::OpcodeOf(insn) == Sm86::Opcode::LEPC && Sm86::Rd(insn) != 255 &&
+               Sm86::GuardPred(insn) != 15;
     });
 }
 
 [[nodiscard]] inline bool UsesTensorMode(std::span<const Instruction> code) {
     return std::ranges::any_of(code, [](const Instruction& insn) {
-        return insn.Bits(0, 12) == 0x23c && insn.Bits(12, 4) != 15;
+        return Sm86::OpcodeOf(insn) == Sm86::Opcode::HMMA && Sm86::GuardPred(insn) != 15;
     });
 }
 

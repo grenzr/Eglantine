@@ -65,7 +65,7 @@ void EvaluateTextureHandles(const Shader::Info& info, u32 program, Memory& gpu_m
     };
     std::array<CbufWord, 16> words;
     size_t num_words{};
-    std::array<GPUVAddr, Shader::Info::MAX_SSBOS> bases{};
+    std::array<GPUVAddr, Shader::Info::MAX_SSBOS> bases;
     u64 known_bases{};
     const auto read_cbuf = [&](u32 index, u32 offset) -> u32 {
         for (size_t word = 0; word < num_words; ++word) {

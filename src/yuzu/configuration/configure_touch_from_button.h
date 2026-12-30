@@ -6,13 +6,14 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
-#include <QDialog>
 
-class QItemSelection;
-class QModelIndex;
-class QStandardItemModel;
-class QStandardItem;
+#include <QStringList>
+#include <QVariantList>
+
+#include "yuzu/util/qml_dialog.h"
+
 class QTimer;
 
 namespace Common {
@@ -27,12 +28,17 @@ namespace Settings {
 struct TouchFromButtonMap;
 }
 
-namespace Ui {
-class ConfigureTouchFromButton;
-}
-
-class ConfigureTouchFromButton : public QDialog {
+class ConfigureTouchFromButton : public QmlDialog {
     Q_OBJECT
+
+    Q_PROPERTY(QStringList mappings READ mappings NOTIFY mappingsChanged)
+    Q_PROPERTY(int mappingIndex READ mappingIndex WRITE setMappingIndex NOTIFY mappingsChanged)
+    Q_PROPERTY(QVariantList bindings READ bindings NOTIFY bindingsChanged)
+    Q_PROPERTY(int currentBinding READ currentBinding WRITE setCurrentBinding NOTIFY
+                   bindingsChanged)
+    Q_PROPERTY(bool polling READ polling NOTIFY bindingsChanged)
+    Q_PROPERTY(int screenWidth READ screenWidth CONSTANT)
+    Q_PROPERTY(int screenHeight READ screenHeight CONSTANT)
 
 public:
     explicit ConfigureTouchFromButton(QWidget* parent,
@@ -44,43 +50,60 @@ public:
     int GetSelectedIndex() const;
     std::vector<Settings::TouchFromButtonMap> GetMaps() const;
 
+    [[nodiscard]] QStringList mappings() const;
+    [[nodiscard]] int mappingIndex() const {
+        return selected_index;
+    }
+    void setMappingIndex(int index);
+    [[nodiscard]] QVariantList bindings() const;
+    [[nodiscard]] int currentBinding() const {
+        return current_binding;
+    }
+    void setCurrentBinding(int row);
+    [[nodiscard]] bool polling() const {
+        return input_setter.has_value();
+    }
+    [[nodiscard]] int screenWidth() const;
+    [[nodiscard]] int screenHeight() const;
+
+    Q_INVOKABLE void newMapping();
+    Q_INVOKABLE void deleteMapping();
+    Q_INVOKABLE void renameMapping();
+    Q_INVOKABLE void newBinding(int x, int y);
+    Q_INVOKABLE void editBinding(int row);
+    Q_INVOKABLE void deleteBinding();
+    Q_INVOKABLE void setCoordinates(int row, int x, int y);
+
 public slots:
     void ApplyConfiguration();
-    void NewBinding(const QPoint& pos);
-    void SetActiveBinding(int dot_id);
-    void SetCoordinates(int dot_id, const QPoint& pos);
 
 protected:
-    void showEvent(QShowEvent* ev) override;
-    void keyPressEvent(QKeyEvent* event) override;
+    bool eventFilter(QObject* object, QEvent* event) override;
 
-private slots:
-    void NewMapping();
-    void DeleteMapping();
-    void RenameMapping();
-    void EditBinding(const QModelIndex& qi);
-    void DeleteBinding();
-    void OnBindingSelection(const QItemSelection& selected, const QItemSelection& deselected);
-    void OnBindingChanged(QStandardItem* item);
-    void OnBindingDeleted(const QModelIndex& parent, int first, int last);
+signals:
+    void mappingsChanged();
+    void bindingsChanged();
 
 private:
-    void SetConfiguration();
-    void UpdateUiDisplay();
-    void ConnectEvents();
+    struct Binding {
+        std::string param;
+        int x{};
+        int y{};
+    };
+
+    void LoadBindings();
     void GetButtonInput(int row_index, bool is_new);
     void SetPollingResult(const Common::ParamPackage& params, bool cancel);
     void SaveCurrentMapping();
 
-    std::unique_ptr<Ui::ConfigureTouchFromButton> ui;
     std::vector<Settings::TouchFromButtonMap> touch_maps;
-    QStandardItemModel* binding_list_model;
+    std::vector<Binding> binding_rows;
     InputCommon::InputSubsystem* input_subsystem;
     int selected_index;
+    int current_binding{-1};
+    int polling_row{-1};
 
     std::unique_ptr<QTimer> timeout_timer;
     std::unique_ptr<QTimer> poll_timer;
     std::optional<std::function<void(const Common::ParamPackage&, bool)>> input_setter;
-
-    static constexpr int DataRoleDot = Qt::ItemDataRole::UserRole + 2;
 };

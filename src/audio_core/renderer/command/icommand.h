@@ -5,7 +5,7 @@
 
 #include <string>
 
-#include "audio_core/common/common.h"
+#include "audio_core/common.h"
 #include "common/common_types.h"
 
 namespace AudioCore::ADSP::AudioRenderer {

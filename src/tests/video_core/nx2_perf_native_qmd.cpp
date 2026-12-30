@@ -16,6 +16,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "common/common_types.h"
+#include "common/switches.h"
 #include "video_core/native_qmd.h"
 
 namespace {
@@ -120,8 +121,8 @@ TEST_CASE("Nx2Perf compute: individual opt-outs select only the named optimizati
         std::pair{Opt::QueryDiagnostics, "query_diagnostics"},
         std::pair{Opt::QueryUploadScratch, "query_upload_scratch"},
     };
-    const char* master = std::getenv("EDEN_NX2_PERF_OPT");
-    const char* disabled = std::getenv("EDEN_NX2_PERF_OFF");
+    const char* master = Common::Switch::Get("EDEN_NX2_PERF_OPT");
+    const char* disabled = Common::Switch::Get("EDEN_NX2_PERF_OFF");
     const std::string off = std::string{","} + (disabled ? disabled : "") + ",";
     for (const auto& [option, name] : options) {
         CAPTURE(name);

@@ -3,18 +3,49 @@
 
 #pragma once
 
-#include <QDialog>
+#include <QColor>
+#include <QPixmap>
+#include <QVector>
 
-class QListWidget;
+#include "yuzu/util/qml_dialog.h"
 
-class ProfileAvatarDialog : public QDialog {
+class ImageStoreProvider;
+
+class ProfileAvatarDialog : public QmlDialog {
+    Q_OBJECT
+
+    Q_PROPERTY(int count READ count NOTIFY avatarsChanged)
+    Q_PROPERTY(int revision READ revision NOTIFY avatarsChanged)
+    Q_PROPERTY(int currentIndex READ currentIndex WRITE setCurrentIndex NOTIFY currentIndexChanged)
+    Q_PROPERTY(QColor backgroundColor READ backgroundColor NOTIFY avatarsChanged)
+
 public:
     explicit ProfileAvatarDialog(QWidget* parent);
-    ~ProfileAvatarDialog();
+    ~ProfileAvatarDialog() override;
 
     void LoadImages(const QVector<QPixmap>& avatar_images);
     bool AreImagesLoaded() const;
     QPixmap GetSelectedAvatar();
+
+    [[nodiscard]] int count() const {
+        return static_cast<int>(avatar_image_store.size());
+    }
+    [[nodiscard]] int revision() const {
+        return revision_;
+    }
+    [[nodiscard]] int currentIndex() const {
+        return current_index_;
+    }
+    void setCurrentIndex(int index);
+    [[nodiscard]] QColor backgroundColor() const {
+        return avatar_bg_color;
+    }
+
+    Q_INVOKABLE void chooseBackgroundColor();
+
+signals:
+    void avatarsChanged();
+    void currentIndexChanged();
 
 private:
     void SetBackgroundColor(const QColor& color);
@@ -22,7 +53,8 @@ private:
     void RefreshAvatars();
 
     QVector<QPixmap> avatar_image_store;
-    QListWidget* avatar_list;
     QColor avatar_bg_color;
-    QPushButton* bg_color_button;
+    ImageStoreProvider* images_;
+    int revision_{};
+    int current_index_{-1};
 };

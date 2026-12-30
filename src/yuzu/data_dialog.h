@@ -3,46 +3,52 @@
 
 #pragma once
 
-#include <QDialog>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include <QString>
+#include <QStringList>
+#include <QVariantList>
 #include "frontend_common/data_manager.h"
 #include "qt_common/qt_string_lookup.h"
+#include "yuzu/util/qml_dialog.h"
 
-#include "ui_data_widget.h"
-
-namespace Ui {
-class DataDialog;
-}
-
-class DataDialog : public QDialog {
+class DataDialog : public QmlDialog {
     Q_OBJECT
 
+    Q_PROPERTY(QVariantList pages READ pages CONSTANT)
+    Q_PROPERTY(QStringList sizes READ sizes NOTIFY sizesChanged)
+
 public:
+    using QDialog::open;
+
     explicit DataDialog(QWidget* parent = nullptr);
-    ~DataDialog();
+    ~DataDialog() override;
+
+    [[nodiscard]] QVariantList pages() const;
+    [[nodiscard]] QStringList sizes() const;
+
+    Q_INVOKABLE void clear(int index);
+    Q_INVOKABLE void open(int index);
+    Q_INVOKABLE void upload(int index);
+    Q_INVOKABLE void download(int index);
+    Q_INVOKABLE void scan(int index);
+
+signals:
+    void sizesChanged();
 
 private:
-    std::unique_ptr<Ui::DataDialog> ui;
-};
+    struct Page {
+        QString title;
+        FrontendCommon::DataManager::DataDir dir;
+        QtCommon::StringLookup::StringKey tooltip;
+        QString export_name;
+        QString size;
+    };
 
-class DataWidget : public QWidget {
-    Q_OBJECT
-public:
-    explicit DataWidget(FrontendCommon::DataManager::DataDir data_dir,
-                        QtCommon::StringLookup::StringKey tooltip, const QString& exportName,
-                        QWidget* parent = nullptr);
+    [[nodiscard]] const Page* PageAt(int index) const;
+    [[nodiscard]] std::optional<std::string> SelectProfile(const Page& page) const;
 
-public slots:
-    void clear();
-    void open();
-    void upload();
-    void download();
-
-    void scan();
-
-private:
-    std::unique_ptr<Ui::DataWidget> ui;
-    FrontendCommon::DataManager::DataDir m_dir;
-    const QString m_exportName;
-
-    std::optional<std::string> selectProfile();
+    std::vector<Page> page_list;
 };

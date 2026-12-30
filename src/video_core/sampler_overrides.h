@@ -10,6 +10,7 @@
 #include <cstring>
 
 #include "common/common_types.h"
+#include "common/switches.h"
 #include "video_core/vulkan_common/vulkan.h"
 
 namespace VideoCore::SamplerOverrides {
@@ -25,19 +26,19 @@ struct Config {
 [[nodiscard]] inline const Config& Get() {
     static const Config config = [] {
         Config result;
-        if (const char* filter = std::getenv("EDEN_NX2_FORCE_FILTER"); filter != nullptr) {
+        if (const char* filter = Common::Switch::Get("EDEN_NX2_FORCE_FILTER"); filter != nullptr) {
             result.filter = (std::strcmp(filter, "point") == 0 || std::strcmp(filter, "nearest") == 0)
                                 ? ForcedFilter::Point
                                 : ForcedFilter::Linear;
         }
-        if (const char* aniso = std::getenv("EDEN_NX2_FORCE_ANISO"); aniso != nullptr) {
+        if (const char* aniso = Common::Switch::Get("EDEN_NX2_FORCE_ANISO"); aniso != nullptr) {
             char* end = nullptr;
             const long value = std::strtol(aniso, &end, 10);
             if (end != aniso && *end == '\0' && value > 0) {
                 result.anisotropy = static_cast<u32>(std::min(value, 16L));
             }
         }
-        result.diagnostics = std::getenv("EDEN_NX2_SAMPLER_DIAGNOSTICS") != nullptr;
+        result.diagnostics = Common::Switch::Get("EDEN_NX2_SAMPLER_DIAGNOSTICS") != nullptr;
         return result;
     }();
     return config;

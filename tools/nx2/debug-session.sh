@@ -30,8 +30,7 @@ if [ ! -f "$preload" ] || [ "$repo/tools/nx2/crashtrace.c" -nt "$preload" ]; the
     clang --shared -fPIC -O1 -o "$preload" "$repo/tools/nx2/crashtrace.c" || preload=
 fi
 LD_PRELOAD=${preload:+$preload${LD_PRELOAD:+:$LD_PRELOAD}} CRASHTRACE_FILE=$session/crashtrace.txt \
-    EDEN_NX2_DEBUG_SERVER=${EDEN_NX2_DEBUG_SERVER:-127.0.0.1:6545} \
-    "$exe" --mcp "$@" 2> >(tee "$session/stderr.txt" >&2)
+    "$exe" --mcp --set "EDEN_NX2_DEBUG_SERVER=${EDEN_NX2_DEBUG_SERVER:-127.0.0.1:6545}" "$@" 2> >(tee "$session/stderr.txt" >&2)
 status=$?
 echo "emulator exited with status $status" | tee "$session/exit.txt"
 

@@ -10,9 +10,12 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "common/galaxy_mouse.h"
 #include "common/joycon2_mouse.h"
 #include "hid_core/hid_types.h"
+#include "input_common/drivers/raw_mouse_win.h"
 #include "input_common/drivers/switch2_dsp.h"
+#include "input_common/drivers/switch2_finder.h"
 #include "sw2_input_bridge.h"
 
 namespace {
@@ -76,7 +79,7 @@ TEST_CASE("Switch2Native: 40-bit HD Rumble 2 encoder frequency clamp & noise flo
     CHECK(subtle_lf <= 450u);
 }
 
-TEST_CASE("Switch2Native: 30s dual Joy-Con 2 steady 0x70 3-slot delivery & rolling Hz",
+TEST_CASE("Switch2Native: 30s dual Joy-Con 2 steady 0x50 3-slot delivery & rolling Hz",
           "[input_common][switch2]") {
     const auto reg_l = MakeTestReg(0x990000000001ULL, SW2_KIND_JOYCON2_LEFT, SW2_PID_JOYCON2_LEFT,
                                    SW2_TRANSPORT_BLE, 15.0f);
@@ -124,8 +127,8 @@ TEST_CASE("Switch2Native: 30s dual Joy-Con 2 steady 0x70 3-slot delivery & rolli
         REQUIRE(act_r);
         REQUIRE(!neu_r);
         REQUIRE(pkt_l[0] == 0x00u);
-        REQUIRE(pkt_l[1] == (0x70u | exp_seq_l));
-        REQUIRE(pkt_r[1] == (0x70u | exp_seq_r));
+        REQUIRE(pkt_l[1] == (0x50u | exp_seq_l));
+        REQUIRE(pkt_r[1] == (0x50u | exp_seq_r));
         exp_seq_l = static_cast<uint8_t>((exp_seq_l + 1u) & 0x0Fu);
         exp_seq_r = static_cast<uint8_t>((exp_seq_r + 1u) & 0x0Fu);
         sw2_bridge_record_rumble_tx(slot_l, true, 30, pkt_l.data(), len_l, neu_l);
@@ -334,7 +337,7 @@ TEST_CASE("Switch2Native: 9-Axis/6-Axis gyro, Horizon Lock, Soft Deadzone, DJG &
     cfg.soft_deadzone_dps = 1.0f;
 
     Sw2MotionSample raw{};
-    raw.accel_z = 1.0f;
+    raw.accel_z = -1.0f;
     raw.gyro_x = 2.5f / 360.0f;
     raw.gyro_y = -1.0f / 360.0f;
     raw.gyro_z = 5.5f / 360.0f;
@@ -344,12 +347,22 @@ TEST_CASE("Switch2Native: 9-Axis/6-Axis gyro, Horizon Lock, Soft Deadzone, DJG &
     CHECK(std::abs(s6.gyro_x) < 1e-5f);
     CHECK(std::abs(s6.gyro_y) < 1e-5f);
     CHECK(std::abs(s6.gyro_z * 360.0f - 4.0f) < 0.05f);
+    CHECK(std::abs(proc.GetOrientationWxyz()[0]) > 0.99f);
 
     cfg.mode = Sw2GyroMode::NineAxisAssist;
     cfg.soft_deadzone_dps = 0.0f;
     Sw2MotionSample flat{};
-    flat.accel_z = 1.0f;
+    flat.accel_z = -1.0f;
     flat.delta_us = 15'000ULL;
+    Sw2GyroProcessor uncal_proc;
+    for (int i = 0; i < 80; ++i) {
+        const auto u = uncal_proc.Process(flat, 250, -180, 90, true, cfg);
+        CHECK(std::abs(u.gyro_z) < 1e-5f);
+    }
+    CHECK(uncal_proc.GetMagConfidence() == 0.0f);
+
+    Sw2MagCalibration valid_mcal{{0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f}, true};
+    proc.SetMagCalibration(valid_mcal);
     for (int i = 0; i < 80; ++i) {
         proc.Process(flat, 200, 0, 0, true, cfg);
     }
@@ -359,7 +372,7 @@ TEST_CASE("Switch2Native: 9-Axis/6-Axis gyro, Horizon Lock, Soft Deadzone, DJG &
 
     cfg.horizon_lock = true;
     Sw2MotionSample roll_in{};
-    roll_in.accel_z = 1.0f;
+    roll_in.accel_z = -1.0f;
     roll_in.gyro_y = 40.0f / 360.0f;
     roll_in.gyro_z = 15.0f / 360.0f;
     roll_in.delta_us = 15'000ULL;
@@ -438,7 +451,7 @@ TEST_CASE("Switch2Native: GL/GR/C programmable remapping, chords, presets & mous
     CHECK(len == SW2_BLE_JC2_RUMBLE_SIZE);
     CHECK(act);
     CHECK(!neu);
-    CHECK((pkt[1] & 0xF0u) == 0x70u);
+    CHECK((pkt[1] & 0xF0u) == 0x50u);
     Common::Input::JoyCon2MouseHub::Instance().SetConnected(0, 1, false);
     sw2_bridge_unregister_device(slot);
 }
@@ -884,6 +897,824 @@ TEST_CASE("Switch2Native: NpadStyleTag Joy-Con 2 style bits (JoyDual2/JoyLeft2/J
     CHECK(!right2.SupportsJoyDual());
     CHECK(!right2.SupportsJoyLeft());
     CHECK(right2.SupportsJoyRight());
+}
+
+TEST_CASE("Switch2Native: Find Controller state machine (tap, hold, ring, side, stop)",
+          "[input_common][switch2][finder]") {
+    using namespace InputCommon;
+    CHECK(Sw2FinderStateMachine::SideForKind(SW2_KIND_PRO_CONTROLLER2) == SW2_RUMBLE_SIDE_BOTH);
+    CHECK(Sw2FinderStateMachine::SideForKind(SW2_KIND_THIRD_PARTY_SW2) == SW2_RUMBLE_SIDE_BOTH);
+    CHECK(Sw2FinderStateMachine::SideForKind(SW2_KIND_JOYCON2_LEFT) == SW2_RUMBLE_SIDE_LEFT);
+    CHECK(Sw2FinderStateMachine::SideForKind(SW2_KIND_JOYCON2_RIGHT) == SW2_RUMBLE_SIDE_RIGHT);
+    CHECK(Sw2FinderStateMachine::IsProKind(SW2_KIND_PRO_CONTROLLER2));
+    CHECK(!Sw2FinderStateMachine::IsProKind(SW2_KIND_JOYCON2_LEFT));
+    CHECK(!Sw2FinderStateMachine::IsProKind(SW2_KIND_JOYCON2_RIGHT));
+
+    Sw2FinderStateMachine sm;
+    const auto& t = sm.Tuning();
+    CHECK(!sm.IsActive());
+    CHECK(sm.Mode() == Sw2FinderMode::Idle);
+
+    sm.StartTap(3u, SW2_KIND_JOYCON2_RIGHT, 1'000'000ULL);
+    CHECK(sm.IsActive());
+    CHECK(sm.Mode() == Sw2FinderMode::Tap);
+    const auto tap_on = sm.Sample(1'050'000ULL);
+    CHECK(tap_on.active);
+    CHECK(!tap_on.neutral_stop);
+    CHECK(tap_on.slot == 3u);
+    CHECK(tap_on.side == SW2_RUMBLE_SIDE_RIGHT);
+    CHECK(tap_on.low_amp > 0.0f);
+    CHECK(tap_on.low_freq == t.tap_low_freq_hz);
+    const auto tap_end = sm.Sample(1'000'000ULL + static_cast<uint64_t>(t.tap_duration_ms) * 1000ULL);
+    CHECK(!tap_end.active);
+    CHECK(tap_end.neutral_stop);
+    CHECK(!sm.IsActive());
+    CHECK(!sm.Sample(1'300'000ULL).neutral_stop);
+
+    sm.StartHold(1u, SW2_KIND_PRO_CONTROLLER2, 2'000'000ULL);
+    CHECK(sm.Mode() == Sw2FinderMode::Hold);
+    const auto h_t1 = sm.Sample(2'060'000ULL);
+    CHECK(h_t1.active);
+    CHECK(h_t1.side == SW2_RUMBLE_SIDE_BOTH);
+    CHECK(h_t1.high_freq == t.pro2_tone1_hz);
+    CHECK(h_t1.high_amp > 0.5f);
+    const auto h_gap = sm.Sample(2'140'000ULL);
+    CHECK(h_gap.active);
+    CHECK(h_gap.high_amp == 0.0f);
+    CHECK(h_gap.low_amp == 0.0f);
+    const auto h_t2 = sm.Sample(2'220'000ULL);
+    CHECK(h_t2.active);
+    CHECK(h_t2.high_freq == t.pro2_tone2_hz);
+    CHECK(h_t2.high_amp > 0.5f);
+    const auto h_silence = sm.Sample(2'500'000ULL);
+    CHECK(h_silence.active);
+    CHECK(h_silence.high_amp == 0.0f);
+    sm.Stop(2'550'000ULL);
+    const auto h_stop = sm.Sample(2'560'000ULL);
+    CHECK(!h_stop.active);
+    CHECK(h_stop.neutral_stop);
+    CHECK(h_stop.slot == 1u);
+    CHECK(h_stop.side == SW2_RUMBLE_SIDE_BOTH);
+
+    sm.StartRing(2u, SW2_KIND_JOYCON2_LEFT, 1000u, 3'000'000ULL);
+    CHECK(sm.Mode() == Sw2FinderMode::Ring);
+    const auto r_t1 = sm.Sample(3'060'000ULL);
+    CHECK(r_t1.active);
+    CHECK(r_t1.side == SW2_RUMBLE_SIDE_LEFT);
+    CHECK(r_t1.high_freq == t.jc2_tone1_hz);
+    sm.NotifyDisconnected(9u, 3'100'000ULL);
+    CHECK(sm.IsActive());
+    sm.NotifyDisconnected(2u, 3'120'000ULL);
+    CHECK(!sm.IsActive());
+    const auto r_dc = sm.Sample(3'125'000ULL);
+    CHECK(!r_dc.active);
+    CHECK(r_dc.neutral_stop);
+    CHECK(r_dc.slot == 2u);
+    CHECK(r_dc.side == SW2_RUMBLE_SIDE_LEFT);
+
+    sm.StartRing(4u, SW2_KIND_JOYCON2_RIGHT, 1000u, 4'000'000ULL);
+    const auto r_end = sm.Sample(5'000'000ULL);
+    CHECK(!r_end.active);
+    CHECK(r_end.neutral_stop);
+    CHECK(!sm.IsActive());
+}
+
+TEST_CASE("RawMouseWin: VID/PID parsing, short hash, display label, and button mask",
+          "[input_common][switch2][raw_mouse]") {
+    using InputCommon::RawMouseManager;
+
+    u16 vid = 0;
+    u16 pid = 0;
+    const std::string path_a =
+        R"(\\?\HID#VID_046D&PID_C547&MI_00#7&1a2b3c4d&0&0000#{378de44c-56ef-11d1-bc8c-00a0c91405dd})";
+    const std::string path_b =
+        R"(\\?\HID#vid_1532&pid_0084&MI_00#8&9f8e7d6c&0&0000#{378de44c-56ef-11d1-bc8c-00a0c91405dd})";
+    REQUIRE(RawMouseManager::ParseVidPidFromDevicePath(path_a, vid, pid));
+    CHECK(vid == 0x046Du);
+    CHECK(pid == 0xC547u);
+
+    REQUIRE(RawMouseManager::ParseVidPidFromDevicePath(path_b, vid, pid));
+    CHECK(vid == 0x1532u);
+    CHECK(pid == 0x0084u);
+
+    CHECK(!RawMouseManager::ParseVidPidFromDevicePath("SYNTHETIC_NO_IDS", vid, pid));
+    CHECK(vid == 0u);
+    CHECK(pid == 0u);
+
+    const std::string hash_a = RawMouseManager::ComputeShortDeviceHash(path_a);
+    const std::string hash_b = RawMouseManager::ComputeShortDeviceHash(path_b);
+    CHECK(hash_a.size() == 4u);
+    CHECK(hash_b.size() == 4u);
+    CHECK(hash_a != hash_b);
+
+    const std::string label =
+        RawMouseManager::FormatDisplayLabel("Logitech G PRO", 0x046Du, 0xC547u, hash_a);
+    CHECK(label == "Logitech G PRO [046D:C547 #" + hash_a + "]");
+    const std::string fallback_label = RawMouseManager::FormatDisplayLabel("", 0u, 0u, "ABCD");
+    CHECK(fallback_label == "PC Mouse [#ABCD]");
+
+    u32 mask = 0u;
+    mask = RawMouseManager::ApplyButtonTransition(mask, RawMouseManager::BtnLeft | RawMouseManager::BtnX1,
+                                                  0u);
+    CHECK(mask == (RawMouseManager::BtnLeft | RawMouseManager::BtnX1));
+    mask = RawMouseManager::ApplyButtonTransition(mask, RawMouseManager::BtnRight,
+                                                  RawMouseManager::BtnLeft);
+    CHECK(mask == (RawMouseManager::BtnRight | RawMouseManager::BtnX1));
+}
+
+TEST_CASE("RawMouseWin: Independent multi-mouse demuxing across L/R hands and P1-P2",
+          "[input_common][switch2][raw_mouse]") {
+    using namespace Common::Input;
+    using namespace InputCommon;
+
+    auto& hub = JoyCon2MouseHub::Instance();
+    auto& mgr = RawMouseManager::Instance();
+    const auto saved_configs = hub.GetAllSlotConfigs();
+
+    const std::string dev_p1_l = R"(\\?\HID#VID_046D&PID_C092#6&1111&0&0000)";
+    const std::string dev_p1_r = R"(\\?\HID#VID_1532&PID_0098#6&2222&0&0000)";
+    const std::string dev_p2_l = R"(\\?\HID#VID_046D&PID_C092#6&3333&0&0000)";
+    const std::string dev_p2_r = R"(\\?\HID#VID_1038&PID_1836#6&4444&0&0000)";
+
+    std::array<std::array<MouseSlotConfig, 2>, 4> cfgs{};
+    cfgs[0][0].mode = MouseSlotMode::PcMouseOnly;
+    cfgs[0][0].device_id = dev_p1_l;
+    cfgs[0][0].activation_mode = MouseActivationMode::AlwaysActive;
+    cfgs[0][0].map_pc_buttons = true;
+
+    cfgs[0][1].mode = MouseSlotMode::PcMouseOnly;
+    cfgs[0][1].device_id = dev_p1_r;
+    cfgs[0][1].activation_mode = MouseActivationMode::AlwaysActive;
+    cfgs[0][1].map_pc_buttons = true;
+
+    cfgs[1][0].mode = MouseSlotMode::PcMouseOnly;
+    cfgs[1][0].device_id = dev_p2_l;
+    cfgs[1][0].activation_mode = MouseActivationMode::AlwaysActive;
+    cfgs[1][0].map_pc_buttons = true;
+
+    cfgs[1][1].mode = MouseSlotMode::PcMouseOnly;
+    cfgs[1][1].device_id = dev_p2_r;
+    cfgs[1][1].activation_mode = MouseActivationMode::AlwaysActive;
+    cfgs[1][1].map_pc_buttons = true;
+
+    hub.SetAllSlotConfigs(cfgs);
+    hub.SetGameWantsMouse(true);
+    hub.SetPcCaptureEnabled(true);
+    hub.SetPcWindowActive(true);
+    CHECK(hub.HasAnyRawPcMouseSlotConfigured());
+    CHECK(hub.ShouldLockOsCursor());
+
+    constexpr u64 t0 = 10'000'000ULL;
+    mgr.ProcessSyntheticPacket({dev_p1_l, 15, -7, 0, 1, RawMouseManager::BtnLeft, 0u, t0});
+    mgr.ProcessSyntheticPacket({dev_p1_r, -22, 31, 0, -1, RawMouseManager::BtnRight, 0u, t0});
+    mgr.ProcessSyntheticPacket({dev_p2_l, 5, 9, 0, 0, RawMouseManager::BtnMiddle, 0u, t0});
+    mgr.ProcessSyntheticPacket({dev_p2_r, -4, -8, 0, 0, RawMouseManager::BtnX2, 0u, t0});
+
+    const auto s_p1_l = hub.ConsumeSlot(0, 0, t0 + 1000ULL);
+    const auto s_p1_r = hub.ConsumeSlot(0, 1, t0 + 1000ULL);
+    const auto s_p2_l = hub.ConsumeSlot(1, 0, t0 + 1000ULL);
+    const auto s_p2_r = hub.ConsumeSlot(1, 1, t0 + 1000ULL);
+
+    CHECK(s_p1_l.connected);
+    CHECK(s_p1_l.on_surface);
+    CHECK(s_p1_l.delta_x == 15);
+    CHECK(s_p1_l.delta_y == -7);
+    CHECK(s_p1_l.wheel_y == 1);
+    CHECK(s_p1_l.buttons == RawMouseManager::BtnLeft);
+
+    CHECK(s_p1_r.connected);
+    CHECK(s_p1_r.on_surface);
+    CHECK(s_p1_r.delta_x == -22);
+    CHECK(s_p1_r.delta_y == 31);
+    CHECK(s_p1_r.wheel_y == -1);
+    CHECK(s_p1_r.buttons == RawMouseManager::BtnRight);
+
+    CHECK(s_p2_l.delta_x == 5);
+    CHECK(s_p2_l.delta_y == 9);
+    CHECK(s_p2_l.buttons == RawMouseManager::BtnMiddle);
+
+    CHECK(s_p2_r.delta_x == -4);
+    CHECK(s_p2_r.delta_y == -8);
+    CHECK(s_p2_r.buttons == RawMouseManager::BtnX2);
+
+    s32 wheel_l = 0;
+    s32 wheel_r = 0;
+    CHECK(hub.GetRawSlotButtons(0, 0, &wheel_l, t0 + 50'000ULL) == RawMouseManager::BtnLeft);
+    CHECK(wheel_l == 1);
+    CHECK(hub.GetRawSlotButtons(0, 1, &wheel_r, t0 + 50'000ULL) == RawMouseManager::BtnRight);
+    CHECK(wheel_r == -1);
+
+    mgr.ProcessSyntheticPacket({dev_p1_l, 0, 0, 0, 0, 0u, RawMouseManager::BtnLeft, t0 + 60'000ULL});
+    mgr.ProcessSyntheticPacket({dev_p1_r, 0, 0, 0, 0, 0u, RawMouseManager::BtnRight, t0 + 60'000ULL});
+    mgr.ProcessSyntheticPacket({dev_p2_l, 0, 0, 0, 0, 0u, RawMouseManager::BtnMiddle, t0 + 60'000ULL});
+    mgr.ProcessSyntheticPacket({dev_p2_r, 0, 0, 0, 0, 0u, RawMouseManager::BtnX2, t0 + 60'000ULL});
+
+    hub.SetPcWindowActive(false);
+    CHECK(!hub.ShouldLockOsCursor());
+    hub.SetGameWantsMouse(false);
+    hub.SetAllSlotConfigs(saved_configs);
+}
+
+TEST_CASE("RawMouseWin: Move Mouse to Bind ignores jitter and binds exact device",
+          "[input_common][switch2][raw_mouse]") {
+    using namespace InputCommon;
+    auto& mgr = RawMouseManager::Instance();
+    const bool was_running = mgr.IsRunning();
+
+    RawMouseBindResult captured{};
+    bool called = false;
+    mgr.StartBindCapture(5000u, [&](const RawMouseBindResult& res) {
+        captured = res;
+        called = true;
+    });
+    CHECK(mgr.IsBindCaptureActive());
+
+    const std::string mouse1 = R"(\\?\HID#VID_046D&PID_C092#BIND_M1)";
+    const std::string mouse2 = R"(\\?\HID#VID_1532&PID_0084#BIND_M2)";
+
+    mgr.ProcessSyntheticPacket({mouse1, 2, -1, 0, 0, 0u, 0u, 0ULL});
+    CHECK(!called);
+    CHECK(mgr.IsBindCaptureActive());
+
+    mgr.ProcessSyntheticPacket({mouse2, 12, 8, 0, 0, 0u, 0u, 0ULL});
+    REQUIRE(called);
+    CHECK(captured.bound);
+    CHECK(captured.device.device_id == mouse2);
+    CHECK(captured.device.vendor_id == 0x1532u);
+    CHECK(captured.device.product_id == 0x0084u);
+    CHECK(!mgr.IsBindCaptureActive());
+
+    if (!was_running) {
+        mgr.Stop();
+    }
+}
+
+TEST_CASE("Switch2Mouse: Sensitivity X/Y, axis rotation, invert, activation, hybrid IMU spoof & serialization",
+          "[input_common][switch2][raw_mouse][hybrid]") {
+    using namespace Common::Input;
+
+    MouseSlotConfig cfg{};
+    cfg.sensitivity_x = 150;
+    cfg.sensitivity_y = 50;
+    cfg.invert_x = false;
+    cfg.invert_y = true;
+    cfg.rotation_deg = 0;
+
+    f32 ax = 0.0f;
+    f32 ay = 0.0f;
+    s32 ox = 0;
+    s32 oy = 0;
+    JoyCon2MouseHub::TransformDelta(1, 3, cfg, ax, ay, ox, oy);
+    CHECK(ox == 1);
+    CHECK(oy == -1);
+    JoyCon2MouseHub::TransformDelta(1, 1, cfg, ax, ay, ox, oy);
+    CHECK(ox == 2);
+    CHECK(oy == -1);
+
+    MouseSlotConfig rot90{};
+    rot90.sensitivity_x = 100;
+    rot90.sensitivity_y = 100;
+    rot90.rotation_deg = 90;
+    ax = ay = 0.0f;
+    JoyCon2MouseHub::TransformDelta(10, 0, rot90, ax, ay, ox, oy);
+    CHECK(ox == 0);
+    CHECK(oy == 10);
+
+    MouseSlotConfig rot180 = rot90;
+    rot180.rotation_deg = 180;
+    ax = ay = 0.0f;
+    JoyCon2MouseHub::TransformDelta(10, -5, rot180, ax, ay, ox, oy);
+    CHECK(ox == -10);
+    CHECK(oy == 5);
+
+    MouseSlotConfig auto_cfg{};
+    auto_cfg.activation_mode = MouseActivationMode::AutoOnMotion;
+    auto_cfg.motion_timeout_ms = 500;
+    CHECK(!JoyCon2MouseHub::EvaluateSurfaceActive(auto_cfg, true, true, true, 0ULL, 1'000'000ULL));
+    CHECK(JoyCon2MouseHub::EvaluateSurfaceActive(auto_cfg, true, true, true, 1'000'000ULL,
+                                                 1'400'000ULL));
+    CHECK(!JoyCon2MouseHub::EvaluateSurfaceActive(auto_cfg, true, true, true, 1'000'000ULL,
+                                                  1'600'000ULL));
+    CHECK(!JoyCon2MouseHub::EvaluateSurfaceActive(auto_cfg, false, true, true, 1'000'000ULL,
+                                                  1'100'000ULL));
+
+    MouseSlotConfig tog_cfg{};
+    tog_cfg.activation_mode = MouseActivationMode::Toggle;
+    CHECK(JoyCon2MouseHub::EvaluateSurfaceActive(tog_cfg, true, true, true, 0ULL, 1'000'000ULL));
+    CHECK(!JoyCon2MouseHub::EvaluateSurfaceActive(tog_cfg, true, true, false, 0ULL, 1'000'000ULL));
+
+    Common::Vec<f32, 3> accel_l{};
+    std::array<Common::Vec<f32, 3>, 3> ori_l{};
+    JoyCon2MouseHub::SynthesizeRailDownImu(0, accel_l, ori_l);
+    CHECK(accel_l[0] == -1.0f);
+    CHECK(accel_l[1] == 0.0f);
+    CHECK(accel_l[2] == 0.0f);
+
+    Common::Vec<f32, 3> accel_r{};
+    std::array<Common::Vec<f32, 3>, 3> ori_r{};
+    JoyCon2MouseHub::SynthesizeRailDownImu(1, accel_r, ori_r);
+    CHECK(accel_r[0] == 1.0f);
+    CHECK(accel_r[1] == 0.0f);
+    CHECK(accel_r[2] == 0.0f);
+
+    auto& hub = JoyCon2MouseHub::Instance();
+    const auto saved_configs = hub.GetAllSlotConfigs();
+    std::array<std::array<MouseSlotConfig, 2>, 4> hybrid_cfgs{};
+    hybrid_cfgs[0][1].mode = MouseSlotMode::HybridController;
+    hybrid_cfgs[0][1].device_id = R"(\\?\HID#VID_046D&PID_C547#7&12,34;56%78)";
+    hybrid_cfgs[0][1].device_label = "My Mouse, #1; 50%";
+    hybrid_cfgs[0][1].sensitivity_x = 135;
+    hybrid_cfgs[0][1].sensitivity_y = 90;
+    hybrid_cfgs[0][1].rotation_deg = -30;
+    hybrid_cfgs[0][1].invert_x = true;
+    hybrid_cfgs[0][1].activation_mode = MouseActivationMode::AutoOnMotion;
+    hybrid_cfgs[0][1].motion_timeout_ms = 1250;
+    hybrid_cfgs[0][1].spoof_rail_imu = true;
+    hybrid_cfgs[0][1].map_pc_buttons = false;
+
+    const std::string encoded = JoyCon2MouseHub::SerializeSlotConfigs(hybrid_cfgs);
+    const auto decoded = JoyCon2MouseHub::DeserializeSlotConfigs(encoded);
+    CHECK(decoded[0][1].mode == MouseSlotMode::HybridController);
+    CHECK(decoded[0][1].device_id == hybrid_cfgs[0][1].device_id);
+    CHECK(decoded[0][1].device_label == hybrid_cfgs[0][1].device_label);
+    CHECK(decoded[0][1].sensitivity_x == 135);
+    CHECK(decoded[0][1].sensitivity_y == 90);
+    CHECK(decoded[0][1].rotation_deg == -30);
+    CHECK(decoded[0][1].invert_x);
+    CHECK(!decoded[0][1].invert_y);
+    CHECK(decoded[0][1].activation_mode == MouseActivationMode::AutoOnMotion);
+    CHECK(decoded[0][1].motion_timeout_ms == 1250);
+    CHECK(decoded[0][1].spoof_rail_imu);
+    CHECK(!decoded[0][1].map_pc_buttons);
+
+    hub.SetAllSlotConfigs(hybrid_cfgs);
+    hub.SetGameWantsMouse(true);
+    hub.SetPcCaptureEnabled(true);
+    hub.SetPcWindowActive(true);
+    constexpr u64 now = 50'000'000ULL;
+    CHECK(!hub.ShouldSpoofRailImu(0, 1, now));
+    hub.ReportRawMouseInput(hybrid_cfgs[0][1].device_id, 10, 0, 0, 0, 3u, now);
+    CHECK(hub.ShouldSpoofRailImu(0, 1, now + 100'000ULL));
+    CHECK(hub.GetRawSlotButtons(0, 1, nullptr, now + 100'000ULL) == 0u);
+    CHECK(!hub.ShouldSpoofRailImu(0, 1, now + 2'000'000ULL));
+
+    std::array<std::array<MouseSlotConfig, 2>, 4> native_cfgs{};
+    hub.SetAllSlotConfigs(native_cfgs);
+    hub.ReportSample(0, 0, 7, -4, 120, 200, true, 1u);
+    hub.ReportSample(0, 1, -9, 11, 125, 180, true, 2u);
+    const auto nat_l = hub.ConsumeSlot(0, 0, now);
+    const auto nat_r = hub.ConsumeSlot(0, 1, now);
+    CHECK(nat_l.connected);
+    CHECK(nat_l.on_surface);
+    CHECK(nat_l.delta_x == 7);
+    CHECK(nat_l.delta_y == -4);
+    CHECK(!nat_l.from_raw_pc);
+    CHECK(nat_r.connected);
+    CHECK(nat_r.on_surface);
+    CHECK(nat_r.delta_x == -9);
+    CHECK(nat_r.delta_y == 11);
+    CHECK(!nat_r.from_raw_pc);
+
+    hub.SetConnected(0, 0, false);
+    hub.SetConnected(0, 1, false);
+    hub.SetPcWindowActive(false);
+    hub.SetGameWantsMouse(false);
+    hub.SetAllSlotConfigs(saved_configs);
+}
+
+TEST_CASE("RawMouseWin: Laptop trackpad system pointer works unbound or bound",
+          "[input_common][switch2][raw_mouse][trackpad]") {
+    using namespace Common::Input;
+    using namespace InputCommon;
+
+    auto& hub = JoyCon2MouseHub::Instance();
+    auto& mgr = RawMouseManager::Instance();
+    const auto saved_configs = hub.GetAllSlotConfigs();
+
+    std::array<std::array<MouseSlotConfig, 2>, 4> cfgs{};
+    cfgs[0][1].mode = MouseSlotMode::PcMouseOnly;
+    cfgs[0][1].device_id.clear();
+    cfgs[0][1].activation_mode = MouseActivationMode::AlwaysActive;
+    cfgs[0][1].map_pc_buttons = true;
+    hub.SetAllSlotConfigs(cfgs);
+    hub.SetGameWantsMouse(true);
+    hub.SetPcCaptureEnabled(true);
+    hub.SetPcWindowActive(true);
+
+    constexpr u64 t0 = 70'000'000ULL;
+    mgr.ProcessSyntheticPacket({RawMouseManager::SystemTouchpadDeviceId, 18, -12, 0, 0,
+                                RawMouseManager::BtnLeft, 0u, t0});
+    const auto s = hub.ConsumeSlot(0, 1, t0 + 1000ULL);
+    CHECK(s.connected);
+    CHECK(s.on_surface);
+    CHECK(s.delta_x == 18);
+    CHECK(s.delta_y == -12);
+    CHECK(s.buttons == RawMouseManager::BtnLeft);
+
+    mgr.ProcessSyntheticPacket({RawMouseManager::SystemTouchpadDeviceId, 0, 0, 0, 0, 0u,
+                                RawMouseManager::BtnLeft, t0 + 2000ULL});
+
+    Core::HID::NpadStyleTag left2_req{Core::HID::NpadStyleSet::JoyLeft |
+                                      Core::HID::NpadStyleSet::JoyLeft2};
+    Core::HID::NpadStyleTag right2_req{Core::HID::NpadStyleSet::JoyRight |
+                                       Core::HID::NpadStyleSet::JoyRight2};
+    CHECK(left2_req.RequestsJoyLeft2());
+    CHECK(!left2_req.RequestsJoyRight2());
+    CHECK(right2_req.RequestsJoyRight2());
+    CHECK(!right2_req.RequestsJoyLeft2());
+
+    hub.SetPcWindowActive(false);
+    hub.SetGameWantsMouse(false);
+    hub.SetAllSlotConfigs(saved_configs);
+}
+
+TEST_CASE("GalaxyMouse: Title scoping, button presets, SL/SR mask, wheel pulse & transition latch",
+          "[galaxy][mouse][buttons]") {
+    using namespace Common::Input;
+    auto& g = GalaxyMouseModule::Instance();
+    g.ResetRuntimeForTest();
+
+    CHECK(IsGalaxyTitleId(kGalaxy1BaseTitleId));
+    CHECK(IsGalaxyTitleId(kGalaxy1Sw2TitleId));
+    CHECK(IsGalaxyTitleId(kGalaxy2BaseTitleId));
+    CHECK(IsGalaxyTitleId(kGalaxy2Sw2TitleId));
+    CHECK(!IsGalaxyTitleId(0x0100152000022000ULL));
+
+    GalaxyMouseConfig cfg{};
+    cfg.routing_mode = GalaxyRoutingMode::P1Only;
+    cfg.p1_button_preset = GalaxyButtonPreset::JoyCon2Pair;
+    cfg.p1_swap_jump_shoot = false;
+    cfg.p1_auto_recenter_on_mouse_enter = false;
+    g.SetConfig(cfg);
+    g.SetActiveTitleId(0x0100152000022000ULL);
+    CHECK(!g.IsActiveForCurrentTitle());
+
+    g.SetActiveTitleId(kGalaxy2BaseTitleId);
+    CHECK(g.IsActiveForCurrentTitle());
+
+    constexpr u64 t0 = 1'000'000ULL;
+    const auto r_jc2 = g.RemapP1Buttons(GalaxyNpadBits::R | GalaxyNpadBits::ZR |
+                                            GalaxyNpadBits::RightSL | GalaxyNpadBits::RightSR |
+                                            GalaxyNpadBits::X,
+                                        0u, true, false, false, false, t0);
+    CHECK((r_jc2.npad_buttons & GalaxyNpadBits::RightSL) == 0ULL);
+    CHECK((r_jc2.npad_buttons & GalaxyNpadBits::RightSR) == 0ULL);
+    CHECK((r_jc2.npad_buttons & GalaxyNpadBits::ZR) != 0ULL);
+    CHECK((r_jc2.npad_buttons & GalaxyNpadBits::A) != 0ULL);
+    CHECK((r_jc2.npad_buttons & GalaxyNpadBits::Y) != 0ULL);
+
+    cfg.p1_swap_jump_shoot = true;
+    g.SetConfig(cfg);
+    const auto r_swapped =
+        g.RemapP1Buttons(GalaxyNpadBits::R, 0u, true, false, false, false, t0 + 1000ULL);
+    CHECK((r_swapped.npad_buttons & GalaxyNpadBits::A) != 0ULL);
+    CHECK((r_swapped.npad_buttons & GalaxyNpadBits::ZR) == 0ULL);
+
+    cfg.p1_swap_jump_shoot = false;
+    g.SetConfig(cfg);
+    const auto r_hold_before =
+        g.RemapP1Buttons(GalaxyNpadBits::ZR, 0u, true, false, false, false, t0 + 2000ULL);
+    CHECK((r_hold_before.npad_buttons & GalaxyNpadBits::A) != 0ULL);
+    g.SetP1Mode(GalaxyControllerMode::ButtonMode, t0 + 3000ULL);
+    const auto r_hold_after =
+        g.RemapP1Buttons(GalaxyNpadBits::ZR, 0u, true, false, false, false, t0 + 4000ULL);
+    CHECK((r_hold_after.npad_buttons & GalaxyNpadBits::ZR) == 0ULL);
+    CHECK((r_hold_after.npad_buttons & GalaxyNpadBits::A) == 0ULL);
+    const auto r_release = g.RemapP1Buttons(0ULL, 0u, true, false, false, false, t0 + 5000ULL);
+    CHECK(r_release.npad_buttons == 0ULL);
+    const auto r_repress =
+        g.RemapP1Buttons(GalaxyNpadBits::ZR, 0u, true, false, false, false, t0 + 6000ULL);
+    CHECK((r_repress.npad_buttons & GalaxyNpadBits::ZR) != 0ULL);
+
+    cfg.p1_button_preset = GalaxyButtonPreset::JoyConPlusPcMouse;
+    cfg.p1_mouse_device_id = "DEV_P1";
+    cfg.p1_three_button_mouse_mode = true;
+    cfg.p1_mouse5_action = GalaxyMouse5Action::MenuBackB;
+    g.SetConfig(cfg);
+    g.SetP1Mode(GalaxyControllerMode::MouseMode, t0 + 7000ULL);
+    g.FeedRawPcDelta("DEV_P1", 0.0, 0.0, 1, 0u, t0 + 8000ULL);
+    const auto r_pc = g.RemapP1Buttons(
+        GalaxyNpadBits::Minus,
+        GalaxyRawBtn::Left | GalaxyRawBtn::Middle | GalaxyRawBtn::X2, false, false, false, false,
+        t0 + 10'000ULL);
+    CHECK((r_pc.npad_buttons & GalaxyNpadBits::Plus) != 0ULL);
+    CHECK((r_pc.npad_buttons & GalaxyNpadBits::Minus) == 0ULL);
+    CHECK((r_pc.npad_buttons & GalaxyNpadBits::ZR) != 0ULL);
+    CHECK((r_pc.npad_buttons & GalaxyNpadBits::Y) != 0ULL);
+    CHECK((r_pc.npad_buttons & GalaxyNpadBits::B) != 0ULL);
+    CHECK((r_pc.npad_buttons & GalaxyNpadBits::Up) != 0ULL);
+
+    const auto r_pc_after =
+        g.RemapP1Buttons(0ULL, 0u, false, false, false, false, t0 + 120'000ULL);
+    CHECK((r_pc_after.npad_buttons & GalaxyNpadBits::Up) == 0ULL);
+
+    cfg.gl_action = GalaxyGripAction::SpinY;
+    cfg.gr_action = GalaxyGripAction::ToggleGyroLock;
+    g.SetConfig(cfg);
+    const auto r_gl_spin =
+        g.RemapP1Buttons(0ULL, 0u, false, false, true, false, t0 + 130'000ULL);
+    CHECK((r_gl_spin.npad_buttons & GalaxyNpadBits::Y) != 0ULL);
+    CHECK(!g.IsGyroLocked());
+    const auto r_gr_lock =
+        g.RemapP1Buttons(0ULL, 0u, false, false, true, true, t0 + 140'000ULL);
+    CHECK(g.IsGyroLocked());
+    CHECK((r_gr_lock.npad_buttons & GalaxyNpadBits::Y) != 0ULL);
+    CHECK(g.GetActiveToastText(t0 + 141'000ULL).find("Gyro Locked") != std::string::npos);
+
+    cfg.p1_three_button_mouse_mode = false;
+    cfg.gl_action = GalaxyGripAction::Passthrough;
+    cfg.gr_action = GalaxyGripAction::Passthrough;
+    g.SetConfig(cfg);
+    g.SetGyroLock(false, t0 + 150'000ULL);
+    g.SetP1Mode(GalaxyControllerMode::MouseMode, t0 + 151'000ULL);
+    const auto r_mmb_1 =
+        g.RemapP1Buttons(0ULL, GalaxyRawBtn::Middle, false, false, false, false, t0 + 160'000ULL);
+    CHECK(r_mmb_1.trigger_recenter);
+    const auto r_mmb_held =
+        g.RemapP1Buttons(0ULL, GalaxyRawBtn::Middle, false, false, false, false, t0 + 165'000ULL);
+    CHECK(!r_mmb_held.trigger_recenter);
+
+    g.ResetRuntimeForTest();
+}
+
+TEST_CASE("GalaxyMouse: Sub-pixel accumulation, zero-dead-travel edge clamp & 3-stage R sync",
+          "[galaxy][mouse][pointer]") {
+    using namespace Common::Input;
+    auto& g = GalaxyMouseModule::Instance();
+    g.ResetRuntimeForTest();
+    GalaxyMouseConfig cfg{};
+    cfg.routing_mode = GalaxyRoutingMode::P1Only;
+    cfg.p1_mouse_device_id = "DEV_PTR";
+    cfg.max_yaw_deg = 26.0f;
+    cfg.max_pitch_deg = 15.0f;
+    cfg.p1_auto_recenter_on_mouse_enter = false;
+    cfg.recenter_hold_ms = 65;
+    g.SetConfig(cfg);
+    g.SetActiveTitleId(kGalaxy1BaseTitleId);
+
+    const std::array<Common::Vec<f32, 3>, 3> id_ori{
+        Common::Vec<f32, 3>{1.0f, 0.0f, 0.0f},
+        Common::Vec<f32, 3>{0.0f, 1.0f, 0.0f},
+        Common::Vec<f32, 3>{0.0f, 0.0f, 1.0f},
+    };
+
+    u64 t = 1'000'000ULL;
+    for (int i = 0; i < 100; ++i) {
+        g.FeedRawPcDelta("DEV_PTR", 0.1, 0.0, 0, 0u, t);
+        t += 1000ULL;
+    }
+    const auto s_sub = g.StepP1SixAxis(t, {0.0f, 0.0f, -1.0f}, {}, id_ori, true, false);
+    CHECK(s_sub.rotation[1] > 0.0f);
+    CHECK(std::abs(GalaxyMouseModule::OrientationDeterminant(s_sub.orientation) - 1.0f) < 1e-3f);
+
+    g.FeedRawPcDelta("DEV_PTR", 5000.0, 0.0, 0, 0u, t + 1000ULL);
+    const auto s_edge = g.StepP1SixAxis(t + 16'000ULL, {0.0f, 0.0f, -1.0f}, {}, id_ori, true, false);
+    CHECK(s_edge.at_edge_x);
+    const auto s_pin = g.StepP1SixAxis(t + 32'000ULL, {0.0f, 0.0f, -1.0f}, {}, id_ori, true, false);
+    CHECK(s_pin.at_edge_x);
+    CHECK(s_pin.gyro[1] == 0.0f);
+
+    g.FeedRawPcDelta("DEV_PTR", -1.0, 0.0, 0, 0u, t + 40'000ULL);
+    const auto s_rev = g.StepP1SixAxis(t + 48'000ULL, {0.0f, 0.0f, -1.0f}, {}, id_ori, true, false);
+    CHECK(s_rev.rotation[1] < s_pin.rotation[1]);
+    CHECK(!s_rev.at_edge_x);
+
+    g.TriggerP1Recenter(t + 60'000ULL);
+    g.FeedRawPcDelta("DEV_PTR", 500.0, 500.0, 0, 0u, t + 65'000ULL);
+    const auto s_r1 = g.StepP1SixAxis(t + 70'000ULL, {0.0f, 0.0f, -1.0f}, {}, id_ori, true, false);
+    CHECK(s_r1.assert_r_recenter);
+    CHECK(s_r1.rotation[0] == 0.0f);
+    CHECK(s_r1.rotation[1] == 0.0f);
+    const auto s_r2 =
+        g.StepP1SixAxis(t + 140'000ULL, {0.0f, 0.0f, -1.0f}, {}, id_ori, true, false);
+    CHECK(s_r2.assert_r_recenter);
+    const auto s_r3 =
+        g.StepP1SixAxis(t + 150'000ULL, {0.0f, 0.0f, -1.0f}, {}, id_ori, true, false);
+    CHECK(!s_r3.assert_r_recenter);
+    CHECK(g.GetRecenterStage() == GalaxyRecenterStage::Idle);
+
+    cfg.p1_jc2_sens = 140;
+    cfg.p1_pc_sens = 75;
+    const auto decoded = GalaxyMouseConfig::Deserialize(cfg.Serialize());
+    CHECK(decoded.p1_jc2_sens == 140);
+    CHECK(decoded.p1_pc_sens == 75);
+    g.ResetRuntimeForTest();
+}
+
+TEST_CASE("GalaxyMouse: Tilt-minigame SLERP handoff, lift-off clamp & Fluzzard anti-flicker",
+          "[galaxy][mouse][gyro]") {
+    using namespace Common::Input;
+    auto& g = GalaxyMouseModule::Instance();
+    g.ResetRuntimeForTest();
+    GalaxyMouseConfig cfg{};
+    cfg.routing_mode = GalaxyRoutingMode::P1Only;
+    cfg.handoff_slerp_ms = 150;
+    cfg.liftoff_suppress_ms = 220;
+    cfg.auto_mouse_debounce_ms = 300;
+    cfg.p1_left_jc_imu_fallback = true;
+    g.SetConfig(cfg);
+    g.SetActiveTitleId(kGalaxy2BaseTitleId);
+
+    const std::array<Common::Vec<f32, 3>, 3> upright{
+        Common::Vec<f32, 3>{1.0f, 0.0f, 0.0f},
+        Common::Vec<f32, 3>{0.0f, 1.0f, 0.0f},
+        Common::Vec<f32, 3>{0.0f, 0.0f, 1.0f},
+    };
+    const u64 t0 = 5'000'000ULL;
+    (void)g.StepP1SixAxis(t0, {0.0f, 0.0f, -1.0f}, {}, upright, true, false);
+    g.SetP1Mode(GalaxyControllerMode::ButtonMode, t0 + 10'000ULL);
+    CHECK(g.ShouldSuppressGlobalRailSpoof(0, 1));
+    CHECK(g.ShouldUseLeftJcImuFallback(false));
+
+    const auto s_blend =
+        g.StepP1SixAxis(t0 + 60'000ULL, {0.0f, 0.0f, -3.0f}, {0.1f, 0.1f, 0.0f}, upright, true,
+                        false);
+    CHECK(s_blend.active);
+    CHECK(std::abs(GalaxyMouseModule::OrientationDeterminant(s_blend.orientation) - 1.0f) < 1e-3f);
+    const f32 amag = std::sqrt(s_blend.accel[0] * s_blend.accel[0] +
+                               s_blend.accel[1] * s_blend.accel[1] +
+                               s_blend.accel[2] * s_blend.accel[2]);
+    CHECK(amag <= 1.85f);
+
+    for (u64 dt = 0; dt <= 400'000ULL; dt += 50'000ULL) {
+        g.FeedJoyCon2Optical(0, 1, 0.0, 0.0, false, true, 65.0f, 1.4f, 0u, t0 + 300'000ULL + dt);
+    }
+    CHECK(g.GetP1Mode() == GalaxyControllerMode::ButtonMode);
+
+    g.SetGyroLock(true, t0 + 800'000ULL);
+    for (u64 dt = 0; dt <= 500'000ULL; dt += 50'000ULL) {
+        g.FeedJoyCon2Optical(0, 1, 1.0, 0.0, true, true, 0.5f, 1.0f, 0u, t0 + 810'000ULL + dt);
+    }
+    CHECK(g.GetP1Mode() == GalaxyControllerMode::ButtonMode);
+    g.ResetRuntimeForTest();
+}
+
+TEST_CASE("GalaxyMouse: DualCoop strict isolation, duplicate guard, EitherSwap & focus loss",
+          "[galaxy][mouse][coop]") {
+    using namespace Common::Input;
+    auto& g = GalaxyMouseModule::Instance();
+    g.ResetRuntimeForTest();
+    GalaxyMouseConfig cfg{};
+    cfg.routing_mode = GalaxyRoutingMode::DualCoop;
+    cfg.p1_auto_recenter_on_mouse_enter = false;
+    g.SetConfig(cfg);
+    g.SetActiveTitleId(kGalaxy1BaseTitleId);
+
+    std::string err;
+    REQUIRE(g.TryBindDevice(GalaxySwapTarget::Player1, "MOUSE_A", "Mouse A", err));
+    CHECK(!g.TryBindDevice(GalaxySwapTarget::Player2, "MOUSE_A", "Mouse A", err));
+    CHECK(!err.empty());
+    REQUIRE(g.TryBindDevice(GalaxySwapTarget::Player2, "MOUSE_B", "Mouse B", err));
+    CHECK(g.IsDualCoopStrictRawActive());
+
+    const std::array<Common::Vec<f32, 3>, 3> id_ori{
+        Common::Vec<f32, 3>{1.0f, 0.0f, 0.0f},
+        Common::Vec<f32, 3>{0.0f, 1.0f, 0.0f},
+        Common::Vec<f32, 3>{0.0f, 0.0f, 1.0f},
+    };
+    const u64 t0 = 10'000'000ULL;
+    g.FeedRawPcDelta("MOUSE_A", 20.0, -5.0, 0, GalaxyRawBtn::Right, t0);
+    g.FeedRawPcDelta("MOUSE_B", -30.0, 12.0, 0, GalaxyRawBtn::Left, t0);
+    CHECK(g.GetP1RawPcButtons() == GalaxyRawBtn::Right);
+
+    const auto p2_peek = g.PeekP2MouseButtons(t0 + 10'000ULL);
+    CHECK(p2_peek.connected);
+    CHECK(p2_peek.buttons == GalaxyRawBtn::Left);
+    CHECK(p2_peek.delta_x == 0);
+
+    const auto p1 = g.StepP1SixAxis(t0 + 16'000ULL, {0.0f, 0.0f, -1.0f}, {}, id_ori, true, false);
+    const auto p2 = g.ConsumeP2Mouse(t0 + 16'000ULL);
+    CHECK(p1.rotation[1] > 0.0f);
+    CHECK(p2.delta_x == -30);
+    CHECK(p2.delta_y == 12);
+    CHECK(p2.buttons == GalaxyRawBtn::Left);
+
+    g.SetP1GripButtons(true, false);
+    bool gl_out = false;
+    bool gr_out = false;
+    g.GetP1GripButtons(gl_out, gr_out);
+    CHECK(gl_out);
+    CHECK(!gr_out);
+
+    g.SetP1Mode(GalaxyControllerMode::ButtonMode, t0 + 20'000ULL);
+    g.FeedRawPcDelta("MOUSE_B", 9.0, 4.0, 0, 0u, t0 + 25'000ULL);
+    const auto p2_still = g.ConsumeP2Mouse(t0 + 26'000ULL);
+    CHECK(p2_still.on_surface);
+    CHECK(p2_still.delta_x == 9);
+
+    cfg.routing_mode = GalaxyRoutingMode::EitherSwap;
+    cfg.p1_mouse_device_id = "MOUSE_SHARED";
+    cfg.p2_mouse_device_id.clear();
+    g.SetConfig(cfg);
+    CHECK(g.GetP1Mode() == GalaxyControllerMode::MouseMode);
+    cfg.p1_pc_sens = 125;
+    g.SetP1Mode(GalaxyControllerMode::ButtonMode, t0 + 28'000ULL);
+    g.SetConfig(cfg);
+    CHECK(g.GetP1Mode() == GalaxyControllerMode::ButtonMode);
+    g.SetP1Mode(GalaxyControllerMode::MouseMode, t0 + 30'000ULL);
+    g.FeedRawPcDelta("MOUSE_SHARED", 25.0, 0.0, 0, GalaxyRawBtn::Left, t0 + 31'000ULL);
+    const auto parked_before =
+        g.StepP1SixAxis(t0 + 40'000ULL, {0.0f, 0.0f, -1.0f}, {}, id_ori, true, false);
+    g.TriggerEitherSwap(t0 + 50'000ULL);
+    CHECK(g.GetSwapTarget() == GalaxySwapTarget::Player2);
+    CHECK(g.ConsumePendingRumbleStop(0, 1));
+    const auto parked =
+        g.StepP1SixAxis(t0 + 60'000ULL, {0.0f, 0.0f, -1.0f}, {}, id_ori, true, false);
+    CHECK(parked.rotation[1] == parked_before.rotation[1]);
+    CHECK(parked.gyro[1] == 0.0f);
+
+    g.NotifyWindowFocus(false, t0 + 70'000ULL);
+    CHECK(g.ConsumePendingRumbleStop(1, 1));
+
+    g.NotifyWindowFocus(true, t0 + 80'000ULL);
+    cfg.p1_mouse5_action = GalaxyMouse5Action::SwapP1P2;
+    cfg.rumble_follow_either_target = true;
+    g.SetConfig(cfg);
+    CHECK(g.GetSwapTarget() == GalaxySwapTarget::Player2);
+    CHECK(g.ShouldForwardP2RumbleToP1());
+    g.FeedRawPcDelta("MOUSE_SHARED", 0.0, 0.0, 0, GalaxyRawBtn::X2, t0 + 85'000ULL);
+    CHECK(g.GetSwapTarget() == GalaxySwapTarget::Player1);
+    CHECK(!g.ShouldForwardP2RumbleToP1());
+    g.FeedRawPcDelta("MOUSE_SHARED", 0.0, 0.0, 0, 0u, t0 + 86'000ULL);
+    g.FeedRawPcDelta("MOUSE_SHARED", 0.0, 0.0, 0, GalaxyRawBtn::X2, t0 + 87'000ULL);
+    CHECK(g.GetSwapTarget() == GalaxySwapTarget::Player2);
+
+    g.SetPcCaptureEnabled(false, t0 + 90'000ULL);
+    CHECK(!g.ShouldLockPcCursor());
+    g.SetPcCaptureEnabled(true, t0 + 95'000ULL);
+    CHECK(g.ShouldLockPcCursor());
+
+    cfg.routing_mode = GalaxyRoutingMode::P1Only;
+    cfg.p1_button_preset = GalaxyButtonPreset::JoyCon2Pair;
+    g.SetConfig(cfg);
+    CHECK(!g.ShouldLockPcCursor());
+
+    g.ResetRuntimeForTest();
+}
+
+TEST_CASE("GalaxyMouse: HD Rumble 2 peak-hold, desk attenuation, fold, LEDs, battery & chimes",
+          "[galaxy][mouse][rumble][hw]") {
+    using namespace Common::Input;
+    auto& g = GalaxyMouseModule::Instance();
+    g.ResetRuntimeForTest();
+    GalaxyMouseConfig cfg{};
+    cfg.routing_mode = GalaxyRoutingMode::P1Only;
+    cfg.rumble_mouse_desk_mode = true;
+    cfg.rumble_mouse_low_band_scale = 0.35f;
+    cfg.rumble_mouse_high_band_scale = 0.85f;
+    cfg.rumble_fold_right_to_left = true;
+    cfg.rumble_low_battery_throttle = true;
+    cfg.led_flash_on_swap = true;
+    g.SetConfig(cfg);
+    g.SetActiveTitleId(kGalaxy1BaseTitleId);
+
+    const u64 t0 = 20'000'000ULL;
+    const auto r1 = g.ProcessRumbleSample(0, 1, {0.0f, 160.0f, 0.8f, 340.0f}, nullptr, t0);
+    const auto r2 = g.ProcessRumbleSample(0, 1, {0.0f, 160.0f, 0.0f, 320.0f}, nullptr, t0 + 15'000ULL);
+    CHECK(r1.high_amp > 0.5f);
+    CHECK(r2.high_amp > 0.5f);
+    CHECK(r2.high_freq == 340.0f);
+
+    const auto folded =
+        GalaxyMouseModule::FoldRightIntoLeft({1.0f, 160.0f, 1.0f, 320.0f},
+                                             {1.0f, 180.0f, 1.0f, 360.0f});
+    CHECK(folded.low_amp <= 1.0f);
+    CHECK(folded.high_amp <= 1.0f);
+    CHECK(std::isfinite(folded.low_amp));
+    CHECK(std::isfinite(folded.high_amp));
+
+    g.UpdateSlotBattery(GalaxySlotKind::P1Right, 10, false, true);
+    CHECK(g.GetActiveToastText().find("Battery Low") != std::string::npos);
+    g.UpdateSlotBattery(GalaxySlotKind::P1Right, 5, false, true);
+    CHECK(g.GetActiveToastText().find("Battery Critical") != std::string::npos);
+
+    const auto throttled =
+        g.ProcessRumbleSample(0, 1, {1.0f, 160.0f, 0.0f, 320.0f}, nullptr, t0 + 30'000ULL);
+    CHECK(throttled.low_amp <= 0.65f);
+
+    CHECK(GalaxyMouseModule::LedPatternForSlot(0) == 0x01u);
+    CHECK(GalaxyMouseModule::LedPatternForSlot(1) == 0x03u);
+
+    bool chime_fired = false;
+    GalaxySlotKind chime_slot = GalaxySlotKind::P1Left;
+    g.SetChimeCallback([&](GalaxySlotKind s) {
+        chime_fired = true;
+        chime_slot = s;
+    });
+    g.RequestFinderChime(GalaxySlotKind::P2CoStar);
+    CHECK(chime_fired);
+    CHECK(chime_slot == GalaxySlotKind::P2CoStar);
+
+    bool forward_fired = false;
+    g.SetRumbleForwardCallback([&](const GalaxyRumbleSample& s) {
+        forward_fired = (s.high_amp > 0.4f);
+    });
+    g.ForwardP2RumbleToP1({0.1f, 160.0f, 0.6f, 340.0f});
+    CHECK(forward_fired);
+    g.SetRumbleForwardCallback({});
+    g.SetChimeCallback({});
+
+    g.ResetRuntimeForTest();
 }
 
 #endif

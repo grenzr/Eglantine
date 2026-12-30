@@ -33,7 +33,7 @@ vec4 metrics = vec4(1.0 / textureSize(edges_tex, 0), textureSize(edges_tex, 0));
 #define SMAA_INCLUDE_VS 1
 #define SMAA_INCLUDE_PS 0
 
-#include "opengl_smaa.glsl"
+#include "smaa.glsl"
 
 void main() {
     vec2 vertex = vertices[VERTEX_ID];

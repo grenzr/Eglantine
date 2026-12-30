@@ -11,6 +11,7 @@
 #include <chrono>
 #include <vector>
 
+#include "common/core_pinning.h"
 #include "common/logging.h"
 #include "common/settings.h"
 #include "common/thread.h"
@@ -409,6 +410,7 @@ void PresentManager::PresentThread(std::stop_token token) {
     Common::SetCurrentThreadName("VulkanPresent");
     Common::SetCurrentThreadPriority(Common::ThreadPriority::High);
     Common::SetCurrentThreadToPerformanceCores();
+    Common::PinCurrentThread(Common::PinnedRole::GuestCore);
 
     using Clock = std::chrono::steady_clock;
     Clock::time_point light_start{};
@@ -643,6 +645,10 @@ void PresentManager::CheckPresentationResult(VkResult result, const char* operat
 }
 
 void PresentManager::CopyToSwapchain(Frame* frame) {
+    if (!surface) {
+        DiscardFrame(frame);
+        return;
+    }
     bool recreate = surface_needs_recreation || swapchain.NeedsRecreation() ||
                     swapchain.GetWidth() != frame->width || swapchain.GetHeight() != frame->height;
     VkResult retry_result = VK_SUCCESS;

@@ -7,7 +7,7 @@
 #include "common/literals.h"
 
 #include "common/memory_detect.h"
-#include "core/hle/service/filesystem/filesystem.h"
+#include "core/hle/service/filesystem_types.h"
 #include "frontend_common/data_manager.h"
 #include "hid_core/hid_core.h"
 #include "network/network.h"
@@ -22,12 +22,11 @@
 
 #include <QGuiApplication>
 #include <QStringLiteral>
+#include <QWidget>
 #include "core/frontend/emu_window.h"
 #include "qt_common/util/meta.h"
 
 #include <QFile>
-
-#include <QMessageBox>
 
 #include <thread>
 #include <JlCompress.h>

@@ -7,8 +7,8 @@
 emulator sees, hide them one by one (or in bulk, to bisect), watch which constant buffer words
 change from frame to frame, and read the disassembly.
 
-Run the emulator with EDEN_NX2_DIAG_DIR=<dir> (and EDEN_NX2_SHADER_DUMP=<dumps> for disassembly,
-EDEN_NX2_DIAG_SAMPLES=1 for the per-draw pixel probe), then:
+Run the emulator with --set EDEN_NX2_DIAG_DIR=<dir> (and --set EDEN_NX2_SHADER_DUMP=<dumps> for disassembly,
+--set EDEN_NX2_DIAG_SAMPLES=1 for the per-draw pixel probe), then:
 
     python3 -I tools/nx2/shader_lab.py --diag-dir <dir> [--dump-dir <dumps>] [--frames <frames>]
 
@@ -232,7 +232,7 @@ class Lab:
             return self.disassembly[key]
         name = self.scan_dumps().get(key) or self.scan_dumps(force=True).get(key)
         if not name:
-            return "No dump for this program: run the game with EDEN_NX2_SHADER_DUMP and pass --dump-dir."
+            return "No dump for this program: run the game with --set EDEN_NX2_SHADER_DUMP=<dir> and pass --dump-dir."
         cache = self.path(os.path.join("dis", key + ".txt"))
         if os.path.exists(cache):
             with open(cache, encoding="utf-8") as file:
@@ -611,7 +611,7 @@ async function drawDetail(){const p=cur();if(!p){$("#detail").textContent="Not s
  let body="";
  if(tab==="over"){body=`<table>${Object.entries(p.outcomes).map(([k,v])=>`<tr><td class=l>${k}</td><td>${num(v)}</td></tr>`).join("")}</table>
   <p class=mut>last seen frame ${p.last_frame} (now ${S.frame}); last target ${p.rt}</p>
-  ${p.probe?`<div class=note>Pixel probe (last capture): ${p.probe.draws} draw(s), <b class="${p.probe.zero===p.probe.draws?"w":""}">${p.probe.zero} passed no samples</b>, ${num(p.probe.samples)} samples in total.${p.probe.zero===p.probe.draws?" Nothing this program drew reached the picture.":""}</div>`:`<p class=mut>No pixel probe yet: start the game with EDEN_NX2_DIAG_SAMPLES=1 and press “Capture frame”.</p>`}`}
+  ${p.probe?`<div class=note>Pixel probe (last capture): ${p.probe.draws} draw(s), <b class="${p.probe.zero===p.probe.draws?"w":""}">${p.probe.zero} passed no samples</b>, ${num(p.probe.samples)} samples in total.${p.probe.zero===p.probe.draws?" Nothing this program drew reached the picture.":""}</div>`:`<p class=mut>No pixel probe yet: start the game with --set EDEN_NX2_DIAG_SAMPLES=1 and press “Capture frame”.</p>`}`}
  if(tab==="uni"){const w=(S.inspect||[]).find(i=>i.key===p.key);
   if(!isIns(p))body=`<div class=note>Not inspected. Press “Inspect” to watch the constant buffers this program is drawn with.</div>`;
   else if(!w||!w.slots.length)body=`<div class=note>Waiting for a draw with this program…</div>`;

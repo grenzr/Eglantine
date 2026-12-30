@@ -156,6 +156,13 @@ class JudgeTest(unittest.TestCase):
         self.assertTrue(prove_fix.judge({"metric": "fps", "below": 50}, [], 30)[0])
         self.assertFalse(prove_fix.judge({"metric": "fps", "below": 50}, [], 59)[0])
 
+    def test_boot_time_requires_a_reached_scene(self):
+        detector = {"metric": "boot_seconds", "above": 300}
+        self.assertTrue(prove_fix.judge(detector, [], None, 301)[0])
+        self.assertFalse(prove_fix.judge(detector, [], None, 299)[0])
+        with self.assertRaises(ValueError):
+            prove_fix.judge(detector, [], None)
+
 
 class RateTest(unittest.TestCase):
     def rate(self, readings, stall=False):

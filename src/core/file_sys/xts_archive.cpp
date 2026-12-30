@@ -17,6 +17,7 @@
 #include "common/string_util.h"
 #include "core/crypto/aes_util.h"
 #include "core/crypto/key_manager.h"
+#include "core/crypto/sha_util.h"
 #include "core/crypto/xts_encryption_layer.h"
 #include "core/file_sys/content_archive.h"
 #include "core/file_sys/vfs/vfs_offset.h"
@@ -71,12 +72,9 @@ NAX::NAX(VirtualFile file_)
 NAX::NAX(VirtualFile file_, std::array<u8, 0x10> nca_id)
     : header(std::make_unique<NAXHeader>()),
       file(std::move(file_)), keys{Core::Crypto::KeyManager::Instance()} {
-    Core::Crypto::SHA256Hash hash{};
+    const Core::Crypto::SHA256Hash hash = Core::Crypto::Sha256::Hash(nca_id);
 
-    u32 hash_len = 0;
-    EVP_Digest(nca_id.data(), nca_id.size(), hash.data(), &hash_len, EVP_sha256(), nullptr);
-
-    LOG_DEBUG(Loader, "Decoded {} bytes, nca id {}", hash_len, nca_id);
+    LOG_DEBUG(Loader, "Decoded {} bytes, nca id {}", hash.size(), nca_id);
 
     status = Parse(fmt::format("/registered/000000{:02X}/{}.nca", hash[0],
                                Common::HexToString(nca_id, false)));

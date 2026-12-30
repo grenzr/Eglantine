@@ -19,7 +19,6 @@
 #include <unordered_map>
 
 #include <fmt/format.h>
-#include <openssl/evp.h>
 #include <zstd.h>
 
 #ifdef _WIN32
@@ -39,6 +38,7 @@
 #include "common/string_util.h"
 #include "common/swap.h"
 #include "common/thread.h"
+#include "core/crypto/sha_util.h"
 #include "core/file_sys/vfs/vfs_offset.h"
 #include "core/file_sys/common_funcs.h"
 #include "core/file_sys/program_metadata.h"
@@ -301,9 +301,8 @@ enum MetaType : u16 {
 };
 
 bool Sha256(const u8* data, std::size_t size, std::array<u8, 0x20>& out) {
-    unsigned int length = 0;
-    EVP_Digest(data, size, out.data(), &length, EVP_sha256(), nullptr);
-    return length == out.size();
+    out = Core::Crypto::Sha256::Hash(data, size);
+    return true;
 }
 
 constexpr std::size_t UnpackChunk = 1024 * 1024;
@@ -441,7 +440,7 @@ public:
     }
 
     std::size_t Read(u8* data, std::size_t length, std::size_t offset) const override {
-        if (offset >= uncompressed_size) {
+        if (length == 0 || offset >= uncompressed_size) {
             return 0;
         }
         length = std::min(length, static_cast<std::size_t>(uncompressed_size) - offset);
@@ -890,9 +889,7 @@ private:
         }
         LOG_INFO(Loader, "Unpacking {} ({} MiB) to {}", name, uncompressed_size >> 20,
                  Common::FS::PathToUTF8String(cache->spill_dir));
-        std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> digest{EVP_MD_CTX_new(),
-                                                                       &EVP_MD_CTX_free};
-        keep = keep && digest && EVP_DigestInit_ex(digest.get(), EVP_sha256(), nullptr) == 1;
+        Core::Crypto::Sha256 digest;
 
         std::unique_ptr<ZSTD_DCtx, decltype(&ZSTD_freeDCtx)> dctx{ZSTD_createDCtx(),
                                                                   &ZSTD_freeDCtx};
@@ -908,7 +905,9 @@ private:
                 !out.Flush()) {
                 return "cannot write the temporary file";
             }
-            keep = keep && EVP_DigestUpdate(digest.get(), out_buffer.data(), filled) == 1;
+            if (keep) {
+                digest.Update(out_buffer.data(), filled);
+            }
             written += filled;
             filled = 0;
             bool wanted;
@@ -958,13 +957,11 @@ private:
         if (!frame_done || written != uncompressed_size) {
             return "size mismatch";
         }
-        std::array<u8, 0x20> actual{};
-        keep = keep && EVP_DigestFinal_ex(digest.get(), actual.data(), nullptr) == 1 &&
-               actual == sha256 && out.Commit();
+        keep = keep && digest.Final() == sha256 && out.Commit();
         out.Close();
         std::scoped_lock lock{spill.mutex};
-        spill.file.Close();
         if (keep) {
+            spill.file.Close();
             const auto kept = KeptPath();
             std::filesystem::rename(spill.path, kept, ec);
             if (!ec) {

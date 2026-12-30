@@ -15,15 +15,10 @@
 #include "mcp/context.h"
 #include "mcp/control.h"
 #include "mcp/host.h"
+#include "common/switches.h"
 #include "mcp/timeline.h"
 #include "mcp/tool_registry.h"
 #include "mcp/tools/tool_helpers.h"
-
-#ifdef _WIN32
-#include <stdlib.h>
-#else
-extern char** environ;
-#endif
 
 namespace Mcp {
 
@@ -248,29 +243,19 @@ ToolResult SetDeterminism(ToolContext& ctx, const json& args) {
 
 ToolResult EnvSwitches(ToolContext&, const json& args) {
     const std::string prefix = args.value("prefix", "EDEN_");
-    if (!prefix.starts_with("EDEN_")) {
-        return ToolResult::Error("prefix must start with EDEN_ (only the emulator's own "
-                                 "switches are listed)");
+    if (!prefix.starts_with("EDEN_") && !prefix.starts_with("EGLANTINE_")) {
+        return ToolResult::Error("prefix must start with EDEN_ or EGLANTINE_");
     }
     json vars = json::object();
-#ifdef _WIN32
-    char** env = _environ;
-#else
-    char** env = environ;
-#endif
-    for (; env != nullptr && *env != nullptr; ++env) {
-        const std::string_view entry{*env};
-        if (!entry.starts_with(prefix)) {
-            continue;
+    for (const auto& [name, value] : Common::Switch::Active()) {
+        if (name.starts_with(prefix)) {
+            vars[std::string{name}] = value;
         }
-        const auto eq = entry.find('=');
-        vars[std::string{entry.substr(0, eq)}] =
-            eq == std::string_view::npos ? "" : std::string{entry.substr(eq + 1)};
     }
     return ToolResult::Structured(json{
         {"variables", std::move(vars)},
         {"note", "Most EDEN_NX2_* switches are read once at first use: changing them needs a "
-                 "relaunch with the variable set (the GPU profiler is live: gpu_profile)."}});
+                 "relaunch with --set name=value (the GPU profiler is live: gpu_profile)."}});
 }
 
 }
@@ -369,10 +354,10 @@ void RegisterSettingsTools(ToolRegistry& registry) {
     });
     registry.Add(Tool{
         .name = "env_switches",
-        .title = "Environment switches",
-        .description = "The emulator's EDEN_* environment variables, i.e. which EDEN_NX2_* "
-                       "diagnostics and workarounds are on. prefix narrows the list and must start "
-                       "with EDEN_; other variables are never returned.",
+        .title = "Launch switches",
+        .description = "The launch switches in effect (--set, the switch file and the config "
+                       "file), i.e. which EDEN_NX2_* diagnostics and workarounds are on. prefix "
+                       "narrows the list and must start with EDEN_ or EGLANTINE_.",
         .input_schema = {{"type", "object"},
                          {"properties",
                           {{"prefix", {{"type", "string"}, {"pattern", "^EDEN_"}}}}},

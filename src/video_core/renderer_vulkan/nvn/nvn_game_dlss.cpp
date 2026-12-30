@@ -6,6 +6,7 @@
 #include <string_view>
 
 #include "common/logging.h"
+#include "common/switches.h"
 #include "video_core/renderer_vulkan/nvn/nvn_game_dlss.h"
 #include "video_core/vulkan_common/streamline.h"
 #include "video_core/vulkan_common/streamline_api.h"
@@ -37,7 +38,7 @@ sl::DLSSMode ModeFor(const Request& r) {
 }
 
 sl::DLSSPreset Preset() {
-    const char* const value = std::getenv("EDEN_NX2_DLSS_PRESET");
+    const char* const value = Common::Switch::Get("EDEN_NX2_DLSS_PRESET");
     if (value && value[0] >= 'J' && value[0] <= 'M') {
         return static_cast<sl::DLSSPreset>(static_cast<u32>(sl::DLSSPreset::ePresetJ) +
                                            static_cast<u32>(value[0] - 'J'));

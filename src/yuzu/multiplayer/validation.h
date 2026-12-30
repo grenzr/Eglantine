@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <cstdint>
+
 #include <QRegularExpression>
 #include <QString>
 #include <QValidator>
@@ -14,17 +16,28 @@ public:
 
     ~Validation() = default;
 
-    const QValidator* GetRoomName() const {
+    QValidator* GetRoomName() {
         return &room_name;
     }
-    const QValidator* GetNickname() const {
+    QValidator* GetNickname() {
         return &nickname;
     }
-    const QValidator* GetIP() const {
+    QValidator* GetIP() {
         return &ip;
     }
-    const QValidator* GetPort() const {
+    QValidator* GetPort() {
         return &port;
+    }
+
+    static bool Accepts(const QValidator* validator, const QString& text) {
+        QString copy = text;
+        int position = 0;
+        return validator->validate(copy, position) == QValidator::Acceptable;
+    }
+
+    static bool IsNickname(const QString& text) {
+        Validation validation;
+        return Accepts(validation.GetNickname(), text);
     }
 
 private:

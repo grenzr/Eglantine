@@ -80,7 +80,8 @@ QPixmap Render(const QString& name, int pixels, const QColor& color) {
 
 class LucideIconEngine final : public QIconEngine {
 public:
-    LucideIconEngine(QString name, QColor color) : name{std::move(name)}, color{color} {}
+    LucideIconEngine(QString icon_name, QColor icon_color)
+        : name{std::move(icon_name)}, color{icon_color} {}
 
     void paint(QPainter* painter, const QRect& rect, QIcon::Mode mode, QIcon::State) override {
         const qreal dpr = painter->device() ? painter->device()->devicePixelRatioF() : 1.0;

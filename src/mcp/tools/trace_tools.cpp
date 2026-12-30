@@ -17,7 +17,7 @@
 #include "core/core.h"
 #include "core/debugger/trace_hooks.h"
 #include "core/hle/kernel/k_thread.h"
-#include "core/hle/service/sm/sm.h"
+#include "core/hle/service/sm.h"
 #include "core/hle/service/unimplemented_registry.h"
 #include "mcp/context.h"
 #include "mcp/server.h"

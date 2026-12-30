@@ -11,6 +11,7 @@
 #include "common/assert.h"
 #include "common/bit_field.h"
 #include "common/common_types.h"
+#include "common/galaxy_mouse.h"
 #include "common/joycon2_mouse.h"
 #include "common/logging.h"
 #include "common/settings.h"
@@ -34,18 +35,6 @@ NPad::NPad(Core::HID::HIDCore& hid_core_, KernelHelpers::ServiceContext& service
     : hid_core{hid_core_}
     , service_context{service_context_}
     , npad_resource{hid_core_.kernel, service_context}
-    , abstracted_pads{{
-        AbstractPad{hid_core_.kernel},
-        AbstractPad{hid_core_.kernel},
-        AbstractPad{hid_core_.kernel},
-        AbstractPad{hid_core_.kernel},
-        AbstractPad{hid_core_.kernel},
-        AbstractPad{hid_core_.kernel},
-        AbstractPad{hid_core_.kernel},
-        AbstractPad{hid_core_.kernel},
-        AbstractPad{hid_core_.kernel},
-        AbstractPad{hid_core_.kernel},
-    }}
 {
     for (std::size_t aruid_index = 0; aruid_index < AruidIndexMax; ++aruid_index) {
         for (std::size_t i = 0; i < controller_data[aruid_index].size(); ++i) {
@@ -59,9 +48,6 @@ NPad::NPad(Core::HID::HIDCore& hid_core_, KernelHelpers::ServiceContext& service
             };
             controller.callback_key = controller.device->SetCallback(engine_callback);
         }
-    }
-    for (std::size_t i = 0; i < abstracted_pads.size(); ++i) {
-        abstracted_pads[i].SetNpadId(IndexToNpadIdType(i));
     }
 }
 
@@ -428,7 +414,7 @@ void NPad::InitNewlyAddedController(Kernel::KernelCore& kernel, u64 aruid, Core:
     npad_resource.SignalStyleSetUpdateEvent(kernel, aruid, npad_id);
     WriteEmptyEntry(controller.shared_memory);
     hid_core.SetLastActiveController(npad_id);
-    abstracted_pads[NpadIdTypeToIndex(npad_id)].Update();
+    UpdateVibrationDevices(NpadIdTypeToIndex(npad_id));
 }
 
 void NPad::WriteEmptyEntry(NpadInternalState* npad) {
@@ -478,7 +464,21 @@ void NPad::RequestPadStateUpdate(Kernel::KernelCore& kernel, u64 aruid, Core::HI
     using btn = Core::HID::NpadButton;
     pad_entry.npad_buttons.raw = btn::None;
     auto& mouse_hub = Common::Input::JoyCon2MouseHub::Instance();
-    const bool pc_click_active = npad_id == Core::HID::NpadIdType::Player1 &&
+    auto& galaxy = Common::Input::GalaxyMouseModule::Instance();
+    const bool galaxy_active = galaxy.IsActiveForCurrentTitle();
+    const std::size_t player_idx = NpadIdTypeToIndex(npad_id);
+    const bool has_raw_slots = mouse_hub.HasAnyRawPcMouseSlotConfigured();
+    const bool raw_slot_buttons_active =
+        !galaxy_active && has_raw_slots && hid_core.IsNmouseInUse() &&
+        player_idx < Common::Input::JoyCon2MouseHub::ConfigurablePlayers;
+    s32 raw_left_wheel = 0;
+    s32 raw_right_wheel = 0;
+    const u32 raw_left_mask =
+        raw_slot_buttons_active ? mouse_hub.GetRawSlotButtons(player_idx, 0, &raw_left_wheel) : 0u;
+    const u32 raw_right_mask =
+        raw_slot_buttons_active ? mouse_hub.GetRawSlotButtons(player_idx, 1, &raw_right_wheel) : 0u;
+    const bool pc_click_active = !galaxy_active && !has_raw_slots &&
+                                 npad_id == Core::HID::NpadIdType::Player1 &&
                                  hid_core.IsNmouseInUse() && mouse_hub.ShouldUsePcMouse(0) &&
                                  mouse_hub.IsPcClickMappingEnabled() &&
                                  mouse_hub.IsPcWindowActive();
@@ -492,6 +492,21 @@ void NPad::RequestPadStateUpdate(Kernel::KernelCore& kernel, u64 aruid, Core::HI
                                           btn::StickRRight | btn::StickRDown;
         pad_entry.npad_buttons.raw = button_state.raw & right_button_mask;
         pad_entry.r_stick = stick_state.right;
+
+        if (raw_right_mask != 0u) {
+            if ((raw_right_mask & (1u << 0)) != 0u) {
+                pad_entry.npad_buttons.raw |= btn::R;
+            }
+            if ((raw_right_mask & (1u << 1)) != 0u) {
+                pad_entry.npad_buttons.raw |= btn::ZR;
+            }
+            if ((raw_right_mask & (1u << 2)) != 0u) {
+                pad_entry.npad_buttons.raw |= btn::StickR;
+            }
+        }
+        if (raw_right_wheel != 0 && std::abs(pad_entry.r_stick.y) < 4096) {
+            pad_entry.r_stick.y = std::clamp(raw_right_wheel, -1, 1) * 32767;
+        }
 
         if (pc_click_active && !pc_click_left_hand) {
             if ((pc_click_mask & 1u) != 0u) {
@@ -519,6 +534,21 @@ void NPad::RequestPadStateUpdate(Kernel::KernelCore& kernel, u64 aruid, Core::HI
             }
         }
 
+        if (raw_left_mask != 0u) {
+            if ((raw_left_mask & (1u << 0)) != 0u) {
+                pad_entry.npad_buttons.raw |= btn::L;
+            }
+            if ((raw_left_mask & (1u << 1)) != 0u) {
+                pad_entry.npad_buttons.raw |= btn::ZL;
+            }
+            if ((raw_left_mask & (1u << 2)) != 0u) {
+                pad_entry.npad_buttons.raw |= btn::StickL;
+            }
+        }
+        if (raw_left_wheel != 0 && std::abs(pad_entry.l_stick.y) < 4096) {
+            pad_entry.l_stick.y = std::clamp(raw_left_wheel, -1, 1) * 32767;
+        }
+
         if (pc_click_active && pc_click_left_hand) {
             if ((pc_click_mask & 1u) != 0u) {
                 pad_entry.npad_buttons.raw |= btn::L;
@@ -531,14 +561,18 @@ void NPad::RequestPadStateUpdate(Kernel::KernelCore& kernel, u64 aruid, Core::HI
 
     if (controller_type == Core::HID::NpadStyleIndex::JoyconLeft ||
         controller_type == Core::HID::NpadStyleIndex::JoyconDual) {
-        pad_entry.npad_buttons.left_sl.Assign(button_state.left_sl);
-        pad_entry.npad_buttons.left_sr.Assign(button_state.left_sr);
+        pad_entry.npad_buttons.left_sl.Assign(button_state.left_sl ||
+                                              ((raw_left_mask & (1u << 3)) != 0u));
+        pad_entry.npad_buttons.left_sr.Assign(button_state.left_sr ||
+                                              ((raw_left_mask & (1u << 4)) != 0u));
     }
 
     if (controller_type == Core::HID::NpadStyleIndex::JoyconRight ||
         controller_type == Core::HID::NpadStyleIndex::JoyconDual) {
-        pad_entry.npad_buttons.right_sl.Assign(button_state.right_sl);
-        pad_entry.npad_buttons.right_sr.Assign(button_state.right_sr);
+        pad_entry.npad_buttons.right_sl.Assign(button_state.right_sl ||
+                                               ((raw_right_mask & (1u << 3)) != 0u));
+        pad_entry.npad_buttons.right_sr.Assign(button_state.right_sr ||
+                                               ((raw_right_mask & (1u << 4)) != 0u));
     }
 
     if (controller_type == Core::HID::NpadStyleIndex::GameCube) {
@@ -553,6 +587,35 @@ void NPad::RequestPadStateUpdate(Kernel::KernelCore& kernel, u64 aruid, Core::HI
 
     if (pad_entry.npad_buttons.raw != Core::HID::NpadButton::None) {
         hid_core.SetLastActiveController(npad_id);
+    }
+
+    if (galaxy_active) {
+        if (npad_id == Core::HID::NpadIdType::Player1 ||
+            npad_id == Core::HID::NpadIdType::Handheld) {
+            const u64 raw_mask = static_cast<u64>(pad_entry.npad_buttons.raw);
+            const u32 p1_pc_mask = galaxy.GetP1RawPcButtons();
+            const auto cap_state = controller.device->GetCaptureButtons();
+            const bool using_jc2_opt = mouse_hub.HasAnyConnectedSensor(0);
+            bool gl_held = false;
+            bool gr_held = false;
+            galaxy.GetP1GripButtons(gl_held, gr_held);
+            const auto remapped = galaxy.RemapP1Buttons(
+                raw_mask, p1_pc_mask, using_jc2_opt, cap_state.capture != 0, gl_held, gr_held);
+            pad_entry.npad_buttons.raw = static_cast<btn>(remapped.npad_buttons);
+        } else if (npad_id == Core::HID::NpadIdType::Player2) {
+            const auto p2 = galaxy.PeekP2MouseButtons();
+            if (p2.connected && p2.on_surface) {
+                if ((p2.buttons & Common::Input::GalaxyRawBtn::Left) != 0u) {
+                    pad_entry.npad_buttons.raw |= btn::ZR;
+                }
+                if ((p2.buttons & Common::Input::GalaxyRawBtn::Right) != 0u) {
+                    pad_entry.npad_buttons.raw |= btn::A;
+                }
+                if (p2.spin_pulse_active) {
+                    pad_entry.npad_buttons.raw |= btn::Y;
+                }
+            }
+        }
     }
 }
 
@@ -1268,11 +1331,6 @@ void NPad::SetNpadExternals(std::shared_ptr<AppletResource> resource,
     applet_resource_holder.input_mutex = input_mutex;
 
     vibration_handler.SetSettingsService(settings);
-
-    for (auto& abstract_pad : abstracted_pads) {
-        abstract_pad.SetExternals(&applet_resource_holder, nullptr, nullptr, nullptr, nullptr,
-                                  &vibration_handler, &hid_core);
-    }
 }
 
 NPad::NpadControllerData& NPad::GetControllerFromHandle(
@@ -1420,32 +1478,6 @@ NpadVibration* NPad::GetVibrationHandler() {
     return &vibration_handler;
 }
 
-std::vector<NpadVibrationBase*> NPad::GetAllVibrationDevices() {
-    std::vector<NpadVibrationBase*> vibration_devices;
-
-    for (auto& abstract_pad : abstracted_pads) {
-        auto* left_device = abstract_pad.GetVibrationDevice(Core::HID::DeviceIndex::Left);
-        auto* right_device = abstract_pad.GetVibrationDevice(Core::HID::DeviceIndex::Right);
-        auto* n64_device = abstract_pad.GetGCVibrationDevice();
-        auto* gc_device = abstract_pad.GetGCVibrationDevice();
-
-        if (left_device != nullptr) {
-            vibration_devices.emplace_back(left_device);
-        }
-        if (right_device != nullptr) {
-            vibration_devices.emplace_back(right_device);
-        }
-        if (n64_device != nullptr) {
-            vibration_devices.emplace_back(n64_device);
-        }
-        if (gc_device != nullptr) {
-            vibration_devices.emplace_back(gc_device);
-        }
-    }
-
-    return vibration_devices;
-}
-
 NpadVibrationBase* NPad::GetVibrationDevice(const Core::HID::VibrationDeviceHandle& handle) {
     if (IsVibrationHandleValid(handle).IsError()) {
         return nullptr;
@@ -1454,12 +1486,13 @@ NpadVibrationBase* NPad::GetVibrationDevice(const Core::HID::VibrationDeviceHand
     const auto npad_index = NpadIdTypeToIndex(static_cast<Core::HID::NpadIdType>(handle.npad_id));
     const auto style_inde = static_cast<Core::HID::NpadStyleIndex>(handle.npad_type);
     if (style_inde == Core::HID::NpadStyleIndex::GameCube) {
-        return abstracted_pads[npad_index].GetGCVibrationDevice();
+        return &vibration_devices[npad_index].gc;
     }
     if (style_inde == Core::HID::NpadStyleIndex::N64) {
-        return abstracted_pads[npad_index].GetN64VibrationDevice();
+        return &vibration_devices[npad_index].n64;
     }
-    return abstracted_pads[npad_index].GetVibrationDevice(handle.device_index);
+    auto& devices = vibration_devices[npad_index];
+    return handle.device_index == Core::HID::DeviceIndex::Right ? &devices.right : &devices.left;
 }
 
 NpadN64VibrationDevice* NPad::GetN64VibrationDevice(
@@ -1473,7 +1506,7 @@ NpadN64VibrationDevice* NPad::GetN64VibrationDevice(
     if (style_inde != Core::HID::NpadStyleIndex::N64) {
         return nullptr;
     }
-    return abstracted_pads[npad_index].GetN64VibrationDevice();
+    return &vibration_devices[npad_index].n64;
 }
 
 NpadVibrationDevice* NPad::GetNSVibrationDevice(const Core::HID::VibrationDeviceHandle& handle) {
@@ -1488,7 +1521,8 @@ NpadVibrationDevice* NPad::GetNSVibrationDevice(const Core::HID::VibrationDevice
         return nullptr;
     }
 
-    return abstracted_pads[npad_index].GetVibrationDevice(handle.device_index);
+    auto& devices = vibration_devices[npad_index];
+    return handle.device_index == Core::HID::DeviceIndex::Right ? &devices.right : &devices.left;
 }
 
 NpadGcVibrationDevice* NPad::GetGcVibrationDevice(const Core::HID::VibrationDeviceHandle& handle) {
@@ -1501,21 +1535,30 @@ NpadGcVibrationDevice* NPad::GetGcVibrationDevice(const Core::HID::VibrationDevi
     if (style_inde != Core::HID::NpadStyleIndex::GameCube) {
         return nullptr;
     }
-    return abstracted_pads[npad_index].GetGCVibrationDevice();
+    return &vibration_devices[npad_index].gc;
 }
 
-void NPad::UpdateHandheldAbstractState() {
+void NPad::UpdateHandheldVibrationDevices() {
     std::scoped_lock lock{mutex};
-    abstracted_pads[NpadIdTypeToIndex(Core::HID::NpadIdType::Handheld)].Update();
+    UpdateVibrationDevices(NpadIdTypeToIndex(Core::HID::NpadIdType::Handheld));
 }
 
-void NPad::EnableAppletToGetInput(u64 aruid) {
-    std::scoped_lock lock{mutex};
-    std::scoped_lock shared_lock{*applet_resource_holder.shared_mutex};
+void NPad::UpdateVibrationDevices(std::size_t npad_index) {
+    auto& controller = *hid_core.GetEmulatedController(IndexToNpadIdType(npad_index));
+    auto& devices = vibration_devices[npad_index];
 
-    for (auto& abstract_pad : abstracted_pads) {
-        abstract_pad.EnableAppletToGetInput(aruid);
+    if (!controller.IsConnected()) {
+        devices.left.Unmount();
+        devices.right.Unmount();
+        devices.gc.Unmount();
+        devices.n64.Unmount();
+        return;
     }
+
+    devices.left.Mount(controller, Core::HID::DeviceIndex::Left, &vibration_handler);
+    devices.right.Mount(controller, Core::HID::DeviceIndex::Right, &vibration_handler);
+    devices.gc.Mount(controller, 0, &vibration_handler);
+    devices.n64.Mount(controller, &vibration_handler);
 }
 
 }

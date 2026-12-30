@@ -536,10 +536,17 @@ static inline bool IsTexturePixelFormatIntegerCached(Environment& env,
     return env.IsTexturePixelFormatInteger(GetTextureHandleCached(env, cbuf));
 }
 
+constexpr size_t MAX_HANDLE_RECURSION_DEPTH = 128;
+thread_local bool g_handle_depth_limited{};
+
 std::optional<ConstBufferAddr> Track(const IR::Value& value, Environment& env, const HostTranslateInfo& host_info, const IR::Block* block);
 static inline std::optional<ConstBufferAddr> TrackCached(const IR::Value& v, Environment& env, const HostTranslateInfo& host_info, const IR::Block* block) {
     if (const IR::Inst* key = v.TryInstRecursive()) {
         if (auto it = env.track_cache.find(key); it != env.track_cache.end()) return it->second;
+        if (env.track_searching.size() >= MAX_HANDLE_RECURSION_DEPTH) {
+            g_handle_depth_limited = true;
+            return std::nullopt;
+        }
         if (env.track_failed.contains(key) || !env.track_searching.insert(key).second) {
             return std::nullopt;
         }
@@ -605,8 +612,9 @@ std::optional<ConstBufferAddr> Track(const IR::Value& value, Environment& env, c
     while (!queue.empty()) {
         const IR::Inst* const inst{queue.front()};
         queue.pop();
-        if (const std::optional result = TryGetConstBuffer(inst, env, host_info, block)) {
-            return result;
+        const auto result = TryGetConstBuffer(inst, env, host_info, block);
+        if (g_handle_depth_limited || result) {
+            return g_handle_depth_limited ? std::nullopt : result;
         }
         if (inst->GetOpcode() == IR::Opcode::BitwiseOr32 &&
             (ReadsCbufAtDynamicOffset(inst->Arg(0)) || ReadsCbufAtDynamicOffset(inst->Arg(1)))) {
@@ -837,6 +845,11 @@ bool BuildHandleProgram(const IR::Value& value, std::vector<u32>& code, int& bud
     using Op = HandleOp;
     if (value.IsImmediate()) {
         return BuildHandleNode(value, code, budget, block);
+    }
+    if (static_cast<size_t>(g_handle_depth) >= MAX_HANDLE_RECURSION_DEPTH) {
+        g_handle_failure = value.InstRecursive()->GetOpcode();
+        g_handle_depth_limited = true;
+        return false;
     }
     const bool outermost = g_handle_depth++ == 0;
     if (outermost) {
@@ -1494,7 +1507,11 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
 TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const HostTranslateInfo& host_info) {
     ConstBufferAddr addr;
     if (IsBindless(inst)) {
+        g_handle_depth_limited = false;
         const std::optional<ConstBufferAddr> track_addr{TrackCached(inst.Arg(0), env, host_info, block)};
+        if (g_handle_depth_limited) {
+            throw NotImplementedException("Texture handle expression exceeds supported recursion depth");
+        }
 
         if (track_addr) {
             addr = *track_addr;
@@ -1503,6 +1520,9 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
             int budget = 4096;
             g_handle_failure = IR::Opcode::Void;
             bool built{g_handle_programs && BuildHandleProgram(inst.Arg(0), code, budget, block)};
+            if (g_handle_depth_limited) {
+                throw NotImplementedException("Texture handle expression exceeds supported recursion depth");
+            }
             IR::Value index{};
             const bool sampled{!IsStorageImageOpcode(IndexedInstruction(inst)) &&
                                inst.Flags<IR::TextureInstInfo>().type != TextureType::Buffer};
@@ -1518,6 +1538,9 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
                 g_handle_index_allowed = false;
                 index = built ? g_handle_index : IR::Value{};
                 g_handle_index = IR::Value{};
+                if (g_handle_depth_limited) {
+                    throw NotImplementedException("Texture handle expression exceeds supported recursion depth");
+                }
             }
             u32 select_count{};
             if (!built && g_handle_programs && sampled && handle_arrays_allowed &&
@@ -1547,6 +1570,9 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
                 }
                 g_handle_selects.clear();
             }
+            if (g_handle_depth_limited) {
+                throw NotImplementedException("Texture handle expression exceeds supported recursion depth");
+            }
             if (!built) {
                 if (g_bindless_allowed && !IsStorageImageOpcode(IndexedInstruction(inst)) &&
                     (!g_bindless_emulated || EmulatedTableSamples(inst))) {
@@ -1572,6 +1598,9 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
                     [&env, &host_info, block](const IR::Inst* candidate) {
                         return TryGetConstBuffer(candidate, env, host_info, block);
                     }, [&](IR::Value operand) { return ResolveConditionalHandle(operand, block); })};
+                if (g_handle_depth_limited) {
+                    throw NotImplementedException("Texture handle expression exceeds supported recursion depth");
+                }
                 if (!legacy) {
                     throw NotImplementedException("Failed to track bindless texture constant buffer (stopped at {}, budget {})",
                                                   g_handle_failure, budget);

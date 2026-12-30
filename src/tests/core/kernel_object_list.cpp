@@ -10,7 +10,7 @@
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/kernel/k_thread.h"
 #include "core/hle/kernel/kernel.h"
-#include "core/hle/service/os/process.h"
+#include "core/hle/service/os.h"
 #include "core/loader/loader.h"
 #include "tests/core/system_test_context.h"
 

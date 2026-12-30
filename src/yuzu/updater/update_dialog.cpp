@@ -11,12 +11,10 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QProcess>
-#include <QProcessEnvironment>
-#include <QPushButton>
-#include <QRadioButton>
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QTimer>
+#include <QUrl>
 #include <qdesktopservices.h>
 #include "common/logging.h"
 #include "common/scm_rev.h"
@@ -24,13 +22,12 @@
 #include "qt_common/abstract/progress.h"
 #include "qt_common/config/uisettings.h"
 #ifdef ENABLE_UPDATE_CHECKER
-#include "frontend_common/update_installer.h"
+#include "yuzu/updater/child_environment.h"
 #ifdef _WIN32
 #include "qt_common/util/compress.h"
 #endif
 #endif
 #include "download.h"
-#include "ui_update_dialog.h"
 #include "update_dialog.h"
 
 #include <QDesktopServices>
@@ -50,26 +47,20 @@ QString UpdateDialog::ChannelName(UpdateChecker::Channel channel) {
 
 UpdateDialog::UpdateDialog(const Common::Net::Release& release, UpdateChecker::Channel channel,
                            QWidget* parent)
-    : QDialog(parent), ui(new Ui::UpdateDialog) {
-    ui->setupUi(this);
+    : QmlDialog(parent) {
+    setObjectName(QStringLiteral("updateDialog"));
+    setWindowTitle(tr("Update Available"));
 
-    ui->version->setText(tr("%1 is available. You are running %2.\nUpdate channel: %3")
-                             .arg(QString::fromStdString(release.title),
-                                  QString::fromUtf8(Common::g_build_version),
-                                  ChannelName(channel)));
-    ui->url->setText(
-        tr("<a href=\"%1\">View on GitHub</a>").arg(QString::fromStdString(release.html_url)));
+    version_text = tr("%1 is available. You are running %2.\nUpdate channel: %3")
+                       .arg(QString::fromStdString(release.title),
+                            QString::fromUtf8(Common::g_build_version), ChannelName(channel));
+    release_url = QString::fromStdString(release.html_url);
 
     std::string text{release.body};
     if (auto pos = text.find("# Packages"); pos != std::string::npos) {
         text = text.substr(0, pos);
     }
-
-    ui->body->setMarkdown(QString::fromStdString(text));
-
-    ui->buttonBox->button(QDialogButtonBox::No)->setText(tr("Remind Me Later"));
-    auto* skip = ui->buttonBox->addButton(tr("Skip This Version"), QDialogButtonBox::ActionRole);
-    connect(skip, &QPushButton::clicked, this, [this] { done(SkipVersion); });
+    notes_text = QString::fromStdString(text);
 
 #ifdef ENABLE_UPDATE_CHECKER
     const auto platform =
@@ -77,68 +68,48 @@ UpdateDialog::UpdateDialog(const Common::Net::Release& release, UpdateChecker::C
 #else
     const std::string platform{Common::g_build_release_platform};
 #endif
-    const auto assets =
-        release.GetPlatformAssets(platform, Common::Net::CurrentLinuxPackage());
-
-    ui->buttonBox->button(QDialogButtonBox::Yes)
-        ->setText(assets.empty() ? tr("Open Release Page") : tr("Download"));
+    assets = release.GetPlatformAssets(platform, Common::Net::CurrentLinuxPackage());
 
     if (assets.empty()) {
-        ui->groupBox->setHidden(true);
         connect(this, &QDialog::accepted, this, [release]() {
             QDesktopServices::openUrl(QUrl{QString::fromStdString(release.html_url)});
         });
-    } else if (assets.size() == 1) {
-        ui->groupBox->setHidden(true);
-        m_asset = assets[0];
-
-        connect(this, &QDialog::accepted, this, &UpdateDialog::Download);
     } else {
-        u32 i = 0;
-        for (const Common::Net::Asset& a : assets) {
-            QRadioButton* r = new QRadioButton(tr(a.name.c_str()), this);
-            connect(r, &QRadioButton::toggled, this, [a, this](bool checked) {
-                if (checked)
-                    m_asset = a;
-            });
-
-            if (i == 0)
-                r->setChecked(true);
-            ++i;
-
-            ui->radioButtons->addWidget(r);
-        }
-
+        m_asset = assets[0];
         connect(this, &QDialog::accepted, this, &UpdateDialog::Download);
     }
+
+    LoadQml(QUrl{QStringLiteral("qrc:/qml/UpdateAvailable.qml")});
+    resize(size().expandedTo(QSize(655, 551)));
 }
 
-UpdateDialog::~UpdateDialog() {
-    delete ui;
+UpdateDialog::~UpdateDialog() = default;
+
+QStringList UpdateDialog::assetNames() const {
+    QStringList names;
+    if (assets.size() > 1) {
+        for (const auto& asset : assets) {
+            names.append(QString::fromStdString(asset.name));
+        }
+    }
+    return names;
+}
+
+void UpdateDialog::setAssetIndex(int value) {
+    if (value < 0 || value >= static_cast<int>(assets.size()) || value == asset_index) {
+        return;
+    }
+    asset_index = value;
+    m_asset = assets[static_cast<std::size_t>(value)];
+    emit assetIndexChanged();
+}
+
+void UpdateDialog::skipVersion() {
+    done(SkipVersion);
 }
 
 #if defined(ENABLE_UPDATE_CHECKER) && defined(__linux__)
 void UpdateDialog::Restart(QWidget* window, const QString& target) {
-    auto environment = QProcessEnvironment::systemEnvironment();
-    const auto app_dir = environment.value(QStringLiteral("APPDIR"));
-    if (!app_dir.isEmpty()) {
-        for (const auto& key : environment.keys()) {
-            const auto value = environment.value(key);
-            if (!value.contains(app_dir)) {
-                continue;
-            }
-            const auto stripped = UpdateInstaller::StripPathListEntries(value.toStdString(),
-                                                                        app_dir.toStdString());
-            if (stripped.empty()) {
-                environment.remove(key);
-            } else {
-                environment.insert(key, QString::fromStdString(stripped));
-            }
-        }
-    }
-    for (const auto& key : {"APPDIR", "APPIMAGE", "ARGV0", "OWD"}) {
-        environment.remove(QString::fromLatin1(key));
-    }
 
     QProcess process;
     process.setProgram(QStringLiteral("/bin/sh"));
@@ -148,7 +119,7 @@ void UpdateDialog::Restart(QWidget* window, const QString& target) {
                         "sleep 0.2; i=$((i+1)); done; kill -0 \"$1\" 2>/dev/null && exit 0; "
                         "exec \"$2\""),
          QStringLiteral("sh"), QString::number(QCoreApplication::applicationPid()), target});
-    process.setProcessEnvironment(environment);
+    process.setProcessEnvironment(UpdateInstaller::ChildEnvironment());
     if (!process.startDetached()) {
         LOG_ERROR(Frontend, "Could not start the restart helper for {}", target.toStdString());
         QtCommon::Frontend::Critical(tr("Failed to restart"),

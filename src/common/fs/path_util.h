@@ -65,8 +65,6 @@ enum EmuPath {
     LichiiDir,
     LichiiConfigDir,
     LichiiCacheDir,
-
-    RyujinxDir,
 };
 
 [[nodiscard]] bool ValidatePath(const std::filesystem::path& path);

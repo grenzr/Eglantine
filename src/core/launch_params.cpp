@@ -18,7 +18,7 @@
 #include "common/string_util.h"
 #include "common/scm_rev.h"
 #include "core/core.h"
-#include "core/hle/service/acc/profile_manager.h"
+#include "core/hle/service/acc.h"
 #include "core/launch_params.h"
 
 #undef _UNICODE
@@ -72,7 +72,6 @@ LaunchParams Parse(Core::System* system, int argc, char *argv[], wchar_t *argv_w
         {"version", no_argument, 0, 'v'},
         {"input-profile", required_argument, 0, 'i'},
         {"null-render", no_argument, 0, 'n'},
-        {"singlecore", no_argument, 0, 's'},
         {"filter", no_argument, 0, 'x'},
         {"release", no_argument, 0, 'R'},
         {"mcp", no_argument, 0, 'M'},
@@ -94,6 +93,7 @@ LaunchParams Parse(Core::System* system, int argc, char *argv[], wchar_t *argv_w
         {"setup", no_argument, 0, 0x10a},
         {"mcp-address", required_argument, 0, 0x10b},
         {"quickstart", no_argument, 0, 0x10c},
+        {"set", required_argument, 0, 0x10d},
         {0, 0, 0, 0},
         // clang-format on
     };
@@ -108,7 +108,7 @@ LaunchParams Parse(Core::System* system, int argc, char *argv[], wchar_t *argv_w
     }
 
     while (optind < argc) {
-        if (int arg = getopt_long(argc, argv, "d::c:fhg:m:p:u:vi:nsx", long_options, &option_index); arg != -1) {
+        if (int arg = getopt_long(argc, argv, "d::c:fhg:m:p:u:vi:nx", long_options, &option_index); arg != -1) {
             switch (arg) {
             case 'd':
                 p.enable_gdbstub = true;
@@ -152,6 +152,8 @@ LaunchParams Parse(Core::System* system, int argc, char *argv[], wchar_t *argv_w
                 break;
             case 0x10c:
                 p.quickstart = true;
+                break;
+            case 0x10d:
                 break;
             case 'R':
                 break;
@@ -261,9 +263,6 @@ LaunchParams Parse(Core::System* system, int argc, char *argv[], wchar_t *argv_w
             case 'n':
                 p.force_null_render = true;
                 break;
-            case 's':
-                p.force_single_core = true;
-                break;
             case 'x':
                 if (optind < argc) {
                     p.log_filter = argv[optind];
@@ -325,6 +324,7 @@ std::string HelpText(std::string_view argv0) {
         "--hlaunch             Qt frontend: open the homebrew menu (hbl.nsp)\n"
         "--setup               Qt frontend: open the initial setup applet\n"
         "--quickstart          Qt frontend: open the Quick Start guide\n"
+        "--set <name>=<value>  Set a launch switch for this run only, repeatable\n"
         "--mcp                 Start the built-in MCP server\n"
         "--mcp-port <port>     MCP server port (default 6544), implies --mcp\n"
         "--mcp-address <addr>  MCP listening address (default 127.0.0.1), implies --mcp;\n"
@@ -388,9 +388,6 @@ void ApplyLaunchParams(LaunchParams const& lp) noexcept {
     }
     if (lp.override_gdb_port.has_value()) {
         Settings::values.gdbstub_port = *lp.override_gdb_port;
-    }
-    if (lp.force_single_core) {
-        Settings::values.use_multi_core = false;
     }
     if (lp.force_null_render) {
         Settings::values.renderer_backend = Settings::RendererBackend::Null;

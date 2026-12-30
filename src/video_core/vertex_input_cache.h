@@ -47,7 +47,7 @@ struct VertexInputKey {
 template <typename State>
 class VertexInputCache {
 public:
-    static constexpr size_t NumEntries = 256;
+    static constexpr size_t NumEntries = 1024;
 
     [[nodiscard]] std::shared_ptr<const State> Find(const VertexInputKey& key, u64 hash) const {
         if (entries.empty()) {

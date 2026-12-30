@@ -7,7 +7,7 @@
 #include <numbers>
 #include <ranges>
 
-#include "audio_core/adsp/apps/audio_renderer/command_list_processor.h"
+#include "audio_core/adsp/apps/audio_renderer.h"
 #include "audio_core/renderer/command/effect/reverb.h"
 #include <ranges>
 

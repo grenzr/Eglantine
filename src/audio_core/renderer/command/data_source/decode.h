@@ -6,8 +6,7 @@
 #include <array>
 #include <span>
 
-#include "audio_core/common/common.h"
-#include "audio_core/common/wave_buffer.h"
+#include "audio_core/common.h"
 #include "audio_core/renderer/voice/voice_state.h"
 #include "common/common_types.h"
 

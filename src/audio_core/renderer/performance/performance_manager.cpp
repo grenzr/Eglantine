@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "audio_core/renderer/behavior/behavior_info.h"
-#include "audio_core/renderer/memory/memory_pool_info.h"
+#include "audio_core/renderer/memory.h"
 #include "audio_core/renderer/performance/performance_manager.h"
 #include "common/common_funcs.h"
 

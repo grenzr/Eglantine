@@ -9,16 +9,19 @@
 
 #pragma once
 
-#include <QLabel>
-#include <QLineEdit>
-#include <QList>
+#include <memory>
+#include <optional>
+#include <string>
+
 #include <QPersistentModelIndex>
-#include <QPushButton>
+#include <QPoint>
+#include <QQuickWidget>
 #include <QStandardItemModel>
 #include <QString>
-#include <QVBoxLayout>
+#include <QStringList>
+#include <QTimer>
+#include <QVariantList>
 #include <QVector>
-#include <QWidget>
 
 #include "common/common_types.h"
 #include "core/core.h"
@@ -27,38 +30,19 @@
 #include "qt_common/game_list/model.h"
 #include "qt_common/util/game.h"
 
-class QVariantAnimation;
-class QColor;
-
-class GameCard;
-class GameListModel;
-class GameTree;
-class GameGrid;
-class FlatGameList;
-class GameListSearchField;
 class ControllerNavigation;
-class GameListWorker;
-class GameListDir;
+class FlatGameList;
+class GameDetailsModel;
+class GameRowsModel;
+class HomeBackground;
+class HomeCustomizeModel;
 class MainWindow;
-enum class AmLaunchType;
+class QMenu;
+class QThreadPool;
+class SettingsTheme;
+struct GameDetailsInfo;
 enum class StartGameType;
 
-class GameCarousel;
-class GameDetailsPanel;
-struct GameDetailsInfo;
-class HomeBackground;
-class HomeCustomizePanel;
-class HomeSidePanel;
-class HomeSurface;
-class HomeViewTransition;
-class QHBoxLayout;
-class QPropertyAnimation;
-class QThreadPool;
-class QTimer;
-class QToolButton;
-struct GameDetailsInfo;
-
-class QAbstractItemView;
 namespace Core {
 class System;
 }
@@ -78,8 +62,39 @@ enum class DumpRomFSTarget {
     SDMC,
 };
 
-class GameList : public QWidget {
+class GameList : public QQuickWidget {
     Q_OBJECT
+
+    Q_PROPERTY(QObject* treeRows READ TreeRows CONSTANT)
+    Q_PROPERTY(QObject* flatRows READ FlatRows CONSTANT)
+    Q_PROPERTY(QObject* background READ Background CONSTANT)
+    Q_PROPERTY(QObject* details READ Details CONSTANT)
+    Q_PROPERTY(QObject* customize READ Customize CONSTANT)
+    Q_PROPERTY(int mode READ Mode NOTIFY viewChanged)
+    Q_PROPERTY(int appearance READ Appearance NOTIFY appearanceChanged)
+    Q_PROPERTY(int iconSize READ IconSize NOTIFY appearanceChanged)
+    Q_PROPERTY(int minIconSize READ MinIconSize NOTIFY appearanceChanged)
+    Q_PROPERTY(int maxIconSize READ MaxIconSize NOTIFY appearanceChanged)
+    Q_PROPERTY(bool fixedIconSize READ FixedIconSize NOTIFY appearanceChanged)
+    Q_PROPERTY(bool showNames READ ShowNames NOTIFY appearanceChanged)
+    Q_PROPERTY(bool showPath READ ShowPath NOTIFY appearanceChanged)
+    Q_PROPERTY(bool borders READ Borders NOTIFY appearanceChanged)
+    Q_PROPERTY(bool cartridge READ Cartridge NOTIFY appearanceChanged)
+    Q_PROPERTY(bool bannerBackground READ BannerBackground NOTIFY appearanceChanged)
+    Q_PROPERTY(bool backgroundActive READ BackgroundActive NOTIFY appearanceChanged)
+    Q_PROPERTY(QVariantList columns READ Columns NOTIFY appearanceChanged)
+    Q_PROPERTY(QString filterText READ FilterText WRITE setFilterText NOTIFY filterChanged)
+    Q_PROPERTY(bool filterVisible READ FilterVisible NOTIFY filterVisibleChanged)
+    Q_PROPERTY(int visibleResults READ VisibleResults NOTIFY resultsChanged)
+    Q_PROPERTY(int totalResults READ TotalResults NOTIFY resultsChanged)
+    Q_PROPERTY(bool populating READ IsPopulating NOTIFY populatingChanged)
+    Q_PROPERTY(QString sortLabel READ SortLabel NOTIFY sortChanged)
+    Q_PROPERTY(bool sortDescending READ SortDescending NOTIFY sortChanged)
+    Q_PROPERTY(bool detailsOpen READ DetailsOpen NOTIFY panelsChanged)
+    Q_PROPERTY(bool customizeOpen READ CustomizeOpen NOTIFY panelsChanged)
+    Q_PROPERTY(int detailsWidth READ DetailsWidth NOTIFY panelsChanged)
+    Q_PROPERTY(int customizeWidth READ CustomizeWidth NOTIFY panelsChanged)
+    Q_PROPERTY(QString controllerHints READ ControllerHints NOTIFY controllerHintsChanged)
 
 public:
     explicit GameList(std::shared_ptr<FileSys::VfsFilesystem> vfs_,
@@ -114,6 +129,65 @@ public:
     void ShowGameDetailsForPath(const QString& path);
     QString FindGamePathByProgramId(u64 program_id) const;
 
+    [[nodiscard]] QObject* TreeRows() const;
+    [[nodiscard]] QObject* FlatRows() const;
+    [[nodiscard]] QObject* Background() const;
+    [[nodiscard]] QObject* Details() const;
+    [[nodiscard]] QObject* Customize() const;
+    [[nodiscard]] int Mode() const;
+    [[nodiscard]] int Appearance() const {
+        return appearance;
+    }
+    [[nodiscard]] int IconSize() const;
+    [[nodiscard]] int MinIconSize() const;
+    [[nodiscard]] int MaxIconSize() const;
+    [[nodiscard]] bool FixedIconSize() const;
+    [[nodiscard]] bool ShowNames() const;
+    [[nodiscard]] bool ShowPath() const;
+    [[nodiscard]] bool Borders() const;
+    [[nodiscard]] bool Cartridge() const;
+    [[nodiscard]] bool BannerBackground() const;
+    [[nodiscard]] bool BackgroundActive() const;
+    [[nodiscard]] QVariantList Columns() const;
+    [[nodiscard]] QString FilterText() const {
+        return filter_text;
+    }
+    void setFilterText(const QString& text);
+    [[nodiscard]] bool FilterVisible() const {
+        return filter_visible;
+    }
+    [[nodiscard]] int VisibleResults() const;
+    [[nodiscard]] int TotalResults() const;
+    [[nodiscard]] QString SortLabel() const;
+    [[nodiscard]] bool SortDescending() const;
+    [[nodiscard]] bool DetailsOpen() const {
+        return details_open;
+    }
+    [[nodiscard]] bool CustomizeOpen() const {
+        return customize_open;
+    }
+    [[nodiscard]] int DetailsWidth() const;
+    [[nodiscard]] int CustomizeWidth() const;
+    [[nodiscard]] QString ControllerHints() const;
+
+    Q_INVOKABLE void activate(int row);
+    Q_INVOKABLE void clicked(int row, qreal x, qreal y);
+    Q_INVOKABLE void pressedEmpty();
+    Q_INVOKABLE void contextMenu(int row, qreal x, qreal y);
+    Q_INVOKABLE bool handleKey(int key, int row);
+    Q_INVOKABLE void setCurrentRow(int row);
+    Q_INVOKABLE void searchAccepted();
+    Q_INVOKABLE void requestMode(int mode);
+    Q_INVOKABLE void requestIconSize(int size);
+    Q_INVOKABLE void setFixedIconSize(bool fixed);
+    Q_INVOKABLE void toggleShowNames();
+    Q_INVOKABLE void sortMenu(qreal x, qreal y);
+    Q_INVOKABLE void toggleCustomize();
+    Q_INVOKABLE void closeDetails();
+    Q_INVOKABLE void closeCustomize();
+    Q_INVOKABLE void panelWidthChosen(bool details_panel, int width);
+    Q_INVOKABLE void revealInFileManager(const QString& path);
+
 public slots:
     void SetNupConversionRunning(bool running);
     void SetNxToolRunning(bool running);
@@ -136,6 +210,7 @@ signals:
     void RemovePlayTimeRequested(u64 program_id);
     void SetPlayTimeRequested(u64 program_id);
     void DumpRomFSRequested(u64 program_id, const std::string& game_path, DumpRomFSTarget target);
+    void DumpExeFSRequested(u64 program_id, const std::string& game_path);
     void VerifyIntegrityRequested(const std::string& game_path);
     void ConvertToNupRequested(const std::string& game_path);
     void ExtractNupRequested(const std::string& game_path);
@@ -161,120 +236,117 @@ signals:
     void GameIconSizeRequested(u32 size);
     void ShowGameNameToggleRequested();
 
-private slots:
-    void OnTextChanged(const QString& new_text);
-    void OnPopulatingCompleted(const QStringList& watch_list);
+    void viewChanged();
+    void appearanceChanged();
+    void filterChanged();
+    void filterVisibleChanged();
+    void resultsChanged();
+    void populatingChanged();
+    void sortChanged();
+    void panelsChanged();
+    void controllerHintsChanged();
+    void currentRowRequested(int row);
+    void filterFocusRequested();
+    void viewFocusRequested();
+    void bannerRefreshRequested();
+
+protected:
+    bool eventFilter(QObject* obj, QEvent* event) override;
+    void changeEvent(QEvent* event) override;
+    void dragEnterEvent(QDragEnterEvent* event) override;
+    void dragMoveEvent(QDragMoveEvent* event) override;
+    void dragLeaveEvent(QDragLeaveEvent* event) override;
+    void dropEvent(QDropEvent* event) override;
 
 private:
-    void SetupViews();
-    void SyncBar();
-    void SetupScrollAnimation();
-    bool eventFilter(QObject* obj, QEvent* event) override;
-    void changeEvent(QEvent*) override;
-    void resizeEvent(QResizeEvent* event) override;
-
-    void ValidateEntry(const QModelIndex& item);
-
-    void ToggleFavorite(u64 program_id);
-
-    void PopupContextMenu(const QPoint& menu_location);
-    void AddGamePopup(QMenu& context_menu, u64 program_id, const std::string& path);
-    void AddCustomDirPopup(QMenu& context_menu, QModelIndex selected);
-    void AddPermDirPopup(QMenu& context_menu, QModelIndex selected);
-    void AddFavoritesPopup(QMenu& context_menu);
-
-    void RetranslateUI();
-
+    void OnPopulatingCompleted(const QStringList& watch_list);
     void SetupCustomization();
     void SetupGameDetails();
-    QPropertyAnimation* MakeSlideAnimation(QWidget* panel);
-    void SlidePanel(QWidget* panel, QPropertyAnimation* animation, int width);
-    void SetupPanelResize(HomeSidePanel* panel, QPropertyAnimation* animation,
-                          Settings::Setting<u32, true>& setting);
+    void ApplyBackground(int kind);
+    void ApplySort();
+    void Touch();
+    void ApplyFilter();
+    void SyncCurrentRow();
+
+    [[nodiscard]] GameRowsModel* ActiveRows() const;
+    [[nodiscard]] QModelIndex SourceAt(int row) const;
+    [[nodiscard]] int RowFor(const QModelIndex& source) const;
+
+    void ValidateEntry(const QModelIndex& item);
+    void ToggleFavorite(const UISettings::GameEntry& entry);
+    void RememberGame(const QModelIndex& index);
+    bool RestoreSelectedGame(bool show_details);
+
+    void PopupContextMenu(const QPersistentModelIndex& selected, const QPoint& global_pos);
+    void FillMenu(QMenu& menu, const char* name, const QPersistentModelIndex& selected);
+    void RunCommand(int command, const QPersistentModelIndex& selected);
+    void MoveDirectory(const QPersistentModelIndex& selected, int delta);
+    void ExecMenu(QMenu& menu, const QPoint& global_pos);
+    void ExpandParent(const QModelIndex& index);
+
     void OnItemClicked(const QModelIndex& index);
     void UpdateGameIcon(u64 program_id);
-    QModelIndex FindGame(const QString& path) const;
+    QModelIndex FindGame(const QString& path, std::optional<u64> program_id = {}) const;
     bool RevealPendingGame();
     void SetHomeBackground(const QString& path);
     void RemoveRecentBackground(const QString& path);
-    void UpdateViewTransparency();
     void LoadGameDetailsExtras(u64 program_id, const QString& path);
     GameDetailsInfo MakeDetailsInfo(const QModelIndex& selected, bool with_icon = true) const;
     void ApplyDisabledAddOns(u64 program_id, const QString& path, const QStringList& disabled);
     void RefreshAddOnsRow(u64 program_id, const QString& path);
-    void UpdateControllerHints();
-    void UpdatePanelPlacement();
-
-    friend class GameListSearchField;
 
     std::shared_ptr<FileSys::VfsFilesystem> vfs;
     FileSys::ManualContentProvider* provider;
-    GameListSearchField* search_field = nullptr;
-    MainWindow* main_window = nullptr;
-    QHBoxLayout* outer_layout = nullptr;
-    HomeSurface* surface = nullptr;
-    HomeViewTransition* view_transition = nullptr;
-    FlatGameList* flat_model = nullptr;
-    QVBoxLayout* layout = nullptr;
-    HomeBackground* background = nullptr;
-    HomeCustomizePanel* customize_panel = nullptr;
-    QPropertyAnimation* customize_animation = nullptr;
-    QToolButton* customize_button = nullptr;
-    GameDetailsPanel* details_panel = nullptr;
-    QPropertyAnimation* details_animation = nullptr;
-    QSpacerItem* customize_panel_space = nullptr;
-    QSpacerItem* details_panel_space = nullptr;
-    QPersistentModelIndex details_index;
-    QTimer* details_timer = nullptr;
-    QPersistentModelIndex clicked_index;
-    QPoint clicked_global_pos;
-    QTimer* double_click_timer = nullptr;
-    QThreadPool* details_pool = nullptr;
-    QLabel* controller_hints = nullptr;
-    bool controller_used = false;
-    bool panels_overlay = false;
-    QString pending_details_path;
-
-    GameTree* tree_view = nullptr;
-    GameGrid* grid_view = nullptr;
-    GameCarousel* carousel_view = nullptr;
-    GameListModel* item_model = nullptr;
-    Settings::GameListMode game_list_mode;
-
-    ControllerNavigation* controller_navigation = nullptr;
-
-    QVariantAnimation* vertical_scroll = nullptr;
-    QVariantAnimation* horizontal_scroll = nullptr;
-    int vertical_scroll_target = 0;
-    int horizontal_scroll_target = 0;
-
+    MainWindow* main_window;
+    SettingsTheme* theme;
+    GameListModel* item_model;
+    FlatGameList* flat_model;
+    GameRowsModel* tree_rows;
+    GameRowsModel* flat_rows;
+    HomeBackground* background;
+    GameDetailsModel* details;
+    HomeCustomizeModel* customize;
+    ControllerNavigation* controller_navigation;
+    QThreadPool* details_pool;
     const PlayTime::PlayTimeManager& play_time_manager;
     Core::System& system;
 
-    bool m_isTreeMode = true;
-    bool m_populating = false;
-    bool nup_conversion_running{};
-    bool nx_tool_running{};
-    QAbstractItemView* m_currentView = nullptr;
+    QTimer details_timer;
+    QTimer double_click_timer;
+    QPersistentModelIndex details_index;
+    QPersistentModelIndex current_index;
+    QPersistentModelIndex clicked_index;
+    QPoint clicked_global_pos;
+    QString pending_details_path;
+    QString filter_text;
+    Settings::GameListMode game_list_mode;
+    int appearance = 0;
+    bool details_open = false;
+    bool initial_scan = true;
+    bool customize_open = false;
+    bool filter_visible = true;
+    bool controller_used = false;
+    bool populating = false;
+    bool drag_forwarded = false;
+    bool nup_conversion_running = false;
+    bool nx_tool_running = false;
 };
 
-class GameListPlaceholder : public QWidget {
+class GameListPlaceholder : public QQuickWidget {
     Q_OBJECT
+
 public:
     explicit GameListPlaceholder(MainWindow* parent = nullptr);
-    ~GameListPlaceholder();
+    ~GameListPlaceholder() override;
+
+    Q_INVOKABLE void requestAddDirectory();
 
 signals:
     void AddDirectory();
 
 protected:
-    void mouseDoubleClickEvent(QMouseEvent* event) override;
+    void changeEvent(QEvent* event) override;
 
 private:
-    void changeEvent(QEvent* event) override;
-    void RetranslateUI();
-
-    QVBoxLayout* layout = nullptr;
-    QLabel* image = nullptr;
-    QLabel* text = nullptr;
+    SettingsTheme* theme;
 };

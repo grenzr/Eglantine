@@ -7,6 +7,7 @@
 
 #include "common/frame_capture_list.h"
 #include "common/logging.h"
+#include "common/switches.h"
 
 namespace Common::FrameCapture {
 
@@ -37,7 +38,7 @@ namespace {
 
 const std::vector<u64>& List() {
     static const std::vector<u64> list = [] {
-        const char* value = std::getenv("EDEN_NX2_FRAME_CAPTURE_AT");
+        const char* value = Common::Switch::Get("EDEN_NX2_FRAME_CAPTURE_AT");
         return value != nullptr ? ParseList(value) : std::vector<u64>{};
     }();
     return list;
@@ -52,13 +53,13 @@ bool Listed(u64 present) {
 
 bool Periodic() {
     static const bool periodic = [] {
-        const char* at = std::getenv("EDEN_NX2_FRAME_CAPTURE_AT");
+        const char* at = Common::Switch::Get("EDEN_NX2_FRAME_CAPTURE_AT");
         const bool at_supplied = at != nullptr && at[0] != '\0';
         if (at_supplied && List().empty()) {
             LOG_WARNING(Core, "EDEN_NX2_FRAME_CAPTURE_AT=\"{}\" has no valid present numbers", at);
         }
-        return !at_supplied || std::getenv("EDEN_NX2_FRAME_CAPTURE_EVERY") != nullptr ||
-               std::getenv("EDEN_NX2_FRAME_CAPTURE_RANGE") != nullptr;
+        return !at_supplied || Common::Switch::Get("EDEN_NX2_FRAME_CAPTURE_EVERY") != nullptr ||
+               Common::Switch::Get("EDEN_NX2_FRAME_CAPTURE_RANGE") != nullptr;
     }();
     return periodic;
 }

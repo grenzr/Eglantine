@@ -13,7 +13,7 @@
 - `src/core/hle/nvn/sdk_device_info.cpp`, `sdk_dlss_layout.cpp`,
   `sdk_impl_table.cpp` and headers
 - Shared ABI files under `src/video_core/nvn/`: `nvn_types.h`,
-  `nvn_enums.inc`, `nvn_functions.inc`, `nvn_signatures.inc`,
+  `nvn_functions.inc`, `.patch/xspe`,
   `guest_layouts.h`, `state_layouts.h`
 
 ## Behavior and risk
@@ -41,6 +41,8 @@ mostly on fake sinks, fake guest memory and captured layout bytes.
   builder flags, queue memory and finish, window slots/crop/defaults, program
   shader refusal, SDK proc-name table. Some tests use
   `EDEN_NX2_MAX_FRAMES_IN_FLIGHT`.
+- `src/tests/nvn/guest_wait_deadline.cpp`: `[nvn]` fence wait limits that grow by
+  the replay's shader compile time, polls that keep their limit.
 - `src/tests/nvn/hle_device.cpp`: `[nvn][hle][hle-device]` `nv::InitializeGraphics`,
   `nv::FinalizeGraphics`, device finalize/debug/domain id/fast-clear and
   no-op/query handlers.

@@ -12,6 +12,8 @@
 
 namespace Kernel::Svc {
 
+#include "core/hle/kernel/svc_version.inc"
+
 constexpr inline u32 ConvertToSvcMajorVersion(u32 sdk) {
     return sdk + 4;
 }
@@ -45,13 +47,11 @@ constexpr inline u32 GetKernelMinorVersion(u32 encoded) {
     return decltype(KernelVersion::minor_version)::ExtractValue(encoded);
 }
 
-constexpr inline u32 RequiredKernelMajorVersion = 3;
-constexpr inline u32 RequiredKernelMinorVersion = 0;
 constexpr inline u32 RequiredKernelVersion =
     EncodeKernelVersion(RequiredKernelMajorVersion, RequiredKernelMinorVersion);
 
-constexpr inline u32 SupportedKernelMajorVersion = ConvertToSvcMajorVersion(22);
-constexpr inline u32 SupportedKernelMinorVersion = ConvertToSvcMinorVersion(2);
+constexpr inline u32 SupportedKernelMajorVersion = ConvertToSvcMajorVersion(SupportedSdkMajorVersion);
+constexpr inline u32 SupportedKernelMinorVersion = ConvertToSvcMinorVersion(SupportedSdkMinorVersion);
 constexpr inline u32 SupportedKernelVersion =
     EncodeKernelVersion(SupportedKernelMajorVersion, SupportedKernelMinorVersion);
 

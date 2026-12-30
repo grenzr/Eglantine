@@ -240,7 +240,7 @@ bool InterpreterVisitor::LDAR(Imm<2> sz, Reg Rn, Reg Rt) {
 
 bool InterpreterVisitor::LDR_lit_gen(bool opc_0, Imm<19> imm19, Reg Rt) {
     const size_t size = opc_0 == 0 ? 4 : 8;
-    const s64 offset = Dynarmic::concatenate(imm19, Imm<2>{0}).SignExtend<s64>();
+    const s64 offset = concatenate(imm19, Imm<2>{0}).SignExtend<s64>();
     const u64 address = this->GetPc() + offset;
 
     u64 data = 0;
@@ -522,7 +522,7 @@ bool InterpreterVisitor::SIMDImmediate(bool wback, bool postindex, size_t scale,
 
 bool InterpreterVisitor::STR_imm_fpsimd_1(Imm<2> size, Imm<1> opc_1, Imm<9> imm9,
                                           bool not_postindex, Reg Rn, Vec Vt) {
-    const size_t scale = Dynarmic::concatenate(opc_1, size).ZeroExtend<size_t>();
+    const size_t scale = concatenate(opc_1, size).ZeroExtend<size_t>();
     if (scale > 4) {
         return false;
     }
@@ -536,7 +536,7 @@ bool InterpreterVisitor::STR_imm_fpsimd_1(Imm<2> size, Imm<1> opc_1, Imm<9> imm9
 
 bool InterpreterVisitor::STR_imm_fpsimd_2(Imm<2> size, Imm<1> opc_1, Imm<12> imm12, Reg Rn,
                                           Vec Vt) {
-    const size_t scale = Dynarmic::concatenate(opc_1, size).ZeroExtend<size_t>();
+    const size_t scale = concatenate(opc_1, size).ZeroExtend<size_t>();
     if (scale > 4) {
         return false;
     }
@@ -550,7 +550,7 @@ bool InterpreterVisitor::STR_imm_fpsimd_2(Imm<2> size, Imm<1> opc_1, Imm<12> imm
 
 bool InterpreterVisitor::LDR_imm_fpsimd_1(Imm<2> size, Imm<1> opc_1, Imm<9> imm9,
                                           bool not_postindex, Reg Rn, Vec Vt) {
-    const size_t scale = Dynarmic::concatenate(opc_1, size).ZeroExtend<size_t>();
+    const size_t scale = concatenate(opc_1, size).ZeroExtend<size_t>();
     if (scale > 4) {
         return false;
     }
@@ -564,7 +564,7 @@ bool InterpreterVisitor::LDR_imm_fpsimd_1(Imm<2> size, Imm<1> opc_1, Imm<9> imm9
 
 bool InterpreterVisitor::LDR_imm_fpsimd_2(Imm<2> size, Imm<1> opc_1, Imm<12> imm12, Reg Rn,
                                           Vec Vt) {
-    const size_t scale = Dynarmic::concatenate(opc_1, size).ZeroExtend<size_t>();
+    const size_t scale = concatenate(opc_1, size).ZeroExtend<size_t>();
     if (scale > 4) {
         return false;
     }
@@ -577,7 +577,7 @@ bool InterpreterVisitor::LDR_imm_fpsimd_2(Imm<2> size, Imm<1> opc_1, Imm<12> imm
 }
 
 bool InterpreterVisitor::STUR_fpsimd(Imm<2> size, Imm<1> opc_1, Imm<9> imm9, Reg Rn, Vec Vt) {
-    const size_t scale = Dynarmic::concatenate(opc_1, size).ZeroExtend<size_t>();
+    const size_t scale = concatenate(opc_1, size).ZeroExtend<size_t>();
     if (scale > 4) {
         return false;
     }
@@ -590,7 +590,7 @@ bool InterpreterVisitor::STUR_fpsimd(Imm<2> size, Imm<1> opc_1, Imm<9> imm9, Reg
 }
 
 bool InterpreterVisitor::LDUR_fpsimd(Imm<2> size, Imm<1> opc_1, Imm<9> imm9, Reg Rn, Vec Vt) {
-    const size_t scale = Dynarmic::concatenate(opc_1, size).ZeroExtend<size_t>();
+    const size_t scale = concatenate(opc_1, size).ZeroExtend<size_t>();
     if (scale > 4) {
         return false;
     }
@@ -720,7 +720,7 @@ bool InterpreterVisitor::SIMDOffset(size_t scale, u8 shift, Imm<1> opc_0, Reg Rm
 bool InterpreterVisitor::STR_reg_fpsimd(Imm<2> size, Imm<1> opc_1, Reg Rm, Imm<3> option, bool S,
                                         Reg Rn, Vec Vt) {
     const Imm<1> opc_0{0};
-    const size_t scale = Dynarmic::concatenate(opc_1, size).ZeroExtend<size_t>();
+    const size_t scale = concatenate(opc_1, size).ZeroExtend<size_t>();
     if (scale > 4) {
         return false;
     }
@@ -734,7 +734,7 @@ bool InterpreterVisitor::STR_reg_fpsimd(Imm<2> size, Imm<1> opc_1, Reg Rm, Imm<3
 bool InterpreterVisitor::LDR_reg_fpsimd(Imm<2> size, Imm<1> opc_1, Reg Rm, Imm<3> option, bool S,
                                         Reg Rn, Vec Vt) {
     const Imm<1> opc_0{1};
-    const size_t scale = Dynarmic::concatenate(opc_1, size).ZeroExtend<size_t>();
+    const size_t scale = concatenate(opc_1, size).ZeroExtend<size_t>();
     if (scale > 4) {
         return false;
     }
@@ -753,14 +753,7 @@ std::optional<u64> MatchAndExecuteOneInstruction(Core::Memory::Memory& memory, m
 
     InterpreterVisitor visitor(memory, regs, vregs, sp, pc);
     u32 instruction = memory.Read32(pc);
-    bool was_executed = false;
-
-    auto decoder = Dynarmic::A64::Decode<VisitorBase, bool>(visitor, instruction);
-    if (decoder) {
-        was_executed = *decoder;
-    } else {
-        was_executed = false;
-    }
+    const bool was_executed = DecodeLoadStore(visitor, instruction);
     return was_executed ? std::optional<u64>(pc + 4) : std::nullopt;
 }
 

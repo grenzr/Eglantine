@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "common/switches.h"
 #include "input_common/drivers/renhdrum_pad.h"
 
 #ifdef ENABLE_RENHDRUM
@@ -197,7 +198,7 @@ const RenHDrumApi& Api() {
         constexpr const char* name = "librenhdrum.so";
 #endif
         std::vector<std::string> candidates;
-        if (const char* override_path = std::getenv("RENHDRUM_LIBRARY");
+        if (const char* override_path = Common::Switch::Get("RENHDRUM_LIBRARY");
             override_path != nullptr && *override_path != '\0') {
             candidates.emplace_back(override_path);
         }

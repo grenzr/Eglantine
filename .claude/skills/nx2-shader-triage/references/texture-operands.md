@@ -27,6 +27,8 @@ From Mesa NAK `sm70_encode.rs` (`OpTld4`) and `nak_nir_lower_tex.c`.
 - When the Rb list is empty, the coordinates split evenly: n = 3 gives Ra = (s0, s1), Rb = s2;
   n = 2 gives Ra = s0, Rb = s1.
 - RZ (255) as a base reads zero for every element.
+- The bindless form (0xf63) accepts one offset word, a depth reference, or both. Per-pixel offsets
+  (mode 2) are accepted only with a cbuf handle.
 
 ## Maxwell TLD4 target (`texture_gather.cpp`)
 

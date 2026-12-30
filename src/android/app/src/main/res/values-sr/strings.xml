@@ -56,8 +56,6 @@
 
     <string name="use_sync_core">Синхронизујте брзину језгре</string>
     <string name="use_sync_core_description">Синхронизујте језгро Тицк Брзина брзине максималне брзине да бисте побољшали перформансе без измене стварне брзине игре.</string>
-    <string name="cpuopt_unsafe_host_mmu">Омогући емулацију MMU домаћина</string>
-    <string name="cpuopt_unsafe_host_mmu_description">Ова оптимизација убрзава приступ меморији од стране гостујућег програма. Укључивање изазива да се читања/уписа меморије госта обављају директно у меморији и користе MMU домаћина. Искључивање присиљава све приступе меморији да користе софтверску емулацију MMU.</string>
     <!-- NVDEC Emulation -->
     <string name="nvdec_emulation">НВДЕЦ Емулација</string>
     <string name="nvdec_emulation_none">Ниједан</string>
@@ -316,7 +314,6 @@
     <string name="frame_limit_slider">Ограничите проценат брзине</string>
     <string name="frame_limit_slider_description">Одређује проценат за ограничавање брзине емулације. 100% је нормална брзина. Вредности веће или ниже повећаће се или смањити ограничење брзине.</string>
     <string name="cpu_backend">ЦПУ Бацкенд</string>
-    <string name="cpu_accuracy">ЦПУ тачност</string>
     <string name="value_with_units">%1$s%2$s</string>
 
     <!-- System settings strings -->
@@ -331,9 +328,6 @@
     <string name="use_custom_rtc_description">Омогућава вам да поставите прилагођени сат у реалном времену одвојено од тренутног времена система.</string>
     <string name="set_custom_rtc">Подесите прилагођени РТЦ</string>
 
-    <string name="custom_cpu_ticks">Прилагођени CPU тактови</string>
-    <string name="custom_cpu_ticks_description">Поставите прилагођену вредност CPU тактова. Веће вредности могу повећати перформансе, али могу изазвати залеђивање игре. Препоручује се опсег 77–21000.</string>
-    <string name="cpu_ticks">Тактови</string>
     <string name="memory_layout">Изглед меморије</string>
     <string name="memory_layout_description">(Експериментално) Промените изглед емулираног меморије. Ово постављање неће повећати перформансе, али може помоћи у играма које користе високе резолуције путем модова. Не користите на телефонима са 8 ГБ РАМ-а или мање. Ради само на динамичком (ЈИТ) бацкенд-у.</string>
 
@@ -395,7 +389,6 @@
     <string name="renderer_api">АПИ</string>
     <string name="renderer_debug">Графички уклањање погрешака</string>
     <string name="renderer_debug_description">Поставља графички АПИ на спорни режим уклањања погрешака.</string>
-    <string name="fastmem">Брбљање</string>
 
     <string name="log">Сечеља</string>
     <string name="flush_by_line">Записници за уклањање погрешака по линији</string>
@@ -726,9 +719,6 @@
     <string name="ratio_stretch">Протезање до прозора</string>
 
     <!-- CPU Accuracy -->
-    <string name="cpu_accuracy_accurate">Тачан</string>
-    <string name="cpu_accuracy_unsafe">Несигуран</string>
-    <string name="cpu_accuracy_paranoid">Параноичан</string>
     <!-- Gamepad Buttons -->
     <string name="gamepad_d_pad">Д-пад</string>
     <string name="gamepad_left_stick">Левичар</string>

@@ -11,6 +11,7 @@
 
 #include "common/logging.h"
 #include "common/settings.h"
+#include "common/switches.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_streamline_dlss.h"
 #include "video_core/vulkan_common/streamline.h"
@@ -27,7 +28,7 @@ constexpr VkImageUsageFlags OUTPUT_USAGE = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE
                                            VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 
 int EnvInt(const char* name, int fallback) {
-    const char* const value = std::getenv(name);
+    const char* const value = Common::Switch::Find(name);
     return value ? std::atoi(value) : fallback;
 }
 
@@ -64,7 +65,7 @@ sl::DLSSMode ConfiguredMode(VkExtent2D render, VkExtent2D upscale) {
 }
 
 sl::DLSSPreset Preset() {
-    const char* const value = std::getenv("EDEN_NX2_DLSS_PRESET");
+    const char* const value = Common::Switch::Get("EDEN_NX2_DLSS_PRESET");
     if (value && value[0] >= 'J' && value[0] <= 'M') {
         return static_cast<sl::DLSSPreset>(static_cast<u32>(sl::DLSSPreset::ePresetJ) +
                                            static_cast<u32>(value[0] - 'J'));

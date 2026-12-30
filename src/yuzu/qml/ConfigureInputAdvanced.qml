@@ -45,10 +45,10 @@ SettingsPage {
                             Layout.fillWidth: true
                             Layout.preferredWidth: 1
                             implicitHeight: playerColumn.implicitHeight + 12
-                            radius: 6
+                            radius: theme.compactRadius
                             color: theme.base
                             border.width: 1
-                            border.color: theme.mid
+                            border.color: theme.border
 
                             Column {
                                 id: playerColumn
@@ -106,12 +106,12 @@ SettingsPage {
                                                                             colorCell.index)
 
                                                 background: Rectangle {
-                                                    radius: 4
+                                                    radius: theme.smallRadius
                                                     color: playerTile.modelData[colorCell.index]
                                                     border.width: 1
                                                     border.color: colorButton.hovered
                                                                   || colorButton.visualFocus
-                                                                  ? theme.highlight : theme.mid
+                                                                  ? theme.highlight : theme.border
                                                 }
                                             }
                                         }
@@ -339,32 +339,6 @@ SettingsPage {
 
                     property bool showAdvanced: false
 
-                    readonly property var extraButtonOptions: [
-                        { text: qsTr("Default") },
-                        { text: qsTr("A") },
-                        { text: qsTr("B") },
-                        { text: qsTr("X") },
-                        { text: qsTr("Y") },
-                        { text: qsTr("L") },
-                        { text: qsTr("R") },
-                        { text: qsTr("ZL") },
-                        { text: qsTr("ZR") },
-                        { text: qsTr("Plus (+)") },
-                        { text: qsTr("Minus (-)") },
-                        { text: qsTr("Left stick click") },
-                        { text: qsTr("Right stick click") },
-                        { text: qsTr("D-pad up") },
-                        { text: qsTr("D-pad down") },
-                        { text: qsTr("D-pad left") },
-                        { text: qsTr("D-pad right") },
-                        { text: qsTr("SL") },
-                        { text: qsTr("SR") },
-                        { text: qsTr("Custom chord") },
-                        { text: qsTr("Toggle both Joy-Con motion") },
-                        { text: qsTr("Cycle mouse sensitivity") },
-                        { text: qsTr("Right Joy-Con mouse mode") },
-                        { text: qsTr("Switch mouse hand") }
-                    ]
 
                     RowLayout {
                         width: parent.width
@@ -747,9 +721,8 @@ SettingsPage {
                             font.pixelSize: Math.max(9, theme.fontSize - 2)
                         }
 
-                        SettingsComboBox {
+                        ExtraButtonComboBox {
                             width: parent.width
-                            options: sw2Card.extraButtonOptions
                             currentIndex: page.sw2Settings.glAction ?? 0
                             onActivated: function(index) { page.setSw2Int("glAction", index) }
                         }
@@ -760,9 +733,8 @@ SettingsPage {
                             font.pixelSize: Math.max(9, theme.fontSize - 2)
                         }
 
-                        SettingsComboBox {
+                        ExtraButtonComboBox {
                             width: parent.width
-                            options: sw2Card.extraButtonOptions
                             currentIndex: page.sw2Settings.grAction ?? 0
                             onActivated: function(index) { page.setSw2Int("grAction", index) }
                         }
@@ -773,9 +745,8 @@ SettingsPage {
                             font.pixelSize: Math.max(9, theme.fontSize - 2)
                         }
 
-                        SettingsComboBox {
+                        ExtraButtonComboBox {
                             width: parent.width
-                            options: sw2Card.extraButtonOptions
                             currentIndex: page.sw2Settings.cAction ?? 0
                             onActivated: function(index) { page.setSw2Int("cAction", index) }
                         }

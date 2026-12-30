@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 #include <catch2/catch_test_macros.hpp>
+#include "common/switches.h"
 #include "frontend_common/tester_build.h"
 
 namespace fs = std::filesystem;
@@ -237,17 +238,9 @@ TEST_CASE("Layout folders", "[tester]") {
 
 TEST_CASE("DefaultRoot honours the override", "[tester]") {
     const auto root = (fs::temp_directory_path() / "eglantine-tester-root-test").string();
-#ifdef _WIN32
-    _putenv_s("EGLANTINE_TESTER_ROOT", root.c_str());
-#else
-    setenv("EGLANTINE_TESTER_ROOT", root.c_str(), 1);
-#endif
+    Common::Switch::Set("EGLANTINE_TESTER_ROOT", root);
     CHECK(DefaultRoot() == fs::path{root});
-#ifdef _WIN32
-    _putenv_s("EGLANTINE_TESTER_ROOT", "");
-#else
-    unsetenv("EGLANTINE_TESTER_ROOT");
-#endif
+    Common::Switch::Set("EGLANTINE_TESTER_ROOT", std::nullopt);
     const auto fallback = DefaultRoot();
     CHECK((fallback.empty() || fallback.filename() == "eglantine-tester"));
 }
@@ -1262,7 +1255,7 @@ TEST_CASE("UsableSystemQt and the configure flags it adds", "[tester]") {
         Write(libs / "cmake" / name / (name + "Config.cmake"), "");
     };
     for (const char* module :
-         {"", "Core", "Gui", "Widgets", "Charts", "Concurrent", "Qml", "Quick", "QuickWidgets",
+         {"", "Core", "Gui", "Widgets", "Concurrent", "Qml", "Quick", "QuickWidgets",
           "QuickControls2"}) {
         add_module(module);
     }

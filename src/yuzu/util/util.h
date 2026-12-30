@@ -16,7 +16,13 @@
 
 [[nodiscard]] QFont GetMonospaceFont();
 
+struct UiLanguage {
+    QString name;
+    QString locale;
+};
+
 [[nodiscard]] QStringList GetLanguageSearchDirectories();
+[[nodiscard]] QList<UiLanguage> AvailableLanguages(const QString& system, const QString& english);
 
 const std::optional<Common::UUID> GetProfileID();
 

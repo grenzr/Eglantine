@@ -96,12 +96,6 @@ TEST_CASE("VTX-HLE path: the global page follows the selected path", "[settings]
     REQUIRE_FALSE(IsActive(Global(GraphicsPath::Emulated)));
 }
 
-TEST_CASE("VTX-HLE path: the Vulkan renderer is required", "[settings][vtxhle]") {
-    PathQuery query = Global(GraphicsPath::Hle);
-    query.vulkan = false;
-    REQUIRE_FALSE(IsActive(query));
-}
-
 TEST_CASE("VTX-HLE path: a Switch 1 program always uses the emulated GPU", "[settings][vtxhle]") {
     PathQuery query = Global(GraphicsPath::Hle);
     query.switch2_program = false;
@@ -133,7 +127,6 @@ TEST_CASE("VTX-HLE path: a running game's actual path beats the selection", "[se
     query.running_hle = false;
     REQUIRE_FALSE(IsActive(query));
 
-    query.vulkan = false;
     query.running_hle = true;
     REQUIRE(IsActive(query));
 }

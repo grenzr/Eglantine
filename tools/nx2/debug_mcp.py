@@ -5,7 +5,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """MCP server (stdio) for Eglantine's in-process debug server (docs/nx2/debug-mcp.md).
 
-Run eglantine.exe or eden-cli.exe with EDEN_NX2_DEBUG_SERVER=127.0.0.1:6545, then register this
+Run eglantine.exe or eden-cli.exe with --set EDEN_NX2_DEBUG_SERVER=127.0.0.1:6545, then register this
 script as a stdio MCP server for the agent:  py -I tools/nx2/debug_mcp.py [--server 127.0.0.1:6545]
 or run one request from a shell:
   py -I tools/nx2/debug_mcp.py --call '{"method":"screenshot","params":{}}' --out shot.png
@@ -280,7 +280,7 @@ TOOLS = [
         "name": "write_memory",
         "description": "For experiments only: writes 1 to 4096 bytes of the game's guest memory "
                        "and returns what was there before. Refused unless the emulator was "
-                       "started with EDEN_NX2_DEBUG_WRITE=1 (status shows write_memory). Give "
+                       "started with --set EDEN_NX2_DEBUG_WRITE=1 (status shows write_memory). Give "
                        "'hex' (byte pairs in memory order) or 'f32' (floats, little endian). "
                        "Restore the 'before' bytes when done.",
         "inputSchema": {
@@ -839,7 +839,7 @@ class Emulator:
                     raise EmulatorError(f"no answer within {timeout} s") from error
                 raise EmulatorError(
                     f"nothing listens on {self.host}:{self.port}: start Eglantine with "
-                    f"EDEN_NX2_DEBUG_SERVER={self.host}:{self.port} and boot a game") from error
+                    f"--set EDEN_NX2_DEBUG_SERVER={self.host}:{self.port} and boot a game") from error
             except OSError as error:
                 self.close()
                 if sent and not retry_safe(method, params):

@@ -9,11 +9,13 @@
 
 #pragma once
 
-#include <array>
+#include <span>
+
 #include "common/common_types.h"
+#include "core/constants_data.h"
 
 namespace Core::Constants {
 
-extern const std::array<u8, 9894> ACCOUNT_BACKUP_JPEG;
+inline constexpr std::span<const u8, ACCOUNT_BACKUP_JPEG_SIZE> ACCOUNT_BACKUP_JPEG{core_account_backup_jpeg};
 
 }

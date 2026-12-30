@@ -17,11 +17,11 @@ Options are:
 | `-m`, `--multiplayer` | `<nick>[:password]@<address>[:port]` | Connect to a multiplayer room with the given nickname, optional password, address, and port. |
 | `-p`, `--program` | `[arguments]` | Pass the following string as arguments to the executable. |
 | `-u`, `--user` | `<index-or-name>` | Select a user profile by index or username. |
+| `--set` | `<name>=<value>` | Set a [launch switch](./EnvironmentVariables.mdx) for this run. Repeatable. Also accepted by the Qt app. |
 | `-v`, `--version` | — | Output version information and exit. |
 | `-d`, `--debug` | `[port]` | Enable the GDB stub. An optional port can be supplied; otherwise the configured port is used. |
 | `-i`, `--input-profile` | `<name>` | Use the named input profile for player 0. |
-| `-n`, `--null-render` | — | Force the Null renderer backend. |
-| `-s`, `--singlecore` | — | Force single-core emulation. |
+| `-n`, `--null-render` | — | Force the Null renderer backend: the Vulkan renderer draws as usual but creates no surface or swapchain, so nothing is shown. |
 | `-x`, `--filter` | `<filter>` | Set the debug log filter, overriding the configured filter. |
 | `--mcp` | — | Start the built-in MCP server. |
 | `--mcp-port` | `<port>` | Set the MCP server port; implies `--mcp`. The default port is `6544`. |
@@ -55,7 +55,7 @@ The `--qlaunch`, `--hlaunch`, `--setup`, and `--quickstart` launch switches are 
 
 `eglantine -h` / `--help` prints the Qt frontend's option summary to standard output and exits with status 0 without starting the GUI. `eglantine -v` / `--version` prints the version the same way. Arguments that Qt consumes itself (for example `-style` or `-stylesheet`) are ignored by this check, so `eglantine -style fusion --version` still prints the version. Normal launches are unchanged.
 
-Settings that can also be overridden with environment variables are listed in [Environment Variables](./EnvironmentVariables.mdx).
+Settings that can also be overridden for one run are listed in [Launch Switches](./EnvironmentVariables.mdx).
 
 :::note
 Shortcuts created before this fix stored `-qlaunch`, which the option parser split into the short options `-q -l -a -u nch`. Recreate the shortcut, or start the Qt app with `-f -- -qlaunch`, which passes the token through unchanged.

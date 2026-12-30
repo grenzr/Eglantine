@@ -56,11 +56,6 @@ if (NOT TARGET stb::headers)
     add_library(stb::headers ALIAS stb)
 endif()
 
-AddJsonPackage(NAME zbic DOWNLOAD_ONLY)
-set(ZBIC_INCLUDE_DIR
-    "${zbic_SOURCE_DIR}/src"
-    PARENT_SCOPE)
-
 # ItaniumDemangle (Windows only)
 if (WIN32 AND NOT TARGET LLVM::Demangle)
     add_library(demangle demangle/ItaniumDemangle.cpp)
@@ -83,7 +78,7 @@ endif()
 
 # Oaknut
 if (ARCHITECTURE_arm64 OR DYNARMIC_TESTS)
-    AddJsonPackage(oaknut)
+    AddJsonPackage(NAME oaknut FORCE_BUNDLED_PACKAGE ON)
 endif()
 
 # biscuit
@@ -95,9 +90,6 @@ endif()
 if (ARCHITECTURE_loongarch64)
     AddJsonPackage(lagoon)
 endif()
-
-# Vulkan stuff
-AddDependentPackages(vulkan-headers vulkan-utility-libraries)
 
 # frozen
 AddJsonPackage(frozen)
@@ -196,7 +188,12 @@ AddJsonPackage(spirv-headers)
 if (YUZU_USE_BUNDLED_SIRIT)
     AddJsonPackage(sirit-ci)
 else()
-    AddJsonPackage(sirit)
+    block(SCOPE_FOR VARIABLES)
+        if (POLICY CMP0218)
+            set(CMAKE_POLICY_DEFAULT_CMP0218 NEW)
+        endif()
+        AddJsonPackage(sirit)
+    endblock()
     if(CXX_CLANG_CL)
         target_compile_options(siritobj PRIVATE
             $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error=unused-command-line-argument>
@@ -258,9 +255,6 @@ if (MSVC)
     add_subdirectory(getopt)
 endif()
 
-# Glad
-add_subdirectory(glad)
-
 # libusb
 if (ENABLE_LIBUSB)
     add_subdirectory(libusb)
@@ -282,7 +276,7 @@ if (VulkanMemoryAllocator_ADDED)
 endif()
 
 # cpp-jwt
-if (ENABLE_WEB_SERVICE OR ENABLE_UPDATE_CHECKER)
+if (ENABLE_WEB_SERVICE OR ANDROID)
     AddJsonPackage(cpp-jwt)
 endif()
 
@@ -305,8 +299,6 @@ add_subdirectory(nx_tzdb)
 add_library(tz tz/tz/tz.cpp)
 target_include_directories(tz PUBLIC ./tz)
 
-add_library(bc_decoder bc_decoder/bc_decoder.cpp)
-target_include_directories(bc_decoder PUBLIC ./bc_decoder)
 
 if (NOT TARGET RenderDoc::API)
     add_library(renderdoc INTERFACE)

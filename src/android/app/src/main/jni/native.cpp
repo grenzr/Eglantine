@@ -53,6 +53,7 @@ extern "C" {
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "common/string_util.h"
+#include "common/switches.h"
 #include "common/thread.h"
 #include "frontend_common/play_time_manager.h"
 #include "core/constants.h"
@@ -79,10 +80,9 @@ extern "C" {
 #include "core/frontend/applets/web_browser.h"
 #include "common/android/applets/web_browser.h"
 #include "core/file_sys/common_funcs.h"
-#include "core/hle/service/am/applet_manager.h"
-#include "core/hle/service/am/frontend/applets.h"
-#include "core/hle/service/filesystem/filesystem.h"
-#include "core/hle/service/set/system_settings_server.h"
+#include "core/hle/service/am.h"
+#include "core/hle/service/filesystem_types.h"
+#include "core/hle/service/set.h"
 #include "core/loader/loader.h"
 #include "frontend_common/config.h"
 #include "frontend_common/firmware_manager.h"
@@ -99,6 +99,7 @@ extern "C" {
 #include "video_core/renderer_vulkan/renderer_vulkan.h"
 #include "video_core/capture.h"
 #include "video_core/textures/decoders.h"
+#include "video_core/vulkan_common/vk_enum_string_helper.h"
 #include "video_core/vulkan_common/vulkan_instance.h"
 #include "video_core/vulkan_common/vulkan_surface.h"
 #include "video_core/shader_notify.h"
@@ -445,14 +446,11 @@ void EmulationSession::ReloadDiskShaderCache(u64 program_id) {
 
     m_system.Pause();
     m_system.GPU().WaitForIdle();
-    m_system.GPU().ObtainContext();
 
     LoadDiskCacheProgress(VideoCore::LoadCallbackStage::Prepare, 0, 0);
     m_system.Renderer().ReadRasterizer()->LoadDiskResources(program_id, std::stop_token{},
                                                             LoadDiskCacheProgress);
     LoadDiskCacheProgress(VideoCore::LoadCallbackStage::Complete, 0, 0);
-
-    m_system.GPU().ReleaseContext();
 
     if (!was_paused)
         m_system.Run();
@@ -834,7 +832,7 @@ jboolean JNICALL Java_org_yuzu_yuzu_1emu_utils_GpuDriverHelper_supportsCustomDri
 }
 
 jobjectArray Java_org_yuzu_yuzu_1emu_utils_GpuDriverHelper_getSystemDriverInfo(
-    JNIEnv* env, jobject j_obj, jobject j_surf, jstring j_hook_lib_dir) {
+    JNIEnv* env, jobject j_obj, jobject j_surf, jstring j_hook_lib_dir) try {
 #ifdef ARCHITECTURE_arm64
     const char* file_redirect_dir_{};
     int featureFlags{};
@@ -867,9 +865,12 @@ jobjectArray Java_org_yuzu_yuzu_1emu_utils_GpuDriverHelper_getSystemDriverInfo(
     jobjectArray j_driver_info = env->NewObjectArray(2, Common::Android::GetStringClass(), Common::Android::ToJString(env, version_string));
     env->SetObjectArrayElement(j_driver_info, 1, Common::Android::ToJString(env, driver_name));
     return j_driver_info;
+} catch (const std::exception& exception) {
+    LOG_ERROR(Frontend, "Cannot query the system GPU driver: {}", exception.what());
+    return nullptr;
 }
 
-jstring Java_org_yuzu_yuzu_1emu_utils_GpuDriverHelper_getGpuModel(JNIEnv *env, jobject j_obj, jobject j_surf, jstring j_hook_lib_dir) {
+jstring Java_org_yuzu_yuzu_1emu_utils_GpuDriverHelper_getGpuModel(JNIEnv *env, jobject j_obj, jobject j_surf, jstring j_hook_lib_dir) try {
 #ifdef ARCHITECTURE_arm64
     const char* file_redirect_dir_{};
     int featureFlags{};
@@ -897,6 +898,9 @@ jstring Java_org_yuzu_yuzu_1emu_utils_GpuDriverHelper_getGpuModel(JNIEnv *env, j
 #else
     return Common::Android::ToJString(env, "no-info");
 #endif
+} catch (const std::exception& exception) {
+    LOG_ERROR(Frontend, "Cannot query the system GPU model: {}", exception.what());
+    return nullptr;
 }
 
 jboolean Java_org_yuzu_yuzu_1emu_NativeLibrary_reloadKeys(JNIEnv* env, jclass clazz) {
@@ -958,6 +962,23 @@ jint Java_org_yuzu_yuzu_1emu_NativeLibrary_getAppletCaptureHeight(JNIEnv* env, j
     return static_cast<jint>(VideoCore::Capture::LinearHeight);
 }
 
+void Java_org_yuzu_yuzu_1emu_NativeLibrary_setRunSwitches(JNIEnv* env, jclass clazz,
+                                                          jobjectArray assignments) {
+    Common::Switch::Clear(Common::Switch::Source::CommandLine);
+    const jsize count = env->GetArrayLength(assignments);
+    for (jsize i = 0; i < count; ++i) {
+        const auto element = static_cast<jstring>(env->GetObjectArrayElement(assignments, i));
+        const std::string assignment = Common::Android::GetJString(env, element);
+        env->DeleteLocalRef(element);
+        const auto equals = assignment.find('=');
+        if (equals == std::string::npos ||
+            !Common::Switch::Set(std::string_view{assignment}.substr(0, equals),
+                                 std::string_view{assignment}.substr(equals + 1))) {
+            LOG_WARNING(Frontend, "Ignoring run switch {}", assignment);
+        }
+    }
+}
+
 void Java_org_yuzu_yuzu_1emu_NativeLibrary_initializeSystem(JNIEnv* env, jclass clazz,
                                                             jboolean reload) {
     if (!reload) {
@@ -996,7 +1017,7 @@ jstring Java_org_yuzu_yuzu_1emu_NativeLibrary_getCpuBackend(JNIEnv* env, jclass 
         return Common::Android::ToJString(env, "NCE");
     }
 
-    return Common::Android::ToJString(env, "JIT");
+    return Common::Android::ToJString(env, "ScarletNX");
 }
 
 jstring Java_org_yuzu_yuzu_1emu_NativeLibrary_getGpuDriver(JNIEnv* env, jobject jobj) {
@@ -1126,37 +1147,40 @@ namespace {
 constexpr u32 VENDOR_QUALCOMM = 0x5143;
 constexpr u32 VENDOR_ARM = 0x13B5;
 
-VkPhysicalDeviceProperties GetVulkanDeviceProperties() {
+struct VulkanProbe {
     Common::DynamicLibrary library;
-    if (!library.Open("libvulkan.so")) {
-        return {};
-    }
-
     Vulkan::vk::InstanceDispatch dld;
-    const auto instance = Vulkan::CreateInstance(library, dld, VK_API_VERSION_1_1);
-    const auto physical_devices = instance.EnumeratePhysicalDevices();
-    if (physical_devices.empty()) {
+    Vulkan::vk::Instance instance;
+    Vulkan::vk::PhysicalDevice physical_device;
+};
+
+bool ProbeVulkan(VulkanProbe& probe) {
+    if (!probe.library.Open("libvulkan.so")) {
+        LOG_ERROR(Frontend, "Vulkan is not available: cannot open libvulkan.so");
+        return false;
+    }
+    if (const VkResult result = Vulkan::TryGetFirstPhysicalDevice(
+            probe.library, probe.dld, probe.instance, probe.physical_device);
+        result != VK_SUCCESS) {
+        LOG_ERROR(Frontend, "Vulkan is not available: {}", string_VkResult(result));
+        return false;
+    }
+    return true;
+}
+
+VkPhysicalDeviceProperties GetVulkanDeviceProperties() {
+    VulkanProbe probe;
+    if (!ProbeVulkan(probe)) {
         return {};
     }
-
-    const Vulkan::vk::PhysicalDevice physical_device(physical_devices[0], dld);
-    return physical_device.GetProperties();
+    return probe.physical_device.GetProperties();
 }
 
 bool GetFrameGenerationSupport() {
-    Common::DynamicLibrary library;
-    if (!library.Open("libvulkan.so")) {
+    VulkanProbe probe;
+    if (!ProbeVulkan(probe)) {
         return false;
     }
-
-    Vulkan::vk::InstanceDispatch dld;
-    const auto instance = Vulkan::CreateInstance(library, dld, VK_API_VERSION_1_1);
-    const auto physical_devices = instance.EnumeratePhysicalDevices();
-    if (physical_devices.empty()) {
-        return false;
-    }
-
-    const Vulkan::vk::PhysicalDevice physical_device(physical_devices[0], dld);
 
     VkPhysicalDeviceShaderFloat16Int8Features float16_int8{
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES,
@@ -1170,10 +1194,15 @@ bool GetFrameGenerationSupport() {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
         .pNext = &memory_model,
     };
-    physical_device.GetFeatures2(features);
+    probe.physical_device.GetFeatures2(features);
 
     return memory_model.vulkanMemoryModel == VK_TRUE && float16_int8.shaderFloat16 == VK_TRUE;
 }
+}
+
+jboolean Java_org_yuzu_yuzu_1emu_NativeLibrary_isVulkanAvailable(JNIEnv* env, jobject jobj) {
+    VulkanProbe probe;
+    return static_cast<jboolean>(ProbeVulkan(probe));
 }
 
 jstring Java_org_yuzu_yuzu_1emu_NativeLibrary_getVulkanDriverVersion(JNIEnv* env, jobject jobj) {

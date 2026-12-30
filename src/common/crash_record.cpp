@@ -46,6 +46,7 @@
 #endif
 
 #include "common/common_types.h"
+#include "common/crash_diagnostics.h"
 #include "common/crash_record.h"
 #include "common/logging.h"
 
@@ -56,6 +57,32 @@ constexpr size_t MaxFrames = 64;
 constexpr size_t MaxPath = 1024;
 constexpr size_t MaxThreadFrames = 32;
 constexpr size_t MaxExtraThreads = 15;
+constexpr size_t MaxSessionEvents = 24;
+constexpr s64 MaxEventSeconds = 86400;
+
+enum class SessionEvent : u8 {
+    Launch = 1,
+    ShutdownRequested,
+    ForceStop,
+    ShutdownComplete,
+    Abandoned,
+};
+
+const char* SessionEventName(u8 code) {
+    switch (static_cast<SessionEvent>(code)) {
+    case SessionEvent::Launch:
+        return "launch";
+    case SessionEvent::ShutdownRequested:
+        return "shutdown_requested";
+    case SessionEvent::ForceStop:
+        return "force_stop";
+    case SessionEvent::ShutdownComplete:
+        return "shutdown_complete";
+    case SessionEvent::Abandoned:
+        return "abandoned";
+    }
+    return nullptr;
+}
 
 struct CapturedThread {
     std::array<char, 17> name{};
@@ -74,8 +101,62 @@ std::atomic<int> active_path{0};
 std::atomic<bool> enabled{};
 std::atomic<int> written_kind{0};
 std::atomic<u32> session_sequence{};
+std::atomic<u64> session_id{};
+std::atomic<s64> session_start_ns{};
+std::atomic<u32> session_event_count{};
+std::array<std::atomic<u64>, MaxSessionEvents> session_events{};
+std::atomic<bool> session_shutdown_begun{};
+std::atomic<bool> session_force_stopped{};
+std::atomic<bool> session_complete{};
 std::atomic<const std::string*> context{};
 thread_local bool memory_error{};
+
+s64 NowNanoseconds() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+u32 SessionElapsedSeconds() {
+    const s64 start = session_start_ns.load(std::memory_order_relaxed);
+    if (start == 0) {
+        return 0;
+    }
+    const s64 elapsed = NowNanoseconds() - start;
+    if (elapsed <= 0) {
+        return 0;
+    }
+    return static_cast<u32>(
+        std::min<s64>(elapsed / 1'000'000'000LL, MaxEventSeconds));
+}
+
+void AppendSessionEvent(SessionEvent event) {
+    if (!enabled.load(std::memory_order_acquire)) {
+        return;
+    }
+    const u64 packed = (static_cast<u64>(SessionElapsedSeconds()) << 8) |
+                       static_cast<u64>(event);
+    const u32 index = session_event_count.fetch_add(1, std::memory_order_acq_rel);
+    if (index < MaxSessionEvents) {
+        session_events[index].store(packed, std::memory_order_release);
+    }
+}
+
+u64 NewSessionId(u32 sequence) {
+#ifdef _WIN32
+    const u64 process = GetCurrentProcessId();
+#else
+    const u64 process = static_cast<u64>(getpid());
+#endif
+    u64 value = static_cast<u64>(NowNanoseconds()) ^ (process << 32) ^
+                (static_cast<u64>(sequence) * 0x9E3779B97F4A7C15ULL);
+    value ^= value >> 30;
+    value *= 0xBF58476D1CE4E5B9ULL;
+    value ^= value >> 27;
+    value *= 0x94D049BB133111EBULL;
+    value ^= value >> 31;
+    return value != 0 ? value : 1;
+}
 
 class File {
 public:
@@ -139,6 +220,16 @@ public:
         } while (value != 0);
         text[--at] = 'x';
         text[--at] = '0';
+        return *this << std::string_view{text.data() + at, text.size() - at};
+    }
+
+    File& U64(u64 value) {
+        std::array<char, 24> text;
+        size_t at = text.size();
+        do {
+            text[--at] = static_cast<char>('0' + value % 10);
+            value /= 10;
+        } while (value != 0);
         return *this << std::string_view{text.data() + at, text.size() - at};
     }
 
@@ -233,10 +324,97 @@ std::string_view KindName(Kind kind) {
     return "crash";
 }
 
+void CurrentThreadName(std::array<char, 17>& out);
+
+struct FirstFailureData {
+    std::atomic<bool> claimed{};
+    std::atomic<bool> valid{};
+    Kind kind{};
+    std::array<char, 32> code{};
+    std::array<char, 65> where{};
+    std::array<char, 33> thread{};
+    std::array<char, 33> access{};
+    std::array<char, 33> error{};
+    std::array<char, 33> gpu_fault{};
+    u32 at_s{};
+};
+
+FirstFailureData first_failure{};
+
+void CopyFailureText(std::span<char> out, const char* text) {
+    if (out.empty()) {
+        return;
+    }
+    if (text == nullptr) {
+        text = "";
+    }
+    size_t at = 0;
+    while (text[at] != '\0' && at + 1 < out.size()) {
+        const char c = text[at];
+        out[at] = c == '\n' || c == '\r' ? ' ' : c;
+        ++at;
+    }
+    out[at] = '\0';
+}
+
+void CaptureFirstFailure(Kind kind, const Failure& failure) {
+    if (first_failure.valid.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (first_failure.claimed.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
+    first_failure.kind = kind;
+    CopyFailureText(first_failure.code, failure.code);
+    CopyFailureText(first_failure.where, failure.where);
+    std::array<char, 17> current{};
+    const char* const thread =
+        failure.thread != nullptr && failure.thread[0] != '\0' ? failure.thread
+                                                                : (CurrentThreadName(current),
+                                                                   current.data());
+    CopyFailureText(first_failure.thread, thread);
+    CopyFailureText(first_failure.access, failure.access);
+    CopyFailureText(first_failure.error, failure.error);
+    CopyFailureText(first_failure.gpu_fault, failure.gpu_fault);
+    first_failure.at_s = SessionElapsedSeconds();
+    first_failure.valid.store(true, std::memory_order_release);
+}
+
+#ifdef _WIN32
+std::atomic<u64> main_thread_id{};
+#endif
+
 void CurrentThreadName(std::array<char, 17>& out) {
+#ifdef _WIN32
+    if (const u64 id = GetCurrentThreadId(); main_thread_id.load(std::memory_order_relaxed) == id) {
+        std::memcpy(out.data(), "main", 5);
+        return;
+    }
+    using GetThreadDescriptionFn = HRESULT(WINAPI*)(HANDLE, PWSTR*);
+    static const auto get_description = reinterpret_cast<GetThreadDescriptionFn>(
+        GetProcAddress(GetModuleHandleW(L"KernelBase.dll"), "GetThreadDescription"));
+    if (get_description != nullptr) {
+        PWSTR description = nullptr;
+        if (SUCCEEDED(get_description(GetCurrentThread(), &description)) &&
+            description != nullptr) {
+            size_t at = 0;
+            for (; description[at] != 0 && at + 1 < out.size(); ++at) {
+                const wchar_t c = description[at];
+                out[at] = c >= 0x20 && c < 0x7f ? static_cast<char>(c) : '_';
+            }
+            out[at] = 0;
+            LocalFree(description);
+            if (at != 0) {
+                return;
+            }
+        }
+    }
+    std::memcpy(out.data(), "other", 6);
+#else
     std::memcpy(out.data(), "main", 5);
 #ifdef __linux__
     prctl(PR_GET_NAME, out.data());
+#endif
 #endif
 }
 
@@ -345,6 +523,35 @@ std::vector<CapturedThread> CaptureOtherThreads() {
 }
 
 #elif defined(_WIN32)
+#if defined(_M_X64) || defined(__x86_64__)
+size_t UnwindContext(CONTEXT unwind_context, void** out, size_t maximum) {
+    size_t count = 0;
+    while (count < maximum && unwind_context.Rip != 0) {
+        out[count++] = reinterpret_cast<void*>(static_cast<uintptr_t>(unwind_context.Rip));
+        DWORD64 image_base = 0;
+        const PRUNTIME_FUNCTION function =
+            RtlLookupFunctionEntry(unwind_context.Rip, &image_base, nullptr);
+        if (function != nullptr) {
+            PVOID handler_data = nullptr;
+            ULONG64 establisher_frame = 0;
+            RtlVirtualUnwind(UNW_FLAG_NHANDLER, image_base, unwind_context.Rip, function,
+                             &unwind_context, &handler_data, &establisher_frame, nullptr);
+        } else {
+            uintptr_t return_address = 0;
+            if (!ReadProcessMemory(GetCurrentProcess(),
+                                   reinterpret_cast<LPCVOID>(
+                                       static_cast<uintptr_t>(unwind_context.Rsp)),
+                                   &return_address, sizeof(return_address), nullptr)) {
+                break;
+            }
+            unwind_context.Rip = return_address;
+            unwind_context.Rsp += sizeof(return_address);
+        }
+    }
+    return count;
+}
+#endif
+
 std::vector<CapturedThread> CaptureOtherThreads() {
     std::vector<CapturedThread> captured;
     using GetThreadDescriptionFn = HRESULT(WINAPI*)(HANDLE, PWSTR*);
@@ -394,33 +601,10 @@ std::vector<CapturedThread> CaptureOtherThreads() {
                 continue;
             }
 #if defined(_M_X64) || defined(__x86_64__)
-            CONTEXT context{};
-            context.ContextFlags = CONTEXT_FULL;
-            if (GetThreadContext(thread, &context)) {
-                while (item.count < MaxThreadFrames && context.Rip != 0) {
-                    item.frames[item.count++] =
-                        reinterpret_cast<void*>(static_cast<uintptr_t>(context.Rip));
-                    DWORD64 image_base = 0;
-                    const PRUNTIME_FUNCTION function =
-                        RtlLookupFunctionEntry(context.Rip, &image_base, nullptr);
-                    if (function != nullptr) {
-                        PVOID handler_data = nullptr;
-                        ULONG64 establisher_frame = 0;
-                        RtlVirtualUnwind(UNW_FLAG_NHANDLER, image_base, context.Rip, function,
-                                         &context, &handler_data, &establisher_frame,
-                                         nullptr);
-                    } else {
-                        uintptr_t return_address = 0;
-                        if (!ReadProcessMemory(
-                                GetCurrentProcess(),
-                                reinterpret_cast<LPCVOID>(static_cast<uintptr_t>(context.Rsp)),
-                                &return_address, sizeof(return_address), nullptr)) {
-                            break;
-                        }
-                        context.Rip = return_address;
-                        context.Rsp += sizeof(return_address);
-                    }
-                }
+            CONTEXT thread_context{};
+            thread_context.ContextFlags = CONTEXT_FULL;
+            if (GetThreadContext(thread, &thread_context)) {
+                item.count = UnwindContext(thread_context, item.frames.data(), MaxThreadFrames);
             }
 #endif
             ResumeThread(thread);
@@ -540,6 +724,7 @@ const char* SignalAccess(int number, const void* raw_context) {
 }
 
 std::atomic<pid_t> crashed_thread{};
+std::array<struct sigaction, Signals.size()> previous_actions{};
 
 void OnSignal(int number, siginfo_t* info, void* raw_context) {
     pid_t none = 0;
@@ -575,7 +760,20 @@ void OnSignal(int number, siginfo_t* info, void* raw_context) {
                .frames = std::span<void* const>{frames.data(), count}});
         alarm(0);
     }
-    if (info->si_code <= 0 || number == SIGTRAP) {
+    if (const auto found =
+            std::ranges::find(Signals, number, &std::pair<int, const char*>::first);
+        found != Signals.end()) {
+        const struct sigaction& old = previous_actions[static_cast<size_t>(
+            std::distance(Signals.begin(), found))];
+        if ((old.sa_flags & SA_SIGINFO) != 0 && old.sa_sigaction != nullptr) {
+            old.sa_sigaction(number, info, raw_context);
+        } else if (old.sa_handler != nullptr && old.sa_handler != SIG_DFL &&
+                   old.sa_handler != SIG_IGN) {
+            old.sa_handler(number);
+        }
+        raise(number);
+    }
+    if (info == nullptr || info->si_code <= 0 || number == SIGTRAP) {
         raise(number);
     }
 }
@@ -583,66 +781,97 @@ void OnSignal(int number, siginfo_t* info, void* raw_context) {
 #endif
 
 #ifdef _WIN32
-LONG WINAPI OnException(EXCEPTION_POINTERS* exception) {
-    std::array<void*, MaxFrames> frames{};
-    const USHORT count =
-        RtlCaptureStackBackTrace(0, static_cast<DWORD>(MaxFrames), frames.data(), nullptr);
-    const EXCEPTION_RECORD* const record =
-        exception != nullptr ? exception->ExceptionRecord : nullptr;
-    const DWORD exception_code = record != nullptr ? record->ExceptionCode : 0;
+struct ExceptionFault {
     std::array<char, 32> code{};
-    std::snprintf(code.data(), code.size(), "0x%08lx", static_cast<unsigned long>(exception_code));
-    const char* access = "unknown";
+    const char* access{"unknown"};
+    const char* error{"other"};
+};
+
+ExceptionFault DescribeException(const EXCEPTION_RECORD* record) {
+    ExceptionFault fault;
+    const DWORD exception_code = record != nullptr ? record->ExceptionCode : 0;
+    std::snprintf(fault.code.data(), fault.code.size(), "0x%08lx",
+                  static_cast<unsigned long>(exception_code));
     if (record != nullptr &&
         (exception_code == EXCEPTION_ACCESS_VIOLATION ||
          exception_code == EXCEPTION_IN_PAGE_ERROR) &&
         record->NumberParameters >= 2) {
         switch (record->ExceptionInformation[0]) {
         case 0:
-            access = "read";
+            fault.access = "read";
             break;
         case 1:
-            access = "write";
+            fault.access = "write";
             break;
         case 8:
-            access = "execute";
+            fault.access = "execute";
             break;
         default:
             break;
         }
     }
-    const char* error = "other";
     switch (exception_code) {
     case EXCEPTION_ACCESS_VIOLATION:
     case EXCEPTION_IN_PAGE_ERROR:
-        error = "access_violation";
+        fault.error = "access_violation";
         break;
     case EXCEPTION_STACK_OVERFLOW:
-        error = "stack_overflow";
+        fault.error = "stack_overflow";
         break;
     case EXCEPTION_INT_DIVIDE_BY_ZERO:
     case EXCEPTION_INT_OVERFLOW:
-        error = "arithmetic";
+        fault.error = "arithmetic";
         break;
     case EXCEPTION_ILLEGAL_INSTRUCTION:
     case EXCEPTION_PRIV_INSTRUCTION:
-        error = "illegal_instruction";
+        fault.error = "illegal_instruction";
         break;
     case EXCEPTION_BREAKPOINT:
     case EXCEPTION_SINGLE_STEP:
-        error = "breakpoint";
+        fault.error = "breakpoint";
         break;
     default:
         break;
     }
+    return fault;
+}
+
+std::array<void*, MaxFrames> ExceptionFrames(const EXCEPTION_POINTERS* exception, size_t& count) {
+    std::array<void*, MaxFrames> frames{};
+#if defined(_M_X64) || defined(__x86_64__)
+    if (exception != nullptr && exception->ContextRecord != nullptr) {
+        count = UnwindContext(*exception->ContextRecord, frames.data(), MaxFrames);
+        return frames;
+    }
+#endif
+    count = RtlCaptureStackBackTrace(0, static_cast<DWORD>(MaxFrames), frames.data(), nullptr);
+    return frames;
+}
+
+void WriteExceptionDetails(Kind kind, const EXCEPTION_POINTERS* exception, const char* code) {
+    size_t count = 0;
+    std::array<void*, MaxFrames> frames = ExceptionFrames(exception, count);
+    const EXCEPTION_RECORD* const record =
+        exception != nullptr ? exception->ExceptionRecord : nullptr;
+    const ExceptionFault fault = DescribeException(record);
     std::array<char, 17> thread{};
     CurrentThreadName(thread);
-    Write({.kind = Kind::Crash,
-           .code = code.data(),
+    Write({.kind = kind,
+           .code = code != nullptr && code[0] != '\0' ? code : fault.code.data(),
            .thread = thread.data(),
-           .access = access,
-           .error = error,
+           .access = fault.access,
+           .error = fault.error,
            .frames = std::span<void* const>{frames.data(), count}});
+}
+
+using ExceptionFilter = LPTOP_LEVEL_EXCEPTION_FILTER;
+ExceptionFilter previous_filter{};
+
+LONG WINAPI OnException(EXCEPTION_POINTERS* exception) {
+    WriteExceptionDetails(Kind::Crash, exception, "");
+    if (previous_filter != nullptr && previous_filter != OnException) {
+        return previous_filter(exception);
+    }
     return EXCEPTION_CONTINUE_SEARCH;
 }
 #endif
@@ -655,12 +884,13 @@ void InstallHandlers() {
     std::call_once(once, [] {
         void* frame = nullptr;
         backtrace(&frame, 1);
-        for (const auto& [number, name] : Signals) {
+        for (size_t i = 0; i < Signals.size(); ++i) {
+            const auto& [number, name] = Signals[i];
             struct sigaction action {};
             action.sa_sigaction = OnSignal;
             action.sa_flags = SA_SIGINFO | SA_ONSTACK;
             sigemptyset(&action.sa_mask);
-            sigaction(number, &action, nullptr);
+            sigaction(number, &action, &previous_actions[i]);
         }
         struct sigaction capture {};
         capture.sa_sigaction = OnCaptureSignal;
@@ -670,9 +900,23 @@ void InstallHandlers() {
     });
 #elif defined(_WIN32)
     static std::once_flag once;
-    std::call_once(once, [] { SetUnhandledExceptionFilter(OnException); });
+    std::call_once(once, [] {
+        main_thread_id.store(GetCurrentThreadId(), std::memory_order_relaxed);
+        previous_filter = SetUnhandledExceptionFilter(OnException);
+    });
 #endif
 }
+
+#ifdef _WIN32
+void WriteException(Kind kind, const void* exception_pointers, const char* code) {
+    WriteExceptionDetails(kind, static_cast<const EXCEPTION_POINTERS*>(exception_pointers), code);
+}
+#else
+void WriteException(Kind kind, const void* exception_pointers, const char* code) {
+    static_cast<void>(exception_pointers);
+    WriteHere(kind, std::source_location::current(), code);
+}
+#endif
 
 void Enable(const std::filesystem::path& directory) {
     std::error_code error;
@@ -688,22 +932,74 @@ void Enable(const std::filesystem::path& directory) {
 #else
     const auto process = getpid();
 #endif
+    const u32 sequence = session_sequence.fetch_add(1) + 1;
     const auto name = "crash-" + std::to_string(process) + "-" +
-                      std::to_string(session_sequence.fetch_add(1) + 1) + ".txt";
+                      std::to_string(sequence) + ".txt";
     const auto path = (directory / name).native();
     const int slot = 1 - active_path.load(std::memory_order_relaxed);
     if (path.size() >= MaxPath) {
         return;
     }
+    for (std::atomic<u64>& event : session_events) {
+        event.store(0, std::memory_order_relaxed);
+    }
+    session_event_count.store(0, std::memory_order_relaxed);
+    session_shutdown_begun.store(false, std::memory_order_relaxed);
+    session_force_stopped.store(false, std::memory_order_relaxed);
+    session_complete.store(false, std::memory_order_relaxed);
+    session_start_ns.store(NowNanoseconds(), std::memory_order_relaxed);
+    session_id.store(NewSessionId(sequence), std::memory_order_relaxed);
+    first_failure.valid.store(false, std::memory_order_relaxed);
+    first_failure.claimed.store(false, std::memory_order_relaxed);
+    CrashDiagnostics::Reset();
     std::ranges::copy(path, record_paths[slot].begin());
     record_paths[slot][path.size()] = 0;
     active_path.store(slot, std::memory_order_release);
     written_kind.store(0, std::memory_order_release);
     enabled.store(true, std::memory_order_release);
+    AppendSessionEvent(SessionEvent::Launch);
+}
+
+void MarkShutdownRequested() {
+    if (!enabled.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (!session_shutdown_begun.exchange(true, std::memory_order_acq_rel)) {
+        AppendSessionEvent(SessionEvent::ShutdownRequested);
+    }
+}
+
+void MarkForceStop() {
+    if (!enabled.load(std::memory_order_acquire)) {
+        return;
+    }
+    session_shutdown_begun.store(true, std::memory_order_release);
+    if (!session_force_stopped.exchange(true, std::memory_order_acq_rel)) {
+        AppendSessionEvent(SessionEvent::ForceStop);
+    }
+}
+
+void MarkShutdownComplete(bool abandoned) {
+    if (!enabled.load(std::memory_order_acquire)) {
+        return;
+    }
+    session_shutdown_begun.store(true, std::memory_order_release);
+    if (!session_complete.exchange(true, std::memory_order_acq_rel)) {
+        AppendSessionEvent(abandoned ? SessionEvent::Abandoned
+                                     : SessionEvent::ShutdownComplete);
+    }
 }
 
 void Disable() {
     enabled.store(false, std::memory_order_release);
+}
+
+bool IsEnabled() {
+    return enabled.load(std::memory_order_acquire);
+}
+
+u32 ElapsedSeconds() {
+    return SessionElapsedSeconds();
 }
 
 void Clear() {
@@ -746,6 +1042,7 @@ void Write(const Failure& failure) {
     if (kind == Kind::Crash && memory_error) {
         kind = Kind::OutOfMemory;
     }
+    CaptureFirstFailure(kind, failure);
     if (!ShouldWrite(kind)) {
         return;
     }
@@ -809,6 +1106,83 @@ void Write(const Failure& failure) {
     }
     if (failure.ever_presented) {
         file << "presented\n";
+    }
+    file << "session ";
+    file.Hex(session_id.load(std::memory_order_relaxed));
+    file << "\n";
+    if (session_force_stopped.load(std::memory_order_acquire)) {
+        file << "force_stopped\n";
+    }
+    if (session_shutdown_begun.load(std::memory_order_acquire)) {
+        file << "after_shutdown\n";
+    }
+    const u32 event_count =
+        std::min(session_event_count.load(std::memory_order_acquire),
+                 static_cast<u32>(MaxSessionEvents));
+    for (u32 i = 0; i < event_count; ++i) {
+        const u64 packed = session_events[i].load(std::memory_order_acquire);
+        if (packed == 0) {
+            continue;
+        }
+        const u8 code = static_cast<u8>(packed & 0xFF);
+        const char* const name = SessionEventName(code);
+        if (name == nullptr) {
+            continue;
+        }
+        file << "session_event ";
+        file.Int(static_cast<int>(packed >> 8));
+        file << " " << name << "\n";
+    }
+    if (first_failure.valid.load(std::memory_order_acquire)) {
+        file << "first_kind " << KindName(first_failure.kind) << "\nfirst_code "
+             << first_failure.code.data() << "\nfirst_where " << first_failure.where.data()
+             << "\nfirst_thread " << first_failure.thread.data() << "\n";
+        if (first_failure.access[0] != '\0') {
+            file << "first_access " << first_failure.access.data() << "\n";
+        }
+        if (first_failure.error[0] != '\0') {
+            file << "first_error " << first_failure.error.data() << "\n";
+        }
+        if (first_failure.gpu_fault[0] != '\0') {
+            file << "first_gpu_fault " << first_failure.gpu_fault.data() << "\n";
+        }
+        file << "first_at_s ";
+        file.Int(static_cast<int>(first_failure.at_s));
+        file << "\n";
+    }
+    const std::vector<CrashDiagnostics::IpcCall> ipc_calls =
+        CrashDiagnostics::RecentIpcCalls();
+    for (const CrashDiagnostics::IpcCall& call : ipc_calls) {
+        file << "ipc ";
+        file.Int(static_cast<int>(call.at_s));
+        file << " " << call.service.data() << " ";
+        file.Int(static_cast<int>(call.command));
+        file << " ";
+        file.Hex(call.result);
+        file << " "
+             << (call.function[0] != '\0' ? call.function.data() : "-")
+             << "\n";
+    }
+    const std::vector<CrashDiagnostics::GpuBreadcrumb> gpu_breadcrumbs =
+        CrashDiagnostics::RecentGpuBreadcrumbs();
+    for (const CrashDiagnostics::GpuBreadcrumb& breadcrumb : gpu_breadcrumbs) {
+        file << "gpu ";
+        file.Int(static_cast<int>(breadcrumb.at_s));
+        file << " " << CrashDiagnostics::GpuBreadcrumbKindName(breadcrumb.kind) << " "
+             << breadcrumb.api.data() << " " << breadcrumb.result.data() << " ";
+        file.Hex(breadcrumb.hash);
+        file << " ";
+        file.U64(breadcrumb.size_bytes);
+        file << " ";
+        file.U64(breadcrumb.budget_bytes);
+        file << " ";
+        file.U64(breadcrumb.tick);
+        file << "\n";
+    }
+    if (const auto api_failure = CrashDiagnostics::LastApiFailure()) {
+        file << "api_failure " << api_failure->api.data() << " " << api_failure->result.data() << " ";
+        file.U64(api_failure->allocation_bytes);
+        file << "\n";
     }
     file.Flush();
     const std::uintptr_t main =

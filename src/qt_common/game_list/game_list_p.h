@@ -147,6 +147,7 @@ class GameListItem : public QStandardItem {
 public:
     static constexpr int TypeRole = Qt::UserRole + 1;
     static constexpr int SortRole = Qt::UserRole + 2;
+    static constexpr int ThemeIconRole = Qt::UserRole + 100;
     GameListItem() = default;
     explicit GameListItem(const QString& string) : QStandardItem(string) {
         setData(string, SortRole);
@@ -158,6 +159,10 @@ public:
     static constexpr int TitleRole = SortRole + 1;
     static constexpr int FullPathRole = SortRole + 2;
     static constexpr int ProgramIdRole = SortRole + 3;
+
+    static UISettings::GameEntry Entry(const QModelIndex& item) {
+        return {item.data(FullPathRole).toString(), item.data(ProgramIdRole).toULongLong()};
+    }
     static constexpr int FileTypeRole = SortRole + 4;
     static constexpr int OriginalIconRole = SortRole + 5;
     static constexpr int DeveloperRole = SortRole + 6;
@@ -409,8 +414,10 @@ public:
             break;
         }
 
-        if (icon_name != nullptr)
+        if (icon_name != nullptr) {
             setData(ThemeIcon(icon_name), Qt::DecorationRole);
+            setData(QString::fromLatin1(icon_name), ThemeIconRole);
+        }
     }
 
     int type() const override {
@@ -431,6 +438,7 @@ public:
         setData(type(), TypeRole);
 
         setData(ThemeIcon("list-add"), Qt::DecorationRole);
+        setData(QStringLiteral("list-add"), ThemeIconRole);
         setData(QObject::tr("Add New Game Directory"), Qt::DisplayRole);
     }
 
@@ -449,6 +457,7 @@ public:
         setData(type(), TypeRole);
 
         setData(ThemeIcon("star"), Qt::DecorationRole);
+        setData(QStringLiteral("star"), ThemeIconRole);
         setData(QObject::tr("Favorites"), Qt::DisplayRole);
     }
 

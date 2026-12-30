@@ -1,0 +1,51 @@
+---
+title: "ADR 0031: HID stays in Eglantine"
+sidebar_label: "0031 HID"
+---
+
+# ADR 0031: HID stays in Eglantine
+
+- Status: Accepted
+- Date: 2026-12-24
+
+## Context
+
+We are removing our own code where xspe already does the job, outside the CPU
+and GPU cores. xspe has a HID service in `src/os/horizon/service/hid.lisp`,
+with its shared-memory layout in `hidlay.lisp`. It was ported through ScarletNX
+from this emulator's `hid_core`.
+
+## Decision
+
+Eglantine keeps its HID. At the pinned xspe revision, using it would lose
+features at each seam:
+
+| Seam | Eglantine | xspe |
+| --- | --- | --- |
+| Host input | `input_common` and `EmulatedController`: button, stick, trigger and motion mappings, per-game profiles, TAS | Reads its own `HOST-HID-SAMPLE`, with a button layout solved at build time |
+| Npad styles | Includes GameCube, N64, SNES, NES, Mega Drive and Poké Ball Plus | Pro Controller, handheld and Joy-Con |
+| Six-axis | Fed by the host's sensors through `MotionInput` | Nothing sets a sensor valid, so every sensor is at rest |
+| Vibration | Reaches the host controller, with GameCube ERM and N64 devices | Values are kept for the program to read back; nothing plays |
+| Touch, keyboard, mouse, debug pad | Sampled from the frontend | One touch point; the others are empty |
+| IR camera and HID bus | Image processors and Ring-Con | IPC state only |
+
+xspe's HID is also written against its own kernel: its shared memory, events
+and IPC commands are xspe's, so `ctil1` cannot compile it on its own the way it
+compiles the codecs ([ADR 0027](./0027-texture-block-decoders-come-from-xspe)).
+The command names and numbers already come from xspe
+([ADR 0025](./0025-ipc-declarations-come-from-xspe)). `hidlay.lisp` takes its
+offsets from our `shared_memory_format.h`, so generating our assertions from it
+would add a code generator and check nothing new.
+
+`hid_core/resources/abstracted_pad` is removed. It was an unfinished second
+npad model: no pad was ever registered with it and its ring writers were empty.
+`NPad` now owns the four vibration devices of each npad and mounts them itself.
+
+## Consequences
+
+- Nothing in HID is compiled from xspe.
+- `EnableAppletToGetInput` and `EnableAppletToGetPadInput` no longer overwrite
+  every npad's battery state with "full, not charging, not powered". The values
+  that `NPad` wrote from the host controller now stay.
+- Revisit when xspe's HID has a motion source, rumble output and the other
+  controller types, or can be built apart from its kernel.

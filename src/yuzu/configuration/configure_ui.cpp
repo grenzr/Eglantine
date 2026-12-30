@@ -17,11 +17,7 @@
 #include <vector>
 
 #include <QCoreApplication>
-#include <QDir>
-#include <QDirIterator>
 #include <QFileDialog>
-#include <QLocale>
-#include <QSet>
 #include <QUrl>
 #include <QVariantMap>
 
@@ -31,6 +27,7 @@
 #include "core/core.h"
 #include "core/frontend/framebuffer_layout.h"
 #include "qt_common/config/uisettings.h"
+#include "qt_common/util/game.h"
 #include "yuzu/render/perf_overlay_layout.h"
 #include "yuzu/util/util.h"
 
@@ -113,6 +110,7 @@ ConfigureUi::ConfigureUi(Core::System& system_, QWidget* parent)
 
     InitializeLanguageComboBox();
     InitializeOptions();
+    RegisterSearchItems();
     ratio_ = Settings::values.aspect_ratio.GetValue();
     resolution_setting_ = Settings::values.resolution_setup.GetValue();
     SetConfiguration();
@@ -123,40 +121,50 @@ ConfigureUi::ConfigureUi(Core::System& system_, QWidget* parent)
 
 ConfigureUi::~ConfigureUi() = default;
 
+void ConfigureUi::RegisterSearchItems() {
+    const QString appearance = tr("Appearance");
+    AddSearchItem(tr("Interface language"), appearance,
+                  tr("Select the emulator interface language"));
+    AddSearchItem(tr("Theme"), appearance,
+                  tr("Choose light, dark, Eglantine, or high contrast color theme"));
+    if (showCustomTitleBar()) {
+        AddSearchItem(tr("Use the custom window title bar"), appearance,
+                      tr("Draws the title bar in the app theme instead of the system one."));
+    }
+    AddSearchItem(tr("Show Session Timer in Status Bar"), appearance,
+                  tr("Display session elapsed time beside the FPS counter"));
+
+    const QString library = tr("Game Library");
+    AddSearchItem(tr("Show Add-Ons Column"), library);
+    AddSearchItem(tr("Show Size Column"), library);
+    AddSearchItem(tr("Show File Types Column"), library);
+    AddSearchItem(tr("Show Play Time Column"), library);
+    AddSearchItem(tr("Show Path Column"), library);
+    AddSearchItem(tr("Folder Icon Size"), library);
+    AddSearchItem(tr("Row 1 Text"), library);
+    AddSearchItem(tr("Row 2 Text"), library);
+    AddSearchItem(tr("Cache Game List Metadata"), library);
+    AddSearchItem(tr("Reset Metadata Cache"), library);
+
+    const QString overlay = tr("Performance Overlay");
+    AddSearchItem(tr("Performance Overlay Items"), overlay,
+                  tr("Frame statistics, graph, CPU/GPU names, resources, temperatures, threads"));
+    AddSearchItem(tr("Performance Overlay Position"), overlay,
+                  tr("Corner position of the performance overlay"));
+
+    const QString screenshots = tr("Screenshots");
+    AddSearchItem(tr("Ask Where To Save Screenshots"), screenshots);
+    AddSearchItem(tr("Screenshots Path"), screenshots, tr("Directory for captured screenshots"));
+    AddSearchItem(tr("Screenshot Resolution"), screenshots);
+}
+
 void ConfigureUi::InitializeLanguageComboBox() {
     language_locales_.clear();
     QStringList texts;
-    texts.push_back(tr("<System>"));
-    language_locales_.push_back(QString{});
-    texts.push_back(tr("English"));
-    language_locales_.push_back(QStringLiteral("en"));
-
-    QSet<QString> seen_locales;
-    seen_locales.insert(QStringLiteral("en"));
-
-    for (const auto& dir_path : GetLanguageSearchDirectories()) {
-        if (!dir_path.startsWith(QLatin1Char{':'}) && !QDir(dir_path).exists()) {
-            continue;
-        }
-        QDirIterator it(dir_path, {QStringLiteral("*.qm")}, QDir::Files);
-        while (it.hasNext()) {
-            it.next();
-            const QString locale = it.fileInfo().completeBaseName();
-            if (seen_locales.contains(locale)) {
-                continue;
-            }
-            const QLocale loc(locale);
-            if (loc.language() == QLocale::C) {
-                continue;
-            }
-            seen_locales.insert(locale);
-            const QString lang = QLocale::languageToString(loc.language());
-            const QString country = QLocale::territoryToString(loc.territory());
-            texts.push_back(QStringLiteral("%1 (%2)").arg(lang, country));
-            language_locales_.push_back(locale);
-        }
+    for (const auto& language : AvailableLanguages(tr("<System>"), tr("English"))) {
+        texts.push_back(language.name);
+        language_locales_.push_back(language.locale);
     }
-
     language_options_ = ToOptionList(texts);
 }
 
@@ -197,8 +205,7 @@ void ConfigureUi::InitializeOptions() {
     std::set<u32> resolutions{};
     for (const auto& [name, value] : enumeration) {
         const float up_factor = GetUpFactor(value);
-        const u32 height_undocked =
-            Layout::ScreenUndocked::Height * up_factor;
+        const u32 height_undocked = Layout::ScreenUndocked::Height * up_factor;
         const u32 height_docked = Layout::ScreenDocked::Height * up_factor;
         resolutions.emplace(height_undocked);
         resolutions.emplace(height_docked);
@@ -218,12 +225,14 @@ void ConfigureUi::SetConfiguration() {
     }
     current_language_index_ = language_locales_.indexOf(
         QString::fromStdString(UISettings::values.language.GetValue()));
+    custom_window_decoration_ = UISettings::values.custom_window_decoration.GetValue();
     show_session_timer_ = UISettings::values.show_session_timer.GetValue();
     show_add_ons_ = UISettings::values.show_add_ons.GetValue();
     show_size_ = UISettings::values.show_size.GetValue();
     show_types_ = UISettings::values.show_types.GetValue();
     show_play_time_ = UISettings::values.show_play_time.GetValue();
     show_path_ = UISettings::values.show_path.GetValue();
+    cache_game_list_ = UISettings::values.cache_game_list.GetValue();
 
     current_folder_icon_size_index_ = -1;
     const u32 folder_size = UISettings::values.folder_icon_size.GetValue();
@@ -253,12 +262,14 @@ void ConfigureUi::SetConfiguration() {
 
     emit currentLanguageIndexChanged();
     emit currentThemeIndexChanged();
+    emit customWindowDecorationChanged();
     emit showSessionTimerChanged();
     emit showAddOnsChanged();
     emit showSizeChanged();
     emit showTypesChanged();
     emit showPlayTimeChanged();
     emit showPathChanged();
+    emit cacheGameListChanged();
     emit currentFolderIconSizeIndexChanged();
     emit perfOverlayPositionChanged();
     emit enableScreenshotSaveAsChanged();
@@ -367,12 +378,16 @@ void ConfigureUi::ApplyConfiguration() {
     } else {
         UISettings::values.theme.clear();
     }
+    if (showCustomTitleBar()) {
+        UISettings::values.custom_window_decoration = custom_window_decoration_;
+    }
     UISettings::values.show_session_timer = show_session_timer_;
     UISettings::values.show_add_ons = show_add_ons_;
     UISettings::values.show_size = show_size_;
     UISettings::values.show_types = show_types_;
     UISettings::values.show_play_time = show_play_time_;
     UISettings::values.show_path = show_path_;
+    UISettings::values.cache_game_list = cache_game_list_;
     UISettings::values.perf_overlay_layout = perf_overlay_layout_.toStdString();
     UISettings::values.perf_overlay_position =
         static_cast<u8>(std::clamp(perf_overlay_position_, 0, 3));
@@ -391,12 +406,7 @@ void ConfigureUi::ApplyConfiguration() {
     UISettings::values.screenshot_height.SetValue(
         ScreenshotDimensionToInt(screenshot_height_text_));
 
-    RequestGameListUpdate();
     system.ApplySettings();
-}
-
-void ConfigureUi::RequestGameListUpdate() {
-    UISettings::values.is_game_list_reload_pending.exchange(true);
 }
 
 void ConfigureUi::UpdateScreenshotInfo(Settings::AspectRatio ratio,
@@ -404,6 +414,14 @@ void ConfigureUi::UpdateScreenshotInfo(Settings::AspectRatio ratio,
     ratio_ = ratio;
     resolution_setting_ = resolution_setting;
     UpdateWidthText();
+}
+
+bool ConfigureUi::showCustomTitleBar() const {
+#ifdef Q_OS_MACOS
+    return false;
+#else
+    return true;
+#endif
 }
 
 void ConfigureUi::selectLanguage(int index) {
@@ -417,23 +435,19 @@ void ConfigureUi::selectLanguage(int index) {
 }
 
 void ConfigureUi::selectRow1(int option_index) {
-    if (option_index < 0 ||
-        static_cast<size_t>(option_index) >= row1_values_.size()) {
+    if (option_index < 0 || static_cast<size_t>(option_index) >= row1_values_.size()) {
         return;
     }
     row1_text_id_ = row1_values_[static_cast<size_t>(option_index)];
     RebuildRowOptions();
-    RequestGameListUpdate();
 }
 
 void ConfigureUi::selectRow2(int option_index) {
-    if (option_index < 0 ||
-        static_cast<size_t>(option_index) >= row2_values_.size()) {
+    if (option_index < 0 || static_cast<size_t>(option_index) >= row2_values_.size()) {
         return;
     }
     row2_text_id_ = row2_values_[static_cast<size_t>(option_index)];
     RebuildRowOptions();
-    RequestGameListUpdate();
 }
 
 void ConfigureUi::setPerfOverlayLayout(const QString& layout) {
@@ -453,6 +467,12 @@ void ConfigureUi::browseScreenshotPath() {
     setScreenshotPath(dir);
 }
 
+void ConfigureUi::resetMetadataCache() {
+    if (QtCommon::Game::ResetMetadata()) {
+        UISettings::values.is_game_list_reload_pending = true;
+    }
+}
+
 void ConfigureUi::setCurrentThemeIndex(int index) {
     if (index < 0 || static_cast<qsizetype>(index) >= theme_ids_.size() ||
         current_theme_index_ == index) {
@@ -460,6 +480,14 @@ void ConfigureUi::setCurrentThemeIndex(int index) {
     }
     current_theme_index_ = index;
     emit currentThemeIndexChanged();
+}
+
+void ConfigureUi::setCustomWindowDecoration(bool enabled) {
+    if (custom_window_decoration_ == enabled) {
+        return;
+    }
+    custom_window_decoration_ = enabled;
+    emit customWindowDecorationChanged();
 }
 
 void ConfigureUi::setShowSessionTimer(bool enabled) {
@@ -476,7 +504,6 @@ void ConfigureUi::setShowAddOns(bool enabled) {
     }
     show_add_ons_ = enabled;
     emit showAddOnsChanged();
-    RequestGameListUpdate();
 }
 
 void ConfigureUi::setShowSize(bool enabled) {
@@ -485,7 +512,6 @@ void ConfigureUi::setShowSize(bool enabled) {
     }
     show_size_ = enabled;
     emit showSizeChanged();
-    RequestGameListUpdate();
 }
 
 void ConfigureUi::setShowTypes(bool enabled) {
@@ -494,7 +520,6 @@ void ConfigureUi::setShowTypes(bool enabled) {
     }
     show_types_ = enabled;
     emit showTypesChanged();
-    RequestGameListUpdate();
 }
 
 void ConfigureUi::setShowPlayTime(bool enabled) {
@@ -503,7 +528,6 @@ void ConfigureUi::setShowPlayTime(bool enabled) {
     }
     show_play_time_ = enabled;
     emit showPlayTimeChanged();
-    RequestGameListUpdate();
 }
 
 void ConfigureUi::setShowPath(bool enabled) {
@@ -512,7 +536,14 @@ void ConfigureUi::setShowPath(bool enabled) {
     }
     show_path_ = enabled;
     emit showPathChanged();
-    RequestGameListUpdate();
+}
+
+void ConfigureUi::setCacheGameList(bool enabled) {
+    if (cache_game_list_ == enabled) {
+        return;
+    }
+    cache_game_list_ = enabled;
+    emit cacheGameListChanged();
 }
 
 void ConfigureUi::setCurrentFolderIconSizeIndex(int index) {
@@ -522,7 +553,6 @@ void ConfigureUi::setCurrentFolderIconSizeIndex(int index) {
     }
     current_folder_icon_size_index_ = index;
     emit currentFolderIconSizeIndexChanged();
-    RequestGameListUpdate();
 }
 
 void ConfigureUi::setPerfOverlayPosition(int position) {

@@ -58,8 +58,6 @@
 
     <string name="use_sync_core">コア速度の同期</string>
     <string name="use_sync_core_description">コアの速度を最大速度パーセンテージに同期させ、ゲームの実際の速度を変えずにパフォーマンスを向上させます。</string>
-    <string name="cpuopt_unsafe_host_mmu">ホストMMUエミュレーションを有効化</string>
-    <string name="cpuopt_unsafe_host_mmu_description">この最適化により、ゲストプログラムによるメモリアクセスが高速化されます。有効にすると、ゲストのメモリ読み書きが直接メモリ内で実行され、ホストのMMUを利用します。無効にすると、すべてのメモリアクセスでソフトウェアMMUエミュレーションが使用されます。</string>
     <!-- NVDEC Emulation -->
     <string name="nvdec_emulation">NVDECエミュレーション</string>
     <string name="nvdec_emulation_none">無効</string>
@@ -315,7 +313,6 @@
     <string name="frame_limit_slider">エミュレーション速度</string>
     <string name="frame_limit_slider_description">エミュレーション速度を制限するパーセンテージを指定します。100%は通常速度です。値の増減で速度も増減します。</string>
     <string name="cpu_backend">CPUバックエンド</string>
-    <string name="cpu_accuracy">CPU精度</string>
     <!-- System settings strings -->
     <string name="device_name">デバイス名</string>
     <string name="use_docked_mode">TVモード</string>
@@ -328,9 +325,6 @@
     <string name="use_custom_rtc_description">現在のシステム時間とは別に、任意のリアルタイムクロックを設定できます。</string>
     <string name="set_custom_rtc">カスタムRTCを設定</string>
 
-    <string name="custom_cpu_ticks">カスタムCPUティック</string>
-    <string name="custom_cpu_ticks_description">CPUティックのカスタム値を設定します。高い値はパフォーマンスを向上させる可能性がありますが、ゲームがフリーズする可能性もあります。77〜21000の範囲が推奨されます。</string>
-    <string name="cpu_ticks">ティック</string>
     <string name="memory_layout">メモリレイアウト</string>
     <string name="memory_layout_description">(実験的) エミュレートされたメモリレイアウトを変更します。この設定はパフォーマンスを向上させませんが、modを介して高解像度を利用するゲームに役立つ場合があります。8GB以下のRAMを搭載した電話では使用しないでください。</string>
 
@@ -392,7 +386,6 @@
     <string name="renderer_api">API</string>
     <string name="renderer_debug">グラフィックデバッグ</string>
     <string name="renderer_debug_description">グラフィックAPIを低速デバッグモードに設定します。</string>
-    <string name="fastmem">Fastmem</string>
 
     <string name="log">ロギング</string>
     <string name="flush_by_line">デバッグログを行ごとにフラッシュ</string>
@@ -621,9 +614,6 @@
     <string name="ratio_stretch">画面に合わせる</string>
 
     <!-- CPU Accuracy -->
-    <string name="cpu_accuracy_accurate">正確</string>
-    <string name="cpu_accuracy_unsafe">不安定</string>
-    <string name="cpu_accuracy_paranoid">パラノイド</string>
     <!-- Gamepad Buttons -->
     <string name="gamepad_d_pad">方向ボタン</string>
     <string name="gamepad_left_stick">Lスティック</string>

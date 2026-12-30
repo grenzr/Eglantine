@@ -3,7 +3,11 @@
 
 #pragma once
 
-#include <QWidget>
+#include <memory>
+
+#include <QPointer>
+
+#include "yuzu/util/qml_panel.h"
 
 class QAction;
 class QHideEvent;
@@ -20,7 +24,7 @@ class EmulatedController;
 enum class ControllerTriggerType;
 }
 
-class ControllerDialog : public QWidget {
+class ControllerDialog : public QmlPanel {
     Q_OBJECT
 
 public:
@@ -34,6 +38,8 @@ public:
 
     void UnloadController();
 
+    Q_INVOKABLE void attachPreview(QObject* item);
+
 protected:
     void showEvent(QShowEvent* ev) override;
     void hideEvent(QHideEvent* ev) override;
@@ -41,12 +47,12 @@ protected:
 private:
     void ControllerUpdate(Core::HID::ControllerTriggerType type);
 
-    int callback_key;
+    int callback_key{};
     bool is_controller_set{};
-    Core::HID::EmulatedController* controller;
+    Core::HID::EmulatedController* controller{};
 
     QAction* toggle_view_action = nullptr;
-    PlayerControlPreview* widget;
+    QPointer<PlayerControlPreview> widget;
     Core::HID::HIDCore& hid_core;
     std::shared_ptr<InputCommon::InputSubsystem> input_subsystem;
 };

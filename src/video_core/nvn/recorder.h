@@ -467,6 +467,7 @@ public:
     [[nodiscard]] s64 GetCopyRowStride(u64 cmd_va);
     [[nodiscard]] s64 GetCopyImageStride(u64 cmd_va);
     void UpdateUniformBuffer(u64 cmd_va, u64 buffer_address, u64 offset, u64 size, u64 data_va);
+    void WriteBuffer(u64 cmd_va, u64 address, std::span<const u8> data);
     void FenceSync(u64 cmd_va, u64 sync_va, u32 condition, u32 flags);
     void WaitSync(u64 cmd_va, u64 sync_va);
     void SignalEvent(u64 cmd_va, u64 event_va, u32 mode, u32 location, u32 flags, u32 value);

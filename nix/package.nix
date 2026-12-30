@@ -52,6 +52,12 @@ let
 
   isDarwin = pkgs.stdenv.hostPlatform.isDarwin;
 
+  scarletnxArchive = pkgs.fetchurl {
+    name = "scarletnx-e1ceb81.tar.gz";
+    url = "https://codeload.github.com/scarletnx/ScarletNX/tar.gz/e1ceb819bd2b48d11322bafc7852584c6c0a5c84";
+    sha512 = "ad85cd27e1fc109ac753df0dbc5c3c78ca3aa85f0a440ecfefc0e3abedfaad4f01fdd3b587c9bc7d5d4208da8cf95b77ad52262ec8bddfdcb72839266dab8190";
+  };
+
   # Runtime-loaded, never linked: the emulator dlopens it and falls back to its own rumble when it
   # is absent. Packaged here so the store carries the exact version the vendored header describes,
   # and so the binaries can reach it through RPATH instead of an environment variable.
@@ -84,7 +90,6 @@ let
   #   gamemode         Linux only, loaded by the running process rather than
   #                    linked; upstream installs the distro's dev package
   #   qt6.qtbase       Core, Gui, Widgets and Concurrent all live here
-  #   qt6.qtcharts     listed in YUZU_QT_COMPONENTS, so required unconditionally
   #   qt6.qtwayland    the wayland platform plugin the wrapper hook needs
   #
   # Removed from the inherited Eden list because nothing here uses them:
@@ -181,14 +186,6 @@ let
       hash = "sha256-PdeN2ArmqznAThe1KE5d9v6CglA8e81Rm8hH9lCZVKY=";
     })
     (pinTo {
-      pkg = pkgs.lz4;
-      owner = "lz4";
-      repo = "lz4";
-      version = "ebb370ca83";
-      rev = "ebb370ca83";
-      hash = "sha256-/dG1n59SKBaEBg72pAWltAtVmJ2cXxlFFhP+klrkTos=";
-    })
-    (pinTo {
       pkg = pkgs.cubeb;
       owner = "mozilla";
       repo = "cubeb";
@@ -220,7 +217,6 @@ let
       ffmpeg-headless
       openssl
       qt6.qtbase
-      qt6.qtcharts
       sdl3Pinned
     ]
     ++ pinnedDeps
@@ -263,6 +259,7 @@ buildEdenEmulator (
 
     cmakeFlags = [
       "-DCMAKE_BUILD_TYPE=Release"
+      "-DSCARLETNX_ARCHIVE=${scarletnxArchive}"
       "-DBUILD_TESTING=OFF"
       "-DYUZU_ROOM=OFF"
 
@@ -288,7 +285,6 @@ buildEdenEmulator (
       "-Dfmt_FORCE_SYSTEM=ON"
       "-DSimpleIni_FORCE_SYSTEM=ON"
       "-Dxbyak_FORCE_SYSTEM=ON"
-      "-Dlz4_FORCE_SYSTEM=ON"
       "-Dcubeb_FORCE_SYSTEM=ON"
       "-DVulkanHeaders_FORCE_SYSTEM=ON"
       "-DVulkanUtilityLibraries_FORCE_SYSTEM=ON"
@@ -334,6 +330,11 @@ buildEdenEmulator (
       # knows nothing about. Pinned explicitly rather than left to the default,
       # so a default flip upstream cannot silently change this package.
       "-DENABLE_UPDATE_CHECKER=OFF"
+    ]
+    # The embedded runtime objects have distinct ELF/Mach-O flags and provide their own libc.
+    # Use unwrapped Clang only for those objects; retain normal host compiler hardening.
+    ++ lib.optionals isDarwin [
+      "-DSCARLETNX_RTLIB_ELF_CC=${llvmPackages_23.clang-unwrapped}/bin/clang"
     ]
     # sirit and gamemode are Linux-only in nixpkgs, so both their packages
     # and the instruction to look for them are conditional.

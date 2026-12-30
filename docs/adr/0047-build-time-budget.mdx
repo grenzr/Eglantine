@@ -1,0 +1,47 @@
+---
+title: "ADR 0047: Build time is a tracked budget"
+sidebar_label: "0034 Build-time budget"
+---
+
+# ADR 0047: Build time is a tracked budget
+
+- Status: Accepted
+- Date: 2026-12-24
+
+## Context
+
+The emulator has large compile trees, heavy third-party headers, multiple
+frontends and bundled dependencies. Rebuilding after a small change is slow,
+and build-time regressions are difficult to notice without a baseline. Deleting
+large backends helps, but some deletions are blocked on stability gates.
+
+## Decision
+
+- Measure cold, warmed and incremental builds with Ninja timing statistics,
+  Clang `-ftime-trace`, ClangBuildAnalyzer, ccache/sccache statistics and link
+  timing on Linux Clang. Record the baseline and compare after each
+  build-time change.
+- Use fast linkers (lld, and mold where available) for Clang builds where the
+  platform supports them; keep LTO/ICF profile-specific rather than default.
+- Make caches effective: one canonical Clang/CMake flag set, stable ccache
+  keys across worktrees, prewarmed CI caches, optional remote cache and cached
+  CPM downloads. Do not put build metadata in global compile definitions.
+- Reduce header fan-out by moving heavy third-party headers out of public
+  headers, using opaque boundaries and splitting monolithic headers. Benchmark
+  PCH and C++26 modules on stable layers only after the baseline exists.
+- Keep CMake hygiene: explicit source lists, target-level flags, presets,
+  isolated generated headers, no configure-time downloads or globs in the normal
+  build path, and keep tests, tools and frontends out of default targets where
+  possible.
+- Treat OpenGL removal as a normal Phase 3 build win. Dynarmic removal and its
+  build-time win wait for the ScarletNX stability gate (ADR 0043).
+- CI skips expensive builds for docs-only changes, cancels stale runs where
+  safe, restores/saves caches and avoids duplicate full builds between jobs.
+
+## Consequences
+
+- Build-time work requires measured before/after numbers, not anecdotes.
+- Some quick build wins wait on backend gates; they are not pulled forward at
+  the cost of stability.
+- Compiler-cache identity must stay consistent so worktrees and CI jobs share
+  objects instead of silently missing.

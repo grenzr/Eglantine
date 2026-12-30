@@ -13,15 +13,12 @@
 
 #include "common/common_types.h"
 #include "hid_core/hid_types.h"
-#include "hid_core/resources/abstracted_pad/abstract_pad.h"
+#include "hid_core/resources/applet_resource.h"
 #include "hid_core/resources/controller_base.h"
 #include "hid_core/resources/npad/npad_resource.h"
 #include "hid_core/resources/npad/npad_types.h"
 #include "hid_core/resources/npad/npad_vibration.h"
-#include "hid_core/resources/vibration/gc_vibration_device.h"
-#include "hid_core/resources/vibration/n64_vibration_device.h"
-#include "hid_core/resources/vibration/vibration_base.h"
-#include "hid_core/resources/vibration/vibration_device.h"
+#include "hid_core/resources/vibration.h"
 
 namespace Core::HID {
 class EmulatedController;
@@ -143,15 +140,12 @@ public:
     Result GetLastActiveNpad(Core::HID::NpadIdType& out_npad_id) const;
 
     NpadVibration* GetVibrationHandler();
-    std::vector<NpadVibrationBase*> GetAllVibrationDevices();
     NpadVibrationBase* GetVibrationDevice(const Core::HID::VibrationDeviceHandle& handle);
     NpadN64VibrationDevice* GetN64VibrationDevice(const Core::HID::VibrationDeviceHandle& handle);
     NpadVibrationDevice* GetNSVibrationDevice(const Core::HID::VibrationDeviceHandle& handle);
     NpadGcVibrationDevice* GetGcVibrationDevice(const Core::HID::VibrationDeviceHandle& handle);
 
-    void UpdateHandheldAbstractState();
-
-    void EnableAppletToGetInput(u64 aruid);
+    void UpdateHandheldVibrationDevices();
 
 private:
     struct NpadControllerData {
@@ -187,6 +181,15 @@ private:
     void RequestPadStateUpdate(Kernel::KernelCore& kernel, u64 aruid, Core::HID::NpadIdType npad_id);
     void WriteEmptyEntry(NpadInternalState* npad);
 
+    struct VibrationDevices {
+        NpadN64VibrationDevice n64{};
+        NpadVibrationDevice left{};
+        NpadVibrationDevice right{};
+        NpadGcVibrationDevice gc{};
+    };
+
+    void UpdateVibrationDevices(std::size_t npad_index);
+
     NpadControllerData& GetControllerFromHandle(
         u64 aruid, const Core::HID::SixAxisSensorHandle& device_handle);
     const NpadControllerData& GetControllerFromHandle(
@@ -208,7 +211,7 @@ private:
     NPadResource npad_resource;
     std::vector<u64> style_set_aruids;
     AppletResourceHolder applet_resource_holder{};
-    std::array<AbstractPad, MaxSupportedNpadIdTypes> abstracted_pads;
+    std::array<VibrationDevices, MaxSupportedNpadIdTypes> vibration_devices;
     NpadVibration vibration_handler{};
 
     std::atomic<u64> press_state{};

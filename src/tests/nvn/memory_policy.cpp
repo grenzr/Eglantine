@@ -13,6 +13,7 @@
 
 #include "common/literals.h"
 #include "common/scope_exit.h"
+#include "common/switches.h"
 #include "tests/nvn/vulkan_fixture.h"
 #include "video_core/renderer_vulkan/nvn/nvn_impl.h"
 #include "video_core/renderer_vulkan/nvn/nvn_memory_policy.h"
@@ -24,6 +25,18 @@ namespace Nvn = Vulkan::Nvn;
 using Nvn::ImageCacheBudget;
 using Nvn::MemoryFacts;
 using Nvn::MemoryPolicy;
+
+TEST_CASE("nvn memory: automatic host import fallback is narrowly scoped", "[nvn]") {
+    const auto disabled = MemoryPolicy::AutoDisableHostImport;
+    CHECK(disabled(true, true, 16_GiB, 8188_MiB, false));
+    CHECK(disabled(true, true, 8_GiB, 7_GiB, false));
+    CHECK_FALSE(disabled(false, true, 16_GiB, 8_GiB, false));
+    CHECK_FALSE(disabled(true, false, 16_GiB, 8_GiB, false));
+    CHECK_FALSE(disabled(true, true, 0, 8_GiB, false));
+    CHECK_FALSE(disabled(true, true, 16_GiB + 1, 8_GiB, false));
+    CHECK_FALSE(disabled(true, true, 16_GiB, 7_GiB - 1, false));
+    CHECK_FALSE(disabled(true, true, 16_GiB, 8_GiB, true));
+}
 
 struct Card {
     const char* name;
@@ -84,15 +97,8 @@ MemoryFacts Facts(const Card& card, u64 others, u64 images) {
 }
 
 void SetEnvironment(const char* name, const char* value) {
-#ifdef _WIN32
-    _putenv_s(name, value);
-#else
-    if (*value != '\0') {
-        setenv(name, value, 1);
-    } else {
-        unsetenv(name);
-    }
-#endif
+    Common::Switch::Set(name, *value == '\0' ? std::nullopt
+                                             : std::optional<std::string_view>{value});
 }
 
 }
@@ -254,7 +260,7 @@ TEST_CASE("NVN memory policy is not changed on a large card by a passing budget 
 
 TEST_CASE("NVN memory policy places pools and compressed images by a pretend budget",
           "[nvn][nvn-memory-policy][vulkan]") {
-    if (std::getenv("EDEN_NX2_VRAM_LIMIT_MIB") != nullptr) {
+    if (Common::Switch::Find("EDEN_NX2_VRAM_LIMIT_MIB") != nullptr) {
         SKIP("EDEN_NX2_VRAM_LIMIT_MIB is already set");
     }
     SetEnvironment("EDEN_NX2_VRAM_LIMIT_MIB", "1024");

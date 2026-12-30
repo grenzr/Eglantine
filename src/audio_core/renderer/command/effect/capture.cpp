@@ -4,9 +4,9 @@
 // SPDX-FileCopyrightText: Copyright 2022 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include "audio_core/adsp/apps/audio_renderer/command_list_processor.h"
+#include "audio_core/adsp/apps/audio_renderer.h"
 #include "audio_core/renderer/command/effect/capture.h"
-#include "audio_core/renderer/effect/aux_.h"
+#include "audio_core/renderer/effect.h"
 #include "core/memory.h"
 
 namespace AudioCore::Renderer {

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -6,11 +9,12 @@
 
 #include <algorithm>
 #include <array>
-#include <span>
+#include <iterator>
 #include <vector>
 
 #include "audio_core/renderer/command/data_source/decode.h"
-#include "audio_core/renderer/command/resample/resample.h"
+#include "audio_core/renderer/command/resample.h"
+#include "audio_core/renderer/dsp/xspe_dsp.h"
 #include "audio_core/sink/sound_onset.h"
 #include "common/fixed_point.h"
 #include "common/logging.h"
@@ -87,103 +91,37 @@ static u32 DecodePcm(Core::Memory::Memory& memory, std::span<s16> out_buffer, co
 }
 
 static u32 DecodeAdpcm(Core::Memory::Memory& memory, std::span<s16> out_buffer, const DecodeArg& req) {
-    constexpr u32 SamplesPerFrame{14};
-    constexpr u32 NibblesPerFrame{16};
+    constexpr u64 SamplesPerFrame{14};
+    constexpr u64 BytesPerFrame{8};
 
     if (req.buffer == 0 || req.buffer_size == 0) {
         return 0;
     }
 
-    if (req.end_offset < req.start_offset) {
-        return 0;
-    }
+    const u32 start_pos{req.start_offset + req.offset};
+    const auto want{static_cast<u32>(
+        (std::min<size_t>)({req.samples_to_read, out_buffer.size(), std::size(xspe_audio_samples)}))};
+    const auto window{(std::min<u64>)(
+        ((start_pos % SamplesPerFrame + want) / SamplesPerFrame + 1) * BytesPerFrame,
+        std::size(xspe_audio_wave))};
+    memory.ReadBlockUnsafe(req.buffer + start_pos / SamplesPerFrame * BytesPerFrame, xspe_audio_wave,
+                           window);
 
-    auto end{(req.end_offset % SamplesPerFrame) + NibblesPerFrame * (req.end_offset / SamplesPerFrame)};
-    if (req.end_offset % SamplesPerFrame) {
-        end += 3;
-    } else {
-        end += 1;
-    }
+    auto context{req.adpcm_context};
+    std::ranges::copy(req.coefficients, xspe_audio_coefficients);
+    xspe_audio_wave_size[0] = req.buffer_size;
+    xspe_audio_adpcm_header[0] = context->header;
+    xspe_audio_adpcm_yn0[0] = context->yn0;
+    xspe_audio_adpcm_yn1[0] = context->yn1;
 
-    if (req.buffer_size < end / 2) {
-        return 0;
-    }
+    const auto decoded{xspe_audio_adpcm(static_cast<s32>(req.start_offset),
+                                        static_cast<s32>(req.end_offset), req.offset, want)};
 
-    auto start_pos{req.start_offset + req.offset};
-    auto samples_to_process{(std::min)(req.end_offset - start_pos, req.samples_to_read)};
-    if (samples_to_process == 0) {
-        return 0;
-    }
-
-    auto samples_to_read = samples_to_process;
-    auto samples_remaining_in_frame = start_pos % SamplesPerFrame;
-    auto position_in_frame = (start_pos / SamplesPerFrame) * NibblesPerFrame + samples_remaining_in_frame;
-    if (samples_remaining_in_frame) {
-        position_in_frame += 2;
-    }
-
-    const auto size{(std::max)((samples_to_process / 8U) * SamplesPerFrame, 8U)};
-    Core::Memory::CpuGuestMemory<u8, Core::Memory::GuestMemoryFlags::UnsafeRead> wavebuffer(memory, req.buffer + position_in_frame / 2, size);
-
-    auto context = req.adpcm_context;
-    auto header = context->header;
-    u8 scale = u8(header & 0xfU);
-    u8 coeff_index = u8((header >> 4U) & 0x7u);
-    s32 coeff0 = req.coefficients[coeff_index * 2 + 0];
-    s32 coeff1 = req.coefficients[coeff_index * 2 + 1];
-
-    auto yn0 = context->yn0;
-    auto yn1 = context->yn1;
-    auto const decode_sample = [&](const s32 nibble) -> s16 {
-        const s32 code = nibble < 8 ? nibble : nibble - 16;
-        const auto xn = code * (1 << scale);
-        const auto prediction = coeff0 * yn0 + coeff1 * yn1;
-        const auto sample = ((xn << 11) + 0x400 + prediction) >> 11;
-        const auto saturated = std::clamp<s32>(sample, -0x8000, 0x7FFF);
-        yn1 = yn0;
-        return yn0 = s16(saturated);
-    };
-
-    u32 read_index = 0;
-    for (u32 write_index = 0; samples_to_read > 0 && write_index < out_buffer.size(); ) {
-        if ((position_in_frame % NibblesPerFrame) == 0) {
-            header = wavebuffer[read_index++];
-            scale = header & 0xFu;
-            coeff_index = (header >> 4) & 0x7u;
-            coeff0 = req.coefficients[coeff_index * 2 + 0];
-            coeff1 = req.coefficients[coeff_index * 2 + 1];
-            position_in_frame += 2;
-
-            if (samples_to_read >= SamplesPerFrame) {
-                for (u32 i = 0; i < SamplesPerFrame / 2; i++) {
-                    const u8 byte = wavebuffer[read_index + i];
-                    out_buffer[write_index++] = decode_sample(byte >> 4);
-                    out_buffer[write_index++] = decode_sample(byte & 0xF);
-                }
-                read_index += SamplesPerFrame / 2;
-                position_in_frame += SamplesPerFrame;
-                samples_to_read -= SamplesPerFrame;
-                continue;
-            }
-        }
-
-        auto nibble = wavebuffer[read_index];
-        if (position_in_frame & 1) {
-            nibble &= 0xF;
-            read_index++;
-        } else {
-            nibble >>= 4;
-        }
-        out_buffer[write_index++] = decode_sample(nibble);
-
-        position_in_frame++;
-        samples_to_read--;
-    }
-
-    context->header = header;
-    context->yn0 = yn0;
-    context->yn1 = yn1;
-    return samples_to_process;
+    context->header = xspe_audio_adpcm_header[0];
+    context->yn0 = xspe_audio_adpcm_yn0[0];
+    context->yn1 = xspe_audio_adpcm_yn1[0];
+    std::copy_n(xspe_audio_samples, decoded, out_buffer.begin());
+    return decoded;
 }
 
 void DecodeFromWaveBuffers(Core::Memory::Memory& memory, const DecodeFromWaveBuffersArgs& args) {

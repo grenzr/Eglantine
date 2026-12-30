@@ -20,7 +20,7 @@ struct ChannelState;
 
 namespace Tegra::SaveState {
 
-inline constexpr u32 ChannelVersion = 4;
+inline constexpr u32 ChannelVersion = 5;
 inline constexpr u32 ChannelMinVersion = 3;
 inline constexpr u32 MacroVersion = 1;
 

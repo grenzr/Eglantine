@@ -22,6 +22,7 @@
 #include "common/fs/path_util.h"
 #include "common/logging.h"
 #include "common/settings.h"
+#include "common/switches.h"
 #include "core/core.h"
 #include "core/file_sys/content_archive.h"
 #include "core/file_sys/control_metadata.h"
@@ -35,7 +36,7 @@
 #include "core/file_sys/vfs/vfs.h"
 #include "core/file_sys/vfs/vfs_vector.h"
 #include "core/hle/kernel/k_process.h"
-#include "core/hle/service/filesystem/filesystem.h"
+#include "core/hle/service/filesystem_types.h"
 #include "core/loader/deconstructed_rom_directory.h"
 #include "core/loader/nsp.h"
 #include "core/loader/nx.h"
@@ -222,7 +223,7 @@ public:
                 break;
             }
         }
-        static const char* const trace_match = std::getenv("EDEN_NX_FS_TRACE_MATCH");
+        static const char* const trace_match = Common::Switch::Get("EDEN_NX_FS_TRACE_MATCH");
         if (trace_match && *trace_match && length != 0 && name.find(trace_match) != std::string::npos) {
             static std::atomic<u32> reads{};
             const u32 sequence = reads.fetch_add(1, std::memory_order_relaxed);
@@ -950,6 +951,16 @@ ResultStatus AppLoader_NX::ReadProgramRomFS(u64 program_id, FileSys::VirtualFile
     out_file = pm.PatchRomFS(base_nca.get(), base_nca->GetRomFS(),
                              FileSys::ContentRecordType::Program, nullptr, false);
     return out_file != nullptr ? ResultStatus::Success : ResultStatus::ErrorNoRomFS;
+}
+
+ResultStatus AppLoader_NX::ReadExeFS(Core::System& system, FileSys::VirtualDir& out_exefs) {
+    if (impl->status != ResultStatus::Success) {
+        return impl->status;
+    }
+    if (!impl->tree) {
+        return impl->native->ReadExeFS(system, out_exefs);
+    }
+    return impl->tree_executable->ReadExeFS(system, out_exefs);
 }
 
 ResultStatus AppLoader_NX::ReadUpdateRaw(FileSys::VirtualFile& out_file) {

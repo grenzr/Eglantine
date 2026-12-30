@@ -21,6 +21,7 @@
 #include <thread>
 #include <tuple>
 #include <unordered_map>
+#include "common/crash_diagnostics.h"
 #include "common/crash_record.h"
 #include "common/container/unordered_map.h"
 #include "common/container/unordered_set.h"
@@ -40,6 +41,7 @@
 #include <ranges>
 #include "common/settings.h"
 #include "common/settings_enums.h"
+#include "common/switches.h"
 #include "common/thread.h"
 #include "shader_recompiler/bindless_table.h"
 #include "video_core/vulkan_common/nsight_aftermath_tracker.h"
@@ -928,6 +930,9 @@ VKAPI_ATTR VkResult VKAPI_CALL TimedAllocateMemory(VkDevice device,
     }
     if (result == VK_SUCCESS) {
         releaser.NoteAllocation(*memory, info->allocationSize);
+    } else {
+        Common::CrashDiagnostics::RecordApiFailure("vkAllocateMemory", string_VkResult(result),
+                                                   info->allocationSize);
     }
     NoteMemoryCall("allocated", info->allocationSize, info->memoryTypeIndex, start);
     return result;
@@ -981,7 +986,7 @@ VmaAllocator Device::CreateAllocator(bool externally_synchronized) const {
     // EDEN_NX2_VMA_BLOCK_MIB: a block goes back to the driver only once it is empty, so one small
     // texture left in it holds all of it. Smaller blocks lose less that way, for more allocations.
     static const VkDeviceSize block_mib = [] {
-        const char* const value = std::getenv("EDEN_NX2_VMA_BLOCK_MIB");
+        const char* const value = Common::Switch::Get("EDEN_NX2_VMA_BLOCK_MIB");
         const long mib = value != nullptr ? std::strtol(value, nullptr, 10) : 0;
         return static_cast<VkDeviceSize>(mib >= 1 && mib <= 256 ? mib : 16);
     }();
@@ -1218,7 +1223,7 @@ const Device::FaultReport* Device::Fault() const {
         for (const VkDeviceFaultAddressInfoEXT& address : report.addresses) {
             LOG_CRITICAL(Render_Vulkan, "Device fault address {:#x} (precision {:#x}): {}",
                          address.reportedAddress, address.addressPrecision,
-                         string_VkDeviceFaultAddressTypeEXT(address.addressType));
+                         string_VkDeviceFaultAddressTypeKHR(address.addressType));
             if (AddressLog::Enabled()) {
                 for (const std::string& line : AddressLog::Get().Describe(
                          address.reportedAddress, address.addressPrecision)) {
@@ -1304,6 +1309,10 @@ void Device::ReportLoss() const {
 
 void Device::WriteLossRecord() const {
     const std::string fault = DescribeDeviceFault();
+    const DeviceMemoryPressure pressure = GetDeviceMemoryPressure();
+    if (pressure.budget != 0 || pressure.occupied != 0) {
+        Common::CrashDiagnostics::RecordGpuVram(pressure.occupied, pressure.budget, "loss");
+    }
     LOG_CRITICAL(Render_Vulkan, "Device loss occurred! (gpu fault: {})", fault);
     Common::CrashRecord::WriteHere(Common::CrashRecord::Kind::DeviceLost,
                                    std::source_location::current(), "device_lost", 0, 0, false,
@@ -1807,7 +1816,7 @@ void Device::RemoveUnsuitableExtensions() {
     }
 
     extensions.descriptor_buffer = features.descriptor_buffer.descriptorBuffer &&
-                                   std::getenv("EDEN_NX2_NO_DESCRIPTOR_BUFFER") == nullptr;
+                                   Common::Switch::Get("EDEN_NX2_NO_DESCRIPTOR_BUFFER") == nullptr;
     RemoveExtensionFeatureIfUnsuitable(extensions.descriptor_buffer, features.descriptor_buffer,
                                        VK_EXT_DESCRIPTOR_BUFFER_EXTENSION_NAME);
 
@@ -1996,7 +2005,7 @@ void Device::RemoveUnsuitableExtensions() {
                                        VK_EXT_MESH_SHADER_EXTENSION_NAME);
 
     {
-        const char* const gpl_override = std::getenv("EDEN_NX2_GPL");
+        const char* const gpl_override = Common::Switch::Get("EDEN_NX2_GPL");
         const bool gpl_allowed =
             gpl_override != nullptr
                 ? gpl_override[0] == '1'
@@ -2255,7 +2264,7 @@ void Device::CollectPhysicalMemoryInfo() {
     device_access_memory = 0;
     u64 device_initial_usage = 0;
     u64 local_memory = 0;
-    if (const char* value = std::getenv("EDEN_NX2_VRAM_LIMIT_MIB")) {
+    if (const char* value = Common::Switch::Get("EDEN_NX2_VRAM_LIMIT_MIB")) {
         heap_size_limit = std::strtoull(value, nullptr, 10) << 20;
         if (heap_size_limit != 0) {
             LOG_INFO(Render_Vulkan, "EDEN_NX2_VRAM_LIMIT_MIB: device-local heaps limited to {} MiB",
@@ -2345,7 +2354,7 @@ void Device::CollectToolingInfo() {
 
 bool Device::WantsAuxGraphicsQueue() const {
     static const bool wanted = [] {
-        const char* const value = std::getenv("EDEN_VR_XR_QUEUE");
+        const char* const value = Common::Switch::Get("EDEN_VR_XR_QUEUE");
         return value != nullptr && *value != '\0' && *value != '0';
     }();
     return wanted && graphics_queue_count >= 2;

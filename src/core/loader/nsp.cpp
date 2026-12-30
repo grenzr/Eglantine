@@ -17,7 +17,7 @@
 #include "core/file_sys/romfs_factory.h"
 #include "core/file_sys/submission_package.h"
 #include "core/hle/kernel/k_process.h"
-#include "core/hle/service/filesystem/filesystem.h"
+#include "core/hle/service/filesystem_types.h"
 #include "core/loader/deconstructed_rom_directory.h"
 #include "core/loader/nca.h"
 #include "core/loader/nsp.h"
@@ -186,6 +186,13 @@ ResultStatus AppLoader_NSP::ReadRomFS(FileSys::VirtualFile& out_file) {
         return ResultStatus::ErrorNSPMissingProgramNCA;
     }
     return secondary_loader->ReadRomFS(out_file);
+}
+
+ResultStatus AppLoader_NSP::ReadExeFS(Core::System& system, FileSys::VirtualDir& out_exefs) {
+    if (secondary_loader == nullptr) {
+        return ResultStatus::ErrorNSPMissingProgramNCA;
+    }
+    return secondary_loader->ReadExeFS(system, out_exefs);
 }
 
 ResultStatus AppLoader_NSP::ReadUpdateRaw(FileSys::VirtualFile& out_file) {

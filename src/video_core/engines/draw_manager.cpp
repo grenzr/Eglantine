@@ -10,6 +10,7 @@
 #include <cstring>
 
 #include "common/settings.h"
+#include "common/switches.h"
 #include "video_core/dirty_flags.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/nx2_diag.h"
@@ -263,6 +264,12 @@ void Maxwell3D::DrawManager::AddInstances(Maxwell3D& maxwell3d, u32 repeats) {
     }
 }
 
+void Maxwell3D::DrawManager::AddDeferredInstances(Maxwell3D& maxwell3d, u32 count) noexcept {
+    draw_state.instance_count += count;
+    draw_state.draw_mode = DrawMode::Instance;
+    draw_state.topology = maxwell3d.regs.draw.topology;
+}
+
 void Maxwell3D::DrawManager::DrawEnd(Maxwell3D& maxwell3d, u32 instance_count, bool force_draw) {
     switch (draw_state.draw_mode) {
     case DrawMode::Instance:
@@ -360,7 +367,7 @@ void Maxwell3D::DrawManager::ProcessDraw(Maxwell3D& maxwell3d, bool draw_indexed
         draw_indexed ? draw_state.index_buffer.count : draw_state.vertex_buffer.count;
     LOG_TRACE(HW_GPU, "called, topology={}, count={}", draw_state.topology, draw_indexed ? draw_state.index_buffer.count : draw_state.vertex_buffer.count);
     UpdateTopology(maxwell3d);
-    static const bool stats_enabled = std::getenv("EDEN_NX2_DRAW_STATS") != nullptr;
+    static const bool stats_enabled = Common::Switch::Get("EDEN_NX2_DRAW_STATS") != nullptr;
     const bool execute = maxwell3d.ShouldExecute();
     TraceDrawIntake(maxwell3d, draw_indexed, instance_count, execute);
     if (stats_enabled) [[unlikely]] {

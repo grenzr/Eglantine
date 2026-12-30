@@ -1108,6 +1108,8 @@ def parse_args(argv, env=None):
     parser.add_argument("--target", action="append", default=None,
                         help="targets to check, repeat or comma-separate (default: all); "
                              "auto selects host plus windows when the Windows SDK is found")
+    parser.add_argument("--progress", action="store_true",
+                        help="report check progress on stderr")
     parser.add_argument("--warnings", action="store_true",
                         help="report compiler warnings on changed lines of the host target")
     parser.add_argument("--json", action="store_true",
@@ -1263,7 +1265,7 @@ def main(argv=None):
         paths = changed_cpp_paths(base)
     targets = resolve_targets(args.target, env)
     jobs_count = effective_jobs(args.jobs)
-    by_path, by_name = load_entries()
+    by_path, by_name = load_entries() if paths else (None, None)
 
     findings = textual_pass(paths, base)
 
@@ -1294,12 +1296,23 @@ def main(argv=None):
                 job_notes.append(f"{target}: {display_path(job.source)} {job.note}")
 
     results = []
+    if args.progress:
+        print(f"Portability check: {len(paths)} changed C++ files, {len(jobs)} compiler checks",
+              file=sys.stderr, flush=True)
     if jobs:
         with tempfile.TemporaryDirectory() as folder, \
                 concurrent.futures.ThreadPoolExecutor(max_workers=jobs_count) as pool:
             overlay = portable_overlay(folder)
             futures = [pool.submit(run_job, job, ROOT, env, overlay,
                                    args.warnings and job.target == "host") for job in jobs]
+            if args.progress:
+                pending = set(futures)
+                started = time.monotonic()
+                while pending:
+                    _, pending = concurrent.futures.wait(pending, timeout=10)
+                    elapsed = int(time.monotonic() - started)
+                    print(f"Portability check: {len(futures) - len(pending)}/{len(futures)} "
+                          f"complete ({elapsed}s)", file=sys.stderr, flush=True)
             results = [future.result() for future in futures]
 
     warnings = collect_warnings(results, paths, base) if args.warnings else []

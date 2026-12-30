@@ -103,8 +103,6 @@
 
     <string name="use_sync_core">Synchronize Core Speed</string>
     <string name="use_sync_core_description">Synchronize the core tick speed to the maximum speed percentage to improve performance without altering the game\'s actual speed.</string>
-    <string name="cpuopt_unsafe_host_mmu">Enable Host MMU Emulation</string>
-    <string name="cpuopt_unsafe_host_mmu_description">This optimization speeds up memory accesses by the guest program. Enabling it causes guest memory reads/writes to be done directly into memory and make use of Host\'s MMU. Disabling this forces all memory accesses to use Software MMU Emulation.</string>
     <string name="debug_knobs">Debug knobs</string>
     <string name="debug_knobs_description">For development use only.</string>
     <string name="debug_knobs_hint">0 to 65535</string>
@@ -288,6 +286,7 @@
     <string name="cpu_info">CPU Information</string>
     <string name="gpu_information">GPU Information</string>
     <string name="vulkan_driver_version">Vulkan Driver Version</string>
+    <string name="vulkan_unavailable">Vulkan is not available on this device. Games cannot run without it.</string>
     <string name="error_getting_emulator_info">Error getting emulator info</string>
     <string name="memory_info">Memory Information</string>
     <string name="total_memory">Total Memory</string>
@@ -514,7 +513,6 @@
     <string name="slow_speed_limit">Slow speed</string>
     <string name="slow_speed_limit_description">When Slow Mode is enabled, emulation will run at this speed.</string>
     <string name="cpu_backend">CPU backend</string>
-    <string name="cpu_accuracy">CPU accuracy</string>
     <string name="value_with_units">%1$s%2$s</string>
 
     <string name="program_args">Homebrew Args</string>
@@ -535,9 +533,6 @@
     <!-- CPU -->
     <string name="fast_cpu_time">CPU Clocks</string>
     <string name="fast_cpu_time_description">Raises the clock the emulated CPU reports, which removes some FPS limiters. Weaker CPUs may see reduced performance, and certain games may behave improperly.</string>
-    <string name="custom_cpu_ticks">Custom CPU Ticks</string>
-    <string name="custom_cpu_ticks_description">Set a custom value of CPU ticks. Higher values can increase performance, but may also cause the game to freeze. A range of 77–21000 is recommended.</string>
-    <string name="cpu_ticks">Ticks</string>
     <string name="memory_layout">Memory Layout</string>
     <string name="memory_layout_description">(EXPERIMENTAL) Change the emulated memory layout. This setting will not increase performance, but may help with games utilizing high resolutions via mods. Do not use on phones with 8GB of RAM or less. Only works on the Dynarmic (JIT) backend.</string>
 
@@ -649,7 +644,6 @@
     <string name="renderer_debug_description">Sets the graphics API to a slow debugging mode.</string>
     <string name="patch_old_qcom_drivers">BCn Texture Patching</string>
     <string name="patch_old_qcom_drivers_description">Override automatic BCn texture format detection on Adreno GPUs. Normally auto-detected based on Android version (enabled on API 28+).</string>
-    <string name="fastmem">Fastmem</string>
 
     <string name="log">Logging</string>
     <string name="flush_by_line">Flush debug logs by line</string>
@@ -1229,10 +1223,6 @@
     <string name="cpu_backend_nce" translatable="false">NCE</string>
 
     <!-- CPU Accuracy -->
-    <string name="cpu_accuracy_accurate">Accurate</string>
-    <string name="cpu_accuracy_unsafe">Unsafe</string>
-    <string name="cpu_accuracy_paranoid">Paranoid</string>
-    <string name="cpu_accuracy_debugging">Debugging</string>
 
     <!-- Freedreno Settings -->
     <string name="freedreno_settings_title">Freedreno Settings</string>

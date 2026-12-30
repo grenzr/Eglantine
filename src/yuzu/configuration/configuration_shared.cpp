@@ -5,9 +5,8 @@
 #include <type_traits>
 #include <vector>
 #include <QCoreApplication>
-#include <QMessageBox>
-#include <QPushButton>
 #include "yuzu/configuration/configuration_shared.h"
+#include "yuzu/util/qml_message_box.h"
 
 namespace ConfigurationShared {
 
@@ -22,32 +21,29 @@ RestartChoice AskRestart(QWidget* parent, const Settings::RestartChanges& change
         return QCoreApplication::translate("ConfigurationShared", text);
     };
 
-    QMessageBox box{parent};
-    box.setObjectName(QStringLiteral("restartRequiredDialog"));
-    box.setWindowTitle(translate("Restart Required"));
-    box.setIcon(QMessageBox::Question);
+    QString text;
     if (emulator) {
-        QString text = translate("Some changed settings take effect only after Eglantine "
-                                 "restarts.\n\nRestart Eglantine now?");
+        text = translate("Some changed settings take effect only after Eglantine "
+                         "restarts.\n\nRestart Eglantine now?");
         if (game_running) {
             text += translate("\n\nRestarting Eglantine stops the running game. You will be "
                               "asked to confirm before unsaved progress is lost.");
         }
-        box.setText(text);
     } else {
-        box.setText(translate("Some changed settings take effect only after the game restarts."
-                              "\n\nRestart the game now? You will be asked to confirm before "
-                              "unsaved progress is lost."));
+        text = translate("Some changed settings take effect only after the game restarts."
+                         "\n\nRestart the game now? You will be asked to confirm before "
+                         "unsaved progress is lost.");
     }
 
-    auto* const restart = box.addButton(translate("Restart Now"), QMessageBox::AcceptRole);
-    restart->setObjectName(QStringLiteral("restartNowButton"));
-    auto* const later = box.addButton(translate("Later"), QMessageBox::RejectRole);
-    later->setObjectName(QStringLiteral("restartLaterButton"));
-    box.setDefaultButton(later);
-    box.setEscapeButton(later);
-    box.exec();
-    if (box.clickedButton() != restart) {
+    QmlMessageBox box{parent, QmlMessageBox::Icon::Question, translate("Restart Required"), text};
+    box.setObjectName(QStringLiteral("restartRequiredDialog"));
+    const int restart = box.AddButton(translate("Restart Now"), QmlMessageBox::Role::Accept,
+                                      QStringLiteral("restartNowButton"));
+    const int later = box.AddButton(translate("Later"), QmlMessageBox::Role::Reject,
+                                    QStringLiteral("restartLaterButton"));
+    box.SetDefaultButton(later);
+    box.SetEscapeButton(later);
+    if (box.Exec() != restart) {
         return RestartChoice::Later;
     }
     return emulator ? RestartChoice::Emulator : RestartChoice::Game;

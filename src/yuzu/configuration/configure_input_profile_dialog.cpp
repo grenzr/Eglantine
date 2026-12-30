@@ -1,39 +1,36 @@
 // SPDX-FileCopyrightText: Copyright 2020 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <QEvent>
+#include <QVBoxLayout>
+
 #include "core/core.h"
-#include "ui_configure_input_profile_dialog.h"
 #include "yuzu/configuration/configure_input_player.h"
 #include "yuzu/configuration/configure_input_profile_dialog.h"
 
 ConfigureInputProfileDialog::ConfigureInputProfileDialog(
     QWidget* parent, InputCommon::InputSubsystem* input_subsystem, InputProfiles* profiles,
     Core::System& system)
-    : QDialog(parent), ui(std::make_unique<Ui::ConfigureInputProfileDialog>()),
+    : QDialog(parent),
       profile_widget(new ConfigureInputPlayer(this, 9, nullptr, input_subsystem, profiles,
                                               system.HIDCore(), system.IsPoweredOn(), false)) {
-    ui->setupUi(this);
+    setObjectName(QStringLiteral("ConfigureInputProfileDialog"));
+    setWindowTitle(tr("Create Input Profile"));
+    resize(780, 760);
 
-    ui->controllerLayout->addWidget(profile_widget);
+    profile_widget->SetDialogButtons(ConfigureInputPlayer::DialogButtons::Ok);
+    connect(profile_widget, &ConfigureInputPlayer::dialogAccepted, this, &QDialog::accept);
 
-    connect(ui->clear_all_button, &QPushButton::clicked, this,
-            [this] { profile_widget->ClearAll(); });
-    connect(ui->restore_defaults_button, &QPushButton::clicked, this,
-            [this] { profile_widget->RestoreDefaults(); });
-
-    RetranslateUI();
+    auto* layout = new QVBoxLayout(this);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->addWidget(profile_widget);
 }
 
 ConfigureInputProfileDialog::~ConfigureInputProfileDialog() = default;
 
 void ConfigureInputProfileDialog::changeEvent(QEvent* event) {
     if (event->type() == QEvent::LanguageChange) {
-        RetranslateUI();
+        setWindowTitle(tr("Create Input Profile"));
     }
-
     QDialog::changeEvent(event);
-}
-
-void ConfigureInputProfileDialog::RetranslateUI() {
-    ui->retranslateUi(this);
 }

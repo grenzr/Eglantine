@@ -41,7 +41,7 @@ The `ci` manual dispatch offers these options:
 | `save_cache` | Boolean | `false`; caches are restored regardless |
 | `publish` | Boolean | `true`; when false, only workflow artifacts are produced |
 
-Version pushes and scheduled builds request both PGO variants. Branch builds default to no PGO variants. Linux standard and PGO builds, the sanitizer workflow, and the Dynarmic test workflow all compile with pinned Clang 23 from apt.llvm.org and link with lld. macOS does not have a PGO build, and Windows PGO is deferred.
+Version pushes and scheduled builds request both PGO variants. Branch builds default to no PGO variants. Linux standard and PGO builds and the sanitizer workflow compile with pinned Clang 23 from apt.llvm.org and link with lld. macOS does not have a PGO build, and Windows PGO is deferred.
 
 ## PGO profile
 
@@ -63,7 +63,7 @@ The Windows and Linux daily packages include the experimental [ScarletNX CPU bac
 
 In Linux dailies, `setup-build` installs the same pinned Clang major version used by the main build for the ScarletNX archive; both standard and PGO Linux builds compile with that Clang and link with lld. macOS CI builds with ScarletNX disabled and uses the headers from the same OpenSSL installation as the linked libraries.
 
-The `sanitizers` workflow runs ASan + UBSan on pull requests and on pushes to `nx2-experimental`, and adds TSan on pushes to `nx2`, the weekly schedule, and manual dispatch, compiling the tests and the sanitizer positive controls with pinned Clang 23. A sanitizer error ends the test process, so after a failure the job runs every test in its own process and lists all that fail in the job summary. Each push to `nx2` and `nx2-experimental` whose test build succeeds stores its compiler cache under the commit; pull requests only read the newest one. `Sanitizers passed` reports on every pull request, also when only documentation or other files the tests cannot depend on changed and the builds are skipped, so it is the check to require for merging. The `dynarmic-tests` workflow also compiles Dynarmic's own test suite with pinned Clang 23.
+The `sanitizers` workflow runs ASan + UBSan on pull requests and on pushes to `nx2-experimental`, and adds TSan on pushes to `nx2`, the weekly schedule, and manual dispatch, compiling the tests and the sanitizer positive controls with pinned Clang 23. The job installs the matching LLVM symbolizer so stack traces can include source locations. A sanitizer error ends the test process, so after a failure the job runs every test in its own process and lists all that fail in the job summary. Each push to `nx2` and `nx2-experimental` whose test build succeeds stores its compiler cache under the commit; pull requests only read the newest one. `Sanitizers passed` reports on every pull request, also when only documentation or other files the tests cannot depend on changed and the builds are skipped, so it is the check to require for merging. The `dynarmic-tests` workflow also compiles Dynarmic's own test suite with pinned Clang 23.
 
 :::note[Package requirements]
 
@@ -74,6 +74,8 @@ Linux AppImages require glibc 2.39 or newer. The AppImage packager scans the fro
 ## Build caches
 
 CPM downloads and compiler objects (ccache or sccache, whichever the job uses) are restored and saved by `.github/actions/setup-build`. GitHub only lets a run restore caches from its own ref or the default branch, so the daily build is dispatched **on the default branch** even though it builds the daily branch's tip: it is the only frequent build, and writing its cache in the default-branch scope is what keeps release builds, branch builds, and pull requests warm. Each daily replaces the previous snapshot, and `restore-keys` pick the newest matching entry, so a build that runs after a daily compiles only what changed since then.
+
+Nix CI uses the same ccache version for its statistics and compiler invocations by resolving both from the flake lock.
 
 `NIGHTLY_BUILD` is deliberately not a global compile definition. The compiler cache hashes the command line, so a nightly build (dailies and branch builds) and a release build would otherwise never share objects. Nightly metadata lives in the generated `scm_rev.cpp` (`Common::g_is_nightly_build`); only the Android JNI target defines `NIGHTLY_BUILD`.
 

@@ -10,7 +10,7 @@
 
 namespace Nx2Sampler {
 
-void StartFromEnvironment();
+void StartFromSwitches();
 
 std::string Sample(const char* names, double seconds, const std::string& out);
 

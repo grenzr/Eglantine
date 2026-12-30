@@ -215,6 +215,7 @@ jobs:
       tag: ${{ needs.prepare.outputs.tag }}
       release: ${{ needs.prepare.outputs.kind == 'stable' || needs.prepare.outputs.kind == 'rc' }}
       nightly: ${{ needs.prepare.outputs.nightly == 'true' }}
+      follow_branch: ${{ needs.prepare.outputs.kind == 'branch' && needs.prepare.outputs.branch || '' }}
       runner: ${{ vars.MACOS_RUNNER || 'macos-26' }}
       save_cache: ${{ inputs.save_cache || (needs.prepare.outputs.kind == 'daily') }}
 

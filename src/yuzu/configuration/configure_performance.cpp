@@ -9,31 +9,17 @@
 #include <cstdlib>
 #include <fstream>
 #include <functional>
-#include <QCheckBox>
-#include <QComboBox>
 #include <QCoreApplication>
 #include <QDesktopServices>
-#include <QFrame>
-#include <QGridLayout>
-#include <QGroupBox>
-#include <QHBoxLayout>
-#include <QLabel>
-#include <QLineEdit>
-#include <QMessageBox>
-#include <QPushButton>
 #include <QQuickWidget>
 #include <QStringList>
-#include <QScrollArea>
 #include <QSignalBlocker>
-#include <QSpinBox>
-#include <QStackedWidget>
 #include <QUrl>
 #include <QVariant>
 #include <QVariantMap>
-#include <QVBoxLayout>
-#include "common/fs/path_util.h"
 #include "common/logging.h"
 #include "common/settings.h"
+#include "common/switches.h"
 #include "core/core.h"
 #include "core/hardware_properties.h"
 #include "yuzu/configuration/configure_performance.h"
@@ -334,10 +320,6 @@ QString TranslatePerformance(const char* text) {
     return QCoreApplication::translate("ConfigurePerformance", text);
 }
 
-QString TranslateRam(const char* text) {
-    return QCoreApplication::translate("ConfigureRam", text);
-}
-
 }
 
 namespace Performance {
@@ -378,7 +360,7 @@ VendorPage::VendorPage(Platform platform_, State& state_,
     for (const Feature& feature : FeaturesFor(platform_)) {
         const Verdict verdict = feature.check(context);
         const bool unsupported = !verdict.unsupported.isEmpty();
-        const bool from_environment = std::getenv(feature.name) != nullptr;
+        const bool from_command_line = Common::Switch::FromCommandLine(feature.name);
         Row row;
         row.line = Line(feature);
         row.title = TranslatePerformance(feature.title);
@@ -390,9 +372,9 @@ VendorPage::VendorPage(Platform platform_, State& state_,
         } else if (!verdict.note.isEmpty()) {
             details.append(QStringLiteral("? ") + verdict.note);
         }
-        if (from_environment) {
+        if (from_command_line) {
             details.append(TranslatePerformance(
-                               "? %1 is already set in the environment, which overrides this "
+                               "ⓘ %1 is set with --set for this run, which overrides this "
                                "file.")
                                .arg(QString::fromLatin1(feature.name)));
         }
@@ -407,15 +389,15 @@ VendorPage::VendorPage(Platform platform_, State& state_,
         if (unsupported) {
             row.status = TranslatePerformance("? Unsupported");
             warn = true;
-        } else if (from_environment) {
-            row.status = TranslatePerformance("? Set by environment");
+        } else if (from_command_line) {
+            row.status = TranslatePerformance("? Set by --set");
             warn = true;
         } else if (feature.recommended) {
             row.status = TranslatePerformance("Recommended");
         } else {
             row.status = TranslatePerformance("Optional");
         }
-        if (!unsupported && !from_environment && !verdict.note.isEmpty()) {
+        if (!unsupported && !from_command_line && !verdict.note.isEmpty()) {
             row.status += QStringLiteral(" ?");
         }
         row.warn = warn;
@@ -488,178 +470,10 @@ void VendorPage::selectNone() {
 
 }
 
-ConfigureRam::ConfigureRam(const Core::System& system_, const ConfigurationShared::Builder& builder,
-                           QWidget* parent)
-    : QmlTab(nullptr, parent), system{system_} {
-    setAccessibleName(tr("RAM"));
-    for (auto* const setting :
-         Settings::values.linkage.by_category[Settings::Category::RendererMemory]) {
-        auto* const row = builder.BuildRow(setting, apply_funcs, View());
-        if (row == nullptr) {
-            continue;
-        }
-        if (!row->Valid()) {
-            row->deleteLater();
-            continue;
-        }
-        row->SetSearchGroup(tr("General"));
-        general_rows.push_back(row);
-    }
-
-    if constexpr (Settings::JitCodeCacheSizeConfigurable) {
-        auto& setting = Settings::values.jit_code_cache_size;
-        constexpr u32 minimum_preset_mib = 128;
-        constexpr u32 custom_preset = 0;
-        jit_preset_values_ = {minimum_preset_mib, setting.GetDefault(),
-                              Settings::JitCodeCacheMaxMiB, custom_preset};
-        const QStringList preset_texts{
-            TranslateRam("Minimum (%L1 MiB)").arg(minimum_preset_mib),
-            TranslateRam("Default (%L1 MiB)").arg(setting.GetDefault()),
-            TranslateRam("RAM Altman (%L1 MiB)").arg(Settings::JitCodeCacheMaxMiB),
-            TranslateRam("Custom"),
-        };
-        for (const QString& text : preset_texts) {
-            QVariantMap option;
-            option.insert(QStringLiteral("text"), text);
-            jit_preset_options_.push_back(std::move(option));
-        }
-        const u32 value = setting.GetValue();
-        int saved_index = -1;
-        for (int i = 0; i < static_cast<int>(jit_preset_values_.size()); ++i) {
-            if (jit_preset_values_[static_cast<size_t>(i)] == value) {
-                saved_index = i;
-                break;
-            }
-        }
-        jit_preset_index_ = saved_index >= 0 ? saved_index : 3;
-        jit_custom_size_ = static_cast<int>(value);
-        UpdateJitPreview();
-        apply_funcs.push_back([this](bool powered_on) {
-            if (!powered_on) {
-                Settings::values.jit_code_cache_size.SetValue(SelectedJitSizeMiB());
-            }
-        });
-    }
-
-    Expose(QStringLiteral("page"), this);
-    LoadQml(QUrl(QStringLiteral("qrc:/qml/ConfigureRam.qml")));
-}
-
-ConfigureRam::~ConfigureRam() = default;
-
-QVariantList ConfigureRam::generalRows() const {
-    QVariantList list;
-    list.reserve(static_cast<qsizetype>(general_rows.size()));
-    for (auto* row : general_rows) {
-        list.push_back(QVariant::fromValue(static_cast<QObject*>(row)));
-    }
-    return list;
-}
-
-bool ConfigureRam::canConfigureJit() const {
-    return Settings::JitCodeCacheSizeConfigurable;
-}
-
-void ConfigureRam::setJitPresetIndex(int index) {
-    if constexpr (!Settings::JitCodeCacheSizeConfigurable) {
-        return;
-    }
-    if (index < 0 || index >= static_cast<int>(jit_preset_values_.size()) ||
-        jit_preset_index_ == index) {
-        return;
-    }
-    jit_preset_index_ = index;
-    UpdateJitPreview();
-    emit jitPreviewChanged();
-}
-
-void ConfigureRam::setJitCustomSize(int size) {
-    if constexpr (!Settings::JitCodeCacheSizeConfigurable) {
-        return;
-    }
-    size = std::clamp(size, static_cast<int>(Settings::JitCodeCacheMinMiB),
-                      static_cast<int>(Settings::JitCodeCacheMaxMiB));
-    if (jit_custom_size_ == size) {
-        return;
-    }
-    jit_custom_size_ = size;
-    UpdateJitPreview();
-    emit jitPreviewChanged();
-}
-
-int ConfigureRam::jitCustomMinimum() const {
-    return static_cast<int>(Settings::JitCodeCacheMinMiB);
-}
-
-int ConfigureRam::jitCustomMaximum() const {
-    return static_cast<int>(Settings::JitCodeCacheMaxMiB);
-}
-
-bool ConfigureRam::jitEditable() const {
-    return !system.IsPoweredOn();
-}
-
-QString ConfigureRam::jitPresetToolTip() const {
-    return TranslateRam("A larger cache can reduce stutter from recompiling CPU code. Changes "
-                        "take effect when a game starts.");
-}
-
-u32 ConfigureRam::SelectedJitSizeMiB() const {
-    if constexpr (!Settings::JitCodeCacheSizeConfigurable) {
-        return Settings::values.jit_code_cache_size.GetValue();
-    }
-    if (jit_preset_index_ >= 0 &&
-        jit_preset_index_ < static_cast<int>(jit_preset_values_.size())) {
-        const u32 preset = jit_preset_values_[static_cast<size_t>(jit_preset_index_)];
-        if (preset != 0) {
-            return preset;
-        }
-    }
-    return static_cast<u32>(jit_custom_size_);
-}
-
-void ConfigureRam::UpdateJitPreview() {
-    if constexpr (!Settings::JitCodeCacheSizeConfigurable) {
-        jit_custom_visible_ = false;
-        jit_budget_text_.clear();
-        jit_budget_tooltip_.clear();
-        return;
-    }
-    jit_custom_visible_ =
-        jit_preset_index_ >= 0 && jit_preset_index_ < static_cast<int>(jit_preset_values_.size()) &&
-        jit_preset_values_[static_cast<size_t>(jit_preset_index_)] == 0;
-    const u32 selected_mib = SelectedJitSizeMiB();
-    const u32 effective_mib = Settings::EffectiveJitCodeCacheSizeMiB(selected_mib);
-    constexpr u32 cores = Core::Hardware::NUM_CPU_CORES;
-    const u32 total_mib = effective_mib * cores;
-    const QString total = total_mib < 1024
-                              ? TranslateRam("%L1 MiB").arg(total_mib)
-                              : TranslateRam("%L1 GiB").arg(total_mib / 1024.0, 0, 'g', 3);
-    jit_budget_text_ = TranslateRam("Up to %1 per process").arg(total);
-    QString tooltip = TranslateRam(
-                          "Estimated RAM for JIT code if all %1 core caches fill. RAM is used as "
-                          "code is compiled.")
-                          .arg(cores);
-    if (effective_mib != selected_mib) {
-        tooltip += TranslateRam(" EDEN_JIT_CODE_CACHE_MB sets %L1 MiB per core for this launch.")
-                       .arg(effective_mib);
-    }
-    jit_budget_tooltip_ = tooltip;
-}
-
-void ConfigureRam::ApplyConfiguration() {
-    const bool is_powered_on = system.IsPoweredOn();
-    for (const auto& func : apply_funcs) {
-        func(is_powered_on);
-    }
-}
-
-void ConfigureRam::SetConfiguration() {}
-
 ConfigureGpu::ConfigureGpu(Performance::State& state_,
                            const std::vector<VkDeviceInfo::Record>& records, QWidget* parent)
     : QmlTab(nullptr, parent), state(state_) {
-    setAccessibleName(tr("GPU"));
+    setAccessibleName(tr("GPU Tuning"));
     const Performance::Context context = Performance::MakeContext(records);
 
     constexpr std::array platforms{Performance::Platform::Nvidia, Performance::Platform::Amd,
@@ -699,6 +513,21 @@ ConfigureGpu::ConfigureGpu(Performance::State& state_,
             "by hand. The file is created if it does not exist.")
             .arg(QString::fromStdString(Performance::State::SwitchFilePath().string()));
 
+    const QString group = tr("GPU Vendor");
+    AddSearchItem(tr("GPU Vendor Switches"), group,
+                  tr("Switch 2 performance flags written to nx2_switches.txt"));
+    std::set<std::string> seen_lines;
+    for (const Performance::Platform platform : platforms) {
+        for (const Performance::Feature& feature : Performance::FeaturesFor(platform)) {
+            const std::string line = Performance::Line(feature);
+            if (seen_lines.insert(line).second) {
+                AddSearchItem(TranslatePerformance(feature.title), group,
+                              QString::fromStdString(line) + QLatin1Char(' ') +
+                                  TranslatePerformance(feature.description));
+            }
+        }
+    }
+
     Expose(QStringLiteral("page"), this);
     LoadQml(QUrl(QStringLiteral("qrc:/qml/ConfigureGpu.qml")));
 }
@@ -737,11 +566,11 @@ void ConfigureGpu::openSwitchesFile() {
     QDesktopServices::openUrl(QUrl::fromLocalFile(QString::fromStdString(path.string())));
 }
 
-ConfigureShaders::ConfigureShaders(const Core::System& system_,
-                                   const ConfigurationShared::Builder& builder,
-                                   const std::vector<VkDeviceInfo::Record>& records,
-                                   QWidget* parent)
-    : QmlTab(nullptr, parent), system{system_} {
+ConfigureShaders::ConfigureShaders(
+    const Core::System& system_, std::shared_ptr<std::vector<ConfigurationShared::Tab*>> group,
+    const ConfigurationShared::Builder& builder, const std::vector<VkDeviceInfo::Record>& records,
+    QWidget* parent)
+    : QmlTab(std::move(group), parent), system{system_} {
     setAccessibleName(tr("Shaders"));
     auto& values = Settings::values;
     const auto add_row = [&](Settings::BasicSetting* setting,
@@ -782,21 +611,11 @@ ConfigureShaders::ConfigureShaders(const Core::System& system_,
 ConfigureShaders::~ConfigureShaders() = default;
 
 QVariantList ConfigureShaders::compilationRows() const {
-    QVariantList list;
-    list.reserve(static_cast<qsizetype>(compilation_rows.size()));
-    for (auto* row : compilation_rows) {
-        list.push_back(QVariant::fromValue(static_cast<QObject*>(row)));
-    }
-    return list;
+    return ConfigurationShared::ToVariantList(compilation_rows);
 }
 
 QVariantList ConfigureShaders::cacheRows() const {
-    QVariantList list;
-    list.reserve(static_cast<qsizetype>(cache_rows.size()));
-    for (auto* row : cache_rows) {
-        list.push_back(QVariant::fromValue(static_cast<QObject*>(row)));
-    }
-    return list;
+    return ConfigurationShared::ToVariantList(cache_rows);
 }
 
 bool ConfigureShaders::IsShaderSetting(u32 id) {
@@ -805,46 +624,6 @@ bool ConfigureShaders::IsShaderSetting(u32 id) {
            id == v.graphics_pipeline_library.Id() ||
            id == v.use_disk_shader_cache.Id() || id == v.use_vulkan_driver_pipeline_cache.Id() ||
            id == v.private_driver_shader_cache.Id() || id == v.driver_shader_cache_size.Id();
-}
-
-void ConfigureShaders::SetUpMeshShaderMode(ConfigurationShared::Widget* widget,
-                                           const std::vector<VkDeviceInfo::Record>& records,
-                                           std::vector<std::function<void(bool)>>& apply_funcs) {
-    const VkDeviceInfo::Record* const device = Performance::PrimaryDevice(records);
-    if (widget == nullptr || widget->combobox == nullptr || device == nullptr) {
-        return;
-    }
-    const auto& caps = device->capabilities;
-    const QString name = QString::fromStdString(device->name);
-    if (caps.HasExtension(VK_EXT_MESH_SHADER_EXTENSION_NAME)) {
-        const bool amd_driver = caps.driver_id == VK_DRIVER_ID_MESA_RADV ||
-                                caps.driver_id == VK_DRIVER_ID_AMD_PROPRIETARY ||
-                                caps.driver_id == VK_DRIVER_ID_AMD_OPEN_SOURCE;
-        if (amd_driver) {
-            widget->setToolTip(
-                widget->toolTip() + QStringLiteral("\n\n") +
-                tr("%1 has an AMD driver: Auto uses the compute fallback.").arg(name));
-        }
-        return;
-    }
-    auto& setting = Settings::values.mesh_shader_mode;
-    const bool was_global = setting.UsingGlobal();
-    const Settings::MeshShaderMode stored = setting.GetValue();
-    {
-        const QSignalBlocker blocker(widget->combobox);
-        widget->combobox->setCurrentIndex(widget->combobox->findData(
-            static_cast<u32>(Settings::MeshShaderMode::ComputeFallback)));
-    }
-    widget->setEnabled(false);
-    widget->setToolTip(widget->toolTip() + QStringLiteral("\n\n") +
-                       tr("%1 has no VK_EXT_mesh_shader, so its task/mesh draws always use the "
-                          "compute fallback.")
-                           .arg(name));
-    apply_funcs.push_back([was_global, stored](bool) {
-        auto& mode = Settings::values.mesh_shader_mode;
-        mode.SetGlobal(was_global);
-        mode.SetValue(stored);
-    });
 }
 
 void ConfigureShaders::SetUpMeshShaderMode(ConfigurationShared::SettingRow* row,
@@ -883,6 +662,7 @@ void ConfigureShaders::SetUpMeshShaderMode(ConfigurationShared::SettingRow* row,
         mode.SetValue(stored);
     });
 }
+
 
 void ConfigureShaders::ApplyConfiguration() {
     const bool is_powered_on = system.IsPoweredOn();

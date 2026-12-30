@@ -31,343 +31,21 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
 #define INSERT(SETTINGS, ID, NAME, TOOLTIP)                                                        \
     translations->insert(std::pair{SETTINGS::values.ID.Id(), std::pair{(NAME), (TOOLTIP)}})
 
+#include "qt_common/config/settings_translations.inc"
+#include "qt_common/config/uisettings_translations.inc"
 
-    INSERT(Settings, cabinet_applet_mode, tr("Amiibo editor"), QString());
-    INSERT(Settings, controller_applet_mode, tr("Controller configuration"), QString());
-    INSERT(Settings, data_erase_applet_mode, tr("Data erase"), QString());
-    INSERT(Settings, error_applet_mode, tr("Error"), QString());
-    INSERT(Settings, net_connect_applet_mode, tr("Net connect"), QString());
-    INSERT(Settings, player_select_applet_mode, tr("Player select"), QString());
-    INSERT(Settings, swkbd_applet_mode, tr("Software keyboard"), QString());
-    INSERT(Settings, mii_edit_applet_mode, tr("Mii Edit"), QString());
-    INSERT(Settings, web_applet_mode, tr("Online web"), QString());
-    INSERT(Settings, shop_applet_mode, tr("Shop"), QString());
-    INSERT(Settings, photo_viewer_applet_mode, tr("Photo viewer"), QString());
-    INSERT(Settings, offline_web_applet_mode, tr("Offline web"), QString());
-    INSERT(Settings, login_share_applet_mode, tr("Login share"), QString());
-    INSERT(Settings, wifi_web_auth_applet_mode, tr("Wifi web auth"), QString());
-    INSERT(Settings, my_page_applet_mode, tr("My page"), QString());
-    INSERT(Settings, enable_overlay, tr("Enable Overlay Applet"),
-           tr("Enables Horizon\'s built-in overlay applet. Press and hold the home button for 1 "
-              "second to show it."));
-
-    INSERT(Settings, sink_id, tr("Output Engine:"), QString());
-    INSERT(Settings, audio_output_device_id, tr("Output Device:"), QString());
-    INSERT(Settings, audio_input_device_id, tr("Input Device:"), QString());
-    INSERT(Settings, low_audio_latency, tr("Low audio latency (SDL3)"),
-           tr("Asks the audio driver for 256-frame buffers, about 5 ms, instead of its default.\n"
-              "Only the SDL3 output engine uses this, and drivers may keep a longer period.\n"
-              "Turn it off if audio crackles."));
-    INSERT(Settings, audio_muted, tr("Mute audio"), QString());
-    INSERT(Settings, volume, tr("Volume:"), QString());
     INSERT(Settings, dump_audio_commands, QString(), QString());
-    INSERT(UISettings, mute_when_in_background, tr("Mute audio when in background"), QString());
 
-    INSERT(Settings, use_multi_core, tr("Multicore CPU Emulation"),
-           tr("This option increases CPU emulation thread use from 1 to the maximum of 4.\n"
-              "This is mainly a debug option and shouldn't be disabled."));
-    INSERT(Settings, memory_layout_mode, tr("Memory Layout"),
-           tr("Increases the amount of emulated RAM.\nDoesn't affect performance/stability but may "
-              "allow HD texture "
-              "mods to load."));
     INSERT(Settings, use_speed_limit, QString(), QString());
     INSERT(Settings, current_speed_mode, QString(), QString());
-    INSERT(Settings, speed_limit, tr("Limit Speed Percent"),
-           tr("Controls the game's maximum rendering speed, but it's up to each game if it runs "
-              "faster or not.\n200% for a 30 FPS game is 60 FPS, and for a "
-              "60 FPS game it will be 120 FPS.\nDisabling it means unlocking the framerate to the "
-              "maximum your PC can reach."));
 
-    INSERT(Settings, turbo_speed_limit, tr("Turbo Speed"),
-           tr("When the Turbo Speed hotkey is pressed, the speed will be limited to this "
-              "percentage."));
-    INSERT(Settings, slow_speed_limit, tr("Slow Speed"),
-           tr("When the Slow Speed hotkey is pressed, the speed will be limited to this "
-              "percentage."));
-
-    INSERT(Settings, sync_core_speed, tr("Synchronize Core Speed"),
-           tr("Synchronizes CPU core speed with the game's maximum rendering speed to boost FPS "
-              "without affecting game speed (animations, physics, etc.).\n"
-              "Can help reduce stuttering at lower framerates."));
-    INSERT(Settings, save_states, tr("Enable save states (experimental)"),
-           tr("Lets you save and load the whole emulated console at any moment.\n"
-              "Takes effect when a game starts: restart the game after changing it.\n"
-              "Uses some extra memory and CPU time while a game runs, even when you never save."));
-
-    INSERT(Settings, cpu_accuracy, tr("Accuracy:"),
-           tr("Change the accuracy of the emulated CPU (for debugging only)."));
-    INSERT(Settings, cpu_backend, tr("Backend:"), QString());
-
-    INSERT(Settings, cpu_clock, tr("CPU Clocks"),
-           tr("Raises the clock the emulated CPU reports, which removes some FPS limiters.\n"
-              "Weaker CPUs may see reduced performance, and certain games may behave improperly."));
-
-    INSERT(Settings, use_custom_cpu_ticks, QString(), QString());
-    INSERT(Settings, cpu_ticks, tr("Custom CPU Ticks"),
-           tr("Set a custom value of CPU ticks. Higher values can increase performance, but may "
-              "cause deadlocks. A range of 77-21000 is recommended."));
-    INSERT(Settings, prefer_3d_vcache, tr("Pin Emulation Threads to 3D V-Cache CCD"),
-           tr("On dual-CCD processors with asymmetric L3 cache (such as AMD Ryzen 9 X3D), pins "
-              "emulated CPU and GPU threads to the 3D V-Cache CCD and offloads background "
-              "shader/worker threads to the secondary CCD to prevent cross-CCD latency and "
-              "cache thrashing."));
-    INSERT(Settings, cpu_backend, tr("Backend:"), QString());
-
-
-    INSERT(
-        Settings, cpuopt_unsafe_host_mmu, tr("Enable Host MMU Emulation (fastmem)"),
-        tr("This optimization speeds up memory accesses by the guest program.\nEnabling it causes "
-           "guest memory reads/writes to be done directly into memory and make use of Host's "
-           "MMU.\nDisabling this forces all memory accesses to use Software MMU Emulation."));
-    INSERT(
-        Settings, cpuopt_unsafe_unfuse_fma,
-        tr("Unfuse FMA (improve performance on CPUs without FMA)"),
-        tr("This option improves speed by reducing accuracy of fused-multiply-add instructions on "
-           "CPUs without native FMA support."));
-    INSERT(
-        Settings, cpuopt_unsafe_reduce_fp_error, tr("Faster FRSQRTE and FRECPE"),
-        tr("This option improves the speed of some approximate floating-point functions by using "
-           "less accurate native approximations."));
-    INSERT(Settings, cpuopt_unsafe_ignore_standard_fpcr,
-           tr("Faster ASIMD instructions (32 bits only)"),
-           tr("This option improves the speed of 32 bits ASIMD floating-point functions by running "
-              "with incorrect rounding modes."));
-    INSERT(Settings, cpuopt_unsafe_inaccurate_nan, tr("Inaccurate NaN handling"),
-           tr("This option improves speed by removing NaN checking.\nPlease note this also reduces "
-              "accuracy of certain floating-point instructions."));
-    INSERT(Settings, cpuopt_unsafe_fastmem_check, tr("Disable address space checks"),
-           tr("This option improves speed by eliminating a safety check before every memory "
-              "operation.\nDisabling it may allow arbitrary code execution."));
-    INSERT(
-        Settings, cpuopt_unsafe_ignore_global_monitor, tr("Ignore global monitor"),
-        tr("This option improves speed by relying only on the semantics of cmpxchg to ensure "
-           "safety of exclusive access instructions.\nPlease note this may result in deadlocks and "
-           "other race conditions."));
-
-    INSERT(Settings, renderer_backend, tr("API:"),
-           tr("Changes the output graphics API.\nVulkan is recommended."));
-    INSERT(Settings, vulkan_device, tr("Device:"),
-           tr("This setting selects the GPU to use (Vulkan only)."));
-    INSERT(Settings, graphics_path, tr("Graphics path:"),
-           tr("Selects how Switch 2 games' graphics run.\n"
-              "Emulated GPU (the default) emulates the console's GPU instruction by instruction.\n"
-              "NVN (VTX-HLE) replays the game's own NVN graphics calls directly on Vulkan: much "
-              "faster in the games it supports, but it does not apply every graphics setting "
-              "(those are greyed out while it is selected).\n"
-              "Switch 1 games, games without NVN and Vulkan devices that cannot run it always "
-              "use the emulated GPU. Takes effect at the next game start."));
-    INSERT(Settings, nvn_in_pass_queries, tr("Occlusion queries inside render passes"),
-           tr("Keeps the game's occlusion queries inside the GPU's render passes instead of ending "
-              "the pass at each result: faster GPU work in games that use many occlusion queries, "
-              "same picture. NVN (VTX-HLE) only. Takes effect at the next game start."));
-    INSERT(Settings, nvn_pipeline_library,
-           tr("Fast-linked pipelines (no skipped draws while compiling)"),
-           tr("Draws whose shaders are still compiling use a quickly linked pipeline instead of "
-              "being skipped: less pop-in and stutter in new areas, still under test. NVN "
-              "(VTX-HLE) only. Takes effect at the next game start."));
-    INSERT(Settings, nvn_sync_diet, tr("Fewer GPU syncs between render passes"),
-           tr("Drops the two full GPU syncs each render pass carried at its start and end; the one "
-              "barrier between passes stays, so the picture is the same. Slightly less GPU time per "
-              "frame. NVN (VTX-HLE) only. Takes effect at the next game start."));
-    INSERT(Settings, nvn_shader_refresh, tr("Refresh shaders every minute"),
-           tr("Starts with fresh shaders and rebuilds them every 60 seconds while playing. "
-              "Use to test black areas that appear after continued play. May cause brief stutters; "
-              "draws wait for compilation. Existing disk caches are left untouched. NVN (VTX-HLE) "
-              "only. Takes effect at the next game start."));
-    INSERT(Settings, resolution_setup, tr("Resolution multiplier:"),
-           tr("Forces to render at a different resolution.\n"
-              "Higher resolutions require more VRAM and bandwidth.\n"
-              "Options lower than 1X can cause artifacts."));
-    INSERT(Settings, nx2_render_target, tr("Switch 2 render target:"),
-           tr("Nominal target for Switch 2 games. Eligible render targets scale relative to the "
-              "console's nominal 1440p docked or 1080p handheld image. Dynamic resolution and "
-              "lower-resolution effects remain proportional. NVN (VTX-HLE) only; the emulated "
-              "GPU uses the resolution multiplier. Takes effect at the next game start."));
-    INSERT(Settings, scaling_filter, tr("Window Adapting Filter:"), QString());
-    INSERT(Settings, upscaler,
-           tr("DLSS Replacement:"),
-           tr("Selects what replaces a game's own DLSS network when it cannot run natively.\n"
-              "Auto lets the game's network run when available and uses AMD FSR 3.1 otherwise.\n"
-              "AMD FSR forces FSR 3.1 (or FSR 1) in place of the game's DLSS on every game.\n"
-              "Bilinear uses a bilinear copy, and NVIDIA DLSS/DLAA use NVIDIA's upscaler where "
-              "available.\n"
-              "Takes effect at the next game start."));
-    INSERT(Settings, fsr_sharpening_slider, tr("RCAS Sharpness:"),
-           tr("Strength of RCAS (AMD's contrast-adaptive sharpening) on the upscaler used in place "
-              "of a game's DLSS (AMD FSR 3.1); 0% turns it off.\nAlso sets the sharpening "
-              "of the AMD FSR 1 and SGSR window adapting filters."));
-    INSERT(Settings, nvidia_dlss,
-           tr("Use NVIDIA DLSS in place of a game's DLSS or anti-aliasing"),
-           tr("Uses NVIDIA DLSS on GeForce RTX cards in place of a Switch 2 game's own DLSS, "
-              "instead of AMD FSR 3.1, or in place of its own anti-aliasing / upscaling.\n"
-              "Needs NVIDIA's Streamline loader, and NVIDIA DLSS unless the NVIDIA app has "
-              "downloaded it; Eglantine does not ship NVIDIA's files. Use the download button "
-              "below.\nWorks in The Legend of Zelda: Ocarina of Time.\n"
-              "Takes effect when a game starts."));
-    INSERT(Settings, nvidia_dlss_quality, tr("NVIDIA DLSS Quality:"),
-           tr("Selects the NVIDIA DLSS upscaling quality mode:\n"
-              "Performance, Balanced, Quality, or DLAA (native resolution anti-aliasing).\n"
-              "In Ocarina of Time, DLAA renders 3D at full 1440p (Docked), while Quality, "
-              "Balanced, and Performance upscale from 1080p to 1440p."));
-    INSERT(Settings, anti_aliasing, tr("Anti-Aliasing Method:"),
-           tr("The anti-aliasing method to use.\nSMAA offers the best quality.\nFXAA "
-              "can produce a more stable picture in lower resolutions."));
     INSERT(Settings, post_shader_chain, QString(), QString());
     INSERT(Settings, post_shader_preset, QString(), QString());
-    INSERT(Settings, post_shader_enabled, tr("Enable post-processing effects"),
-           tr("Applies post-processing effects to the final image."));
-    INSERT(Settings, fullscreen_mode, tr("Fullscreen Mode:"),
-           tr("The method used to render the window in fullscreen.\nBorderless offers the best "
-              "compatibility with the on-screen keyboard that some games request for "
-              "input.\nExclusive "
-              "fullscreen may offer better performance and better Freesync/Gsync support."));
-    INSERT(Settings, fullscreen_on_launch, tr("Automatically launches in fullscreen"),
-           tr("Switches to fullscreen automatically when a game starts."));
-    INSERT(Settings, aspect_ratio, tr("Aspect Ratio:"),
-           tr("Stretches the renderer to fit the specified aspect ratio.\nMost games only support "
-              "16:9, so modifications are required to get other ratios.\nAlso controls the "
-              "aspect ratio of captured screenshots."));
-    INSERT(Settings, use_disk_shader_cache, tr("Use persistent pipeline cache"),
-           tr("Allows saving shaders to storage for faster loading on following game "
-              "boots.\nDisabling it is only intended for debugging."));
-    INSERT(
-        Settings, use_asynchronous_gpu_emulation, tr("Use asynchronous GPU emulation"),
-        tr("Uses an extra CPU thread for rendering.\nThis option should always remain enabled."));
-    INSERT(Settings, nvdec_emulation, tr("NVDEC emulation:"),
-           tr("Specifies how videos should be decoded.\nIt can either use the CPU or the GPU for "
-              "decoding, or perform no decoding at all (black screen on videos).\n"
-              "In most cases, GPU decoding provides the best performance."));
-    INSERT(Settings, accelerate_astc, tr("ASTC Decoding Method:"),
-           tr("This option controls how ASTC textures should be decoded.\n"
-              "CPU: Use the CPU for decoding.\n"
-              "GPU: Use the GPU's compute shaders to decode ASTC textures (recommended).\n"
-              "CPU Asynchronously: Use the CPU to decode ASTC textures on demand. Eliminates"
-              "ASTC decoding\nstuttering but may present artifacts."));
-    INSERT(Settings, astc_recompression, tr("ASTC Recompression Method:"),
-           tr("Most GPUs lack support for ASTC textures and must decompress to an"
-              "intermediate format: RGBA8.\n"
-              "BC1/BC3: The intermediate format will be recompressed to BC1 or BC3 format,\n"
-              " saving VRAM but degrading image quality."));
-    INSERT(Settings, nvn_smart_bc, tr("Smart BC stand-ins (NVN only)"),
-           tr("Holds each ASTC texture in the BC format its channels need: BC4 for luminance,\n"
-              "BC5 for luminance and alpha, BC1 for opaque colour (half the VRAM of BC3) and\n"
-              "BC3 for the rest. Off: BC3 everywhere. Applied when the graphics path is NVN\n"
-              "(VTX-HLE) and ASTC recompression is BC3; needs a restart."));
-    INSERT(Settings, frame_pacing_mode, tr("Frame Pacing Mode (Vulkan only)"),
-           tr("Controls how the emulator manages frame pacing to reduce stuttering and make the "
-              "frame rate smoother and more consistent.\nWith NVN (VTX-HLE), 90 FPS and 120 FPS let "
-              "games that run at 60 FPS go higher. Games that tie their speed to the frame rate run "
-              "too fast; use Frame Generation for those and for Mario Kart World."));
-    INSERT(Settings, vram_usage_mode, tr("VRAM Usage Mode:"),
-           tr("Selects whether the emulator should prefer to conserve memory or make maximum usage "
-              "of available video memory for performance.\nAggressive mode may impact performance "
-              "of other applications such as recording software."));
-    INSERT(Settings, vram_reserve_mib, tr("VRAM Reserve (MiB):"),
-           tr("Video memory kept free of what the driver allows the emulator, in MiB.\n-1 is "
-              "automatic: an eighth of it, at most 1024 MiB. Less reserve leaves more room for "
-              "textures, but other programs and the driver may then need to page memory."));
-    INSERT(Settings, skip_cpu_inner_invalidation, tr("Skip CPU Inner Invalidation"),
-           tr("Skips certain cache invalidations during memory updates, reducing CPU usage and "
-              "improving latency. This may cause soft-crashes."));
-    INSERT(Settings, vsync_mode, tr("VSync Mode:"),
-           tr("FIFO (VSync) does not drop frames or exhibit tearing but is limited by the screen "
-              "refresh rate.\nFIFO Relaxed allows tearing as it recovers from a slow down.\n"
-              "Mailbox can have lower latency than FIFO and does not tear but may drop "
-              "frames.\nImmediate (no synchronization) presents whatever is available and can "
-              "exhibit tearing."));
     INSERT(Settings, bg_red, QString(), QString());
     INSERT(Settings, bg_green, QString(), QString());
     INSERT(Settings, bg_blue, QString(), QString());
 
-    INSERT(Settings, frame_gen, tr("Enable Frame Generation"), QString());
-    INSERT(Settings, frame_gen_type, tr("Frame Generation Type"), QString());
-    INSERT(Settings, frame_gen_multiplier, tr("Frame Generation Multiplier"), QString());
-    INSERT(Settings, frame_gen_target_rate, tr("Target Frame Rate"), QString());
-    INSERT(Settings, frame_gen_flow_scale_auto, tr("Auto Flow Scale"), QString());
-    INSERT(Settings, frame_gen_flow_scale, tr("Flow Scale"), QString());
-    INSERT(Settings, frame_gen_queue_target, tr("Queue Target"), QString());
-    INSERT(Settings, frame_gen_dump_flow, tr("Dump Optical Flow"), QString());
-
-    INSERT(Settings, use_asynchronous_gpu_emulation, QString(), QString());
-
-    INSERT(Settings, sync_memory_operations, tr("Sync Memory Operations"),
-           tr("Ensures data consistency between compute and memory operations.\nThis option fixes "
-              "issues in games, but may degrade performance.\nUnreal Engine 4 games often see the "
-              "most significant changes thereof."));
-    INSERT(Settings, async_presentation, tr("Enable asynchronous presentation (Vulkan only)"),
-           tr("Slightly improves performance by moving presentation to a separate CPU thread."));
-    INSERT(
-        Settings, renderer_force_max_clock, tr("Force maximum clocks (Vulkan only)"),
-        tr("Runs work in the background while waiting for graphics commands to keep the GPU from "
-           "lowering its clock speed."));
-    INSERT(Settings, max_anisotropy, tr("Anisotropic Filtering:"),
-           tr("Controls the quality of texture rendering at oblique angles.\nSafe to set at 16x on "
-              "most GPUs."));
-    INSERT(Settings, gpu_accuracy, tr("GPU Mode:"),
-           tr("Controls the GPU emulation mode.\nMost games render fine with Fast, but Accurate is still "
-              "required for some.\nParticles tend to only render correctly with Accurate mode."));
-    INSERT(Settings, dma_accuracy, tr("DMA Accuracy:"),
-           tr("Controls the DMA read mode.\nUnsafe is faster, while Safe is more stable and can fix issues in some games.\nDefault follows the GPU Accuracy setting."));
-    INSERT(Settings, gpu_fence_behavior, tr("GPU Fence Behavior:"),
-           tr("Controls the GPU fence synchronization behavior.\nImmediate is the fastest option, but can introduce some issues.\nBalanced offers better compatibility and may fix issues in some games.\nAccurate further improves compatibility at the cost of some performance.\nDefault follows the GPU Mode setting."));
-    INSERT(Settings, use_asynchronous_shaders, tr("Enable asynchronous shader compilation"),
-           tr("May reduce shader stutter."));
-    INSERT(Settings, gpu_clock, tr("GPU Clocks"),
-           tr("Makes the game believe GPU work finishes faster than it does, so it stops lowering "
-              "resolution and render distance to fit the Switch's clocks."));
-    INSERT(Settings, gpu_unswizzle_enabled, tr("GPU Unswizzle"),
-           tr("Accelerates BCn 3D texture decoding using GPU compute.\n"
-              "Disable if experiencing crashes or graphical glitches."));
-    INSERT(Settings, gpu_unswizzle_texture_size, tr("GPU Unswizzle Max Texture Size"),
-           tr("Sets the maximum size (MiB) for GPU-based texture unswizzling.\n"
-              "While the GPU is faster for medium and large textures, the CPU may be more "
-              "efficient for very small ones.\n"
-              "Adjust this to find the balance between GPU acceleration and CPU overhead."));
-    INSERT(Settings, gpu_unswizzle_stream_size, tr("GPU Unswizzle Stream Size"),
-           tr("Sets the maximum amount of texture data (in MiB) processed per frame.\n"
-              "Higher values can reduce stutter during texture loading but may impact frame "
-              "consistency."));
-    INSERT(Settings, gpu_unswizzle_chunk_size, tr("GPU Unswizzle Chunk Size"),
-           tr("Determines the number of depth slices processed in a single dispatch.\n"
-              "Increasing this can improve throughput on high-end GPUs but may cause TDR or driver "
-              "timeouts on weaker hardware."));
-
-    INSERT(Settings, mesh_shader_mode, tr("Task/mesh shaders"),
-           tr("How the task and mesh shader geometry of Switch 2 games is drawn.\n"
-              "Task/mesh shaders: the GPU's own task and mesh stages (VK_EXT_mesh_shader).\n"
-              "Compute fallback: compute dispatches instead, for a driver that draws that "
-              "geometry wrong or crashes.\n"
-              "Auto: the compute fallback on AMD drivers, which lose the device with these task "
-              "shaders, and the GPU's own stages elsewhere. Mario Kart World on NVN (VTX-HLE) keeps "
-              "the GPU's own stages on AMD's Windows driver.\n"
-              "GPUs without VK_EXT_mesh_shader always use the compute fallback.\n"
-              "Takes effect when a game starts."));
-    INSERT(Settings, graphics_pipeline_library, tr("Link pipelines from shared parts (experimental)"),
-           tr("Uses VK_EXT_graphics_pipeline_library: a new pipeline whose shaders another "
-              "pipeline already compiled as parts is linked from them in a few milliseconds. "
-              "Others compile whole, as with this off, and their parts compile in the background "
-              "for the next one.\n"
-              "Experimental: the gain is limited to pipelines new to the driver's cache, and "
-              "shader modules are kept in memory for reuse.\n"
-              "Needs fast linking support from the driver. Takes effect when a game starts."));
-    INSERT(Settings, force_maxwell_vertex, tr("Force Maxwell lowering for vertex shaders"),
-           tr("Lowers native vertex programs from Ampere SASS to Maxwell before translating "
-              "them, instead of using the direct Ampere frontend.\n"
-              "The same lowering is used automatically for a vertex program whose direct "
-              "translation is rejected or whose pipeline fails to build.\n"
-              "Takes effect for shaders translated afterwards."));
-    INSERT(Settings, use_vulkan_driver_pipeline_cache, tr("Use Vulkan pipeline cache"),
-           tr("Enables GPU vendor-specific pipeline cache.\nThis option can improve shader loading "
-              "time significantly in cases where the Vulkan driver does not store pipeline cache "
-              "files internally."));
     INSERT(Settings, private_driver_shader_cache, QString(), QString());
-    INSERT(Settings, cold_hint_mode, tr("Release uploaded guest memory"),
-           tr("Hands the guest memory of textures and buffers already on the GPU back to the "
-              "operating system (Mario Kart World: about 1.2 GB).\n"
-              "When RAM is low: only marks it to be reclaimed first, and "
-              "pages it out only while the system is short of memory.\n"
-              "Always: pages it out every few seconds, which stalls rendering for tens to "
-              "hundreds of milliseconds each time."));
 #if defined(__linux__)
     INSERT(Settings, driver_shader_cache_size, tr("Separate driver shader cache (Linux only)"),
            tr("Keeps the NVIDIA or Mesa driver's shader cache for this emulator in its own "
@@ -376,109 +54,13 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
 #else
     INSERT(Settings, driver_shader_cache_size, QString(), QString());
 #endif
-    INSERT(Settings, enable_compute_pipelines, tr("Enable Compute Pipelines (Intel Vulkan Only)"),
-           tr("Required by some games.\nThis setting only exists for Intel "
-              "proprietary drivers and may crash if enabled.\nCompute pipelines are always enabled "
-              "on all other drivers."));
-    INSERT(
-        Settings, use_reactive_flushing, tr("Enable Reactive Flushing"),
-        tr("Uses reactive flushing instead of predictive flushing, allowing more accurate memory "
-           "syncing."));
-    INSERT(Settings, use_video_framerate, tr("Sync to framerate of video playback"),
-           tr("Run the game at normal speed during video playback, even when the framerate is "
-              "unlocked."));
-    INSERT(Settings, mkw_30fps, tr("Mario Kart World: 30 FPS mode"),
-           tr("Forces the game to use its native 30 FPS mode at normal game speed. "
-              "Takes effect after restarting the game."));
-    INSERT(Settings, mkw_dynamic_fps, tr("Mario Kart World: dynamic FPS (experimental)"),
-           tr("Lets the game adjust between 30 and 60 FPS using whole-frame timing to maintain "
-              "normal game speed. Takes effect after restarting the game and takes precedence over "
-              "the 30 FPS mode."));
-    INSERT(Settings, hyrule_dynamic_fps,
-           tr("Hyrule Warriors: Age of Imprisonment: dynamic FPS (experimental)"),
-           tr("Drops to 30 FPS with the game's split-screen time step while the game runs below "
-              "about 50 FPS, so heavy slowdowns don't slow down the game, and tries 60 FPS again "
-              "every few seconds."));
-    INSERT(Settings, hyrule_30fps, tr("Hyrule Warriors: Age of Imprisonment: 30 FPS mode"),
-           tr("Always runs at 30 FPS with the game's split-screen time step, at normal game speed. "
-              "Takes precedence over dynamic FPS."));
-    INSERT(Settings, yoshi_sync_movie_submits, tr("Yoshi: Synchronize GPU submissions during movies"),
-           tr("Prevents a green title movie when asynchronous GPU emulation is enabled."));
-    INSERT(Settings, barrier_feedback_loops, tr("Barrier feedback loops"),
-           tr("Improves rendering of transparency effects in specific games."));
-    INSERT(Settings, enable_buffer_history, tr("Enable buffer history"),
-           tr("Enables access to previous buffer states.\nThis option may improve rendering "
-              "quality and performance consistency in some games."));
-    INSERT(Settings, fix_bloom_effects, tr("Fix bloom effects"), tr("Removes bloom in Burnout."));
 
-    INSERT(Settings, dyna_state, tr("Extended Dynamic State"),
-           tr("Controls the number of features that can be used in Extended Dynamic State.\n"
-              "Higher states allow for more features and can increase performance, but may cause "
-              "additional graphical issues."));
-
-    INSERT(Settings, vertex_input_dynamic_state, tr("Vertex Input Dynamic State"),
-           tr("Enables vertex input dynamic state feature for better quality and performance."));
-
-    INSERT(
-        Settings, sample_shading, tr("Sample Shading"),
-        tr("Allows the fragment shader to execute per sample in a multi-sampled fragment "
-           "instead of once per fragment. Improves graphics quality at the cost of performance.\n"
-           "Higher values improve quality but degrade performance."));
-
-
-    INSERT(Settings, rng_seed, tr("RNG Seed"),
-           tr("Controls the seed of the random number generator.\nMainly used for speedrunning."));
     INSERT(Settings, rng_seed_enabled, QString(), QString());
-    INSERT(Settings, device_name, tr("Device Name"), tr("The name of the console."));
-    INSERT(Settings, program_args, tr("Homebrew Args"),
-           tr("Command-line arguments passed to homebrew at launch (e.g. -noglsl)."));
-    INSERT(Settings, custom_rtc, tr("Custom RTC Date:"),
-           tr("This option allows to change the clock of the console.\n"
-              "Can be used to manipulate time in games."));
     INSERT(Settings, custom_rtc_enabled, QString(), QString());
     INSERT(Settings, custom_rtc_offset, QStringLiteral(" "),
            tr("The number of seconds from the current unix time"));
-    INSERT(Settings, language_index, tr("Language:"),
-           tr("This option can be overridden when region setting is auto-select"));
-    INSERT(Settings, region_index, tr("Region:"), tr("The region of the console."));
-    INSERT(Settings, time_zone_index, tr("Time Zone:"), tr("The time zone of the console."));
-    INSERT(Settings, sound_index, tr("Sound Output Mode:"), QString());
-    INSERT(Settings, use_docked_mode, tr("Console Mode:"),
-           tr("Selects if the console is in Docked or Handheld mode.\nGames will change "
-              "their resolution, details and supported controllers and depending on this setting.\n"
-              "Setting to Handheld can help improve performance for low end systems."));
     INSERT(Settings, current_user, QString(), QString());
 
-
-
-
-
-
-
-
-    INSERT(UISettings, select_user_on_boot, tr("Prompt for user profile on boot"),
-           tr("Useful if multiple people use the same PC."));
-    INSERT(UISettings, start_in_home_menu, tr("Start in Home Menu"),
-           tr("Opens the firmware Home Menu in fullscreen when the emulator starts.\n"
-              "Needs installed firmware and keys; without them the game list opens instead."));
-    INSERT(UISettings, pause_when_in_background, tr("Pause when not in focus"),
-           tr("Pauses emulation when focusing on other windows."));
-    INSERT(UISettings, confirm_before_stopping, tr("Confirm before stopping emulation"),
-           tr("Overrides prompts asking to confirm stopping the emulation.\nEnabling "
-              "it bypasses such prompts and directly exits the emulation."));
-    INSERT(UISettings, hide_mouse, tr("Hide mouse on inactivity"),
-           tr("Hides the mouse after 2.5s of inactivity."));
-    INSERT(UISettings, check_for_updates, tr("Automatically check for updates on launch"),
-           tr("Whether or not to check for updates upon startup."));
-    INSERT(UISettings, update_channel, tr("Release channel"),
-           tr("Stable offers the releases of nx2.\nNightly offers the daily builds of "
-              "nx2-experimental, with the newest changes and more risk."));
-    INSERT(UISettings, update_variant, tr("Build type"),
-           tr("PGO builds are optimized using a profile of real games and are usually faster.\n"
-              "When a release has no PGO build, the non-PGO one is used.\n"
-              "Experimental builds compiled on this computer are always non-PGO."));
-
-    INSERT(UISettings, enable_gamemode, tr("Enable Gamemode"), QString());
 #ifdef __unix__
     INSERT(UISettings, gui_force_x11, tr("Force X11 as Graphics Backend"), QString());
 #endif
@@ -490,9 +72,6 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
     INSERT(UISettings, custom_window_decoration, tr("Use the custom window title bar"),
            tr("Draws the title bar in the app theme instead of the system one.\n"
               "Requires a restart."));
-
-
-
 
 #undef INSERT
 
@@ -562,11 +141,6 @@ std::unique_ptr<ComboboxTranslationMap> ComboboxEnumeration(QObject* parent) {
     translations->insert(
         {Settings::EnumMetadata<Settings::RendererBackend>::Index(),
          {PAIR(RendererBackend, Vulkan, tr("Vulkan")),
-#ifdef HAS_OPENGL
-          PAIR(RendererBackend, OpenGL_GLSL, tr("OpenGL GLSL")),
-          PAIR(RendererBackend, OpenGL_GLASM, tr("OpenGL GLASM (Assembly Shaders, NVIDIA Only)")),
-          PAIR(RendererBackend, OpenGL_SPIRV, tr("OpenGL SPIR-V (Experimental, AMD/Mesa Only)")),
-#endif
           PAIR(RendererBackend, Null, tr("Null"))}});
     translations->insert({Settings::EnumMetadata<Settings::GpuAccuracy>::Index(),
                           {
@@ -586,15 +160,6 @@ std::unique_ptr<ComboboxTranslationMap> ComboboxEnumeration(QObject* parent) {
                               PAIR(GpuFenceBehavior, Balanced, tr("Balanced")),
                               PAIR(GpuFenceBehavior, Accurate, tr("Accurate")),
                           }});
-    translations->insert(
-        {Settings::EnumMetadata<Settings::CpuAccuracy>::Index(),
-         {
-             PAIR(CpuAccuracy, Auto, tr("Auto")),
-             PAIR(CpuAccuracy, Accurate, tr("Accurate")),
-             PAIR(CpuAccuracy, Unsafe, tr("Unsafe")),
-             PAIR(CpuAccuracy, Paranoid, tr("Paranoid (disables most optimizations)")),
-             PAIR(CpuAccuracy, Debugging, tr("Debugging")),
-         }});
     translations->insert({Settings::EnumMetadata<Settings::CpuBackend>::Index(),
                           {
                               PAIR(CpuBackend, Dynarmic, tr("Dynarmic")),

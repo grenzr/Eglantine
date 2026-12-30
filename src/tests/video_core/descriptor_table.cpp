@@ -219,3 +219,110 @@ TEST_CASE("Descriptor invalidation CPU benchmark", "[.][cache_bench]") {
     std::cout << "Descriptor bitmap invalidation: eager=" << eager << " ms deferred=" << deferred
               << " ms (CPU only, not gameplay FPS)\n";
 }
+
+
+TEST_CASE("Descriptor reference refreshes page pointers after remapping",
+          "[video_core][texture_cache][descriptor_snapshot]") {
+    struct Entry {
+        std::array<u64, 4> raw{};
+        bool operator==(const Entry&) const = default;
+    };
+    struct RemappableMemory {
+        std::array<Entry, 8> banks{};
+        size_t id{1};
+        u64 serial{1};
+
+        const u8* GetPointer(GPUVAddr address) const {
+            const size_t index = (address - 0x1000) / sizeof(Entry);
+            return reinterpret_cast<const u8*>(&banks[index]);
+        }
+        void ReadBlockUnsafe(GPUVAddr address, void* output, size_t size) const {
+            std::memcpy(output, GetPointer(address), size);
+        }
+        size_t GetID() const { return id; }
+        u64 GetMapSerial() const { return serial; }
+    } memory;
+    const auto fill = [&](u64 base) {
+        for (size_t i = 0; i < memory.banks.size(); ++i) {
+            memory.banks[i].raw = {base + i, 0, 0, 0};
+        }
+    };
+    fill(10);
+    VideoCommon::DescriptorTable<Entry> table;
+    REQUIRE(table.Synchronize(0x1000, 7));
+    auto first = table.ReadReference(memory, 2, true);
+    CHECK(first.second);
+    CHECK(first.first.raw[0] == 12);
+    CHECK_FALSE(table.ReadReference(memory, 2, true).second);
+    memory.serial += 1;
+    fill(80);
+    auto remapped = table.ReadReference(memory, 2, true);
+    CHECK(remapped.second);
+    CHECK(remapped.first.raw[0] == 82);
+    memory.id += 1;
+    fill(1);
+    CHECK(table.ReadReference(memory, 2, true).first.raw[0] == 3);
+
+    VideoCommon::DescriptorTable<Entry>::Snapshot snapshot;
+    std::array indices{2U};
+    table.CaptureSnapshot(indices, snapshot);
+    REQUIRE(snapshot.valid);
+    CHECK(table.MatchesSnapshot(memory, snapshot));
+    memory.serial += 1;
+    fill(20);
+    CHECK_FALSE(table.MatchesSnapshot(memory, snapshot));
+    REQUIRE(table.ReadReference(memory, 2, true).second);
+    table.CaptureSnapshot(indices, snapshot);
+    REQUIRE(snapshot.valid);
+    CHECK(table.MatchesSnapshot(memory, snapshot));
+    memory.id += 1;
+    fill(40);
+    CHECK_FALSE(table.MatchesSnapshot(memory, snapshot));
+    REQUIRE(table.ReadReference(memory, 2, true).second);
+    table.CaptureSnapshot(indices, snapshot);
+    REQUIRE(snapshot.valid);
+    CHECK(table.MatchesSnapshot(memory, snapshot));
+}
+
+TEST_CASE("Descriptor host page cache follows mapping serial changes",
+          "[descriptor_table]") {
+    struct MappedMemory {
+        std::array<std::array<u64, 16>, 2> banks{};
+        mutable u64 serial{1};
+        mutable u32 bank{0};
+        mutable u32 lookups{};
+        u64 HostPointerSerial() const {
+            return serial;
+        }
+        const u8* GetPointer(GPUVAddr) const {
+            ++lookups;
+            return reinterpret_cast<const u8*>(banks[bank].data());
+        }
+        void ReadBlockUnsafe(GPUVAddr, void* output, size_t size) const {
+            std::memset(output, 0, size);
+        }
+    } memory;
+    memory.banks[0][0] = 0x1122334455667788ULL;
+    memory.banks[1][0] = 0x99aabbccddeeff00ULL;
+    VideoCommon::DescriptorTable<u64> table;
+    REQUIRE(table.Synchronize(0x1000, 15));
+    const auto first = table.Read(memory, 0);
+    REQUIRE(first.first == 0x1122334455667788ULL);
+    REQUIRE(first.second);
+    REQUIRE(memory.lookups == 1);
+    const auto repeat = table.Read(memory, 0);
+    REQUIRE(repeat.first == 0x1122334455667788ULL);
+    REQUIRE_FALSE(repeat.second);
+    REQUIRE(memory.lookups == 1);
+    table.Invalidate();
+    const auto after_invalidate = table.Read(memory, 0);
+    REQUIRE(after_invalidate.first == 0x1122334455667788ULL);
+    REQUIRE(after_invalidate.second);
+    REQUIRE(memory.lookups == 1);
+    memory.bank = 1;
+    memory.serial = 2;
+    const auto after_remap = table.Read(memory, 0);
+    REQUIRE(after_remap.first == 0x99aabbccddeeff00ULL);
+    REQUIRE(after_remap.second);
+    REQUIRE(memory.lookups == 2);
+}

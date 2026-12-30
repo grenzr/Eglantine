@@ -34,9 +34,6 @@ class Scheduler;
 }
 
 namespace Core {
-namespace Frontend {
-class GraphicsContext;
-}
 class System;
 }
 
@@ -122,8 +119,8 @@ public:
     explicit ThreadManager(Core::System& system_);
     ~ThreadManager();
 
-    void StartThread(VideoCore::RendererBase& renderer, Core::Frontend::GraphicsContext& context,
-                     Tegra::Control::Scheduler& scheduler, std::function<void()> on_exit = {});
+    void StartThread(VideoCore::RendererBase& renderer, Tegra::Control::Scheduler& scheduler,
+                     std::function<void()> on_exit = {});
 
     void SubmitList(s32 channel, Tegra::CommandList&& entries, bool is_async);
 

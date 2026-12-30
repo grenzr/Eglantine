@@ -98,8 +98,6 @@
 
     <string name="use_sync_core">同步核心速度</string>
     <string name="use_sync_core_description">将核心时钟周期速度与最大速度百分比同步，从而在不改变游戏实际速度的情况下提升性能。</string>
-    <string name="cpuopt_unsafe_host_mmu">启用主机 MMU 模拟</string>
-    <string name="cpuopt_unsafe_host_mmu_description">此优化可加速来宾程序的内存访问。启用后，来宾内存读取/写入将直接在内存中执行并利用主机的 MMU。禁用此功能将强制所有内存访问使用软件 MMU 模拟。</string>
     <string name="debug_knobs">调试开关</string>
     <string name="debug_knobs_description">仅用于开发用途。</string>
     <string name="debug_knobs_hint">0 到 65535</string>
@@ -496,7 +494,6 @@
     <string name="slow_speed_limit">减速模式</string>
     <string name="slow_speed_limit_description">当开启 减速模式 时，模拟器将以此速度百分比运行。</string>
     <string name="cpu_backend">CPU 后端</string>
-    <string name="cpu_accuracy">CPU 精度</string>
     <string name="value_with_units">%1$s%2$s</string>
 
     <string name="program_args">自制软件参数</string>
@@ -517,9 +514,6 @@
     <!-- CPU -->
     <string name="fast_cpu_time">CPU 时钟频率</string>
     <string name="fast_cpu_time_description">提高模拟 CPU 报告的时钟频率，从而消除部分帧率限制。性能较弱的 CPU 可能会出现可见性能下降，甚至会导致某些游戏运行异常。</string>
-    <string name="custom_cpu_ticks">自定义 CPU 时钟周期</string>
-    <string name="custom_cpu_ticks_description">设定自定义的 CPU 时钟周期值。更高的值可以提升性能，但也可能导致游戏冻结卡死。建议的赋值范围为77-21000。</string>
-    <string name="cpu_ticks">时钟周期</string>
     <string name="memory_layout">内存布局</string>
     <string name="memory_layout_description">(实验性) 更改模拟内存布局。此项设置并不会提升性能，但可能有助于游戏通过  mods 来利用高分辨率。请不要在内存不大于 8GB 的手机上使用。仅适用于 Dynamic（JIT）后端。</string>
 
@@ -631,7 +625,6 @@
     <string name="renderer_debug_description">将图形 API 设置为较慢的调试模式。</string>
     <string name="patch_old_qcom_drivers">BCn 纹理补丁</string>
     <string name="patch_old_qcom_drivers_description">在 Adreno GPU 上覆盖自动 BCn 纹理格式检测。通常根据 Android 版本自动检测（在 API 28 及以上启用）。</string>
-    <string name="fastmem">Fastmem</string>
 
     <string name="log">日志记录</string>
     <string name="flush_by_line">按行刷新调试日志</string>
@@ -1109,10 +1102,6 @@
     <string name="ratio_stretch">拉伸窗口</string>
 
     <!-- CPU Accuracy -->
-    <string name="cpu_accuracy_accurate">精确</string>
-    <string name="cpu_accuracy_unsafe">不安全</string>
-    <string name="cpu_accuracy_paranoid">极致</string>
-    <string name="cpu_accuracy_debugging">调试</string>
 
     <!-- Freedreno Settings -->
     <string name="freedreno_settings_title">Freedreno 设置</string>

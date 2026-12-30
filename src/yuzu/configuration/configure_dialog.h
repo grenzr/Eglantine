@@ -39,13 +39,16 @@ class ConfigureNetwork;
 class ConfigureGpu;
 class ConfigurePerformance;
 class ConfigureShaders;
-class ConfigureRam;
 class ConfigureUi;
 class ConfigureWeb;
 class QQuickWidget;
 class QKeyEvent;
 class QResizeEvent;
 class SettingsSearch;
+
+namespace ConfigurationShared {
+class SettingsFrame;
+}
 
 class HotkeyRegistry;
 
@@ -55,10 +58,6 @@ class State;
 
 namespace InputCommon {
 class InputSubsystem;
-}
-
-namespace Ui {
-class ConfigureDialog;
 }
 
 class ConfigureDialog : public QDialog {
@@ -79,6 +78,7 @@ private slots:
     void OnLanguageChanged(const QString& locale);
 
 signals:
+    void SaveSettingsRequested();
     void LanguageChanged(const QString& locale);
     void ExternalContentDirsChanged();
     void OpenVersionManagerRequested();
@@ -96,19 +96,13 @@ private:
 
     void SetConfiguration();
     void PopulateSelectionList();
-    void UpdateSearchColors();
-    void UpdateSearchPopup();
-    void ActivateSearchResult(int category, int tab, QObject* target);
-    void HighlightSearchTarget(QWidget* target);
     [[nodiscard]] Settings::SettingsSnapshot CaptureState() const;
-    void RequestRestart(const Settings::RestartChanges& changes);
 
-    std::unique_ptr<Ui::ConfigureDialog> ui;
     HotkeyRegistry& registry;
     int profiles_category{};
     int profiles_index{};
     std::unique_ptr<SettingsSearch> search;
-    std::unique_ptr<QQuickWidget> search_results;
+    ConfigurationShared::SettingsFrame* frame{};
 
     Core::System& system;
     Settings::SettingsSnapshot applied_settings;
@@ -132,7 +126,6 @@ private:
     std::unique_ptr<Performance::State> performance_state;
     std::unique_ptr<ConfigureGpu> performance_gpu_tab;
     std::unique_ptr<ConfigureShaders> performance_shaders_tab;
-    std::unique_ptr<ConfigureRam> performance_ram_tab;
     std::unique_ptr<ConfigureProfileManager> profile_tab;
     std::unique_ptr<ConfigureSystem> system_tab;
     std::unique_ptr<ConfigureWeb> web_tab;

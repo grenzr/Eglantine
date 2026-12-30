@@ -14,7 +14,8 @@ if [ -z "$PYTHON" ]; then
     exit 0
 fi
 
-if ! "$PYTHON" -I "$check" --target auto --warnings < /dev/null; then
+echo "Running pre-push portability checks..." >&2
+if ! "$PYTHON" -I "$check" --target auto --warnings --progress < /dev/null; then
     cat<<EOF
 Error: a changed file fails the checks other platforms build with (see docs/developer/portability-check.mdx).
 If build/ is out of date, configure and build again. 'git push --no-verify' skips this check.

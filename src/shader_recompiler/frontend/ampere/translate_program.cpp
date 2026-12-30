@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "common/logging.h"
+#include "common/switches.h"
 #include "shader_recompiler/frontend/ampere/control_flow.h"
 #include "shader_recompiler/frontend/ampere/translate/translate.h"
 #include "shader_recompiler/frontend/ampere/translate_program.h"
@@ -29,7 +30,7 @@ struct FragmentProbe {
 };
 
 std::optional<FragmentProbe> ReadFragmentProbe() {
-    const char* const value = std::getenv("EDEN_NX2_FS_PROBE");
+    const char* const value = Common::Switch::Get("EDEN_NX2_FS_PROBE");
     if (value == nullptr || value[0] == '\0') {
         return std::nullopt;
     }
@@ -106,7 +107,7 @@ void ApplyFragmentProbe(IR::AbstractSyntaxList& syntax_list, u64 key) {
 
 std::vector<RegisterTap> ReadRegisterTaps(u64 key) {
     std::vector<RegisterTap> taps;
-    const char* const path = std::getenv("EDEN_NX2_REG_TAP");
+    const char* const path = Common::Switch::Get("EDEN_NX2_REG_TAP");
     if (path == nullptr || path[0] == '\0') {
         return taps;
     }
@@ -199,7 +200,7 @@ IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Blo
     IR::Program program{
         Maxwell::FinalizeProgram(std::move(syntax_list), env, normalized_host_info)};
     if (!register_taps.empty()) {
-        const std::string path{fmt::format("{}.{:016x}.ir", std::getenv("EDEN_NX2_REG_TAP"),
+        const std::string path{fmt::format("{}.{:016x}.ir", Common::Switch::Get("EDEN_NX2_REG_TAP"),
                                            native_key)};
         std::ofstream(path) << IR::DumpProgram(program);
     }

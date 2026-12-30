@@ -30,6 +30,12 @@ bool ProgramWarmup::IsGraphicsProgram(const Stages& stages) {
     return !present(STAGE_TASK) && present(STAGE_TESS_CONTROL) == present(STAGE_TESS_EVAL);
 }
 
+bool ProgramWarmup::IsLarge(const Stages& stages) {
+    return std::ranges::any_of(stages, [](const StageProgram& stage) {
+        return stage.hash && stage.code && IsLargeStage(stage.code->size());
+    });
+}
+
 ProgramWarmup::Program ProgramWarmup::Identify(const Stages& stages) {
     Program program;
     std::transform(stages.begin(), stages.end(), program.begin(),
@@ -240,6 +246,13 @@ std::optional<ProgramWarmup::Clock::time_point> ProgramWarmup::FinishSlow(
     auto& history = it->second;
     history.slow_finished = finished;
     return history.first_used;
+}
+
+void ProgramWarmup::FinishLarge() {
+    large_running = false;
+    for (Candidate& candidate : std::exchange(waiting_large, {})) {
+        pending.Push(std::move(candidate));
+    }
 }
 
 std::optional<ProgramWarmup::Observation> ProgramWarmup::NoteOf(const GraphicsRequest& request) {
@@ -575,7 +588,12 @@ std::optional<ProgramWarmup::Work> ProgramWarmup::Take(Candidate candidate) {
         candidate.signature = Describe(candidate.stages);
     }
     auto& tried = programs[program].recipes;
-    if (tried.size() >= MAX_RECIPES) {
+    const bool large = IsLarge(candidate.stages);
+    if (tried.size() >= (large ? size_t{1} : MAX_RECIPES)) {
+        return {};
+    }
+    if (large && large_running) {
+        waiting_large.push_back(std::move(candidate));
         return {};
     }
     const Selection selection = Select(*candidate.signature);
@@ -587,8 +605,12 @@ std::optional<ProgramWarmup::Work> ProgramWarmup::Take(Candidate candidate) {
         }
         ++(tried.empty() ? first_uses.recipes_prepared : first_uses.alternates_prepared);
         tried.push_back(fingerprint);
-        Work work{candidate.stages, std::move(owner), recipe, programs[program].created};
-        alternates.Push(std::move(candidate));
+        Work work{candidate.stages, std::move(owner), recipe, programs[program].created, large};
+        if (large) {
+            large_running = true;
+        } else {
+            alternates.Push(std::move(candidate));
+        }
         return work;
     }
     settled.push_back(std::move(candidate));

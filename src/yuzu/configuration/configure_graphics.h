@@ -38,8 +38,8 @@ class ConfigureGraphics : public ConfigurationShared::QmlTab {
 
     Q_PROPERTY(QVariantList apiRows READ apiRows CONSTANT)
     Q_PROPERTY(QVariantList pathRows READ pathRows CONSTANT)
-    Q_PROPERTY(QVariantList graphicsRows READ graphicsRows CONSTANT)
     Q_PROPERTY(QVariantList displayRows READ displayRows CONSTANT)
+    Q_PROPERTY(QVariantList upscalingRows READ upscalingRows CONSTANT)
     Q_PROPERTY(QColor backgroundColor READ backgroundColor NOTIFY backgroundColorChanged)
     Q_PROPERTY(bool backgroundColorCustom READ backgroundColorCustom
                    NOTIFY backgroundColorCustomChanged)
@@ -62,8 +62,8 @@ public:
 
     [[nodiscard]] QVariantList apiRows() const;
     [[nodiscard]] QVariantList pathRows() const;
-    [[nodiscard]] QVariantList graphicsRows() const;
     [[nodiscard]] QVariantList displayRows() const;
+    [[nodiscard]] QVariantList upscalingRows() const;
     [[nodiscard]] QColor backgroundColor() const {
         return bg_color_;
     }
@@ -91,17 +91,13 @@ private:
     void PopulateVSyncModeSelection(bool use_setting);
     void UpdateBackgroundColor(const QColor& color);
     void SetBackgroundCustom(bool custom);
-    void UpdateAPILayout();
     void UpdatePathOptions();
     void UpdateVtxHle();
     void UpdateDlssLayout();
-    void UpdateDeviceSelection(int device);
     void RetrieveVulkanDevices();
     void NotifyAspectRatioChanged();
 
-    [[nodiscard]] QString TranslateVSyncMode(VkPresentModeKHR mode,
-                                             Settings::RendererBackend backend) const;
-    [[nodiscard]] Settings::RendererBackend GetCurrentGraphicsBackend() const;
+    [[nodiscard]] QString TranslateVSyncMode(VkPresentModeKHR mode) const;
 
     const Core::System& system;
     std::vector<VkDeviceInfo::Record>& records;
@@ -116,9 +112,8 @@ private:
 
     std::vector<ConfigurationShared::SettingRow*> api_rows_;
     std::vector<ConfigurationShared::SettingRow*> path_rows_;
-    std::vector<ConfigurationShared::SettingRow*> graphics_rows_;
     std::vector<ConfigurationShared::SettingRow*> display_rows_;
-    ConfigurationShared::SettingRow* api_row_{};
+    std::vector<ConfigurationShared::SettingRow*> upscaling_rows_;
     ConfigurationShared::SettingRow* vulkan_row_{};
     ConfigurationShared::SettingRow* path_row_{};
     ConfigurationShared::SettingRow* vsync_row_{};
@@ -132,7 +127,6 @@ private:
     std::array<ConfigurationShared::SettingRow*, 4> hle_only_rows_{};
     QObject* dlss_panel_{};
     QColor bg_color_;
-    u32 vulkan_device_{};
     bool bg_custom_{};
     bool vsync_populated_{};
 };

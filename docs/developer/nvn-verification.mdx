@@ -148,7 +148,17 @@ Every NVN GPU test file uses the shared fixture; only
 `nvn_pipeline_library` for a device, saving and restoring the settings and
 `EDEN_NX2_NVN_HLE` when the device is destroyed. Tests that need raw-global,
 buffer device address or host import pass `.nvn_hle = true`, so they run in a
-plain `[nvn]` invocation without an environment variable.
+plain `[nvn]` invocation without a switch. Pass emulator switches to `tests`
+as `--set NAME=value`.
+
+For host-import changes, run `[nvn][host-windows],[nvn][raw-table-events]`.
+Contiguous pools expand toward 4 MiB boundaries and split runs toward 2 MiB
+boundaries, subject to the device's import alignment. These sizes control
+read-ahead around a request. Larger pools still cover their full range.
+Check sharing, raw address lookups and retirement alongside the imported
+byte count. On Linux, compare `Pss_Shmem` and total `Pss` from
+`/proc/<pid>/smaps_rollup` at the same scene. RSS can count the same guest
+pages through multiple mappings.
 
 To run one tag expression on every local device:
 

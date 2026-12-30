@@ -1,0 +1,253 @@
+{
+  "docsSidebar": [
+    {
+      "type": "category",
+      "label": "User Documentation",
+      "collapsible": true,
+      "items": [
+        "user/README",
+        {
+          "type": "category",
+          "label": "Getting Started",
+          "items": [
+            "user/QuickStart",
+            "user/FirstRun",
+            "user/Basics",
+            "user/Architectures",
+            "user/CommandLine",
+            "user/GameFormats"
+          ]
+        },
+        {
+          "type": "category",
+          "label": "Controls & Input",
+          "items": [
+            "user/Controllers",
+            "user/Switch2Controllers",
+            "user/TESTING_MACOS_LINUX",
+            "user/GyroControls"
+          ]
+        },
+        {
+          "type": "category",
+          "label": "Graphics & Performance",
+          "items": [
+            "user/Graphics",
+            "user/Performance",
+            "user/GpuTroubleshooting",
+            "user/Native",
+            "user/Orphaned"
+          ]
+        },
+        {
+          "type": "category",
+          "label": "Audio",
+          "items": [
+            "user/Audio"
+          ]
+        },
+        {
+          "type": "category",
+          "label": "Modding",
+          "items": [
+            "user/Mods",
+            "user/CFW",
+            "user/InstallingAtmosphereMods",
+            "user/ImportingSaves",
+            "user/InstallingUpdatesDLC"
+          ]
+        },
+        {
+          "type": "category",
+          "label": "Multiplayer",
+          "items": [
+            "user/Multiplayer",
+            "user/MultiplayerTroubleshooting",
+            "user/ServerHosting"
+          ]
+        },
+        {
+          "type": "category",
+          "label": "Data Management",
+          "items": [
+            "user/Storage",
+            "user/SaveStates",
+            "user/HowToAccessLogs",
+            "user/SyncthingGuide"
+          ]
+        },
+        {
+          "type": "category",
+          "label": "Advanced",
+          "items": [
+            "user/Settings",
+            "EnvFlags",
+            "user/EnvironmentVariables",
+            "user/UpdateManagement",
+            "user/KnownGameIssues",
+            "user/GettingHelp",
+            "user/CrashReports",
+            "user/DiscordPresence",
+            "user/MacOS",
+            "user/LinuxPackaging",
+            "user/SteamROM",
+            "user/Troubleshoot",
+            "user/AlterDateTime"
+          ]
+        }
+      ]
+    },
+    {
+      "type": "category",
+      "label": "Build Guide",
+      "collapsible": true,
+      "items": [
+        {
+          "type": "category",
+          "label": "Main Build",
+          "items": [
+            "Build",
+            "Options",
+            "Deps",
+            "CrossCompile",
+            "Caveats",
+            "DriverBugs",
+            "CI"
+          ]
+        },
+        {
+          "type": "category",
+          "label": "Platform-Specific",
+          "items": [
+            "build/Android",
+            "build/OlderCommits"
+          ]
+        }
+      ]
+    },
+    {
+      "type": "category",
+      "label": "Developer",
+      "collapsible": true,
+      "items": [
+        {
+          "type": "category",
+          "label": "Core Development",
+          "items": [
+            "Development",
+            "DesignOverview",
+            "HosKernel",
+            "CPMUtil",
+            "Debug",
+            "Settings",
+            "developer/ipc-services",
+            "developer/scarletnx",
+            "developer/shared-fonts"
+          ]
+        },
+        {
+          "type": "category",
+          "label": "Developer Tools",
+          "items": [
+            "developer/local-checks",
+            "developer/knowledge-check",
+            "developer/portability-check",
+            "developer/agent-guard",
+            "developer/commit-guard",
+            "developer/opencode-hooks",
+            "developer/map-hook",
+            "developer/ui-map",
+            "developer/ui-file-index",
+            "developer/todo-files",
+            "developer/todo-guard"
+          ]
+        },
+        {
+          "type": "category",
+          "label": "Verification",
+          "items": [
+            "developer/formal-verification",
+            "developer/nvn-verification",
+            "developer/qt-ui-verification",
+            "developer/modernization-baseline"
+          ]
+        },
+        {
+          "type": "category",
+          "label": "References and Builds",
+          "items": [
+            "developer/references",
+            "developer/switchbrew",
+            "developer/pgo-lto",
+            "developer/icons",
+            "developer/game-presets",
+            "developer/crash-reports-server"
+          ]
+        },
+        {
+          "type": "category",
+          "label": "NX2",
+          "items": [
+            "nx2/debug-mcp",
+            "nx2/benchmarks",
+            "nx2/save-bank",
+            "nx2/fix-proofs",
+            "nx2/determinism-log",
+            "nx2/frame-compare",
+            "nx2/flame-graph",
+            "nx2/bindless-table",
+            "nx2/separate-texture-arrays",
+            "nx2/perf-optimization-plan",
+            "nx2/terrain-resource-trace"
+          ]
+        },
+        "dynarmic/README"
+      ]
+    },
+    {
+      "type": "category",
+      "label": "Policies",
+      "collapsible": true,
+      "items": [
+        "policies/AI",
+        "policies/Coding",
+        "policies/Corrections"
+      ]
+    },
+    {
+      "type": "category",
+      "label": "Performance",
+      "collapsible": true,
+      "items": [
+        "performance/MKW-INTEGRATION"
+      ]
+    },
+    {
+      "type": "category",
+      "label": "Architecture Decision Records",
+      "collapsible": true,
+      "items": [
+        {
+          "type": "autogenerated",
+          "dirName": "adr"
+        }
+      ]
+    },
+    {
+      "type": "category",
+      "label": "Dynarmic",
+      "collapsible": true,
+      "items": [
+        "dynarmic/Design"
+      ]
+    },
+    {
+      "type": "category",
+      "label": "GPU",
+      "collapsible": true,
+      "items": [
+        "NvidiaGpu"
+      ]
+    }
+  ]
+}

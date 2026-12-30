@@ -16,12 +16,13 @@
 #include <vector>
 
 #include "audio_core/audio_core.h"
-#include "audio_core/common/common.h"
+#include "audio_core/common.h"
 #include "audio_core/sink/sink_stream.h"
 #include "common/common_types.h"
 #include "common/fixed_point.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
+#include "common/switches.h"
 #include "core/core.h"
 #include "core/core_timing.h"
 
@@ -52,7 +53,7 @@ void SinkStream::AppendBuffer(SinkBuffer& buffer, std::span<s16> samples) {
         yuzu_volume = 0.6f + 20.0f * std::log10(yuzu_volume);
     auto const volume = GetSystemVolume() * GetDeviceVolume() * yuzu_volume;
     output_muted.store(yuzu_volume == 0.0f, std::memory_order_relaxed);
-    if (static const bool meter = std::getenv("EDEN_NX2_AUDIO_LEVEL") != nullptr; meter) {
+    if (static const bool meter = Common::Switch::Get("EDEN_NX2_AUDIO_LEVEL") != nullptr; meter) {
         s32 peak = 0;
         for (const s16 v : samples) {
             peak = std::max<s32>(peak, std::abs(static_cast<s32>(v)));
@@ -198,7 +199,7 @@ void SinkStream::ProcessAudioIn(std::span<const s16> input_buffer, std::size_t n
             playing_buffer.consumed = true;
     }
 
-    if (static const bool meter = std::getenv("EDEN_NX2_AUDIO_IN_LEVEL") != nullptr; meter) {
+    if (static const bool meter = Common::Switch::Get("EDEN_NX2_AUDIO_IN_LEVEL") != nullptr; meter) {
         for (size_t i = 0; i < frames_written * frame_size; ++i) {
             level_peak = std::max<s32>(level_peak, std::abs(static_cast<s32>(input_buffer[i])));
         }
@@ -297,7 +298,7 @@ void SinkStream::ProcessAudioOutAndRender(std::span<s16> output_buffer, std::siz
         SoundGaps::Instance().AddDevice(num_frames - guest_frames_elapsed);
     }
 
-    if (static const bool meter = std::getenv("EDEN_NX2_AUDIO_LEVEL") != nullptr; meter) {
+    if (static const bool meter = Common::Switch::Get("EDEN_NX2_AUDIO_LEVEL") != nullptr; meter) {
         for (size_t i = 0; i < num_frames * channels; ++i) {
             level_peak = std::max<s32>(level_peak, std::abs(static_cast<s32>(output_buffer[i])));
         }

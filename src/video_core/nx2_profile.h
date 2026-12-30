@@ -25,6 +25,7 @@
 #include "video_core/gpu_split.h"
 #include "common/logging.h"
 #include "common/cpu_features.h"
+#include "common/switches.h"
 
 namespace VideoCommon::Nx2Profile {
 
@@ -86,8 +87,14 @@ inline constexpr std::array<const char*, static_cast<size_t>(Zone::Count)> zone_
     "back replay", "back idle hook",
 };
 
-inline const char* const g_profile_env = std::getenv("EDEN_NX2_GPU_PROFILE");
-inline std::atomic<bool> g_enabled{g_profile_env != nullptr};
+inline const char* g_profile_env{};
+inline const Common::Switch::Latch g_profile_env_latch{[] {
+    g_profile_env = Common::Switch::Get("EDEN_NX2_GPU_PROFILE");
+}};
+inline std::atomic<bool> g_enabled{false};
+inline const Common::Switch::Latch g_enabled_latch{[] {
+    g_enabled.store(g_profile_env != nullptr);
+}};
 inline std::atomic<u64> g_window_ns{10'000'000'000ULL};
 
 inline bool Enabled() {

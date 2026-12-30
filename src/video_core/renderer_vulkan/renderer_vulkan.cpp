@@ -122,6 +122,14 @@ std::string BuildCommaSeparatedExtensions(
 
 }
 
+namespace {
+
+bool PresentsToWindow() {
+    return Settings::values.renderer_backend.GetValue() != Settings::RendererBackend::Null;
+}
+
+}
+
 Device CreateDevice(const vk::Instance& instance, const vk::InstanceDispatch& dld, VkSurfaceKHR surface) {
     const std::vector<VkPhysicalDevice> devices = instance.EnumeratePhysicalDevices();
     const u32 device_index = Settings::values.vulkan_device.GetValue();
@@ -157,14 +165,15 @@ try
     , instance(CreateInstance(*library,
                             dld,
                             VK_API_VERSION_1_1,
-                            render_window.GetWindowInfo().type,
+                            PresentsToWindow() ? render_window.GetWindowInfo().type
+                                               : Core::Frontend::WindowSystemType::Headless,
                             Settings::values.renderer_debug.GetValue(),
                             /*allow_xr_runtime=*/true))
-    // Create debug messenger if debug is enabled
     , debug_messenger(Settings::values.renderer_debug ? CreateDebugUtilsCallback(instance)
                                                     : vk::DebugUtilsMessenger{})
     , address_messenger(AddressLog::CreateMessenger(instance))
-    , surface(CreateSurface(instance, render_window.GetWindowInfo()))
+    , surface(PresentsToWindow() ? CreateSurface(instance, render_window.GetWindowInfo())
+                                 : vk::SurfaceKHR{})
     , device(CreateDevice(instance, dld, *surface))
     , memory_allocator(device)
     , state_tracker()
@@ -286,6 +295,13 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
 
     RenderAppletCaptureLayer(framebuffers);
     RenderScreenshot(framebuffers);
+
+    if (!surface) {
+        scheduler.Flush();
+        gpu.RendererFrameEndNotify();
+        rasterizer.TickFrame();
+        return;
+    }
 
     if (!render_window.IsShown()) {
         rasterizer.ServiceNx2DebugRequests();

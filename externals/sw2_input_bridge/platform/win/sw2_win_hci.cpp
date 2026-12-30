@@ -309,7 +309,7 @@ struct WinUsbHciTransport::Impl {
         }
         const std::array<uint8_t, 2> cmd{enable ? 0x01u : 0x00u, 0x00u};
         SendHciCommand(dongle.winusb, kHciOpLeSetScanEnable, cmd.data(), 2);
-        std::fprintf(stderr, "[SW2 BLE] WinUSB HCI scanner %s\n",
+        sw2_bridge_log(SW2_LOG_LEVEL_INFO, "[SW2 BLE] WinUSB HCI scanner %s",
                      enable ? "started" : "stopped (radio free)");
     }
 

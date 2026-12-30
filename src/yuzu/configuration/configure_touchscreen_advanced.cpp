@@ -1,50 +1,68 @@
 // SPDX-FileCopyrightText: 2016 Citra Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include <memory>
+#include <algorithm>
+
+#include <QEvent>
+#include <QUrl>
+
 #include "common/settings.h"
-#include "ui_configure_touchscreen_advanced.h"
 #include "yuzu/configuration/configure_touchscreen_advanced.h"
 
-ConfigureTouchscreenAdvanced::ConfigureTouchscreenAdvanced(QWidget* parent)
-    : QDialog(parent), ui(std::make_unique<Ui::ConfigureTouchscreenAdvanced>()) {
-    ui->setupUi(this);
-
-    connect(ui->restore_defaults_button, &QPushButton::clicked, this,
-            &ConfigureTouchscreenAdvanced::RestoreDefaults);
-
+ConfigureTouchscreenAdvanced::ConfigureTouchscreenAdvanced(QWidget* parent) : QmlDialog(parent) {
+    setObjectName(QStringLiteral("ConfigureTouchscreenAdvanced"));
+    setWindowTitle(tr("Configure Touchscreen"));
     LoadConfiguration();
-    resize(0, 0);
+    Expose(QStringLiteral("touchscreen"), this);
+    LoadQml(QUrl{QStringLiteral("qrc:/qml/ConfigureTouchscreenAdvanced.qml")});
 }
 
 ConfigureTouchscreenAdvanced::~ConfigureTouchscreenAdvanced() = default;
 
 void ConfigureTouchscreenAdvanced::changeEvent(QEvent* event) {
     if (event->type() == QEvent::LanguageChange) {
-        RetranslateUI();
+        setWindowTitle(tr("Configure Touchscreen"));
     }
-
-    QDialog::changeEvent(event);
-}
-
-void ConfigureTouchscreenAdvanced::RetranslateUI() {
-    ui->retranslateUi(this);
+    QmlDialog::changeEvent(event);
 }
 
 void ConfigureTouchscreenAdvanced::ApplyConfiguration() {
-    Settings::values.touchscreen.diameter_x = ui->diameter_x_box->value();
-    Settings::values.touchscreen.diameter_y = ui->diameter_y_box->value();
-    Settings::values.touchscreen.rotation_angle = ui->angle_box->value();
+    Settings::values.touchscreen.diameter_x = diameter_x;
+    Settings::values.touchscreen.diameter_y = diameter_y;
+    Settings::values.touchscreen.rotation_angle = rotation_angle;
 }
 
 void ConfigureTouchscreenAdvanced::LoadConfiguration() {
-    ui->diameter_x_box->setValue(Settings::values.touchscreen.diameter_x);
-    ui->diameter_y_box->setValue(Settings::values.touchscreen.diameter_y);
-    ui->angle_box->setValue(Settings::values.touchscreen.rotation_angle);
+    diameter_x = std::clamp(static_cast<int>(Settings::values.touchscreen.diameter_x), 0, MaxValue);
+    diameter_y = std::clamp(static_cast<int>(Settings::values.touchscreen.diameter_y), 0, MaxValue);
+    rotation_angle =
+        std::clamp(static_cast<int>(Settings::values.touchscreen.rotation_angle), 0, MaxValue);
 }
 
-void ConfigureTouchscreenAdvanced::RestoreDefaults() {
-    ui->diameter_x_box->setValue(15);
-    ui->diameter_y_box->setValue(15);
-    ui->angle_box->setValue(0);
+void ConfigureTouchscreenAdvanced::Set(int& field, int value) {
+    value = std::clamp(value, 0, MaxValue);
+    if (field == value) {
+        return;
+    }
+    field = value;
+    emit valuesChanged();
+}
+
+void ConfigureTouchscreenAdvanced::setDiameterX(int value) {
+    Set(diameter_x, value);
+}
+
+void ConfigureTouchscreenAdvanced::setDiameterY(int value) {
+    Set(diameter_y, value);
+}
+
+void ConfigureTouchscreenAdvanced::setRotationAngle(int value) {
+    Set(rotation_angle, value);
+}
+
+void ConfigureTouchscreenAdvanced::restoreDefaults() {
+    diameter_x = 15;
+    diameter_y = 15;
+    rotation_angle = 0;
+    emit valuesChanged();
 }

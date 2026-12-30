@@ -19,6 +19,7 @@
 #include <fmt/format.h>
 
 #include "common/common_types.h"
+#include "common/switches.h"
 #include "shader_recompiler/raw_coverage_layout.h"
 #include "video_core/buffer_cache/raw_global_table.h"
 
@@ -26,7 +27,7 @@ namespace VideoCommon {
 
 [[nodiscard]] inline bool RawCoverageEnabled() {
     static const bool enabled = [] {
-        const char* const value = std::getenv("EDEN_NX2_RAW_COVERAGE");
+        const char* const value = Common::Switch::Get("EDEN_NX2_RAW_COVERAGE");
         return value != nullptr && std::string_view{value} == "1";
     }();
     return enabled;

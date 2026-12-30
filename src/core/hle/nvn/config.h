@@ -9,6 +9,7 @@
 #include <string_view>
 
 #include "common/settings.h"
+#include "common/switches.h"
 
 namespace Core::NvnHle {
 
@@ -30,7 +31,7 @@ struct Config {
 };
 
 [[nodiscard]] inline bool SwitchOn(const char* name) {
-    const char* value = std::getenv(name);
+    const char* value = Common::Switch::Find(name);
     return value != nullptr && std::string_view{value} != "0";
 }
 

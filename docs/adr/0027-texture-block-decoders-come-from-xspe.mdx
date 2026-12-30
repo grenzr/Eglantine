@@ -1,0 +1,53 @@
+---
+title: "ADR 0027: Codec code compiled from xspe"
+sidebar_label: "0027 xspe codecs"
+---
+
+# ADR 0027: Codec code compiled from xspe
+
+- Status: Accepted
+- Date: 2026-12-24
+
+## Context
+
+The CPU decoded ASTC with our own `astc.cpp` and BC1 to BC7 with Skyline's
+`bc_decoder`. xspe describes both in Lisp, in `src/lib/texfmt`. The NVDEC code
+also wrote its own H.264 and VP8 headers, which xspe describes in its `nvdrv`
+service.
+
+## Decision
+
+While CMake configures, it builds the first stage of xspe's compiler, `ctil1`,
+for the building machine. `tools/codegen/ctil.py` runs it on xspe's codecs and
+on the entries in `src/video_core/textures/texfmt.lisp`, and writes
+`video_core/textures/xspe_texfmt.c` under `<build>/generated`. The decoders'
+working tables are thread-local, so that file's `pushnew` into
+`*ctil-tls-globals*` must stay. `bc_decoder` is removed.
+
+The same script copies the named H.264 and VP8 header functions out of xspe's
+`nvdrv.lisp` and compiles them with `src/video_core/host1x/nvdec.lisp`
+into `xspe_nvdec.c`. Both outputs and `src/common/xspe_trap.cpp` form the
+`xspe_engines` library.
+
+VP9 keeps our own header code. xspe's puts an `SNXV` block of probability tables
+before each frame, which only ScarletNX's patched FFmpeg and xspe's own decoder
+read.
+
+BC1 and BC3 compression (`stb_dxt`) and the GPU decode shaders are unchanged:
+xspe has no encoders, and its GPU decoders use their own binding layout.
+
+## Consequences
+
+- Configuring builds a C program, so a cross build needs a compiler for the
+  building machine.
+- ASTC matches ScarletNX's reference decoder. Some multi-partition blocks that
+  the old decoder got wrong now decode differently.
+- UNORM ASTC is rounded to 8 bits, where the old decoder and the GPU shaders
+  keep the top byte, so the CPU and GPU paths can differ by 1.
+- BC1 to BC5 round differently from the old decoder, by at most 1. BC6H and BC7
+  give the same output, apart from the sign of zero in signed BC6H.
+- A BC4 or BC5 signed block with endpoints -127 and -128 decodes as xspe reads
+  it, with both clamped to -127 before they are compared.
+- H.264 headers declare level 5.1 instead of 3.1, use four-byte start codes with
+  emulation prevention, keep scaling-list deltas in range, cap
+  `max_num_ref_frames` at 16, and are sent again when they change.

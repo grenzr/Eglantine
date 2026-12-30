@@ -1,0 +1,39 @@
+---
+title: "ADR 0024: Settings are declared in Lisp"
+sidebar_label: "0024 Declarative settings"
+---
+
+# ADR 0024: Settings are declared in Lisp
+
+- Status: Accepted
+- Date: 2026-12-24
+
+## Context
+
+Settings were written as C++ member initializers with long positional
+constructor arguments. The IPC declarations Eglantine takes from xspe are
+Lisp forms, so one declaration syntax can serve both.
+
+## Decision
+
+The members of `Settings::Values`, `UISettings::Values` and
+`AndroidSettings::Values` are declared in `.lisp` files next to their headers.
+`tools/codegen/settings.py` turns them into `.inc` files under
+`<build>/generated` while CMake configures, and each header includes its file
+inside the struct. Nothing evaluates the Lisp: the generator reads it as data.
+
+Declaration order is member order, and member order is the order settings
+register with their `Linkage`, so non-setting members are declared in the same
+file with `defmember`.
+
+`settings.lisp` also declares the setting enums (`defenum`), the categories with
+their INI section names (`defcategory`), and the restart and specialization
+enums (`defplainenum`). The same generator writes them to `settings_enums.inc`,
+`settings_categories.inc` and `settings_sections.inc`.
+
+## Consequences
+
+- Python 3 is needed to configure the build.
+- Editing a `.lisp` file makes the next build configure again.
+- Types, enum values and `cxx` expressions are still checked only by the C++
+  compiler.

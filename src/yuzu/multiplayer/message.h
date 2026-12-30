@@ -11,8 +11,8 @@
 #include <utility>
 #include <QObject>
 #include <QString>
+#include "network/room_member.h"
 
-class QLineEdit;
 class QWidget;
 
 namespace Core {
@@ -36,26 +36,9 @@ private:
 class ErrorManager : QObject {
     Q_OBJECT
 public:
-    static const ConnectionError USERNAME_NOT_VALID;
-    static const ConnectionError ROOMNAME_NOT_VALID;
-    static const ConnectionError USERNAME_NOT_VALID_SERVER;
-    static const ConnectionError IP_ADDRESS_NOT_VALID;
-    static const ConnectionError PORT_NOT_VALID;
-    static const ConnectionError GAME_NOT_SELECTED;
-    static const ConnectionError NO_INTERNET;
-    static const ConnectionError UNABLE_TO_CONNECT;
-    static const ConnectionError ROOM_IS_FULL;
-    static const ConnectionError COULD_NOT_CREATE_ROOM;
-    static const ConnectionError HOST_BANNED;
-    static const ConnectionError WRONG_VERSION;
-    static const ConnectionError WRONG_PASSWORD;
-    static const ConnectionError GENERIC_ERROR;
-    static const ConnectionError LOST_CONNECTION;
-    static const ConnectionError HOST_KICKED;
-    static const ConnectionError IP_COLLISION;
-    static const ConnectionError PERMISSION_DENIED;
-    static const ConnectionError NO_SUCH_USER;
-    static const ConnectionError NO_INTERFACE_SELECTED;
+#include "yuzu/multiplayer/network_messages.h.inc"
+
+    static const ConnectionError& ForRoomError(Network::RoomMember::Error error);
     static void ShowError(const ConnectionError& e);
 };
 
@@ -73,7 +56,8 @@ bool IsShippedDefaultNickname(const QString& name);
 
 bool RenameCurrentProfile(Core::System& system, const QString& new_name);
 
-bool ConfirmDisplayName(QWidget* parent, Core::System& system, QLineEdit* nickname,
-                        const std::function<void()>& open_profile_settings);
+bool ConfirmDisplayName(QWidget* parent, Core::System& system, QString& nickname,
+                        const std::function<void()>& open_profile_settings,
+                        const std::function<void()>& focus_nickname);
 
 }

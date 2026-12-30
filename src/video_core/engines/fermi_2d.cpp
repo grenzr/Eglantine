@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include "common/assert.h"
 #include "common/logging.h"
+#include "common/switches.h"
 #include "video_core/engines/fermi_2d.h"
 #include "video_core/engines/sw_blitter/blitter.h"
 #include "video_core/memory_manager.h"
@@ -65,7 +66,7 @@ void Fermi2D::ConsumeSinkImpl(Core::System& system) {
 
 void Fermi2D::Blit() {
     if (static const u64 trace_destination = [] {
-            const char* value = std::getenv("EDEN_NX2_TRACE_DST");
+            const char* value = Common::Switch::Get("EDEN_NX2_TRACE_DST");
             return value != nullptr ? std::strtoull(value, nullptr, 16) : 0ULL;
         }();
         trace_destination != 0 && regs.dst.Address() >= trace_destination &&
@@ -77,7 +78,7 @@ void Fermi2D::Blit() {
                      regs.dst.width, regs.dst.height);
         }
     }
-    if (static const bool trace = std::getenv("EDEN_NX2_RT_TRACE") != nullptr; trace) {
+    if (static const bool trace = Common::Switch::Get("EDEN_NX2_RT_TRACE") != nullptr; trace) {
         static u32 traced{};
         if (traced++ < 64) {
             LOG_INFO(HW_GPU, "nx2 2D blit {:#x} {}x{} -> {:#x} {}x{}", regs.src.Address(),

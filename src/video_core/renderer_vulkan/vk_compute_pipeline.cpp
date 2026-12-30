@@ -28,12 +28,15 @@
 #include "video_core/renderer_vulkan/vk_update_descriptor.h"
 #include "video_core/shader_handle_program.h"
 #include "video_core/shader_notify.h"
+#include "video_core/vulkan_common/vk_enum_string_helper.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 #include "video_core/gpu_logging/gpu_logging.h"
+#include "common/crash_diagnostics.h"
 #include "common/logging.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
+#include "common/switches.h"
 
 namespace Vulkan {
 
@@ -151,11 +154,14 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
             DriverBuildReport::Record(DriverBuildReport::Kind::Compute,
                                       std::chrono::steady_clock::now() - build_begin);
         } catch (const vk::Exception& exception) {
+            Common::CrashDiagnostics::RecordGpuPipeline("Compute", shader_hash,
+                                                        string_VkResult(exception.GetResult()));
             LOG_ERROR(Render_Vulkan, "Compute pipeline {:016x} build failed: {}", shader_hash,
                       exception.what());
             return;
         }
         if (!pipeline) {
+            Common::CrashDiagnostics::RecordGpuPipeline("Compute", shader_hash, "no_pipeline");
             LOG_WARNING(Render_Vulkan, "Compute pipeline {:016x} has no host pipeline",
                         shader_hash);
             return;
@@ -175,6 +181,7 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
             }
         }
         spv_module.reset();
+        Common::CrashDiagnostics::RecordGpuPipeline("Compute", shader_hash, "ok");
         ReportPipelineBuild("Compute", shader_hash, queued_at, started_at);
     }};
     build_task = std::move(func);
@@ -216,7 +223,7 @@ bool ComputePipeline::Configure(Tegra::Engines::KeplerCompute& kepler_compute,
         return false;
     }
     static const bool writer_deps = [] {
-        const char* value = std::getenv("EDEN_NX2_WRITER_DEPS");
+        const char* value = Common::Switch::Get("EDEN_NX2_WRITER_DEPS");
         return value != nullptr && value[0] == '1';
     }();
     if (RecordingSampledTextures() || writer_deps) {

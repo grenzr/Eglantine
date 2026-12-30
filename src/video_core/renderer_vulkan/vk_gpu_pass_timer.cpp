@@ -9,6 +9,7 @@
 #include <fmt/format.h>
 
 #include "common/logging.h"
+#include "common/switches.h"
 #include "video_core/renderer_vulkan/vk_gpu_pass_timer.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 
@@ -30,7 +31,7 @@ u64 PassKey(u32 width, u32 height, u32 images) {
 
 bool GpuPassTimer::Enabled() {
     static const bool enabled = [] {
-        const char* value = std::getenv("EDEN_NX2_GPU_PASS_TIMING");
+        const char* value = Common::Switch::Get("EDEN_NX2_GPU_PASS_TIMING");
         return value != nullptr && value[0] != '0';
     }();
     return enabled;

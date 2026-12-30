@@ -35,10 +35,6 @@ public:
     void EnqueueSession(KernelCore& kernel, KServerSession* session);
     void EnqueueSession(KernelCore& kernel, KLightServerSession* session);
 
-    void SetHostServed() {
-        m_host_served.store(true, std::memory_order_relaxed);
-    }
-
     KServerSession* AcceptSession(KernelCore& kernel);
     KLightServerSession* AcceptLightSession(KernelCore& kernel);
 
@@ -60,7 +56,6 @@ private:
     SessionList m_session_list{};
     LightSessionList m_light_session_list{};
     KPort* m_parent{};
-    std::atomic<bool> m_host_served{};
 };
 
 }

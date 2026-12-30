@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "common/nx2_sampler.h"
+#include "common/switches.h"
 
 #ifdef _WIN32
 
@@ -50,7 +51,7 @@ struct Target {
 };
 
 double EnvSeconds(const char* name, double fallback) {
-    const char* text = std::getenv(name);
+    const char* text = Common::Switch::Find(name);
     return text != nullptr ? std::strtod(text, nullptr) : fallback;
 }
 
@@ -440,12 +441,12 @@ void NotePresent() {
     }
 }
 
-void StartFromEnvironment() {
-    const char* names = std::getenv("EDEN_NX2_SAMPLE");
+void StartFromSwitches() {
+    const char* names = Common::Switch::Get("EDEN_NX2_SAMPLE");
     if (names == nullptr || *names == '\0') {
         return;
     }
-    const char* out = std::getenv("EDEN_NX2_SAMPLE_OUT");
+    const char* out = Common::Switch::Get("EDEN_NX2_SAMPLE_OUT");
     std::thread{[patterns = SplitNames(names), start = EnvSeconds("EDEN_NX2_SAMPLE_START", 60.0),
                  seconds = EnvSeconds("EDEN_NX2_SAMPLE_SECONDS", 30.0),
                  out = std::string{out != nullptr ? out : "nx2_samples.txt"}] {
@@ -459,7 +460,7 @@ void StartFromEnvironment() {
 #else
 
 namespace Nx2Sampler {
-void StartFromEnvironment() {}
+void StartFromSwitches() {}
 std::string Sample(const char*, double, const std::string&) {
     return "the sampler is Windows only";
 }

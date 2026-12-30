@@ -11,13 +11,14 @@
 
 #include <array>
 #include <chrono>
+#include <memory>
 #include <optional>
 #include <span>
 
 #include <boost/container/static_vector.hpp>
 
 #include "common/common_types.h"
-#include "video_core/control/channel_state_cache.h"
+#include "video_core/control.h"
 #include "video_core/engines/maxwell_dma.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/nx2.h"
@@ -202,7 +203,7 @@ private:
     bool TryNx2IndirectReset();
     void Nx2ProveNonWriterDraw(const GraphicsPipeline& pipeline);
 
-    void FlushWork();
+    void FlushWork(bool ends_pass = false);
     bool SubmitWhileWaited();
 
     void SubmitNx2ListCopies();
@@ -210,6 +211,8 @@ private:
     void FlushSplitIdle();
 
     bool WaitPendingResultsFence(DAddr addr);
+    bool CleanInvalidationPage(DAddr addr, u64 size);
+    static u64 NextCleanInvalInstance();
 
     void FrameDumpPass(const Framebuffer* framebuffer);
     void TraceNormalTarget(std::string_view outcome, const GraphicsPipeline* pipeline = nullptr);
@@ -264,6 +267,11 @@ private:
     void BuildVertexInput(const Tegra::Engines::Maxwell3D::Regs& regs, u32 max_attributes,
                           u32 max_bindings, VertexInputState& state);
     VideoCommon::VertexInputCache<VertexInputState> vertex_input_cache;
+    std::shared_ptr<const VertexInputState> last_vertex_input_state;
+    VideoCommon::VertexInputKey last_vertex_input_key{};
+    const VertexInputState* last_recorded_vertex_input{};
+    u64 last_vertex_input_epoch{~u64{0}};
+    bool last_vertex_input_valid{};
     std::array<u32, Tegra::Engines::Maxwell3D::Regs::NumVertexArrays> input_strides{};
     u32 input_stride_streams{};
 
@@ -292,6 +300,7 @@ private:
     QueryCacheRuntime query_cache_runtime;
     QueryCache query_cache;
     PipelineCache pipeline_cache;
+    u64 clean_inval_instance{NextCleanInvalInstance()};
     Tegra::Nx2DrawPrograms last_non_writer_programs{};
     u64 last_non_writer_epoch{};
     AccelerateDMA accelerate_dma;

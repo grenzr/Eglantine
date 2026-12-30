@@ -77,8 +77,8 @@
       "src/audio_core",
       "src/hid_core",
       "src/input_common",
-      "src/core/hle/service/audio",
-      "src/core/hle/service/hid",
+      "src/core/hle/service/audio*",
+      "src/core/hle/service/hid*",
       "src/tests/audio_core",
       "src/tests/input_common"
     ]

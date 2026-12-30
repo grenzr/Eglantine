@@ -1,0 +1,55 @@
+# ScarletNX and NCE are the target CPU backends
+
+## Status
+
+Deferred to 1.4. Dynarmic stays available for 1.3.
+
+## Context
+
+Eglantine ran guest code with Dynarmic by default, and offered NCE on AArch64 and
+ScarletNX as alternatives. Dynarmic brought its own recompiler, its own settings
+and the `oaknut`, `biscuit` and `lagoon` assemblers.
+
+## Decision
+
+Dynarmic is removed. ScarletNX is built on every platform and runs 64-bit and
+32-bit applications. NCE stays on AArch64 Linux and Android.
+
+On Android, NCE runs 64-bit applications and ScarletNX runs 32-bit ones, without
+a setting. The CPU backend setting offers only NCE there. The AArch64 arena is 38
+bits wide, because a phone with a 39-bit virtual address space cannot reserve 39
+bits. ScarletNX confines 64-bit guest accesses to 39 bits, so it needs a 39-bit
+arena for a 64-bit application and only 4 GiB for a 32-bit one.
+
+The Android build cross-compiles the recompiler with the NDK toolchain. Its
+generators (`sailgen`, `decodetree` and `snx-rtlib-gen`) run during the build, so
+ScarletNX compiles them with the build machine's C compiler.
+
+ScarletNX installs its fault handler with `sigaction`, which Android routes
+through ART's `libsigchain`. The handler only needs host thread-local storage,
+which its guest code leaves in place. NCE installs its handlers with libc's
+`sigaction`, because its guest code replaces that storage.
+
+What Dynarmic also provided is now in the tree:
+
+- the kernel's exclusive monitor, in `core/arm/exclusive_monitor.cpp`;
+- the load and store decoder of NCE's interpreter, in `core/arm/nce/a64_decode.h`;
+- the assembler of NCE's patcher, in `core/arm/nce/a64_asm.h`, so `oaknut` is gone.
+
+The decoder was compared with Dynarmic's and the assembler with `oaknut` before
+both were removed. `xbyak` stays for the GPU macro JIT.
+
+## Consequences
+
+- Only the application process has a CPU backend, because only it has a fastmem
+  arena. Low-level emulated applets do not run.
+- 64-bit applications that NCE cannot run, those without a 39-bit address space,
+  do not run on AArch64 Linux or Android.
+- Android devices with 16 KiB pages have no fastmem, so ScarletNX does not run.
+- Building for Android needs a host C compiler with C23 support and GNU `patch`.
+- Games need fastmem. Emulation is always multicore ([ADR 0036](./0036-emulation-is-always-multicore)).
+- There is no single stepping or breakpoints.
+- Reactive flushing has no effect unless NCE is in use.
+- `jit:u` returns an error: its plugins ran in a private Dynarmic instance.
+- Hosts that ScarletNX does not support, including Windows on AArch64 with MSVC,
+  FreeBSD on AArch64, macOS on x86-64 and cross builds, no longer build.

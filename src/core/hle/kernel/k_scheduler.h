@@ -52,7 +52,6 @@ public:
 
     void SetInterruptTaskRunnable(KernelCore& kernel);
     void RequestScheduleOnInterrupt(KernelCore& kernel);
-    void PreemptSingleCore(KernelCore& kernel);
 
     u64 GetIdleCount() {
         return m_state.idle_count;

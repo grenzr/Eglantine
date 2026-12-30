@@ -95,7 +95,7 @@ void IndirectStorage::ReportMissingOriginal(s64 offset, s64 size) {
 
     LOG_ERROR(Common_Filesystem,
               "Patch storage requests {:#x} bytes at {:#x} from a base storage that is not "
-              "present; this data will read as garbage",
+              "present; this read cannot complete",
               size, offset);
 }
 
@@ -103,18 +103,21 @@ size_t IndirectStorage::Read(u8* buffer, size_t size, size_t offset) const {
     ASSERT(this->IsInitialized());
     ASSERT(buffer != nullptr);
 
-    if (size == 0) {
+    if (size == 0 || offset >= GetSize()) {
         return 0;
     }
+    size = (std::min)(size, GetSize() - offset);
 
-    const_cast<IndirectStorage*>(this)->OperatePerEntry<true, true>(
+    const Result result = const_cast<IndirectStorage*>(this)->OperatePerEntry<true, true>(
         offset, size,
         [=](VirtualFile storage, s64 data_offset, s64 cur_offset, s64 cur_size) -> Result {
-            storage->Read(reinterpret_cast<u8*>(buffer) + (cur_offset - offset),
-                          static_cast<size_t>(cur_size), data_offset);
+            const size_t requested = static_cast<size_t>(cur_size);
+            const size_t read =
+                storage->Read(buffer + (cur_offset - offset), requested, data_offset);
+            R_UNLESS(read == requested, ResultIndirectStorageCorrupted);
             R_SUCCEED();
         });
 
-    return size;
+    return R_SUCCEEDED(result) ? size : 0;
 }
 }

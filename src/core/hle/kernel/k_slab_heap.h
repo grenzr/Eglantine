@@ -7,6 +7,9 @@
 #pragma once
 
 #include <atomic>
+#include <memory>
+#include <mutex>
+#include <type_traits>
 
 #include "common/assert.h"
 #include "common/atomic_ops.h"
@@ -16,6 +19,7 @@
 namespace Kernel {
 
 class KernelCore;
+class KProcess;
 
 namespace impl {
 
@@ -194,6 +198,9 @@ public:
     }
 
     void Free(T* obj) {
+        if constexpr (std::is_same_v<T, KProcess>) {
+            std::destroy_at(obj);
+        }
         BaseHeap::Free(obj);
     }
 

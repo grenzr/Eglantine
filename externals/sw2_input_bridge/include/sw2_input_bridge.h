@@ -17,12 +17,19 @@ extern "C" {
 
 
 #define SW2_BRIDGE_ABI_VERSION 2u
+#define SW2_LOG_LEVEL_INFO 0
+#define SW2_LOG_LEVEL_WARNING 1
+#define SW2_LOG_LEVEL_ERROR 2
+
+typedef void (*Sw2BridgeLogCallback)(int level, const char* message);
+void sw2_bridge_set_log_callback(Sw2BridgeLogCallback callback);
+void sw2_bridge_log(int level, const char* format, ...);
 #define SW2_MAX_SLOTS 16u
 #define SW2_MAX_SERIAL_LEN 32u
 #define SW2_MAX_NAME_LEN 64u
 #define SW2_USB_PRO2_RUMBLE_SIZE 43u
-#define SW2_BLE_PRO2_RUMBLE_SIZE 33u
-#define SW2_BLE_JC2_RUMBLE_SIZE 17u
+#define SW2_BLE_PRO2_RUMBLE_SIZE 42u
+#define SW2_BLE_JC2_RUMBLE_SIZE 42u
 #define SW2_DIAG_RAW_PKT_COUNT 3u
 #define SW2_DIAG_UUID_LEN 48u
 

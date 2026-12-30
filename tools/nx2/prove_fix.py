@@ -40,7 +40,7 @@ EmulatorError = debug_mcp.EmulatorError
 ROOT = HERE.parents[1]
 IMAGE_METRICS = ("dark", "stripes", "seam", "flicker", "jump", "difference")
 SEQUENCE_METRICS = ("flicker", "jump")
-METRICS = (*IMAGE_METRICS, "fps", "stops")
+METRICS = (*IMAGE_METRICS, "fps", "stops", "boot_seconds")
 SIDES = ("broken", "fixed")
 LIMIT = 0.05
 SIDE_EFFECT = {"dark": 0.15, "stripes": 0.1, "flicker": 0.05}
@@ -63,7 +63,8 @@ def load_proof(path, need_reference=True):
     require(isinstance(detector, dict) and detector.get("metric") in METRICS,
             f"detector.metric must be one of {', '.join(METRICS)}")
     metric = detector["metric"]
-    allowed = {"stops": {"metric"}, "fps": {"metric", "below"}}.get(
+    allowed = {"stops": {"metric"}, "fps": {"metric", "below"},
+               "boot_seconds": {"metric", "above"}}.get(
         metric, {"metric", "above", "frames", "capture", "region", "reference"})
     require(detector.keys() <= allowed, f"{metric} accepts only {', '.join(sorted(allowed))}")
     for key in allowed & {"above", "below"}:
@@ -94,7 +95,7 @@ def measure_images(tool, detector, images):
              for name, value in zip(header, row)} for row in rows]
 
 
-def judge(detector, frames, fps):
+def judge(detector, frames, fps, boot_seconds=None):
     """(whether the bug showed, the number that decides it)."""
     metric = detector["metric"]
     if metric == "stops":
@@ -102,6 +103,9 @@ def judge(detector, frames, fps):
     if metric == "fps":
         require(fps is not None, "the run has no frame rate")
         return fps < detector["below"], fps
+    if metric == "boot_seconds":
+        require(boot_seconds is not None, "the run has no boot time")
+        return boot_seconds > detector["above"], boot_seconds
     needed = detector.get("frames", 1)
     values = sorted((frame[metric] for frame in frames), reverse=True)
     require(len(values) >= max(needed, 3 if metric in SEQUENCE_METRICS else 1),
@@ -246,7 +250,7 @@ def finish_run(run, detector, tool, images, fps, out):
     run["fps"] = fps
     run["worst"] = {metric: max(frame[metric] for frame in frames) for metric in IMAGE_METRICS
                     if frames and frames[0][metric] is not None}
-    run["bug"], run["value"] = judge(detector, frames, fps)
+    run["bug"], run["value"] = judge(detector, frames, fps, run.get("boot_seconds"))
     run["valid"] = True
     if frames:
         metric = detector["metric"] if detector["metric"] in IMAGE_METRICS else "flicker"
@@ -351,7 +355,9 @@ def boot_side(benchmark, args, proof, seed, side, out, cache):
                         "EDEN_NX2_FRAME_CAPTURE_AT": str(2**32 - 1)}
 
         def measure(_module, client, _pid, _out, case, _name, _variant, _args, deadline, _metadata):
-            benchmark.verify_gpu(client.call("status", {"fps_window_ms": 0}, 3), case, variant)
+            status = client.call("status", {"fps_window_ms": 0}, 3)
+            benchmark.verify_gpu(status, case, variant)
+            run["boot_seconds"] = status["uptime_s"]
             reached.append(True)
             if detector["metric"] == "fps":
                 rate.append(watch_rate(benchmark.replay, client, case["measure"], detector["below"], out))
@@ -511,6 +517,7 @@ def command_observe(args):
     proof = load_proof(args.proof)
     metric = proof["detector"]["metric"]
     require(metric != "stops", "observe cannot tell a crash from a closed game; use run")
+    require(metric != "boot_seconds", "observe cannot time arrival at the boot scene; use run")
     require(metric != "jump", "observe takes screenshots too far apart to see a jump; use run")
     client = Emulator(args.server)
     status = client.call("status", {"fps_window_ms": 1000}, 10)

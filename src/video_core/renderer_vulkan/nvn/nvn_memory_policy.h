@@ -27,6 +27,13 @@ struct MemoryPolicy {
     static constexpr u64 LARGE_POOL = 64 * MIB;
     static constexpr u64 ALIAS_BATCH_MOST = 32 * MIB;
 
+    [[nodiscard]] static constexpr bool AutoDisableHostImport(bool linux_host, bool discrete,
+                                                               u64 host_ram, u64 device_ram,
+                                                               bool switch_set) {
+        return linux_host && discrete && host_ram != 0 && host_ram <= (u64{16} << 30) &&
+               device_ram >= (u64{7} << 30) && !switch_set;
+    }
+
     [[nodiscard]] static constexpr bool Limited(u64 heap, u64 budget, bool was_limited,
                                                 bool unified = false) {
         if (heap != 0 && (heap <= LIMITED_ENTER || !unified)) {

@@ -1,52 +1,66 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
+
+#include <QUrl>
+
 #include "frontend_common/play_time_manager.h"
-#include "ui_set_play_time_dialog.h"
 #include "yuzu/set_play_time_dialog.h"
 
-SetPlayTimeDialog::SetPlayTimeDialog(QWidget* parent, u64 current_play_time)
-    : QDialog(parent), ui{std::make_unique<Ui::SetPlayTimeDialog>()} {
-    ui->setupUi(this);
+SetPlayTimeDialog::SetPlayTimeDialog(QWidget* parent, u64 current_play_time) : QmlDialog(parent) {
+    setObjectName(QStringLiteral("setPlayTimeDialog"));
+    setWindowTitle(tr("Set Play Time Data"));
+    setModal(true);
 
-    ui->hoursSpinBox->setValue(
+    hours_ = std::clamp(
         QString::fromStdString(PlayTime::PlayTimeManager::GetPlayTimeHours(current_play_time))
-            .toInt());
-    ui->minutesSpinBox->setValue(
+            .toInt(),
+        0, MaxHours);
+    minutes_ = std::clamp(
         QString::fromStdString(PlayTime::PlayTimeManager::GetPlayTimeMinutes(current_play_time))
-            .toInt());
-    ui->secondsSpinBox->setValue(
+            .toInt(),
+        0, 59);
+    seconds_ = std::clamp(
         QString::fromStdString(PlayTime::PlayTimeManager::GetPlayTimeSeconds(current_play_time))
-            .toInt());
+            .toInt(),
+        0, 59);
 
-    connect(ui->hoursSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this,
-            &SetPlayTimeDialog::OnValueChanged);
-    connect(ui->minutesSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this,
-            &SetPlayTimeDialog::OnValueChanged);
-    connect(ui->secondsSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this,
-            &SetPlayTimeDialog::OnValueChanged);
+    LoadQml(QUrl{QStringLiteral("qrc:/qml/SetPlayTime.qml")});
 }
 
 SetPlayTimeDialog::~SetPlayTimeDialog() = default;
 
 u64 SetPlayTimeDialog::GetTotalSeconds() const {
-    const u64 hours = static_cast<u64>(ui->hoursSpinBox->value());
-    const u64 minutes = static_cast<u64>(ui->minutesSpinBox->value());
-    const u64 seconds = static_cast<u64>(ui->secondsSpinBox->value());
-
-    return hours * 3600 + minutes * 60 + seconds;
+    return static_cast<u64>(hours_) * 3600 + static_cast<u64>(minutes_) * 60 +
+           static_cast<u64>(seconds_);
 }
 
-void SetPlayTimeDialog::OnValueChanged() {
-    if (ui->errorLabel->isVisible()) {
-        ui->errorLabel->setVisible(false);
-    }
-
-    const u64 total_seconds = GetTotalSeconds();
+QString SetPlayTimeDialog::error() const {
     constexpr u64 max_reasonable_time = 9999ULL * 3600;
-
-    if (total_seconds > max_reasonable_time) {
-        ui->errorLabel->setText(tr("Total play time reached maximum."));
-        ui->errorLabel->setVisible(true);
+    if (GetTotalSeconds() > max_reasonable_time) {
+        return tr("Total play time reached maximum.");
     }
+    return {};
+}
+
+void SetPlayTimeDialog::Set(int& field, int value, int maximum) {
+    value = std::clamp(value, 0, maximum);
+    if (field == value) {
+        return;
+    }
+    field = value;
+    emit timeChanged();
+}
+
+void SetPlayTimeDialog::setHours(int value) {
+    Set(hours_, value, MaxHours);
+}
+
+void SetPlayTimeDialog::setMinutes(int value) {
+    Set(minutes_, value, 59);
+}
+
+void SetPlayTimeDialog::setSeconds(int value) {
+    Set(seconds_, value, 59);
 }

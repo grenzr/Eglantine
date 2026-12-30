@@ -1,0 +1,41 @@
+---
+title: "ADR 0040: C++26 baseline and module policy"
+sidebar_label: "0027 C++26 and modules"
+---
+
+# ADR 0040: C++26 baseline and module policy
+
+- Status: Accepted
+- Date: 2026-12-24
+
+## Context
+
+The root build used C++20 with GNU extensions enabled, and translation units
+mixed compiler-specific workarounds and standard-library fallbacks. C++26
+offers standard facilities that replace much of that compatibility code, but
+module support is still uneven across the supported Clang and build-system
+combinations.
+
+## Decision
+
+- Project C++ code is built as C++26: `CMAKE_CXX_STANDARD 26`,
+  `CMAKE_CXX_STANDARD_REQUIRED ON` and `CMAKE_CXX_EXTENSIONS OFF`.
+- The selected Clang must accept `-std=c++26`; code must not rely on GNU
+  extensions or on a compiler-specific fallback.
+- C++26 language features and the standard library are preferred over custom
+  polyfills. New compatibility shims are not added for older language modes.
+- C++ modules remain opt-in. Module scanning and module interface units are
+  enabled only after a measured cross-platform Clang baseline proves they work
+  for the affected targets and improve build time; an ADR change is required
+  before enabling them by default.
+- Third-party dependencies keep their own upstream standard settings unless a
+  project target needs to compile them as C++26.
+
+## Consequences
+
+- Older compilers that cannot parse or link the selected C++26 subset are not
+  supported; CI installs a current Clang.
+- Some standard-library or third-party headers may need updating before a new
+  C++26 warning becomes fatal under `ENABLE_WERROR`.
+- Module work is a measured build-time optimization, not an implementation
+  requirement for the first modernization phases.

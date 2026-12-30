@@ -23,13 +23,13 @@
 #include <vector>
 
 #include <nlohmann/json.hpp>
-#include <openssl/evp.h>
 #include <zstd.h>
 
 #include "common/fs/file.h"
 #include "common/fs/path_util.h"
 #include "common/logging.h"
 #include "common/scope_exit.h"
+#include "core/crypto/sha_util.h"
 #include "core/file_sys/extraction_boundary.h"
 #include "core/file_sys/common_funcs.h"
 #include "core/file_sys/control_metadata.h"
@@ -292,40 +292,7 @@ void PutBytes(std::vector<u8>& buffer, size_t offset, std::span<const u8> bytes)
 
 using Digest = std::array<u8, 32>;
 
-class Sha256 {
-public:
-    Sha256() : ctx{EVP_MD_CTX_new()} {
-        if (!ctx) {
-            throw PackError(PackResult::IoError, "cannot initialise SHA-256");
-        }
-        Reset();
-    }
-    ~Sha256() {
-        EVP_MD_CTX_free(ctx);
-    }
-    Sha256(const Sha256&) = delete;
-    Sha256& operator=(const Sha256&) = delete;
-
-    void Reset() {
-        if (EVP_DigestInit_ex(ctx, EVP_sha256(), nullptr) != 1) {
-            throw PackError(PackResult::IoError, "cannot initialise SHA-256");
-        }
-    }
-
-    void Update(const void* data, size_t size) {
-        EVP_DigestUpdate(ctx, data, size);
-    }
-
-    Digest Final() {
-        Digest digest{};
-        unsigned int length{};
-        EVP_DigestFinal_ex(ctx, digest.data(), &length);
-        return digest;
-    }
-
-private:
-    EVP_MD_CTX* ctx;
-};
+using Sha256 = Core::Crypto::Sha256;
 
 class ZstdContext {
 public:
@@ -1524,9 +1491,7 @@ private:
         const u64 file_size = cursor;
 
         const auto toc = BuildToc(meta);
-        std::array<u8, 32> toc_hash{};
-        unsigned int hash_length{};
-        EVP_Digest(toc.data(), toc.size(), toc_hash.data(), &hash_length, EVP_sha256(), nullptr);
+        const std::array<u8, 32> toc_hash = Core::Crypto::Sha256::Hash(toc.data(), toc.size());
 
         Sha256 uuid_hash;
         for (const auto& package : plan.packages) {
@@ -2148,12 +2113,7 @@ EditResult EditNupMetadata(const fs::path& archive, const MetadataEdit& edit,
         pos += PackageRecordSize;
     }
 
-    std::array<u8, 32> toc_hash{};
-    unsigned int hash_len{};
-    EVP_Digest(new_toc.data(), new_toc.size(), toc_hash.data(), &hash_len, EVP_sha256(), nullptr);
-    if (hash_len != toc_hash.size()) {
-        return fail(EditResult::IoError, "cannot hash TOC");
-    }
+    const std::array<u8, 32> toc_hash = Core::Crypto::Sha256::Hash(new_toc.data(), new_toc.size());
 
     std::vector<u8> new_super = super;
     std::memcpy(new_super.data() + 0x18, toc_hash.data(), toc_hash.size());

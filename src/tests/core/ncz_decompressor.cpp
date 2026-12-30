@@ -6,7 +6,10 @@
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <zstd.h>
 
+#include "core/crypto/aes_util.h"
+#include "core/crypto/key_manager.h"
 #include "core/crypto/ncz_decompressor.h"
 #include "core/file_sys/vfs/vfs_vector.h"
 
@@ -82,4 +85,41 @@ TEST_CASE("NCZ reloads cached data after a short read overwrites the block buffe
     REQUIRE(file->ReadBytes(8, HeaderSize) == expected);
     REQUIRE(file->ReadBytes(8, HeaderSize + BlockSize).empty());
     REQUIRE(file->ReadBytes(8, HeaderSize) == expected);
+}
+
+TEST_CASE("NCZ decodes compressed blocks and encrypts CTR sections again", "[ncz]") {
+    auto bytes = MakeBlockArchive();
+    const Core::Crypto::Key128 key{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+    Put(bytes, Section + 16, 3, 8);
+    std::copy(key.begin(), key.end(), bytes.begin() + Section + 32);
+
+    const std::vector<u8> first(BlockSize, 0x35);
+    const std::vector<u8> second(BlockSize, 0xa2);
+    std::size_t at = Payload;
+    for (std::size_t block = 0; block < 2; ++block) {
+        const auto& plain = block == 0 ? first : second;
+        std::vector<u8> packed(ZSTD_compressBound(BlockSize));
+        const std::size_t length =
+            ZSTD_compress(packed.data(), packed.size(), plain.data(), plain.size(), 3);
+        REQUIRE_FALSE(ZSTD_isError(length));
+        Put(bytes, BlockHeader + 0x18 + block * 4, length, 4);
+        std::copy_n(packed.begin(), length, bytes.begin() + at);
+        at += length;
+    }
+    bytes.resize(at);
+
+    const auto file = Core::Crypto::DecompressNCZ(
+        std::make_shared<FileSys::VectorVfsFile>(std::move(bytes)), "packed.ncz");
+    REQUIRE(file);
+    auto read = file->ReadBytes(2 * BlockSize, HeaderSize);
+    REQUIRE(read.size() == 2 * BlockSize);
+
+    Core::Crypto::AESCipher<Core::Crypto::Key128> cipher(key, Core::Crypto::Mode::CTR);
+    Core::Crypto::Key128 counter{};
+    counter[14] = static_cast<u8>((HeaderSize >> 4) >> 8);
+    counter[15] = static_cast<u8>(HeaderSize >> 4);
+    cipher.SetIV(counter);
+    cipher.Transcode(read.data(), read.size(), read.data(), Core::Crypto::Op::Decrypt);
+    CHECK(std::equal(first.begin(), first.end(), read.begin()));
+    CHECK(std::equal(second.begin(), second.end(), read.begin() + BlockSize));
 }

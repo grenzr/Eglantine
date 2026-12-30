@@ -53,6 +53,7 @@ constexpr u32 VK_CACHE_VERSION = VideoCommon::NVN_DRIVER_CACHE_VERSION;
 constexpr auto VK_CACHE_MAGIC = VideoCommon::NVN_DRIVER_CACHE_MAGIC;
 constexpr size_t MAX_CACHE_FILES = 6;
 constexpr size_t MAX_WARMED_SHADER_SETS = 1024;
+constexpr size_t MAX_WARMED_PROGRAM_SETS = 512;
 constexpr const char* VK_CACHE_FILE_NAME = VideoCommon::NVN_DRIVER_CACHE_FILE_NAME.data();
 
 constexpr std::array<u32, 7> PIPELINE_ORDER{6, 7, 0, 3, 4, 2, 1};
@@ -522,6 +523,7 @@ struct PipelineCache::Impl {
                        const GraphicsFixedState& state, const RenderPassKey& targets);
     void ObserveProgram(const GraphicsRequest& request);
     [[nodiscard]] bool WarmupMustYield() const;
+    [[nodiscard]] bool WarmupBudgetExhausted() const;
     [[nodiscard]] size_t WarmWorkerLimit() const;
     [[nodiscard]] bool DrawPipelinesMissing() const;
     [[nodiscard]] bool MayOptimize(std::chrono::steady_clock::time_point requested) const;
@@ -758,7 +760,14 @@ struct PipelineCache::Impl {
         static constexpr size_t MAX_EMITTED = 4;
         std::vector<std::shared_ptr<const CachedStage>> emitted;
     };
+    struct EmittedCacheEntry {
+        u64 hash{};
+        std::shared_ptr<const CachedStage> stage;
+        size_t bytes{};
+    };
     std::unordered_map<u64, std::shared_ptr<Lowering>> lowered;
+    std::deque<EmittedCacheEntry> emitted_cache;
+    size_t emitted_cache_bytes{};
     size_t preparation_stages{};
     size_t preparation_bytes{};
 
@@ -835,7 +844,7 @@ struct PipelineCache::Impl {
 
     std::shared_ptr<GraphicsPipelineLibraryCache> library_cache;
     bool gpl_dynamic_fixed{};
-    std::mutex translation_mutex;
+    mutable std::mutex translation_mutex;
     std::unordered_multimap<u64, std::shared_ptr<SharedModule>> shader_modules;
     std::unordered_map<TranslationKey, std::vector<std::shared_ptr<ShaderSet>>, TranslationKeyHash,
                        TranslationKeyEqual>
@@ -860,6 +869,7 @@ struct PipelineCache::Impl {
     std::atomic<u64> stat_gpl_whole{};
     std::atomic<u64> stat_gpl_optimized{};
     std::atomic<u64> stat_gpl_warmed{};
+    std::atomic<u64> warm_attempts{};
     std::atomic<u64> stat_compute_warmed{};
     std::atomic<u64> stat_library_compiled{};
     std::atomic<u64> stat_library_used{};

@@ -85,6 +85,8 @@ feature. Pure state/planning/layout tests run on CPU.
   pixel conversion, HDR tone mapping, readback failure and renderer claim.
 - `src/tests/nvn/depth_resample.cpp`: `[nvn][rescale][gpu]` depth resampling along the slope.
 - `src/tests/nvn/image_set_memo.cpp`: `[nvn]` reuse of the last texture sets.
+- `src/tests/nvn/compute_vulkan.cpp`: `[texture-tables]` large tables of texture handles in uniform memory;
+  `[.table-bench]` their replay cost.
 - `src/tests/nvn/rescale.cpp`: `[nvn][rescale]` and `[nvn]`, `[dlaa]`,
   nominal-scale tags; eligibility, pass scaling, copies, twin storage, shader
   words and recompiler behavior, plus CPU checks of `Fsr3Gpu` pyramid levels,

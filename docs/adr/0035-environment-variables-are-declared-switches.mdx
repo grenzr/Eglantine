@@ -1,0 +1,28 @@
+# ADR 0035: Environment variables are declared switches
+
+## Status
+
+Accepted.
+
+## Context
+
+Around 420 `EDEN_*`, `EGLANTINE_*` and related environment variables configured diagnostics, experiments and overrides. They were read at more than 400 places, were not listed anywhere, a typo did nothing, and none could be set from a configuration file or on Android.
+
+## Decision
+
+Each one is a `defswitch` in `src/common/settings.lisp` with its old name, a type, a category and, where it is a literal at the read site, its default. `tools/codegen/settings.py` turns them into a sorted table. `Common::Switch` holds the values and reads them from, in rising order of precedence, the `[Switches]` section of the configuration file, `nx2_switches.txt`, and `--set name=value`. The environment is not read for them.
+
+A value stays a string or unset. Read sites parse it as they parsed the environment variable, because unset, empty and `0` mean different things at different sites. The type is used to warn about a value that is not a number and to document the switch.
+
+Switches are not `Settings::Setting` objects. That keeps them out of the settings window, and out of the configuration file unless a user writes them there.
+
+`Common::Switch::Get` takes a `consteval` name, so an undeclared literal does not compile. Values that were computed during static initialisation are computed by a `Common::Switch::Latch`, which runs again whenever a switch changes, because the command line is not parsed yet during static initialisation.
+
+Operating system, toolchain and driver variables, process handoffs such as `EDEN_CLI_RESTART_HANDOFF`, and variables only tests read remain environment variables.
+
+## Consequences
+
+- Scripts and shortcuts that set these variables in the environment have no effect. The tools under `tools/` and `.claude/skills/` move declared names to `--set`.
+- A build older than this change does not know `--set`, so current tools cannot drive it with switches. Benchmark comparisons against such a build need the older tools.
+- Child processes no longer inherit switches. A tester build started from the launcher gets none.
+- A function-local `static` that caches a switch still keeps its first value for the life of the process.

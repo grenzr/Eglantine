@@ -29,7 +29,10 @@ class SettingRow;
 class ConfigureGraphicsAdvanced : public ConfigurationShared::QmlTab {
     Q_OBJECT
 
-    Q_PROPERTY(QVariantList rows READ rows CONSTANT)
+    Q_PROPERTY(QVariantList accuracyRows READ accuracyRows CONSTANT)
+    Q_PROPERTY(QVariantList textureRows READ textureRows CONSTANT)
+    Q_PROPERTY(QVariantList videoRows READ videoRows CONSTANT)
+    Q_PROPERTY(QVariantList vramRows READ vramRows CONSTANT)
 
 public:
     explicit ConfigureGraphicsAdvanced(
@@ -41,16 +44,20 @@ public:
     void SetConfiguration() override;
 
     void ExposeComputeOption();
-    void SetUpMeshShaderMode(const std::vector<VkDeviceInfo::Record>& records);
 
-    [[nodiscard]] QVariantList rows() const;
+    [[nodiscard]] QVariantList accuracyRows() const;
+    [[nodiscard]] QVariantList textureRows() const;
+    [[nodiscard]] QVariantList videoRows() const;
+    [[nodiscard]] QVariantList vramRows() const;
 
 private:
     void Setup(const ConfigurationShared::Builder& builder);
 
     const Core::System& system;
     std::vector<std::function<void(bool)>> apply_funcs;
-    std::vector<ConfigurationShared::SettingRow*> row_list;
+    std::vector<ConfigurationShared::SettingRow*> accuracy_rows_;
+    std::vector<ConfigurationShared::SettingRow*> texture_rows_;
+    std::vector<ConfigurationShared::SettingRow*> video_rows_;
+    std::vector<ConfigurationShared::SettingRow*> vram_rows_;
     ConfigurationShared::SettingRow* compute_row_{};
-    ConfigurationShared::SettingRow* mesh_shader_mode{};
 };

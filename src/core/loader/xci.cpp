@@ -15,7 +15,7 @@
 #include "core/file_sys/registered_cache.h"
 #include "core/file_sys/submission_package.h"
 #include "core/hle/kernel/k_process.h"
-#include "core/hle/service/filesystem/filesystem.h"
+#include "core/hle/service/filesystem_types.h"
 #include "core/loader/nca.h"
 #include "core/loader/xci.h"
 
@@ -122,6 +122,13 @@ ResultStatus AppLoader_XCI::VerifyIntegrity(std::function<bool(size_t, size_t)> 
 
 ResultStatus AppLoader_XCI::ReadRomFS(FileSys::VirtualFile& out_file) {
     return nca_loader->ReadRomFS(out_file);
+}
+
+ResultStatus AppLoader_XCI::ReadExeFS(Core::System& system, FileSys::VirtualDir& out_exefs) {
+    if (nca_loader == nullptr) {
+        return ResultStatus::ErrorXCIMissingProgramNCA;
+    }
+    return nca_loader->ReadExeFS(system, out_exefs);
 }
 
 ResultStatus AppLoader_XCI::ReadUpdateRaw(FileSys::VirtualFile& out_file) {

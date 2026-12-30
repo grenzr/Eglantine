@@ -23,6 +23,7 @@
 #include "common/fs/fs_paths.h"
 #include "common/fs/path_util.h"
 #include "common/logging.h"
+#include "common/switches.h"
 
 namespace VideoCommon::ShaderLog {
 
@@ -104,7 +105,7 @@ public:
         started = std::chrono::steady_clock::now();
         started_wall = std::time(nullptr);
         cap_bytes = DefaultCapMegabytes << 20;
-        if (const char* text = std::getenv("EDEN_NX2_SHADER_LOG_MAX_MB")) {
+        if (const char* text = Common::Switch::Get("EDEN_NX2_SHADER_LOG_MAX_MB")) {
             const u64 megabytes = std::strtoull(text, nullptr, 10);
             if (megabytes != 0) {
                 cap_bytes = megabytes << 20;
@@ -279,7 +280,7 @@ private:
             build = build_id;
         }
         std::filesystem::path root;
-        if (const char* override_dir = std::getenv("EDEN_NX2_SHADER_LOG_DIR");
+        if (const char* override_dir = Common::Switch::Get("EDEN_NX2_SHADER_LOG_DIR");
             override_dir != nullptr && *override_dir != '\0') {
             root = override_dir;
         } else {
@@ -531,7 +532,7 @@ Session* Current() noexcept {
 }
 
 bool EnvEnabled(bool& set) {
-    const char* text = std::getenv("EDEN_NX2_SHADER_LOG");
+    const char* text = Common::Switch::Get("EDEN_NX2_SHADER_LOG");
     set = text != nullptr && *text != '\0';
     return set && std::atoi(text) != 0;
 }

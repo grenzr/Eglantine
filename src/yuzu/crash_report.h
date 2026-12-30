@@ -21,7 +21,7 @@
 namespace CrashReports {
 
 constexpr int SchemaVersion = 1;
-constexpr int PolicyVersion = 6;
+constexpr int PolicyVersion = 10;
 constexpr const char* DefaultServer = "https://reports.eglantine-emu.org";
 constexpr const char* PrivacyUrl = "https://reports.eglantine-emu.org/privacy";
 constexpr int MaxDescriptionLength = 4000;
@@ -146,5 +146,6 @@ std::vector<SentReport> SentReports();
 void AddSentReport(const SentReport& report);
 void RemoveSentReport(std::string_view id);
 std::vector<std::string_view> ReportedSettings();
+std::vector<std::string_view> ReportedGraphicsSettings();
 
 }

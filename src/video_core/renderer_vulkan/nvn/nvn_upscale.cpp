@@ -18,6 +18,7 @@
 #include "common/logging.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
+#include "common/switches.h"
 #include "video_core/host_shaders/blit_color_srgb_to_linear_frag_spv.h"
 #include "video_core/host_shaders/full_screen_triangle_vert_spv.h"
 #include "video_core/renderer_vulkan/nvn/nvn_command_stream.h"
@@ -413,11 +414,14 @@ bool DrawContext::EvaluateDlss(const UpscaleJob& job, bool dlaa,
     if (new_target || (new_render && !job.camera_motion)) {
         LOG_INFO(Render_Vulkan,
                  "[nvn] game DLSS (Streamline) network {}: {}x{} -> {}x{}{}{}{}, motion vectors "
-                 "{}x{}",
+                 "{}x{}, formats: color {}, depth {}, motion {}, exposure {}, bias {}",
                  job.viewport, render.width, render.height, output.width, output.height,
                  dlaa ? " DLAA" : "", job.hdr_color ? " HDR" : " LDR",
                  job.depth_inverted ? " inverted depth" : "", request.motion_vectors.rect_width,
-                 request.motion_vectors.rect_height);
+                 request.motion_vectors.rect_height, static_cast<int>(request.color.format),
+                 static_cast<int>(request.depth.format),
+                 static_cast<int>(request.motion_vectors.format),
+                 static_cast<int>(request.exposure.format), static_cast<int>(request.bias.format));
         reset = true;
     }
     if (new_target) {
@@ -670,7 +674,7 @@ bool DrawContext::EvaluateFsr3(const UpscaleJob& job,
             : 1000.0f / 30.0f;
     const bool reset = job.reset || !state.has_last_time || frame_time_ms > 250.0f;
 
-    static const char* const sharpen_override = std::getenv("EDEN_NX2_TEMPORAL_SHARPEN");
+    static const char* const sharpen_override = Common::Switch::Get("EDEN_NX2_TEMPORAL_SHARPEN");
     const int slider = Settings::values.fsr_sharpening_slider.GetValue();
     bool sharpen = slider < 200 &&
                    Settings::GetCurrentProgramID() != VideoCommon::LegendsZA::ProgramId;
@@ -1064,7 +1068,7 @@ bool DrawContext::RunUpscale(const UpscaleJob& job, const char*& stage) {
                                 backend == VideoCore::Upscaler::Backend::Dlaa;
     const bool temporal_inputs = job.game_dlss || job.camera_motion != nullptr;
     const bool fsr_replacement = setting == Settings::Upscaler::Fsr && temporal_inputs;
-    static const char* const replacement_override = std::getenv("EDEN_NX2_DLSS_REPLACEMENT");
+    static const char* const replacement_override = Common::Switch::Get("EDEN_NX2_DLSS_REPLACEMENT");
     const std::string_view replacement =
         replacement_override != nullptr ? std::string_view{replacement_override} : std::string_view{};
     const bool skip_dlss = replacement == "fsr" || replacement == "fsr1";
@@ -1408,7 +1412,7 @@ bool DrawContext::UpscaleNetwork(const VideoCore::Upscaler::Rect& input_rect,
 }
 
 bool DrawContext::WantsCameraMotion() const {
-    static const char* const replacement = std::getenv("EDEN_NX2_DLSS_REPLACEMENT");
+    static const char* const replacement = Common::Switch::Get("EDEN_NX2_DLSS_REPLACEMENT");
     const Settings::Upscaler setting = VideoCore::Upscaler::Effective();
     if (impl.camera_motion_failed || setting == Settings::Upscaler::Bilinear ||
         setting == Settings::Upscaler::Game ||

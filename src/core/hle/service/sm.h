@@ -1,0 +1,143 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2018 yuzu Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later AND GPL-3.0-or-later
+
+#pragma once
+
+#include <chrono>
+#include <concepts>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "common/container/unordered_map.h"
+#include "core/hle/kernel/k_port.h"
+#include "core/hle/kernel/svc.h"
+#include "core/hle/result.h"
+#include "core/hle/service/service.h"
+
+namespace Core {
+class System;
+}
+
+namespace Kernel {
+class KClientPort;
+class KClientSession;
+class KernelCore;
+class KPort;
+class SessionRequestHandler;
+}
+
+namespace Service::SM {
+
+class Controller;
+
+class SM final : public ServiceFramework<SM> {
+public:
+    explicit SM(ServiceManager& service_manager_, Core::System& system_);
+    ~SM() override;
+
+private:
+    void Initialize(HLERequestContext& ctx);
+    void GetServiceCmif(HLERequestContext& ctx);
+    void GetServiceTipc(HLERequestContext& ctx);
+    void RegisterServiceCmif(HLERequestContext& ctx);
+    void RegisterServiceTipc(HLERequestContext& ctx);
+    void UnregisterService(HLERequestContext& ctx);
+    void AtmosphereHasService(HLERequestContext& ctx);
+
+    Result GetServiceImpl(Kernel::KClientSession** out_client_session, HLERequestContext& ctx);
+    void RegisterServiceImpl(HLERequestContext& ctx, std::string name, u32 max_session_count,
+                             bool is_light);
+
+    ServiceManager& service_manager;
+    Kernel::KernelCore& kernel;
+};
+
+class ServiceManager {
+public:
+    explicit ServiceManager(Kernel::KernelCore& kernel_);
+    ~ServiceManager();
+
+    Result RegisterService(Kernel::KServerPort** out_server_port, std::string name,
+                           u32 max_sessions, SessionRequestHandlerFactory handler_factory);
+    Result UnregisterService(const std::string& name);
+    Result GetServicePort(Kernel::KClientPort** out_client_port, const std::string& name);
+    [[nodiscard]] std::optional<std::string> FindServiceName(
+        const Kernel::KClientPort* port) const;
+
+    template <std::derived_from<SessionRequestHandler> T>
+    std::shared_ptr<T> GetService(const std::string& name, bool block = false) const {
+        std::unique_lock l{lock};
+        auto it = registered_services.find(name);
+        if (it == registered_services.end() && !block) {
+            LOG_DEBUG(Service, "Can't find service: {}", name);
+            return nullptr;
+        } else if (block) {
+            using namespace std::literals::chrono_literals;
+            while (it == registered_services.end()) {
+                l.unlock();
+                Kernel::Svc::SleepThread(
+                    kernel.System(),
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(100ms).count());
+                l.lock();
+                it = registered_services.find(name);
+            }
+        }
+        return std::static_pointer_cast<T>(it->second());
+    }
+
+    void InvokeControlRequest(HLERequestContext& context);
+
+    std::vector<std::string> GetRegisteredServiceNames() const {
+        std::scoped_lock l{lock};
+        std::vector<std::string> names;
+        names.reserve(registered_services.size());
+        for (const auto& [name, factory] : registered_services) {
+            names.push_back(name);
+        }
+        return names;
+    }
+
+    void SetDeferralEvent(Kernel::KEvent* deferral_event_) {
+        deferral_event = deferral_event_;
+    }
+
+private:
+    std::shared_ptr<SM> sm_interface;
+    std::unique_ptr<Controller> controller_interface;
+
+    mutable std::mutex lock;
+    ::Common::unordered_map<std::string, SessionRequestHandlerFactory> registered_services;
+    ::Common::unordered_map<std::string, Kernel::KClientPort*> service_ports;
+
+    Kernel::KernelCore& kernel;
+    Kernel::KEvent* deferral_event{};
+};
+
+void LoopProcess(Core::System& system);
+
+}
+
+namespace Core {
+class System;
+}
+
+namespace Service::SM {
+
+class Controller final : public ServiceFramework<Controller> {
+public:
+    explicit Controller(Core::System& system_);
+    ~Controller() override;
+
+private:
+    void ConvertCurrentObjectToDomain(HLERequestContext& ctx);
+    void CloneCurrentObject(HLERequestContext& ctx);
+    void CloneCurrentObjectEx(HLERequestContext& ctx);
+    void QueryPointerBufferSize(HLERequestContext& ctx);
+    void SetPointerBufferSize(HLERequestContext& ctx);
+};
+
+}

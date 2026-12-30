@@ -13,7 +13,6 @@
 #include "common/scope_exit.h"
 
 #include "core/core.h"
-#include "core/det_mode.h"
 #include "core/hle/kernel/k_client_port.h"
 #include "core/hle/kernel/k_client_session.h"
 #include "core/hle/kernel/k_event.h"
@@ -30,7 +29,7 @@
 #include "core/hle/service/kernel_helpers.h"
 #include "core/savestate/enabled.h"
 #include "core/hle/service/server_manager.h"
-#include "core/hle/service/sm/sm.h"
+#include "core/hle/service/sm.h"
 
 namespace Service {
 
@@ -108,8 +107,6 @@ private:
 ServerManager::ServerManager(Core::System& system)
     : m_system{system}
     , m_selection_mutex{system}
-    , m_host_served{Core::Det::g_mode_requested &&
-                    Kernel::GetCurrentThread(system.Kernel()).IsDummyThread()}
 {
     m_host_process = Kernel::GetCurrentProcessPointer(system.Kernel());
     m_host_process_known = Core::SaveState::Enabled();
@@ -165,9 +162,6 @@ Result ServerManager::RegisterSession(Kernel::KServerSession* server_session,
     {
         std::scoped_lock ll{m_deferred_list_mutex};
         m_sessions.push_back(*session);
-        if (m_host_served) {
-            server_session->SetHostServed();
-        }
     }
 
     this->LinkToDeferredList(session);
@@ -188,9 +182,6 @@ Result ServerManager::RegisterNamedService(const std::string& service_name,
     {
         std::scoped_lock ll{m_deferred_list_mutex};
         m_servers.push_back(*server);
-        if (m_host_served) {
-            static_cast<Kernel::KServerPort*>(server->GetNativeHandle())->SetHostServed();
-        }
     }
 
     this->LinkToDeferredList(server);
@@ -230,9 +221,6 @@ Result ServerManager::ManageNamedPort(const std::string& service_name,
     {
         std::scoped_lock ll{m_deferred_list_mutex};
         m_servers.push_back(*server);
-        if (m_host_served) {
-            static_cast<Kernel::KServerPort*>(server->GetNativeHandle())->SetHostServed();
-        }
     }
 
     this->LinkToDeferredList(server);
@@ -264,21 +252,6 @@ void ServerManager::StartAdditionalHostThreads(const char* name, size_t num_thre
     if (m_stop_source.stop_requested()) {
         return;
     }
-    if (Core::Det::ModeActive() && !m_host_served) {
-        for (; m_guest_workers < num_threads; ++m_guest_workers) {
-            m_system.Kernel().RunOnGuestCoreThread([this] { this->LoopProcessImpl(); });
-        }
-        return;
-    }
-    if (Core::Det::g_mode_requested && !m_host_served) {
-        m_host_served = true;
-        for (auto& session : m_sessions) {
-            static_cast<Kernel::KServerSession*>(session.GetNativeHandle())->SetHostServed();
-        }
-        for (auto& server : m_servers) {
-            static_cast<Kernel::KServerPort*>(server.GetNativeHandle())->SetHostServed();
-        }
-    }
     for (size_t i = m_threads.size(); i < num_threads; ++i) {
         auto thread_name = fmt::format("{}:{}", name, i + 1);
         auto& kernel = m_system.Kernel();
@@ -295,11 +268,6 @@ void ServerManager::StartAdditionalHostThreads(const char* name, size_t num_thre
     }
 }
 
-bool ServerManager::HasGuestWorkers() {
-    std::scoped_lock lock{m_deferred_list_mutex};
-    return m_guest_workers != 0;
-}
-
 void ServerManager::RequestStop() {
     m_stop_source.request_stop();
     m_wakeup_event->Signal(m_system.Kernel());
@@ -307,22 +275,14 @@ void ServerManager::RequestStop() {
 
 namespace {
 std::atomic<u64> g_loops_started{};
-thread_local std::shared_ptr<Common::Event> t_start_signal;
 }
 
 u64 ServerManager::LoopsStarted() {
     return g_loops_started.load(std::memory_order_acquire);
 }
 
-void ServerManager::SetThreadStartSignal(std::shared_ptr<Common::Event> signal) {
-    t_start_signal = std::move(signal);
-}
-
 Result ServerManager::LoopProcess() {
     g_loops_started.fetch_add(1, std::memory_order_release);
-    if (auto signal = std::exchange(t_start_signal, nullptr)) {
-        signal->Set();
-    }
     SCOPE_EXIT {
         std::vector<std::jthread> workers;
         {
@@ -455,29 +415,13 @@ Result ServerManager::CompleteSyncRequest(Session* session) {
             return m_deferral_epoch;
         }();
 
-        const bool det_mode = Core::Det::ModeActive();
-        if (det_mode) {
-            auto& context = *session->GetContext();
-            const auto& manager = *session->GetManager();
-            Core::Det::SetCurrentHostClient(
-                context.GetThread().GetThreadId(),
-                manager.HasSessionHandler() ? manager.SessionHandler().HandlerName() : "domain",
-                context.GetCommand());
-        }
         service_res =
             session->GetManager()->CompleteSyncRequest(server_session, *session->GetContext());
-        if (det_mode) {
-            Core::Det::SetCurrentHostClient(0);
-        }
         if (!session->GetContext()->GetIsDeferred()) {
             break;
         }
 
         ASSERT_MSG(m_deferral_event != nullptr, "Request deferred without a deferral event");
-
-        if (Core::Det::g_mode_requested) {
-            server_session->DetUntrackCurrentRequest(m_system.Kernel());
-        }
 
         server_session->SetClientClosedEvent(m_system.Kernel(), m_deferral_event);
 

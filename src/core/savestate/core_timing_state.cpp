@@ -25,12 +25,15 @@ constexpr size_t MinSerializedEventBytes =
     sizeof(u64) + sizeof(u32) + sizeof(s64) + sizeof(u64) + sizeof(s64);
 
 Result SerializeSnapshot(Archive& ar, Core::Timing::TimingStateSnapshot& snapshot, u32 version,
-                         s64& wall_time_ns) {
+                         s64& wall_time_ns, bool& single_core) {
     if (version >= 2) {
         ar.Do(wall_time_ns);
     }
-    ar.Do(snapshot.cpu_ticks);
-    ar.Do(snapshot.downcount);
+    u64 cpu_ticks = 0;
+    s64 downcount = 0;
+    ar.Do(cpu_ticks);
+    ar.Do(downcount);
+    single_core = cpu_ticks != 0 || downcount != 0;
     ar.Do(snapshot.global_timer);
     ar.Do(snapshot.event_fifo_id);
     ar.Do(snapshot.pause_end_time);
@@ -42,11 +45,6 @@ Result SerializeSnapshot(Archive& ar, Core::Timing::TimingStateSnapshot& snapsho
         }
         if (snapshot.global_timer < 0 || snapshot.pause_end_time < 0) {
             ar.Fail("CoreTiming has negative timer state");
-            return Result::Corrupt;
-        }
-        if (snapshot.cpu_ticks >
-            (std::numeric_limits<u64>::max)() / Common::WallClock::CPUTickToNsRatio::num) {
-            ar.Fail("CoreTiming cpu_ticks overflows nanoseconds");
             return Result::Corrupt;
         }
     }
@@ -99,10 +97,10 @@ Result Save(Core::System& system, Archive& ar) {
     if (wall_time_ns == 0) {
         wall_time_ns = Common::g_wall_clock.GetTimeNS().count();
     }
-    const Result result = SerializeSnapshot(ar, snapshot, Version, wall_time_ns);
+    bool single_core = false;
+    const Result result = SerializeSnapshot(ar, snapshot, Version, wall_time_ns, single_core);
     if (result == Result::Success) {
-        LOG_INFO(Core, "Save state: CoreTiming cpu_ticks={}, {} pending events", snapshot.cpu_ticks,
-                 snapshot.events.size());
+        LOG_INFO(Core, "Save state: CoreTiming {} pending events", snapshot.events.size());
     }
     return result;
 }
@@ -120,46 +118,35 @@ Result Load(Core::System& system, Archive& ar, u32 version, const LoadContext& c
 
     Core::Timing::TimingStateSnapshot snapshot{};
     s64 wall_time_ns = 0;
-    if (const Result result = SerializeSnapshot(ar, snapshot, version, wall_time_ns);
+    bool single_core = false;
+    if (const Result result =
+            SerializeSnapshot(ar, snapshot, version, wall_time_ns, single_core);
         result != Result::Success) {
         return result;
     }
-    const bool host_timed = system.CoreTiming().IsMulticore();
-    if (host_timed) {
-        if (snapshot.cpu_ticks != 0 || snapshot.downcount != 0) {
-            LOG_ERROR(Core, "Save state: CoreTiming state was saved in single-core mode, cannot "
-                            "load in multicore mode");
-            return Result::Unsupported;
-        }
-    } else {
-        const u64 max_singlecore_ns = Common::WallClock::CPUTickToNS(snapshot.cpu_ticks);
-        if (static_cast<u64>(snapshot.global_timer) > max_singlecore_ns ||
-            static_cast<u64>(snapshot.pause_end_time) > max_singlecore_ns) {
-            LOG_ERROR(Core, "Save state: CoreTiming state was saved in multicore mode, cannot "
-                            "load in single-core mode");
-            return Result::Unsupported;
-        }
+    if (single_core) {
+        LOG_ERROR(Core, "Save state: CoreTiming state was saved in single-core mode, which no "
+                        "longer exists");
+        return Result::Unsupported;
     }
     const s64 now_ns = Common::g_wall_clock.GetTimeNS().count();
-    if (host_timed) {
-        if (now_ns < 0) {
-            LOG_ERROR(Core, "Save state: CoreTiming host clock is negative");
-            return Result::Unsupported;
-        }
-        if (ctx.fresh_boot && version < 2) {
-            LOG_ERROR(Core, "Save state: CoreTiming v1 has no saved host time for a fresh boot");
-            return Result::Unsupported;
-        }
+    if (now_ns < 0) {
+        LOG_ERROR(Core, "Save state: CoreTiming host clock is negative");
+        return Result::Unsupported;
+    }
+    if (ctx.fresh_boot && version < 2) {
+        LOG_ERROR(Core, "Save state: CoreTiming v1 has no saved host time for a fresh boot");
+        return Result::Unsupported;
+    }
 #if defined(ARCHITECTURE_x86_64)
-        const bool can_advance_clock = Common::g_wall_clock.IsNative();
+    const bool can_advance_clock = Common::g_wall_clock.IsNative();
 #else
-        constexpr bool can_advance_clock = false;
+    constexpr bool can_advance_clock = false;
 #endif
-        if (wall_time_ns > now_ns && !can_advance_clock) {
-            LOG_ERROR(Core, "Save state: CoreTiming the host clock can't be moved forward to the "
-                            "saved time on this machine");
-            return Result::Unsupported;
-        }
+    if (wall_time_ns > now_ns && !can_advance_clock) {
+        LOG_ERROR(Core, "Save state: CoreTiming the host clock can't be moved forward to the "
+                        "saved time on this machine");
+        return Result::Unsupported;
     }
 
     constexpr std::string_view release_name = ServiceBlobs::Nx2Vi2State::ReleaseEventName;
@@ -204,7 +191,7 @@ Result Load(Core::System& system, Archive& ar, u32 version, const LoadContext& c
         return Result::Success;
     }
 
-    if (host_timed && wall_time_ns > now_ns) {
+    if (wall_time_ns > now_ns) {
         const std::chrono::nanoseconds ahead{wall_time_ns - now_ns};
         if (!Common::g_wall_clock.AdvanceForSaveState(ahead)) {
             LOG_ERROR(Core, "Save state: CoreTiming couldn't move the host clock forward");
@@ -214,7 +201,7 @@ Result Load(Core::System& system, Archive& ar, u32 version, const LoadContext& c
                  ahead.count() / 1'000'000);
     }
 
-    if (host_timed && now_ns > wall_time_ns && wall_time_ns > 0) {
+    if (now_ns > wall_time_ns && wall_time_ns > 0) {
         const std::chrono::nanoseconds behind{now_ns - wall_time_ns};
         if (Common::g_wall_clock.RewindForSaveState(behind)) {
             LOG_INFO(Core, "Save state: CoreTiming moved the host clock {} ms back to the saved time",
@@ -233,8 +220,7 @@ Result Load(Core::System& system, Archive& ar, u32 version, const LoadContext& c
         return Result::LayoutMismatch;
     }
 
-    LOG_INFO(Core, "Save state: restored CoreTiming cpu_ticks={}, {} pending events",
-             snapshot.cpu_ticks, snapshot.events.size());
+    LOG_INFO(Core, "Save state: restored CoreTiming, {} pending events", snapshot.events.size());
     return Result::Success;
 }
 

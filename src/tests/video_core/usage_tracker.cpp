@@ -78,3 +78,57 @@ TEST_CASE("Covered-page tracking preserves queries and never loses registered us
         query(offset, 0);
     }
 }
+
+TEST_CASE("UsageTracker whole-buffer fast path and dirty block reset preserve static and dynamic ranges",
+          "[video_core][usage_tracker]") {
+    constexpr u64 Page = 4096;
+    constexpr u64 Size = 64 * 1024 * 1024;
+    VideoCommon::UsageTracker tracker(Size);
+    CHECK_FALSE(tracker.IsTracked());
+    tracker.Track(0, Size);
+    CHECK(tracker.IsTracked());
+    CHECK(tracker.IsUsed(0, Size));
+    CHECK(tracker.IsUsed(3 * Page, 512));
+    CHECK_FALSE(tracker.IsUsed(Size, 1));
+    const auto materialized = tracker.Pages();
+    const size_t used_pages = Size >> 12;
+    CHECK(std::ranges::all_of(materialized.begin(), materialized.begin() + used_pages,
+                              [](u64 word) { return word == ~u64{0}; }));
+    CHECK(materialized[used_pages] == 0);
+    tracker.Reset();
+    CHECK_FALSE(tracker.IsTracked());
+    CHECK(std::ranges::all_of(tracker.Pages(), [](u64 word) { return word == 0; }));
+
+    for (u64 page = 0; page < 96; ++page) {
+        tracker.Track((page * 131 + 17) * Page, 64);
+    }
+    const u64 tracked_page = 5 * 131 + 17;
+    CHECK(tracker.IsUsed(tracked_page * Page, 64));
+    CHECK_FALSE(tracker.IsUsed((tracked_page + 1) * Page, 64));
+    tracker.Reset();
+    CHECK(std::ranges::all_of(tracker.Pages(), [](u64 word) { return word == 0; }));
+    CHECK_FALSE(tracker.IsUsed(tracked_page * Page, 64));
+
+    tracker.Track(2 * Page + 7, 3 * Page + 11);
+    tracker.Reset();
+    tracker.Track(2 * Page + 7, 3 * Page + 11);
+    CHECK(tracker.IsUsed(2 * Page + 7, 3 * Page + 11));
+    CHECK_FALSE(tracker.IsUsed(0, Page));
+}
+
+TEST_CASE("UsageTracker generation-stamped recent entries expire on reset",
+          "[video_core][usage_tracker]") {
+    constexpr u64 Page = 4096;
+    VideoCommon::UsageTracker tracker(64 * Page);
+    for (u32 round = 0; round < 4; ++round) {
+        tracker.Track(Page + 32, 2 * Page);
+        tracker.Track(Page + 32, 2 * Page);
+        CHECK(tracker.IsUsed(Page + 32, 2 * Page));
+        tracker.Reset();
+        CHECK_FALSE(tracker.IsUsed(Page + 32, 2 * Page));
+    }
+    tracker.Track(0, 0);
+    CHECK_FALSE(tracker.IsTracked());
+    tracker.Track(5 * Page, 0);
+    CHECK_FALSE(tracker.IsTracked());
+}

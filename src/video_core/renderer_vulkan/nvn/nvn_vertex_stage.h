@@ -17,6 +17,34 @@
 
 namespace Vulkan::Nvn {
 
+struct MirrorPageHeat {
+    static constexpr u16 REUSE_PRESENTS = 8;
+    static constexpr u16 REST_PRESENTS = 240;
+    static constexpr u8 HOT_UPLOADS = 3;
+
+    u16 present{};
+    u8 uploads{};
+    bool known{};
+
+    void NoteUpload(u64 now) noexcept {
+        const u16 current = static_cast<u16>(now);
+        const u16 age = static_cast<u16>(current - present);
+        if (known && age == 0) {
+            return;
+        }
+        uploads = known && age <= REUSE_PRESENTS
+                      ? static_cast<u8>((std::min)(uploads + 1, int{HOT_UPLOADS}))
+                      : u8{0};
+        present = current;
+        known = true;
+    }
+
+    [[nodiscard]] bool Rests(u64 now) const noexcept {
+        return known && uploads >= HOT_UPLOADS &&
+               static_cast<u16>(static_cast<u16>(now) - present) < REST_PRESENTS;
+    }
+};
+
 struct VertexStageLimits {
     u32 min_draws;
     u64 max_range_bytes;

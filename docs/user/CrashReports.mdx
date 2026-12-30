@@ -64,20 +64,32 @@ fields or malformed values.
 
 ### Automatic reports
 
-- the failure kind, a fixed failure code, an optional Eglantine source file name, a fixed thread
-  category, and up to 64 stack frames with fixed module categories and address offsets. Crash
+- the failure kind, a fixed failure code, an optional Eglantine source file name, the actual
+  faulting thread category, and up to 64 stack frames with fixed module categories and address offsets. Crash
   reports also carry fixed fault categories: access is `read`, `write`, `execute` or `unknown`,
   and error is `access_violation`, `bus_error`, `illegal_instruction`, `arithmetic`,
   `stack_overflow`, `breakpoint`, `abort` or `other`. Device-loss reports carry a fixed GPU fault
   category when the Vulkan driver reports one. Freeze reports also include up to 16 other
-  emulator thread stacks, each with a fixed thread category and up to 32 frames. Raw fault
-  addresses and vendor binaries are never sent;
+  emulator thread stacks, each with a fixed thread category and up to 32 frames. An automatic
+  report may carry a per-launch session identifier, whether shutdown was requested or forced,
+  whether the failure happened after shutdown began, and a bounded timeline of launch and
+  shutdown events with relative times in seconds since launch. The report may also preserve
+  the first failure recorded in that session and up to 24 recent guest service IPC calls with
+  service and function names, command number, result code and relative time; no IPC arguments
+  or buffers are included. A bounded list of recent GPU breadcrumbs records the last submission,
+  fence, resource allocation, shader/pipeline hash and VRAM usage with relative time and fixed
+  API/result names; no addresses, shader code or texture data are included. The report also
+  carries the exact last failed API and result category with any requested allocation size,
+  rounded Windows commit usage and limit when on Windows, and all effective game-affecting
+  graphics settings (including defaults and the effective NVN path). Raw fault addresses and
+  vendor binaries are never sent;
 - Eglantine's build tag/channel and commit hash when known;
 - the game's 16-digit program ID and version, when it is a Switch title;
 - operating system and version, architecture, processor or a coarse fallback, rounded physical
-  memory size, rounded available memory, swap/pagefile size, graphics card or a coarse fallback,
-  driver version, and graphics API;
-- only changed, game-affecting boolean and numeric settings;
+  memory size, rounded available memory, swap/pagefile size, rounded Windows commit usage and
+  limit, graphics card or a coarse fallback, driver version, and graphics API;
+- changed, game-affecting boolean and numeric settings, plus all effective game-affecting
+  graphics settings (including defaults and the effective NVN path);
 - whether the game was in the menu, loading, or running, and the UTC date;
 - optionally, a description of up to 4,000 characters, sent as written and not redacted;
 - optionally, the last 256 KiB of the failing session's saved log snapshot, with your home

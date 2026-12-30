@@ -2,7 +2,7 @@
 
 Use when a run freezes at 0 fps, or the log loops on a wait, with the GPU thread split on
 (fast GPU accuracy). The split runs engine methods on a back thread ("GPUBack"); the front
-parses command lists and, with `EDEN_NX2_SPLIT=2`, runs macros.
+parses command lists and, with `--set EDEN_NX2_SPLIT=2`, runs macros.
 
 ## Signatures in the log
 

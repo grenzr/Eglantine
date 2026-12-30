@@ -1,26 +1,20 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2025 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: Copyright 2018 Citra Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include <QStandardItem>
-#include <QStandardItemModel>
+#include <QUrl>
+#include <QVariantMap>
 #include "network/network.h"
 #include "network/room_member.h"
-#include "ui_moderation_dialog.h"
 #include "yuzu/multiplayer/moderation_dialog.h"
 
-namespace Column {
-enum {
-    SUBJECT,
-    TYPE,
-    COUNT,
-};
-}
-
-ModerationDialog::ModerationDialog(QWidget* parent)
-    : QDialog(parent), ui(std::make_unique<Ui::ModerationDialog>()) {
-    ui->setupUi(this);
+ModerationDialog::ModerationDialog(QWidget* parent) : QmlDialog(parent) {
+    setObjectName(QStringLiteral("ModerationDialog"));
+    setWindowTitle(tr("Moderation"));
 
     qRegisterMetaType<Network::Room::BanList>();
 
@@ -36,21 +30,10 @@ ModerationDialog::ModerationDialog(QWidget* parent)
         connect(this, &ModerationDialog::BanListReceived, this, &ModerationDialog::PopulateBanList);
     }
 
-    model = new QStandardItemModel(ui->ban_list_view);
-    model->insertColumns(0, Column::COUNT);
-    model->setHeaderData(Column::SUBJECT, Qt::Horizontal, tr("Subject"));
-    model->setHeaderData(Column::TYPE, Qt::Horizontal, tr("Type"));
+    refresh();
 
-    ui->ban_list_view->setModel(model);
-
-    LoadBanList();
-
-    connect(ui->refresh, &QPushButton::clicked, this, [this] { LoadBanList(); });
-    connect(ui->unban, &QPushButton::clicked, this, [this] {
-        auto index = ui->ban_list_view->currentIndex();
-        SendUnbanRequest(model->item(index.row(), 0)->text());
-    });
-    connect(ui->ban_list_view, &QTreeView::clicked, [this] { ui->unban->setEnabled(true); });
+    Expose(QStringLiteral("moderation"), this);
+    LoadQml(QUrl{QStringLiteral("qrc:/qml/ModerationDialog.qml")});
 }
 
 ModerationDialog::~ModerationDialog() {
@@ -67,33 +50,50 @@ ModerationDialog::~ModerationDialog() {
     }
 }
 
-void ModerationDialog::LoadBanList() {
+void ModerationDialog::setSelectedRow(int row) {
+    if (row < -1 || row >= bans_.size()) {
+        return;
+    }
+    if (selected_row != row) {
+        selected_row = row;
+        emit selectionChanged();
+    }
+}
+
+void ModerationDialog::refresh() {
     if (auto room = Network::GetRoomMember().lock()) {
-        ui->refresh->setEnabled(false);
-        ui->refresh->setText(tr("Refreshing"));
-        ui->unban->setEnabled(false);
+        refreshing_ = true;
+        setSelectedRow(-1);
+        emit bansChanged();
         room->RequestBanList();
     }
 }
 
+void ModerationDialog::unban() {
+    if (selected_row < 0 || selected_row >= bans_.size()) {
+        return;
+    }
+    SendUnbanRequest(bans_[selected_row].toMap().value(QStringLiteral("subject")).toString());
+}
+
 void ModerationDialog::PopulateBanList(const Network::Room::BanList& ban_list) {
-    model->removeRows(0, model->rowCount());
+    bans_.clear();
     for (const auto& username : ban_list.first) {
-        QStandardItem* subject_item = new QStandardItem(QString::fromStdString(username));
-        QStandardItem* type_item = new QStandardItem(tr("Forum Username"));
-        model->invisibleRootItem()->appendRow({subject_item, type_item});
+        bans_.push_back(QVariantMap{
+            {QStringLiteral("subject"), QString::fromStdString(username)},
+            {QStringLiteral("type"), tr("Forum Username")},
+        });
     }
     for (const auto& ip : ban_list.second) {
-        QStandardItem* subject_item = new QStandardItem(QString::fromStdString(ip));
-        QStandardItem* type_item = new QStandardItem(tr("IP Address"));
-        model->invisibleRootItem()->appendRow({subject_item, type_item});
+        bans_.push_back(QVariantMap{
+            {QStringLiteral("subject"), QString::fromStdString(ip)},
+            {QStringLiteral("type"), tr("IP Address")},
+        });
     }
-    for (int i = 0; i < Column::COUNT - 1; ++i) {
-        ui->ban_list_view->resizeColumnToContents(i);
-    }
-    ui->refresh->setEnabled(true);
-    ui->refresh->setText(tr("Refresh"));
-    ui->unban->setEnabled(false);
+    refreshing_ = false;
+    selected_row = -1;
+    emit selectionChanged();
+    emit bansChanged();
 }
 
 void ModerationDialog::SendUnbanRequest(const QString& subject) {
@@ -107,5 +107,5 @@ void ModerationDialog::OnStatusMessageReceived(const Network::StatusMessageEntry
         status_message.type != Network::IdAddressUnbanned)
         return;
 
-    LoadBanList();
+    refresh();
 }

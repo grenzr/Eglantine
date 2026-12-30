@@ -15,18 +15,24 @@
 #include <thread>
 #include <vector>
 
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
+
 #include <fmt/format.h>
 
 #include "common/boot_counter.h"
 #include "common/frame_stats.h"
 #include "common/game_presets.h"
+#include "common/host_compile_clock.h"
 #include "common/host_memory.h"
 #include "common/logging.h"
+#include "common/memory_detect.h"
 #include "common/settings.h"
+#include "common/switches.h"
 #include "common/thread_worker.h"
 #include "core/core.h"
 #include "core/core_timing.h"
-#include "core/det_mode.h"
 #include "core/device_memory.h"
 #include "core/hle/kernel/k_hardware_timer.h"
 #include "core/hle/kernel/k_scheduler.h"
@@ -57,7 +63,7 @@ public:
 };
 
 bool DiagnosticEnabled(const char* name) {
-    const char* value = std::getenv(name);
+    const char* value = Common::Switch::Find(name);
     return value != nullptr && *value != '\0' && std::strcmp(value, "0") != 0;
 }
 
@@ -371,7 +377,7 @@ bool Runtime::EnsureRecorder(Core::System& system) {
     LOG_INFO(Core, "[nvn] batching command-list copies at submit");
     {
         using VideoCommon::Nvn::UniformSnapshotMode;
-        const char* const value = std::getenv("EDEN_NX2_NVN_UBO_SNAPSHOT");
+        const char* const value = Common::Switch::Get("EDEN_NX2_NVN_UBO_SNAPSHOT");
         const bool forced = value != nullptr && *value != '\0';
         const u64 title = system.GetApplicationProcessProgramID();
         const char* default_reason = "default";
@@ -396,7 +402,7 @@ bool Runtime::EnsureRecorder(Core::System& system) {
                         : default_reason);
     }
     {
-        const char* const value = std::getenv("EDEN_NX2_NVN_SYNTH_LIST_MIB");
+        const char* const value = Common::Switch::Get("EDEN_NX2_NVN_SYNTH_LIST_MIB");
         const u64 mib = value != nullptr ? std::strtoull(value, nullptr, 10) : 0;
         synth_list_cap_mib.store(mib);
         if (mib != 0) {
@@ -451,10 +457,6 @@ void Runtime::Dispatch(Core::System& system, Kernel::Svc::ThreadContext& ctx, Ha
         }
         return;
     }
-    if (Core::Det::ModeActive()) {
-        VideoCommon::Nvn::SetDeterministicReportBase(
-            static_cast<u64>(system.CoreTiming().GetGlobalTimeNs().count()));
-    }
     Call call{*this, &system, ctx, *memory, *recorder};
     const bool count_call = Core::SaveState::Enabled();
     if (count_call) {
@@ -463,51 +465,6 @@ void Runtime::Dispatch(Core::System& system, Kernel::Svc::ThreadContext& ctx, Ha
     handler(call);
     if (count_call) {
         calls_in_progress.fetch_sub(1, std::memory_order_acq_rel);
-    }
-    if (Core::Det::ModeActive()) {
-        PublishSubmittedWork(system);
-    }
-}
-
-void Runtime::PublishSubmittedWork(Core::System& system) {
-    const u64 last = recorder->LastSeq();
-    if (last == 0 || recorder->PublishedSeq() >= last ||
-        publish_wait_abandoned.load(std::memory_order_acquire)) {
-        return;
-    }
-    constexpr auto slice = std::chrono::milliseconds{100};
-    constexpr auto report_every = std::chrono::seconds{5};
-    const std::chrono::nanoseconds limit = Core::Det::StallTimeout();
-    const std::chrono::nanoseconds paused_limit =
-        std::min(limit, std::chrono::nanoseconds{std::chrono::seconds{5}});
-    const auto start = std::chrono::steady_clock::now();
-    auto next_report = start + report_every;
-    while (!recorder->WaitPublished(last, slice)) {
-        if (IsStopped() || HasFailed() || system.IsStopRequested() || system.IsShuttingDown()) {
-            return;
-        }
-        const auto now = std::chrono::steady_clock::now();
-        const auto waited = now - start;
-        const bool pausing = system.CoreTiming().IsPaused();
-        if (waited >= limit || (pausing && waited >= paused_limit)) {
-            publish_wait_abandoned.store(true, std::memory_order_release);
-            Core::Det::NoteBoundaryStall();
-            LOG_ERROR(Core,
-                      "[nvn] deterministic mode: the host GPU has not finished submission {} "
-                      "({} published) after {} ms{}; NVN calls no longer wait for the GPU, so "
-                      "the run is no longer reproducible from here",
-                      last, recorder->PublishedSeq(),
-                      std::chrono::duration_cast<std::chrono::milliseconds>(waited).count(),
-                      pausing ? " and emulation is pausing" : "");
-            return;
-        }
-        if (now >= next_report) {
-            next_report += report_every;
-            LOG_WARNING(Core,
-                        "[nvn] deterministic mode: still waiting for the host GPU to finish "
-                        "submission {} ({} published)",
-                        last, recorder->PublishedSeq());
-        }
     }
 }
 
@@ -575,8 +532,12 @@ void Runtime::Release() {
 }
 
 void Runtime::HeartbeatLoop(std::stop_token token) {
+#if defined(__GLIBC__)
+    const auto ram = Common::GetMemInfo().TotalPhysicalMemory;
+    const bool trim_heap = ram != 0 && ram <= (u64{16} << 30);
+#endif
     u64 last_presents = ~0ull;
-    const char* const memory_log_value = std::getenv("EDEN_NX2_NVN_MEMORY_LOG");
+    const char* const memory_log_value = Common::Switch::Get("EDEN_NX2_NVN_MEMORY_LOG");
     const bool memory_log = memory_log_value == nullptr || std::strcmp(memory_log_value, "0") != 0;
     const bool report_holders = DiagnosticEnabled("EDEN_NX2_NVN_MEMORY_LOG") ||
                                 DiagnosticEnabled("EDEN_NX2_NVN_STORAGE_CENSUS");
@@ -589,6 +550,11 @@ void Runtime::HeartbeatLoop(std::stop_token token) {
         if (token.stop_requested() || recorder == nullptr) {
             break;
         }
+#if defined(__GLIBC__)
+        if (trim_heap) {
+            malloc_trim(0);
+        }
+#endif
         std::unique_lock heartbeat_lock{heartbeat_mutex, std::try_to_lock};
         if (!heartbeat_lock.owns_lock()) {
             continue;
@@ -699,7 +665,6 @@ void Runtime::ResetForNewProcess() {
     ClearTextureBindings();
     created.store(false, std::memory_order_release);
     failed.store(false, std::memory_order_release);
-    publish_wait_abandoned.store(false, std::memory_order_release);
     Common::BootCounter::ResetAll();
     {
         std::scoped_lock window_lock{window_mutex};
@@ -795,11 +760,16 @@ bool Runtime::WaitUntil(Core::System* system, const std::function<bool()>& ready
     if (wait_hook) {
         return wait_hook(ready, timeout);
     }
+    Common::GuestWaitDeadline guest_deadline{Common::g_replay_compile_clock, timeout};
     if (system == nullptr || kernel == nullptr) {
-        const auto deadline = std::chrono::steady_clock::now() + timeout;
+        auto deadline = std::chrono::steady_clock::now() + timeout;
         while (!ready()) {
             if (timeout.count() >= 0 && std::chrono::steady_clock::now() >= deadline) {
-                return false;
+                const std::chrono::nanoseconds extension = guest_deadline.Extension();
+                if (extension.count() == 0) {
+                    return false;
+                }
+                deadline += extension;
             }
             std::this_thread::sleep_for(std::chrono::microseconds{100});
         }
@@ -836,7 +806,11 @@ bool Runtime::WaitUntil(Core::System* system, const std::function<bool()>& ready
             break;
         }
         if (!infinite && kernel_ref.HardwareTimer().GetTick() >= deadline_tick) {
-            break;
+            const s64 extension = guest_deadline.Extension().count();
+            if (extension == 0) {
+                break;
+            }
+            deadline_tick = kernel_ref.HardwareTimer().GetTick() + extension;
         }
         NvnWaitQueue queue{kernel_ref};
         {

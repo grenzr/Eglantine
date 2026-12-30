@@ -29,14 +29,164 @@ builds leave the option `OFF` and do not require `Qt6::Test`.
 Run the whole target or one focused test function:
 
 ```sh
-QT_QPA_PLATFORM=offscreen ./build/bin/qt-ui-tests
-QT_QPA_PLATFORM=offscreen ./build/bin/qt-ui-tests \
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software ./build/bin/qt-ui-tests
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software ./build/bin/qt-ui-tests \
   restartPromptShowsEmulatorRestartAndAccepts
-QT_QPA_PLATFORM=offscreen ./build/bin/qt-ui-tests -functions
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software ./build/bin/qt-ui-tests -functions
 ```
 
 `ctest --test-dir build -R qt-ui-tests --output-on-failure` also runs the
 target when `YUZU_QT_UI_TESTS` is enabled.
+
+The same option builds `quickstart-ui-tests` (`src/yuzu/tests/quick_start_ui.cpp`),
+which loads the QML first-launch wizard in `QuickStartDialog` and drives its
+`QuickStartModel` (import state, theme preview restore, game-list refresh,
+the applied result), controller icon loading and accessible naming, and the settings save path in its own isolated temporary
+directory. QML views need the software scene graph offscreen:
+
+```sh
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software ./build/bin/quickstart-ui-tests
+```
+
+See `.claude/skills/verify-eglantine/features/quick-start.md` for selectors and
+evidence files.
+
+`qml-tab-ui-tests` (`src/yuzu/tests/qml_tab_ui.cpp`) checks that a lazily loaded settings tab loads its QML before the `QQuickWidget` receives its show event, including when the user opens the tab during background preparation. It also checks that the fade replays without recreating the page. The menu tests cover hover preparation and switching on mouse press.
+
+The desktop QML controls share `SettingsTheme` from
+`src/yuzu/configuration/settings_theme.h`. Use the window's `theme` for
+control dimensions, spacing, corner radii, status colours and disabled opacity.
+Use `theme.withAlpha(theme.highlight, 0.2)` for translucent accents.
+`FieldBackground` handles focus and disabled colours for editors.
+`ControlToolTip` connects a control's tooltip text and host to its hover state.
+The `sharedThemeUpdatesControls` test switches palettes with a field open and
+checks that the shared spin box emits one edit per click.
+
+Use `DialogActions` for the standard accept and cancel buttons. Set
+`targetDialog` to the dialog model and use `acceptText`, `acceptName`,
+`acceptEnabled` and `cancelFirst` for dialog-specific behaviour. Set
+`showCancel` to false for a single confirmation button. Use `DialogLabel` for
+wrapping prompts. The `metadataFormsKeepTheirControls` test opens both variants
+of `MetadataForm` and exercises localized names and manual version entry.
+
+`SettingsRows` repeats a model of settings exposed by
+`ConfigurationShared::ToVariantList`. Grid and Tree share `GameCard` for hover
+feedback and `GameViewFooter` for clicks below the last row.
+
+The controller pages share `ExtraButtonComboBox` for GL, GR and C actions.
+Use `theme.hoverDuration`, `theme.slideDuration` and `theme.transitionDuration`
+for common animation timings. The `hotkeyCellsRouteInput` test checks the
+context menu column and double-click editor for all three hotkey cells.
+
+`qml-menu-ui-tests` (`src/yuzu/tests/qml_menu_ui.cpp`) covers the QML menus:
+mnemonic and label handling, the entries built from actions (separators,
+shortcuts, radio groups, hidden and disabled actions, submenus), the menu bar
+model and its shortcut wiring, and `QmlMenu::Exec` choosing an action, closing
+on Escape and opening a submenu. It checks that clicking Configure while
+the Save State Slot submenu is still open triggers Configure exactly once.
+It also covers the QML status bar items
+(click, checkable, disabled, context menu requests), expiring status messages,
+keyboard activation and accessible names for status-bar actions, the volume slider popup, and `SettingsFrame` organization (compiling all 21
+configuration QML files, verifying every global and per-game category Lucide
+icon resolves, single-tab header mode, card anchor reveal/highlighting, and the
+Per-Game compact sidebar header and `Details` tab). It also drives the settings
+sidebar's profile footer and **Switch user** popup: opening it, switching
+profiles, closing it with the close button or an outside click, adding a
+profile, and navigating to **Manage profiles**. An outside click leaves
+Configure open and keeps the selected profile unchanged.
+With `EGLANTINE_UI_EVIDENCE_DIR` set it saves `settings-sidebar-profile.png`
+and `settings-sidebar-profile-switcher.png`.
+
+`qml-dialogs-ui-tests` (`src/yuzu/tests/qml_dialogs_ui.cpp`) loads the QML
+about, dependencies, Ryujinx link, set play time, touchscreen, TAS, mouse
+panning, hotkey sequence, limited text input, install-to-NAND, NX checklist and
+icon crop and mod import dialogs. It checks the New User form sizes to its
+content so OK and Cancel stay visible, the build text, that every dependency is
+listed with its link, that
+cancelling the Ryujinx link leaves both save folders alone, the hours, minutes
+and seconds split, clamping, the maximum play time error, OK and Escape. For
+the input dialogs it checks that the touchscreen values clamp to 99, Restore
+Defaults gives 15, 15 and 0 and Apply writes the settings; that the TAS "Pause
+execution during loads" box stays disabled and the checkboxes are applied; and
+that the mouse panning fields clamp to their declared ranges, restore their
+defaults, OK enables panning, and the right stick warning shows the deadzone
+and range. It also checks that the hotkey dialog keeps only the first
+non-modifier combination, that the limited input strips filesystem characters
+and enforces its length limits, that the install dialog and the NX checklist
+return only checked entries, that the icon crop square stays inside the
+image when moved, zoomed or recentred, and that the mod import dialog lists
+the mods by name and returns only the ticked ones. For the QML message box
+(`QmlMessageBox`, which shows every message box and prompt of the frontend) it
+checks that a chosen button is reported, that Escape picks the cancel button,
+and that the password prompt shows a masked field and returns what was typed.
+It also checks the standard button mapping the way `QMessageBox` did it: Yes
+is the default of Yes/No, Escape answers No there, Cancel when there is one and
+the only button otherwise, a hidden button is left out, and the static
+`question` and `warning` return the button that was pressed or the escape
+button. It ticks the "don't ask again" style checkbox with the mouse and reads
+it back, and checks that the text prompt returns what was entered or nothing
+when cancelled, that the item prompt clamps its starting row and reports the
+chosen item, and that the number prompt clamps to its range. The SteamGridDB
+icon picker (`IconChoiceDialog`) is checked to skip images that do not decode,
+number the icons by their place in the search result and return the original
+index of the chosen one, and the API key prompt to show the saved key masked
+with its placeholder. For `QmlProgressDialog`, which replaces every
+`QProgressDialog`, it checks the `QProgressDialog` rules the callers rely on:
+the value starts below the range, auto reset and auto close hide the dialog
+when the value reaches the maximum, Cancel or Escape hides it and sets
+`WasCanceled` without deleting a dialog marked delete-on-close (only `close()`
+does), a dialog without a cancel button ignores Escape but still closes from
+code, and the range can change after creation.
+For the public room browser model (`LobbyRoomModel`) it checks the default
+sort by game, sorting by players in both directions, the player count text
+and colour, the member lines, and the Hide Empty, Hide Full, search and Games
+I Own filters. With `EGLANTINE_UI_EVIDENCE_DIR` set it saves `about.png`,
+`dependencies.png`, `ryujinx-link.png`, `set-play-time.png`,
+`touchscreen-advanced.png`, `tas.png`, `mouse-panning.png`, `sequence.png`,
+`limitable-input.png`, `install-files.png`, `checklist.png`,
+`icon-crop.png`, `mod-select.png`, `message-dialog.png`,
+`message-checkbox.png`, `message-item-prompt.png`, `icon-choice.png` and
+`progress.png`.
+
+The updater screens (`UpdateAvailable.qml`, `VersionManager.qml`,
+`AddBranch.qml` and `TesterBuild.qml`) are built only with
+`ENABLE_UPDATE_CHECKER` and depend on the tester build launcher, so this
+target does not load them. Check them by hand: open the Version Manager from
+the Help menu, add a branch, right-click it to remove it, and start a build to
+see the experimental build window with its stages, Details log and consent
+prompts.
+
+`software-keyboard-ui-tests` (`src/yuzu/tests/software_keyboard_ui.cpp`) drives
+`SoftwareKeyboardModel`, the state behind the software keyboard applet, without
+an emulated system. The key layouts come from
+`src/yuzu/applets/software_keyboard.lisp`. The tests check that the generated
+table has all three layouts and 112 keys, typing up to the length limit,
+backspace, the L/R cursor buttons, OK and Cancel replies, one-shot shift and
+caps lock, keys disabled by the game's flags being skipped by D-pad navigation,
+the number pad optional symbol keys, and the inline keyboard replies (changed
+string, moved cursor, decided enter and cancel). It also loads
+`SoftwareKeyboard.qml` and clicks a key.
+
+```sh
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software ./build/bin/software-keyboard-ui-tests
+```
+
+`game-library-ui-tests` checks that the library settings comparison ignores the session timer, detects a changed path column and recognizes a reverted change.
+
+`game-library-ui-tests` (`src/yuzu/tests/game_library_ui.cpp`) builds a
+synthetic game list model with two folders and three games and checks the
+`GameRowsModel` rows that the QML tree, grid and carousel views draw: folder
+expansion (and the `expanded` flag it writes to the game directory), search
+filtering with the visible and total counts, flat rows for the grid and
+carousel, and row removal. It loads the populated tree, grid and carousel QML
+with synthetic games on black and white backgrounds for every registered
+preset. It checks keyboard activation, accessible roles, names, selection and
+carousel announcements, focus borders, rendered card opacity and icon retinting
+on a live palette change. It also
+loads `GameListPlaceholder.qml` and checks that a double-click asks for a new
+game folder. With `EGLANTINE_UI_EVIDENCE_DIR` set it saves the placeholder and
+library view captures. These tests use Qt accessibility interfaces; they do
+not replace a native screen-reader test or test arbitrary system palettes.
 
 The same option builds `titlebar-ui-tests` (`src/yuzu/tests/title_bar_ui.cpp`),
 which drives the custom QML title bar and decorated dialogs in an isolated
@@ -46,7 +196,11 @@ temporary directory:
 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software ./build/bin/titlebar-ui-tests
 ```
 
-The test executable creates a temporary directory for the run, sets
+It covers caption hit testing outside the title bar buttons, native window
+survival when Windows resizes a dialog before it is shown, and edge resizing of
+modal decorated dialogs such as the configuration window.
+
+The test executables create a temporary directory for the run, sets
 `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `HOME`, and the working
 directory inside it, then calls `Common::FS::CreateEdenPaths()`. Running the
 target does not read or write `~/.config/eglantine` or
@@ -61,11 +215,13 @@ restart-prompt flow:
 
 - `Settings::CaptureSettings` and `Settings::CompareSettings` classify
   emulator, game, and live settings.
-- `AskRestart` shows a real modal `QMessageBox` with title `Restart Required`,
-  `Restart Now` on `restartNowButton`, and default/escape `Later` on
-  `restartLaterButton`.
-- The test clicks the real buttons with `QTest::mouseClick`, sends Escape with
-  `QTest::keyClick`, and checks the returned `RestartChoice`.
+- `AskRestart` shows a real modal `QmlMessageBox` (`src/yuzu/util/qml_message_box.h`,
+  `src/yuzu/qml/MessageBox.qml`) named `restartRequiredDialog` with title
+  `Restart Required`, `Restart Now` on the QML button `restartNowButton`, and
+  default/escape `Later` on `restartLaterButton`.
+- The test finds the QML buttons by object name, clicks them in the dialog's
+  `QQuickWidget` with `QTest::mouseClick`, sends Escape with `QTest::keyClick`,
+  and checks the returned `RestartChoice`.
 - A game-only change does not prompt when no game is running.
 - `QtConfig::SaveAllValues()` persists a changed restart-required setting in
   the isolated `qt-config.ini` before a restart action.
@@ -82,6 +238,53 @@ helpers in `.claude/skills/verify-eglantine/scripts/` and a feature map in
 `.claude/skills/verify-eglantine/features/`. Set
 `EGLANTINE_UI_EVIDENCE_DIR` to capture `restart-prompt.txt`, prompt screenshots,
 the hardware-warning prompt and the saved `qt-config.ini` copy outside the repository.
+
+## Theme roles and contrast
+
+`SettingsTheme` maps the active Qt palette to QML roles. Use `focus`,
+`controlBorder`, `accentHover`, and `accentPressed` for control states;
+`success`, `warning`, and `error` for status text and indicators; and
+`onSuccess` for text on a success fill. Device artwork colors are separate
+from UI status colors. Use the opaque `libraryCard`, `libraryHover`,
+`librarySelected`, and `libraryUnfocused` surfaces behind library text when
+artwork can appear underneath. `librarySecondary` is the matching secondary
+text color. Changes to the palette update these roles.
+
+`quickstart-ui-tests` checks text, status, focus, control outlines and library
+surface contrast for each built-in preset, including the preset used for the
+system entry. It does not certify arbitrary desktop palettes, rendered artwork,
+keyboard paths throughout the application, or native screen readers. Check
+those separately on the target platform before recommending a new theme.
+
+## Settings window selectors
+
+`ConfigureDialog` and `ConfigurePerGame` are laid out by
+`ConfigurationShared::SettingsFrame` (`src/yuzu/configuration/settings_frame.h`).
+The frame puts three `QQuickWidget`s around a `QStackedWidget` named
+`settingsPages` that holds the page widgets:
+
+- `settingsSidebar` (`SettingsSidebar.qml`, both global configuration and
+  per-game properties): the full-height sidebar with the `settingsSearchField`
+  loader at the top, followed by the category list with Lucide icons, QML item
+  `selectorList`, one delegate `category_<n>` per category, `settingsSubpage_<category>_<tab>` for the active category, and optional section
+  dividers. In Per-Game Properties, a compact game badge with `gameIcon`,
+  title, version and Title ID sits above `selectorList`; full copyable game
+  metadata (`display_name`, `display_title_id`, `display_filename`,
+  `display_format`, `display_version`, `display_size` and `display_developer`)
+  lives in `PerGameInfo.qml` on the **Game → Details** tab.
+- `settingsTabBar` (`SettingsFrameTabs.qml`): for multi-tab categories, the
+  scrollable horizontal tab bar (`tab_<n>`); for single-tab categories, a bold
+  page heading (`settingsSingleTitle`).
+- `settingsDraftReminder` (`SettingsDraftReminder.qml`): the save reminder with
+  `resetSettingsDraft` and `applySettingsDraft`. It appears when a tracked setting
+  differs from its last applied value.
+
+Both the global categories (`defcategory`) and the per-game categories
+(`defgamecategory`)—with their Lucide icons and dividers—come from
+`src/yuzu/configuration/settings_pages.lisp`, which
+`tools/codegen/settings_pages.py` turns into `settings_pages.inc` at configure
+time. Tests can select pages without clicking through
+`SettingsFrame::Select(category, tab)` or `SettingsFrame::SelectPage(page)`.
 
 ## Evidence
 

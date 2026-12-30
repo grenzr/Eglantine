@@ -72,7 +72,7 @@ alone does not establish an FPS gain. No locked-60-FPS result is claimed.
 
 | Toggle | Default | Effect |
 | --- | --- | --- |
-| `EDEN_NX2_FLUSH_DRAWS` | 128 native draws (4096 when the `submit_budget` performance option is enabled) | Sets the native draw submission budget. Valid positive integers are clamped to 32–1,048,576; unset or invalid values use the applicable default. Use `4096` for a comparison with the legacy budget. |
+| `EDEN_NX2_FLUSH_DRAWS` | 128 native draws (4096 when the `submit_budget` performance option is enabled) | Sets the native draw submission budget; native work also submits at a natural render-pass boundary once half the budget is used. Valid positive integers are clamped to 32–1,048,576; unset or invalid values use the applicable default. Use `4096` for a comparison with the legacy budget. |
 | `EDEN_NX2_UBOREUSE` | Enabled | Set to `0` to disable reuse of unchanged small uniform allocations within the current scheduler tick. |
 
 :::warning[Validation caveat]

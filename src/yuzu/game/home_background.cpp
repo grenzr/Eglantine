@@ -5,7 +5,6 @@
 #include <QImageReader>
 #include <QMovie>
 #include <QPainter>
-#include <QPixmapCache>
 #include <QStringList>
 
 #if YUZU_USE_QT_MULTIMEDIA
@@ -18,7 +17,6 @@
 #include <algorithm>
 #include <cmath>
 
-#include "qt_common/util/game_art.h"
 #include "yuzu/game/home_background.h"
 
 namespace {
@@ -174,25 +172,7 @@ void HomeBackground::PaintCover(QPainter& painter, const QRect& target, const QI
     painter.drawImage(QRectF(target), image, source);
 }
 
-QPixmap HomeBackground::ScaledHero(u64 program_id, const QSize& target, qreal dpr) {
-    if (program_id == 0) {
-        return {};
-    }
-    const QString path = QtCommon::GameArt::HeroPath(program_id);
-    const QFileInfo info(path);
-    if (!info.isFile()) {
-        return {};
-    }
-    const QString key = QStringLiteral("eglantine-hero-backdrop-%1-%2x%3-%4-%5")
-                            .arg(program_id)
-                            .arg(target.width())
-                            .arg(target.height())
-                            .arg(dpr)
-                            .arg(info.lastModified().toMSecsSinceEpoch());
-    QPixmap cached;
-    if (QPixmapCache::find(key, &cached)) {
-        return cached;
-    }
+QImage HomeBackground::ScaledHero(const QString& path, const QSize& target, qreal dpr) {
     QImageReader reader(path);
     const QSize full = reader.size();
     if (!full.isValid() || full.isEmpty()) {
@@ -214,11 +194,7 @@ QPixmap HomeBackground::ScaledHero(u64 program_id, const QSize& target, qreal dp
     image = image.copy(left, top, physical.width(), physical.height());
     BlurImage(image, std::max(2, qRound(6 * dpr)));
     const QSize full_physical(qRound(target.width() * dpr), qRound(target.height() * dpr));
-    image = image.scaled(full_physical, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-    QPixmap out = QPixmap::fromImage(image);
-    out.setDevicePixelRatio(dpr);
-    QPixmapCache::insert(key, out);
-    return out;
+    return image.scaled(full_physical, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
 }
 
 QColor HomeBackground::ColorFromString(const QString& name) {

@@ -1,0 +1,101 @@
+---
+title: "ADR 0032: Loader formats compiled from xspe"
+sidebar_label: "0032 xspe loader formats"
+---
+
+# ADR 0032: Loader formats compiled from xspe
+
+- Status: Accepted
+- Date: 2026-12-24
+
+## Context
+
+xspe describes the console's loader and file formats in Lisp, in
+`src/os/horizon/loader`, `src/os/horizon/fs` and `src/lib`. ADR 0027 already
+compiles parts of xspe to C while CMake configures. We decoded ZBIC NSO
+segments by compiling a second, patched copy of all of zstd into
+`zbic_compression.cpp`. LZ4 blocks, in NSO segments and compressed NCA
+sections, were decoded by liblz4, a dependency of its own.
+
+## Decision
+
+ZBIC frames are decoded by xspe's `src/lib/zstd.lisp`, compiled through the
+`zbic` entry in `src/common/codecs.lisp` into the `xspe_common` library. The code
+reads and writes a 32-bit space that `src/common/codecs_memory.h` maps onto the caller's
+buffers, and it rejects any write outside them. The decoder keeps its state in
+globals, so `DecompressDataZBIC` holds a lock. The `kinnay/zbic` package is
+removed. `ctil_engine_trap` moves to `common`, and `tools/codegen/ctil.py` gains
+`--include` to add the header that supplies the memory accesses.
+
+The decoder uses xspe's native Zstandard kernels. `tools/codegen/decomphw.py`
+runs `cmake/decomphw.lisp` from xspe on `ctil1` while CMake configures and
+compiles the resulting plan into the engine. The x86-64 plan uses the Skylake
+cost model and every feature, so one binary probes the CPU when it first
+decodes. AArch64 uses the Cortex-A78C model. `src/common/codecs_kernels.h` copies
+a kernel into a page, then makes it executable and no longer writable. It passes
+a kernel only spans that lie inside the caller's buffers; inside a span the
+kernel does its own bounds checks. The decoder runs the portable C instead when
+the page cannot be made executable, the CPU lacks a feature, the target is
+neither x86-64 nor AArch64, or the compiler is MSVC's `cl.exe` on x86-64 (the kernels use
+the System V calling convention) or the system is Windows on Arm.
+
+Measured with the same engine on Zstandard frames at level 9, on a Ryzen 7
+7840U with GCC 16 and `-O2`:
+
+| Input | Without kernels | With kernels | libzstd |
+| --- | --- | --- | --- |
+| `libc.so.6`, 2.2 MB | 305 MB/s | 818 MB/s | 1086 MB/s |
+| `bash`, 1.2 MB | 276 MB/s | 821 MB/s | 1070 MB/s |
+| `libLLVM`, first 16 MB | 503 MB/s | 1092 MB/s | 1417 MB/s |
+
+LZ4 blocks are decoded by `lz4-decode-flat` from xspe's
+`src/os/horizon/loader/lz4.lisp`, the `lz4` entry of the same engine, with
+xspe's native LZ4 kernel under the same rules. It keeps no shared state, so any
+number of threads decode at once, which compressed NCA reads do. liblz4 and the
+LZ4 compression functions, which only a test used, are removed.
+
+Measured against liblz4's `LZ4_decompress_safe` on the same machine, on 64 KiB
+blocks compressed at HC level 12, output checked against the input:
+
+| Input | Without kernels | With kernels | liblz4 |
+| --- | --- | --- | --- |
+| `libc.so.6` | 307 MB/s | 2626 MB/s | 2465 MB/s |
+| `bash` | not measured | 2959 MB/s | 2701 MB/s |
+| `libLLVM`, first 16 MB | 523 MB/s | 2901 MB/s | 3280 MB/s |
+
+Across 4 KiB, 64 KiB and whole-file blocks, at both compression levels, the
+kernel runs at 0.8 to 1.2 times liblz4's rate. The portable C runs at about a
+fifth to an eighth of it.
+
+PFS0 and HFS0 tables are read by the accessors in xspe's
+`src/os/horizon/loader/pfs.lisp`, which `ctil.py` copies out by name and
+compiles with `src/core/file_sys/partition_filesystem.lisp` into the
+`xspe_formats` library. `PartitionFilesystem` keeps the virtual file tree and
+no longer declares the on-disk structures.
+
+## Consequences
+
+- The emulator no longer compiles zstd twice.
+- One `DecompressDataZBIC` call decodes one frame. An NSO segment is one frame.
+- ZBIC segments decode on one thread at a time.
+- ZBIC decodes at about three quarters of libzstd's rate on x86-64. AArch64 is
+  not measured.
+- A build with `cl.exe` on x86-64 decodes LZ4 and ZBIC with the portable C. The
+  Windows build uses `clang-cl`, which has the kernels.
+- The LZ4 decoder refuses some corrupt blocks that liblz4 accepts, such as a
+  match at offset zero.
+- A partition with more than 4096 files or a string table over 1 MiB is now a
+  bad header, as in xspe.
+- A file name that starts past the string table is empty, and one without a NUL
+  ends with the table. Neither reads out of bounds.
+
+## What stays ours
+
+- NSO and NRO loading: xspe's `nso-load` and `nro-load` place modules in its own
+  module table. Ours applies mods, patches, NCE and NVN between decompression
+  and mapping, and only warns about a bad segment hash where xspe refuses it.
+- RomFS: xspe reads host files and folders. Ours works on virtual files, so it
+  covers NCA sections, updates, DLC, LayeredFS mods and IPS patches.
+- NCA, NPDM and keys: ours handles NCA0, AES-XTS sections, compression,
+  integrity checks and the access control data that xspe does not read.
+- KIP: xspe has no BLZ decompressor.

@@ -14,12 +14,13 @@
 
 #include <QApplication>
 #include <QKeyEvent>
-
-#include <QWebEngineProfile>
+#include <QQmlContext>
+#include <QQuickItem>
+#include <QQuickWebEngineProfile>
+#include <QQuickWebEngineScriptCollection>
+#include <QQuickWindow>
+#include <QThread>
 #include <QWebEngineScript>
-#include <QWebEngineScriptCollection>
-#include <QWebEngineSettings>
-#include <QWebEngineUrlScheme>
 
 #include "hid_core/frontend/input_interpreter.h"
 #include "yuzu/applets/qt_web_browser_scripts.h"
@@ -36,6 +37,16 @@
 #include "yuzu/util/url_request_interceptor.h"
 
 namespace {
+
+constexpr char STANDARD_FONT_SCRIPT[] = R"(
+(function() {
+    var css = document.createElement('style');
+    css.type = 'text/css';
+    css.id = 'nx_standard_font';
+    css.innerText = 'html { font-family: Roboto; }';
+    (document.head || document.documentElement).prepend(css);
+})();
+)";
 
 constexpr int HIDButtonToKey(Core::HID::NpadButton button) {
     switch (button) {
@@ -60,60 +71,105 @@ constexpr int HIDButtonToKey(Core::HID::NpadButton button) {
 
 QtNXWebEngineView::QtNXWebEngineView(QWidget* parent, Core::System& system,
                                      InputCommon::InputSubsystem* input_subsystem_)
-    : QWebEngineView(parent), input_subsystem{input_subsystem_},
+    : QQuickWidget(parent), input_subsystem{input_subsystem_},
       url_interceptor(std::make_unique<UrlRequestInterceptor>()),
       input_interpreter(std::make_unique<InputInterpreter>(system)),
-      default_profile{QWebEngineProfile::defaultProfile()},
-      global_settings{default_profile->settings()} {
+      default_profile{QQuickWebEngineProfile::defaultProfile()} {
+    setObjectName(QStringLiteral("webAppletView"));
+    setResizeMode(QQuickWidget::SizeRootObjectToView);
+    setFocusPolicy(Qt::StrongFocus);
+
     default_profile->setPersistentStoragePath(QString::fromStdString(Common::FS::PathToUTF8String(
         Common::FS::GetEdenPath(Common::FS::EdenPath::EdenDir) / "qtwebengine")));
 
     QWebEngineScript gamepad;
     QWebEngineScript window_nx;
+    QWebEngineScript standard_font;
 
     gamepad.setName(QStringLiteral("gamepad_script.js"));
     window_nx.setName(QStringLiteral("window_nx_script.js"));
+    standard_font.setName(QStringLiteral("standard_font.js"));
 
     gamepad.setSourceCode(QString::fromStdString(GAMEPAD_SCRIPT));
     window_nx.setSourceCode(QString::fromStdString(WINDOW_NX_SCRIPT));
+    standard_font.setSourceCode(QString::fromStdString(STANDARD_FONT_SCRIPT));
 
     gamepad.setInjectionPoint(QWebEngineScript::DocumentCreation);
     window_nx.setInjectionPoint(QWebEngineScript::DocumentCreation);
+    standard_font.setInjectionPoint(QWebEngineScript::DocumentReady);
 
     gamepad.setWorldId(QWebEngineScript::MainWorld);
     window_nx.setWorldId(QWebEngineScript::MainWorld);
+    standard_font.setWorldId(QWebEngineScript::MainWorld);
 
     gamepad.setRunsOnSubFrames(true);
     window_nx.setRunsOnSubFrames(true);
+    standard_font.setRunsOnSubFrames(true);
 
-    default_profile->scripts()->insert(gamepad);
-    default_profile->scripts()->insert(window_nx);
+    default_profile->userScripts()->insert(gamepad);
+    default_profile->userScripts()->insert(window_nx);
+    default_profile->userScripts()->insert(standard_font);
 
     default_profile->setUrlRequestInterceptor(url_interceptor.get());
 
-    global_settings->setAttribute(QWebEngineSettings::LocalContentCanAccessRemoteUrls, true);
-    global_settings->setAttribute(QWebEngineSettings::FullScreenSupportEnabled, true);
-    global_settings->setAttribute(QWebEngineSettings::AllowRunningInsecureContent, true);
-    global_settings->setAttribute(QWebEngineSettings::FocusOnNavigationEnabled, true);
-    global_settings->setAttribute(QWebEngineSettings::AllowWindowActivationFromJavaScript, true);
-    global_settings->setAttribute(QWebEngineSettings::ShowScrollBars, false);
-
-    global_settings->setFontFamily(QWebEngineSettings::StandardFont, QStringLiteral("Roboto"));
-
-    connect(
-        page(), &QWebEnginePage::windowCloseRequested, page(),
-        [this] {
-            if (page()->url() == url_interceptor->GetRequestedURL()) {
-                SetFinished(true);
-                SetExitReason(Service::AM::Frontend::WebExitReason::WindowClosed);
-            }
-        },
-        Qt::QueuedConnection);
+    rootContext()->setContextProperty(QStringLiteral("webApplet"), this);
+    setSource(QUrl{QStringLiteral("qrc:/qml/WebApplet.qml")});
 }
 
 QtNXWebEngineView::~QtNXWebEngineView() {
     SetFinished(true);
     StopInputThread();
+    setSource(QUrl{});
+}
+
+void QtNXWebEngineView::Load(const QUrl& url) {
+    if (QObject* root = rootObject()) {
+        root->setProperty("url", url);
+    }
+}
+
+void QtNXWebEngineView::setZoomFactor(qreal factor) {
+    if (QObject* root = rootObject()) {
+        root->setProperty("zoomFactor", factor);
+    }
+}
+
+void QtNXWebEngineView::RunJavaScript(const QString& source, ScriptCallback callback) {
+    if (QThread::currentThread() != thread()) {
+        QMetaObject::invokeMethod(
+            this,
+            [this, source, callback = std::move(callback)]() mutable {
+                RunJavaScript(source, std::move(callback));
+            },
+            Qt::QueuedConnection);
+        return;
+    }
+    QObject* root = rootObject();
+    if (!root) {
+        return;
+    }
+    const int token = next_script_token++;
+    if (callback) {
+        script_callbacks.emplace(token, std::move(callback));
+    }
+    QMetaObject::invokeMethod(root, "runScript", Q_ARG(QVariant, token), Q_ARG(QVariant, source));
+}
+
+void QtNXWebEngineView::scriptFinished(int token, const QVariant& result) {
+    const auto it = script_callbacks.find(token);
+    if (it == script_callbacks.end()) {
+        return;
+    }
+    const ScriptCallback callback = std::move(it->second);
+    script_callbacks.erase(it);
+    callback(result);
+}
+
+void QtNXWebEngineView::windowCloseRequested(const QUrl& page_url) {
+    if (page_url == url_interceptor->GetRequestedURL()) {
+        SetFinished(true);
+        SetExitReason(Service::AM::Frontend::WebExitReason::WindowClosed);
+    }
 }
 
 void QtNXWebEngineView::LoadLocalWebPage(const std::string& main_url,
@@ -128,7 +184,7 @@ void QtNXWebEngineView::LoadLocalWebPage(const std::string& main_url,
     SetLastURL("http://localhost/");
     StartInputThread();
 
-    load(QUrl(QUrl::fromLocalFile(QString::fromStdString(main_url)).toString() +
+    Load(QUrl(QUrl::fromLocalFile(QString::fromStdString(main_url)).toString() +
               QString::fromStdString(additional_args)));
 }
 
@@ -143,7 +199,7 @@ void QtNXWebEngineView::LoadExternalWebPage(const std::string& main_url,
     SetLastURL("http://localhost/");
     StartInputThread();
 
-    load(QUrl(QString::fromStdString(main_url) + QString::fromStdString(additional_args)));
+    Load(QUrl(QString::fromStdString(main_url) + QString::fromStdString(additional_args)));
 }
 
 void QtNXWebEngineView::SetUserAgent(UserAgent user_agent) {
@@ -165,7 +221,7 @@ void QtNXWebEngineView::SetUserAgent(UserAgent user_agent) {
         }
     }();
 
-    QWebEngineProfile::defaultProfile()->setHttpUserAgent(
+    default_profile->setHttpUserAgent(
         QStringLiteral("Mozilla/5.0 (Nintendo Switch; %1) AppleWebKit/606.4 "
                        "(KHTML, like Gecko) NF/6.0.1.15.4 NintendoBrowser/5.1.0.20389")
             .arg(user_agent_str));
@@ -209,13 +265,17 @@ void QtNXWebEngineView::hide() {
 void QtNXWebEngineView::keyPressEvent(QKeyEvent* event) {
     if (is_local) {
         input_subsystem->GetKeyboard()->PressKey(event->key());
+        return;
     }
+    QQuickWidget::keyPressEvent(event);
 }
 
 void QtNXWebEngineView::keyReleaseEvent(QKeyEvent* event) {
     if (is_local) {
         input_subsystem->GetKeyboard()->ReleaseKey(event->key());
+        return;
     }
+    QQuickWidget::keyReleaseEvent(event);
 }
 
 template <Core::HID::NpadButton... T>
@@ -224,7 +284,7 @@ void QtNXWebEngineView::HandleWindowFooterButtonPressedOnce() {
         if (input_interpreter->IsButtonPressedOnce(button)) {
             const auto button_index = std::countr_zero(static_cast<u64>(button));
 
-            page()->runJavaScript(
+            RunJavaScript(
                 QStringLiteral("yuzu_key_callbacks[%1] == null;").arg(button_index),
                 [this, button](const QVariant& variant) {
                     if (variant.toBool()) {
@@ -247,7 +307,7 @@ void QtNXWebEngineView::HandleWindowFooterButtonPressedOnce() {
                     }
                 });
 
-            page()->runJavaScript(
+            RunJavaScript(
                 QStringLiteral("if (yuzu_key_callbacks[%1] != null) { yuzu_key_callbacks[%1](); }")
                     .arg(button_index));
         }
@@ -283,17 +343,20 @@ void QtNXWebEngineView::SendKeyPressEvent(int key) {
         return;
     }
 
-    QCoreApplication::postEvent(focusProxy(),
-                                new QKeyEvent(QKeyEvent::KeyPress, key, Qt::NoModifier));
-    QCoreApplication::postEvent(focusProxy(),
-                                new QKeyEvent(QKeyEvent::KeyRelease, key, Qt::NoModifier));
+    QQuickWindow* window = quickWindow();
+    if (!window) {
+        return;
+    }
+    QCoreApplication::postEvent(window, new QKeyEvent(QKeyEvent::KeyPress, key, Qt::NoModifier));
+    QCoreApplication::postEvent(window, new QKeyEvent(QKeyEvent::KeyRelease, key, Qt::NoModifier));
 }
 
 void QtNXWebEngineView::StartInputThread() {
     input_thread = std::jthread([&](std::stop_token stoken) {
         std::this_thread::sleep_for(std::chrono::seconds(1));
         if (is_local) {
-            QWidget::grabKeyboard();
+            QMetaObject::invokeMethod(
+                this, [this] { QWidget::grabKeyboard(); }, Qt::QueuedConnection);
         }
         while (!stoken.stop_requested()) {
             input_interpreter->PollInput();
@@ -360,14 +423,14 @@ void QtNXWebEngineView::LoadExtractedFonts() {
     nx_font_css.setRunsOnSubFrames(true);
     load_nx_font.setRunsOnSubFrames(true);
 
-    default_profile->scripts()->insert(nx_font_css);
-    default_profile->scripts()->insert(load_nx_font);
+    default_profile->userScripts()->insert(nx_font_css);
+    default_profile->userScripts()->insert(load_nx_font);
 
     connect(
         url_interceptor.get(), &UrlRequestInterceptor::FrameChanged, url_interceptor.get(),
         [this] {
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
-            page()->runJavaScript(QString::fromStdString(LOAD_NX_FONT));
+            RunJavaScript(QString::fromStdString(LOAD_NX_FONT));
         },
         Qt::QueuedConnection);
 }
@@ -380,7 +443,7 @@ void QtNXWebEngineView::FocusFirstLinkElement() {
     focus_link_element.setWorldId(QWebEngineScript::MainWorld);
     focus_link_element.setInjectionPoint(QWebEngineScript::Deferred);
     focus_link_element.setRunsOnSubFrames(true);
-    default_profile->scripts()->insert(focus_link_element);
+    default_profile->userScripts()->insert(focus_link_element);
 }
 
 #endif

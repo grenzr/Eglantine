@@ -11,6 +11,7 @@
 #include <chrono>
 #include <limits>
 #include <memory>
+#include <thread>
 #include <type_traits>
 #include <algorithm>
 #include <vector>
@@ -22,6 +23,7 @@
 #include "common/alignment.h"
 #include "common/assert.h"
 #include "common/div_ceil.h"
+#include "common/fast_copy.h"
 #include "common/logging.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
@@ -332,6 +334,9 @@ void DeviceMemoryManager<Traits>::Unmap(DAddr address, size_t size) {
     size_t start_page_d = address >> Memory::YUZU_PAGEBITS;
     size_t num_pages = Common::AlignUp(size, Memory::YUZU_PAGESIZE) >> Memory::YUZU_PAGEBITS;
     device_inter->InvalidateRegion(address, size);
+    while (deferred_cached_updates.load(std::memory_order_acquire) != 0) {
+        std::this_thread::yield();
+    }
     std::scoped_lock lk(mapping_guard);
 
     tracked_entries.CommitRegion(start_page_d, start_page_d + num_pages);
@@ -506,9 +511,9 @@ void DeviceMemoryManager<Traits>::ReadBlock(DAddr address, void* dest_pointer, s
     if (size <= Memory::YUZU_PAGESIZE - page_offset) {
         const DAddr guest_page = address & ~static_cast<DAddr>(Memory::YUZU_PAGEMASK);
         TranslationCache& cache = Translations();
-        for (const TranslationEntry& entry : cache.slots) {
+        for (const TranslationEntry& entry : cache.entries) {
             if (entry.guest_page == guest_page && entry.host_ptr != nullptr) {
-                std::memcpy(dest_pointer, entry.host_ptr + page_offset, size);
+                Common::CopyBytes(dest_pointer, entry.host_ptr + page_offset, size);
                 return;
             }
         }
@@ -517,9 +522,9 @@ void DeviceMemoryManager<Traits>::ReadBlock(DAddr address, void* dest_pointer, s
         const auto phys_addr = tracked_entries[page_index].compressed_physical_ptr;
         if (phys_addr != 0) {
             auto* const mem_ptr = GetPointerFromRaw<u8>((PAddr(phys_addr - 1) << Memory::YUZU_PAGEBITS));
-            cache.slots[cache.cursor] = TranslationEntry{.guest_page = guest_page, .host_ptr = mem_ptr};
+            cache.entries[cache.cursor] = TranslationEntry{.guest_page = guest_page, .host_ptr = mem_ptr};
             cache.cursor = (cache.cursor + 1) & 3U;
-            std::memcpy(dest_pointer, mem_ptr + page_offset, size);
+            Common::CopyBytes(dest_pointer, mem_ptr + page_offset, size);
             return;
         }
     }
@@ -533,10 +538,10 @@ void DeviceMemoryManager<Traits>::ReadBlock(DAddr address, void* dest_pointer, s
                     "Unmapped Device ReadBlock @ {:#016x} (start address = {:#016x}, size = {})",
                     current_vaddr, address, size);
             }
-            std::memset(dest_pointer, 0, copy_amount);
+            Common::ClearBytes(dest_pointer, copy_amount);
         },
         [&](size_t copy_amount, const u8* const src_ptr) {
-            std::memcpy(dest_pointer, src_ptr, copy_amount);
+            Common::CopyBytes(dest_pointer, src_ptr, copy_amount);
         },
         [&](const std::size_t copy_amount) {
             dest_pointer = static_cast<u8*>(dest_pointer) + copy_amount;
@@ -557,7 +562,7 @@ void DeviceMemoryManager<Traits>::WriteBlock(DAddr address, const void* src_poin
             }
         },
         [&](size_t copy_amount, u8* const dst_ptr) {
-            std::memcpy(dst_ptr, src_pointer, copy_amount);
+            Common::CopyBytes(dst_ptr, src_pointer, copy_amount);
         },
         [&](const std::size_t copy_amount) {
             src_pointer = static_cast<const u8*>(src_pointer) + copy_amount;
@@ -571,9 +576,9 @@ void DeviceMemoryManager<Traits>::ReadBlockUnsafe(DAddr address, void* dest_poin
     if (size <= Memory::YUZU_PAGESIZE - page_offset) {
         const DAddr guest_page = address & ~static_cast<DAddr>(Memory::YUZU_PAGEMASK);
         TranslationCache& cache = Translations();
-        for (const TranslationEntry& entry : cache.slots) {
+        for (const TranslationEntry& entry : cache.entries) {
             if (entry.guest_page == guest_page && entry.host_ptr != nullptr) {
-                std::memcpy(dest_pointer, entry.host_ptr + page_offset, size);
+                Common::CopyBytes(dest_pointer, entry.host_ptr + page_offset, size);
                 return;
             }
         }
@@ -582,9 +587,9 @@ void DeviceMemoryManager<Traits>::ReadBlockUnsafe(DAddr address, void* dest_poin
         const auto phys_addr = tracked_entries[page_index].compressed_physical_ptr;
         if (phys_addr != 0) {
             auto* const mem_ptr = GetPointerFromRaw<u8>((PAddr(phys_addr - 1) << Memory::YUZU_PAGEBITS));
-            cache.slots[cache.cursor] = TranslationEntry{.guest_page = guest_page, .host_ptr = mem_ptr};
+            cache.entries[cache.cursor] = TranslationEntry{.guest_page = guest_page, .host_ptr = mem_ptr};
             cache.cursor = (cache.cursor + 1) & 3U;
-            std::memcpy(dest_pointer, mem_ptr + page_offset, size);
+            Common::CopyBytes(dest_pointer, mem_ptr + page_offset, size);
             return;
         }
     }
@@ -598,10 +603,10 @@ void DeviceMemoryManager<Traits>::ReadBlockUnsafe(DAddr address, void* dest_poin
                     "Unmapped Device ReadBlock @ {:#016x} (start address = {:#016x}, size = {})",
                     current_vaddr, address, size);
             }
-            std::memset(dest_pointer, 0, copy_amount);
+            Common::ClearBytes(dest_pointer, copy_amount);
         },
         [&](size_t copy_amount, const u8* const src_ptr) {
-            std::memcpy(dest_pointer, src_ptr, copy_amount);
+            Common::CopyBytes(dest_pointer, src_ptr, copy_amount);
         },
         [&](const std::size_t copy_amount) {
             dest_pointer = static_cast<u8*>(dest_pointer) + copy_amount;
@@ -623,7 +628,7 @@ void DeviceMemoryManager<Traits>::WriteBlockUnsafe(DAddr address, const void* sr
             }
         },
         [&](size_t copy_amount, u8* const dst_ptr) {
-            std::memcpy(dst_ptr, src_pointer, copy_amount);
+            Common::CopyBytes(dst_ptr, src_pointer, copy_amount);
         },
         [&](const std::size_t copy_amount) {
             src_pointer = static_cast<const u8*>(src_pointer) + copy_amount;

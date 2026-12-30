@@ -1,0 +1,198 @@
+---
+title: Desktop UI source map
+sidebar_label: Desktop UI source map
+---
+
+# Desktop UI source map
+
+Use this map to find the code behind a visible desktop control. Labels below are
+the English UI labels; translated labels can differ. A page can be implemented
+by both QML and C++: QML generally lays out controls, while the page object
+exposes values, handles actions and saves settings. Search within the named
+files for the control text, its QML signal and the corresponding C++ slot.
+The [desktop UI file index](./ui-file-index) lists the indexed files, their
+roles, extracted UI text and related sources.
+
+## Find a control
+
+The mechanically maintained inventory in `tools/ui-map.json` records file
+summaries, UI text and related sources alongside accessibility roles, selectors,
+handlers, C++ page bindings and settings routing. Search the current source
+inventory with:
+
+```sh
+python3 -I tools/ui_map.py find "Open nx2_switches.txt"
+```
+
+The output gives each matching file's role, matching text and related files,
+including detected C++ page owners. All extracted text is searchable even when
+the generated file index shortens a long description. If a query has no result,
+the label may be assembled dynamically or originate outside the inventory; use
+the page table and its C++ owner as the next entry point.
+
+## Checked category routing
+
+The page IDs below correspond to `src/yuzu/configuration/settings_pages.lisp`.
+The knowledge check verifies the order and membership of both lists.
+
+| Scope | Category | Page IDs |
+| --- | --- | --- |
+| Global | General | General, Ui, Updates, Web |
+| Global | System | System, Profiles, Filesystem, Network, Applets |
+| Global | Graphics | Graphics, Shaders, FrameGeneration, GraphicsAdvanced, GraphicsExtensions |
+| Global | Performance | Cpu, Gpu |
+| Global | Audio | Audio |
+| Global | Controls | Controls, Hotkeys |
+| Global | Debug | Debug, Mcp |
+| Per-game | Game | Addons, Tweaks, GameInfo |
+| Per-game | System | System, Cpu, Network, Applets |
+| Per-game | Graphics | Graphics, Shaders, FrameGeneration, GraphicsAdvanced, GraphicsExtensions |
+| Per-game | Audio | Audio |
+| Per-game | Controls | InputProfiles, GalaxyMouse |
+
+## Settings and per-game properties
+
+Global settings open from **Emulation > Configure**. Per-game properties open
+from the game context menu or **Emulation > Configure Current Game**. Category
+order and page IDs come from `src/yuzu/configuration/settings_pages.lisp`;
+`tools/codegen/settings_pages.py` generates their C++ table. Page instances
+and their visible tab names are assembled by
+`src/yuzu/configuration/configure_dialog.cpp` and
+`src/yuzu/configuration/configure_per_game.cpp`. Optional pages can be absent
+depending on build flags, game or platform. `SettingsFrame` supplies the
+sidebar, tab bar and save reminder in `src/yuzu/configuration/settings_frame.cpp`;
+their QML lives in `src/yuzu/qml/SettingsSidebar.qml`,
+`src/yuzu/qml/SettingsFrameTabs.qml` and `src/yuzu/qml/SettingsDraftReminder.qml`.
+
+| User-facing category and page | QML layout | Page object and behavior |
+| --- | --- | --- |
+| General > General | `src/yuzu/qml/ConfigureGeneral.qml` | `src/yuzu/configuration/configure_general.cpp` |
+| General > UI | `src/yuzu/qml/ConfigureUi.qml` | `src/yuzu/configuration/configure_ui.cpp` |
+| General > Updates | `src/yuzu/qml/ConfigureUpdates.qml` | `src/yuzu/configuration/configure_updates.cpp` |
+| General > Web | `src/yuzu/qml/ConfigureWeb.qml` | `src/yuzu/configuration/configure_web.cpp` |
+| System > System | `src/yuzu/qml/ConfigureSystem.qml` | `src/yuzu/configuration/configure_system.cpp` |
+| System > Profiles | `src/yuzu/qml/ConfigureProfileManager.qml` | `src/yuzu/configuration/configure_profile_manager.cpp` |
+| System > Filesystem | `src/yuzu/qml/ConfigureFilesystem.qml` | `src/yuzu/configuration/configure_filesystem.cpp` |
+| System > Network | `src/yuzu/qml/ConfigureNetwork.qml` | `src/yuzu/configuration/configure_network.cpp` |
+| System > Applets | `src/yuzu/qml/ConfigureApplets.qml` | `src/yuzu/configuration/configure_applets.cpp` |
+| Graphics > Graphics | `src/yuzu/qml/ConfigureGraphics.qml` | `src/yuzu/configuration/configure_graphics.cpp` |
+| Graphics > Shaders | `src/yuzu/qml/ConfigureShaders.qml` | `ConfigureShaders` in `src/yuzu/configuration/configure_performance.cpp` |
+| Graphics > Frame Generation | `src/yuzu/qml/ConfigureFrameGeneration.qml` | `src/yuzu/configuration/configure_frame_generation.cpp` |
+| Graphics > Advanced | `src/yuzu/qml/ConfigureGraphicsAdvanced.qml` | `src/yuzu/configuration/configure_graphics_advanced.cpp` |
+| Graphics > Hacks & Extensions | `src/yuzu/qml/ConfigureGraphicsExtensions.qml` | `src/yuzu/configuration/configure_graphics_extensions.cpp` |
+| Performance > CPU & Memory | `src/yuzu/qml/ConfigureCpu.qml` | `src/yuzu/configuration/configure_cpu.cpp` |
+| Performance > GPU Tuning | `src/yuzu/qml/ConfigureGpu.qml`, `src/yuzu/qml/PerformanceVendorPage.qml`, `src/yuzu/qml/PerformanceFeatureRow.qml` | `ConfigureGpu` and `Performance::State` in `src/yuzu/configuration/configure_performance.cpp` |
+| Audio > Audio | `src/yuzu/qml/ConfigureAudio.qml` | `src/yuzu/configuration/configure_audio.cpp` |
+| Controls > Controls | `src/yuzu/qml/ConfigureInput.qml`, `src/yuzu/qml/ControllerSetupWizard.qml`, `src/yuzu/qml/ControllerKeybinds.qml` | `src/yuzu/configuration/configure_input.cpp`, `src/yuzu/configuration/configure_input_player.cpp` |
+| Controls > Hotkeys | `src/yuzu/qml/ConfigureHotkeys.qml` | `src/yuzu/configuration/configure_hotkeys.cpp` |
+| Debug > Debug | `src/yuzu/qml/ConfigureDebugTab.qml` | `src/yuzu/configuration/configure_debug_tab.cpp` |
+| Debug > MCP & Servers | `src/yuzu/qml/ConfigureDebugMcp.qml` | `src/yuzu/configuration/configure_debug_tab.cpp` |
+| Per-game > Game > Add-Ons | `src/yuzu/qml/ConfigurePerGameAddons.qml` | `src/yuzu/configuration/configure_per_game_addons.cpp` |
+| Per-game > Game > Tweaks | `src/yuzu/qml/ConfigurePerGameTweaks.qml` | `src/yuzu/configuration/configure_per_game_tweaks.cpp` |
+| Per-game > Game > Details | `src/yuzu/qml/PerGameInfo.qml` | `PerGameInfoTab` in `src/yuzu/configuration/configure_per_game.cpp` |
+| Per-game > Controls > Input Profiles | `src/yuzu/qml/ConfigureInputPerGame.qml` | `src/yuzu/configuration/configure_input_per_game.cpp` |
+| Per-game > Controls > Galaxy Mouse & Co-op | QWidget layout | `src/yuzu/configuration/configure_galaxy_mouse.cpp` |
+
+The per-game System, Graphics and Audio pages reuse the listed page objects;
+CPU & Memory appears under System in per-game properties. Global and per-game
+values use `src/qt_common/config/qt_config.cpp` and the shared settings
+definitions. The shared controls include `src/yuzu/qml/SettingRow.qml`,
+`src/yuzu/qml/SettingsButton.qml` and `src/yuzu/qml/SettingsComboBox.qml`.
+Many setting labels, types, defaults and restart requirements originate in
+`src/common/settings.lisp` and `src/qt_common/config/uisettings.lisp`, rather
+than in the page QML. `src/yuzu/configuration/configuration_shared.cpp` and
+`src/yuzu/configuration/qml_tab.cpp` connect rows and page models to QML.
+Search and reveal behavior is in `src/yuzu/configuration/configure_search.cpp`,
+`src/yuzu/qml/SettingsSearchField.qml` and
+`src/yuzu/qml/SettingsSearchResults.qml`.
+
+### Example: Open nx2_switches.txt
+
+For **Emulation > Configure > Performance > GPU Tuning > Open
+nx2_switches.txt**:
+
+1. `src/yuzu/qml/PerformanceVendorPage.qml` owns the button text and the
+   `openNx2SwitchesButton` object name; its click emits `openSwitchesRequested`.
+2. `src/yuzu/qml/ConfigureGpu.qml` handles that signal and calls
+   `page.openSwitchesFile()`.
+3. `ConfigureGpu::openSwitchesFile()` in
+   `src/yuzu/configuration/configure_performance.cpp` creates the file if
+   missing and asks the desktop to open it. `Performance::State::SwitchFilePath()`
+   in the same file supplies the path.
+4. The vendor switch rows and saving behavior are in the same C++ file and
+   `src/yuzu/qml/PerformanceFeatureRow.qml`. The restart fingerprint is added
+   by `src/yuzu/configuration/configure_dialog.cpp`.
+
+The `openNx2SwitchesButton` name is a selector, not a promise that an existing
+test drives it. The current verification coverage and remaining fixture needs
+are described in the `performance-gpu-settings.md` feature map under
+`.claude/skills/verify-eglantine/features/`.
+
+## Other desktop surfaces
+
+| User surface | Start here | State or behavior and tests |
+| --- | --- | --- |
+| Main menu and status bar | `src/yuzu/main_window.lisp`, `src/yuzu/qml/MenuBar.qml`, `src/yuzu/qml/MenuPopup.qml`, `src/yuzu/qml/StatusBar.qml` | `src/yuzu/main_window.cpp`, `src/yuzu/util/qml_menu.cpp`, `src/yuzu/util/qml_status_bar.cpp`; `src/yuzu/tests/qml_menu_ui.cpp` |
+| Game library tree, grid, carousel, search and details | `src/yuzu/qml/GameLibrary.qml`, `src/yuzu/qml/GameTreeView.qml`, `src/yuzu/qml/GameGridView.qml`, `src/yuzu/qml/GameCarouselView.qml`, `src/yuzu/qml/GameSearchBar.qml`, `src/yuzu/qml/GameDetailsPanel.qml` | `src/yuzu/game/game_list.cpp`, `src/yuzu/game/game_rows_model.cpp`, `src/yuzu/game/carousel_item.cpp`; `src/yuzu/tests/game_library_ui.cpp` |
+| Home customization | `src/yuzu/qml/HomeCustomizePanel.qml`, `src/yuzu/qml/HomeSidePanel.qml` | `src/yuzu/game/home_customize.cpp`, `src/yuzu/game/home_background.cpp` |
+| First-run Quick Start | `src/yuzu/qml/QuickStart.qml` | `src/yuzu/quick_start_dialog.cpp`, `src/yuzu/quick_start_model.cpp`; `src/yuzu/tests/quick_start_ui.cpp` |
+| Window title bar | `src/yuzu/qml/TitleBar.qml` | `src/yuzu/util/title_bar.cpp`, `src/yuzu/util/window_decoration.cpp`; `src/yuzu/tests/title_bar_ui.cpp` |
+| Shared dialogs and progress | `src/yuzu/qml/MessageBox.qml`, `src/yuzu/qml/ProgressDialog.qml`, `src/yuzu/qml/OverlayDialog.qml` | `src/yuzu/util/qml_message_box.cpp`, `src/yuzu/util/qml_progress_dialog.cpp`, `src/yuzu/util/qml_dialog.cpp`; `src/yuzu/tests/qml_dialogs_ui.cpp` |
+| Theme, palette and icons | `src/yuzu/configuration/settings_theme.cpp`, `src/yuzu/qml/LibraryColors.qml` | `src/qt_common/config/uisettings.cpp`, `src/qt_common/config/ui_tables.lisp`, `src/yuzu/util/theme_icon_provider.cpp`; `src/yuzu/tests/quick_start_ui.cpp` |
+| Multiplayer lobby and room | `src/yuzu/qml/Lobby.qml`, `src/yuzu/qml/HostRoom.qml`, `src/yuzu/qml/DirectConnect.qml`, `src/yuzu/qml/ChatRoomView.qml` | `src/yuzu/multiplayer`, with lobby tests in `src/yuzu/tests/qml_dialogs_ui.cpp` |
+| Updates and builds | `src/yuzu/qml/UpdateAvailable.qml`, `src/yuzu/qml/VersionManager.qml`, `src/yuzu/qml/TesterBuild.qml` | `src/yuzu/configuration/configure_updates.cpp`, `src/yuzu/main_window.cpp`; availability depends on build options |
+
+See [Qt UI verification](./qt-ui-verification) for test commands and coverage.
+The journey-specific maps in `.claude/skills/verify-eglantine/features/` have
+selectors and test gaps; they are not a complete inventory of all screens.
+
+## Keeping the map current
+
+When adding, renaming or moving a settings page, update the category table in
+`src/yuzu/configuration/settings_pages.lisp`, its page assembly in the relevant
+configuration dialog, this map and the applicable journey-specific map. Check
+the page's `setAccessibleName` for its displayed tab label and `LoadQml` for its
+layout. Do not edit generated `settings_pages.inc` by hand. For a control,
+trace the QML text and signal through the exposed page object to the action,
+setting definition and persistence path; record stable selectors and existing
+test coverage without implying an untested journey is covered. For a new main
+window action, check `src/yuzu/main_window.lisp` and its handler in
+`src/yuzu/main_window.cpp`. Run `python3 -I tools/knowledge.py check` after
+editing documentation and the applicable UI tests after behavior changes.
+
+The pre-commit hook checks the staged UI inventory and runs the other
+knowledge checks on the working tree. The agent guard and CI also run the full
+knowledge check on the working tree. If a
+check reports changed UI entries, review the named
+labels, selectors, handlers and page routes, update this overview or the
+relevant journey map if their guidance changed, and regenerate the mechanical
+inventory explicitly:
+
+```sh
+python3 -I tools/ui_map.py update
+python3 -I tools/ui_map.py check
+```
+
+For a partially staged change, stage the intended UI files, category table and
+any needed overview changes first, then run
+`python3 -I tools/ui_map.py update --staged`.
+This writes the inventory to the working tree without staging it. Review and
+stage `tools/ui-map.json`, `docs/developer/ui-file-index.mdx`, and any needed
+overview changes, then run
+`python3 -I tools/ui_map.py check --staged`. The ordinary `update` and `check`
+commands use the working tree; the hook's staged check reads the index, so an
+unstaged inventory update cannot make a partial commit pass.
+
+The file index covers desktop QML, frontend and Qt-common C++ and headers, UI
+tests, shared settings code, settings and menu definitions, Qt resource
+manifests and the widget stylesheet. Individual image assets are represented by
+their resource manifests. The
+check detects added, removed or changed indexed files as well as changes to
+extracted UI text, file relationships, interactive control types, selectors,
+handlers and page bindings. It also
+records `MouseArea` instances, including hover-only areas, because some custom
+buttons use them for activation. Summaries are generated from file roles and
+names, not a semantic analysis of every function. Dynamic text, strings in other
+modules, arbitrary C++ implementation changes and some multiline expressions
+may not be extracted. Review the relevant source and behavior when those
+change. Actual system palettes and platform behavior require separate testing.

@@ -11,17 +11,16 @@
 #include <QApplication>
 #include <QCoreApplication>
 #include <QFile>
-#include <QMessageBox>
 #include <QProcess>
 #include <QProcessEnvironment>
-#include <QPushButton>
 #include "common/fs/path_util.h"
 #include "common/net/net.h"
 #include "common/scm_rev.h"
 #include "frontend_common/config.h"
-#include "frontend_common/update_installer.h"
+#include "yuzu/updater/child_environment.h"
 #include "qt_common/config/uisettings.h"
 #include "tester_build_launcher.h"
+#include "yuzu/util/qml_message_box.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -84,32 +83,6 @@ QStringList Arguments(int argc, [[maybe_unused]] char** argv) {
     return args;
 }
 
-#ifndef _WIN32
-QProcessEnvironment ChildEnvironment() {
-    auto environment = QProcessEnvironment::systemEnvironment();
-    const auto app_dir = environment.value(QStringLiteral("APPDIR"));
-    if (!app_dir.isEmpty()) {
-        for (const auto& key : environment.keys()) {
-            const auto value = environment.value(key);
-            if (!value.contains(app_dir)) {
-                continue;
-            }
-            const auto stripped = UpdateInstaller::StripPathListEntries(value.toStdString(),
-                                                                        app_dir.toStdString());
-            if (stripped.empty()) {
-                environment.remove(key);
-            } else {
-                environment.insert(key, QString::fromStdString(stripped));
-            }
-        }
-    }
-    for (const auto& key : {"APPDIR", "APPIMAGE", "ARGV0", "OWD"}) {
-        environment.remove(QString::fromLatin1(key));
-    }
-    return environment;
-}
-#endif
-
 bool ShiftHeld() {
 #ifdef _WIN32
     return (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
@@ -141,7 +114,7 @@ bool StartAndWatch(const QString& program, const QStringList& args, int timeout_
         storage.push_back(arg.toLocal8Bit());
     }
     std::vector<QByteArray> environment_storage;
-    for (const auto& entry : ChildEnvironment().toStringList()) {
+    for (const auto& entry : UpdateInstaller::ChildEnvironment().toStringList()) {
         environment_storage.push_back(entry.toLocal8Bit());
     }
     std::vector<char*> argv, envp;
@@ -257,9 +230,9 @@ bool SwitchAndLaunch(const TesterBuild::InstallInfo& install, QWidget* main_wind
     state.start_tester = true;
     std::error_code ec;
     if (!TesterBuild::SaveState(StateFile(), state, ec)) {
-        QMessageBox::warning(main_window, QObject::tr("Launch"),
-                             QObject::tr("Could not save the experimental build state: %1")
-                                 .arg(QString::fromStdString(ec.message())));
+        QmlMessageBox::warning(main_window, QObject::tr("Launch"),
+                               QObject::tr("Could not save the experimental build state: %1")
+                                   .arg(QString::fromStdString(ec.message())));
         return false;
     }
     if (main_window && !main_window->close()) {
@@ -268,8 +241,8 @@ bool SwitchAndLaunch(const TesterBuild::InstallInfo& install, QWidget* main_wind
     }
     const auto exe = ToQ(TesterBuild::InstalledExe(install.dir));
     if (!StartDetached(exe, {})) {
-        QMessageBox::warning(nullptr, QObject::tr("Launch"),
-                             QObject::tr("Could not start %1.").arg(exe));
+        QmlMessageBox::warning(nullptr, QObject::tr("Launch"),
+                               QObject::tr("Could not start %1.").arg(exe));
         return false;
     }
     return true;
@@ -344,7 +317,7 @@ bool StartDetached(const QString& program, const QStringList& args, const QStrin
         process.setWorkingDirectory(working_dir);
     }
 #ifndef _WIN32
-    process.setProcessEnvironment(ChildEnvironment());
+    process.setProcessEnvironment(UpdateInstaller::ChildEnvironment());
 #endif
     process.setStandardInputFile(QProcess::nullDevice());
     process.setStandardOutputFile(QProcess::nullDevice());
@@ -499,18 +472,15 @@ std::optional<int> Run(int argc, char** argv) {
 #endif
             app.emplace(const_cast<int&>(argc), argv);
         }
-        QMessageBox box{QMessageBox::Question, QObject::tr("Eglantine"), text};
-        std::vector<QAbstractButton*> created;
+        QmlMessageBox box{nullptr, QmlMessageBox::Icon::Question, QObject::tr("Eglantine"), text};
         for (const auto& label : buttons) {
-            created.push_back(box.addButton(label, QMessageBox::ActionRole));
+            box.AddButton(label, QmlMessageBox::Role::Action);
         }
-        box.setDefaultButton(static_cast<QPushButton*>(created[0]));
-        box.setEscapeButton(created[static_cast<std::size_t>(on_close)]);
-        box.exec();
-        for (std::size_t i = 0; i < created.size(); ++i) {
-            if (box.clickedButton() == created[i]) {
-                return static_cast<int>(i);
-            }
+        box.SetDefaultButton(0);
+        box.SetEscapeButton(on_close);
+        const int clicked = box.Exec();
+        if (clicked >= 0 && clicked < static_cast<int>(buttons.size())) {
+            return clicked;
         }
         return on_close;
     };

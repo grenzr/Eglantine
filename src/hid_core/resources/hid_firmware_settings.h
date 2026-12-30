@@ -4,7 +4,7 @@
 #pragma once
 
 #include "common/common_types.h"
-#include "core/hle/service/set/settings_types.h"
+#include "core/hle/service/set.h"
 
 namespace Core {
 class System;

@@ -341,9 +341,24 @@ images and videos before interpreting results.
 
 Define `variants` in the suite to replace the default matrix. Each variant
 selects a graphics path and can add `Renderer`, `Cpu`, `Core`, or `System` INI
-settings and NX2 environment overrides. The runner writes the INI keys with
-their default flags cleared. It owns the environment switches that select the
-graphics path, input, debug server, and capture.
+settings and NX2 or declared ScarletNX switches under `env`, which the runner
+passes to `eden-cli` with `--set`. The runner writes the INI keys with their
+default flags cleared. It owns the switches that select the graphics path,
+input, debug server, and capture.
+
+For a trial without editing the suite, pass `--set NAME=VALUE` to the benchmark
+runner; repeat it for multiple declared NX2 or ScarletNX switches. These values
+override each selected variant's matching `env` values and are recorded in the
+output `suite.json`. For example, pass `--set EDEN_SCARLETNX_PROFILE=1` to
+enable the ScarletNX profile, or `--set EDEN_SCARLETNX_INPROCESS_LOADER=0` to
+force the `dlopen` loader instead of the default in-process path.
+Add `--set EDEN_SCARLETNX_DISK_CACHE=0` to compare recompiling modules against
+loading the persistent compiled-module cache; that cache is used only with the
+`dlopen` loader or disk-backed RX, because the in-process loader keeps modules
+in memory. Disk-backed RX requires that cache and falls back to anonymous RX
+when it is disabled.
+The runner rejects its own managed switches. Inherited `EDEN_` environment
+variables are cleared so they do not silently affect a comparison.
 
 In `boot`, a step's `frames` are 1/60 s of real time. The debug server counts
 presents, and an unlocked menu presents over 300 times per second, so the runner

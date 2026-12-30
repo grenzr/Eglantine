@@ -7,6 +7,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "common/fs/path_util.h"
+#include "common/switches.h"
 
 TEST_CASE("The test process isolates its default shader cache", "[test-cache-isolation]") {
     const auto shader = Common::FS::GetEdenPath(Common::FS::EdenPath::ShaderDir);
@@ -14,7 +15,7 @@ TEST_CASE("The test process isolates its default shader cache", "[test-cache-iso
     CHECK(std::filesystem::canonical(shader).parent_path() ==
           std::filesystem::canonical(std::filesystem::temp_directory_path()));
     CHECK(shader.filename().string().starts_with("eglantine-tests-shader-"));
-    CHECK(std::getenv("EDEN_NX2_NVN_CACHE_DIR") == nullptr);
+    CHECK(Common::Switch::Get("EDEN_NX2_NVN_CACHE_DIR") == nullptr);
 }
 
 TEST_CASE("The test process stays out of the user profile", "[test-cache-isolation]") {

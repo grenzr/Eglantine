@@ -280,3 +280,43 @@ TEST_CASE("Split release metadata is bounded and reset with the ring",
     tracker.Reset();
     CHECK_FALSE(tracker.ReleaseTo(0x1040, 0, false));
 }
+
+TEST_CASE("Split write tracker placed writers wait only for overlapping acquire slots",
+          "[video_core][split_writes][acquire_target]") {
+    SplitWriteTracker tracker;
+    tracker.Write(0x1000, 0x1100, 10);
+    tracker.Write(0x2000, 0x2100, 20);
+    CHECK(tracker.WriterReadTarget(0x1000, 0x1004) == 10);
+    CHECK(tracker.WriterReadTarget(0x1004, 0x1010) == 10);
+    CHECK(tracker.WriterReadTarget(0x1100, 0x1104) == 0);
+    CHECK(tracker.WriterReadTarget(0x1800, 0x1804) == 0);
+    CHECK(tracker.WriterReadTarget(0x2000, 0x2100) == 20);
+    CHECK(tracker.ReadTarget(0x1800, 0x1804) == 0);
+    tracker.Write(0x1080, 0x1200, 30);
+    CHECK(tracker.WriterReadTarget(0x1004, 0x1010) == 10);
+    CHECK(tracker.WriterReadTarget(0x1084, 0x1090) == 30);
+    CHECK(tracker.WriterReadTarget(0x2200, 0x2204) == 0);
+    tracker.Retire(10);
+    CHECK(tracker.WriterReadTarget(0x1000, 0x1004) == 0);
+    CHECK(tracker.WriterReadTarget(0x1084, 0x1090) == 30);
+    tracker.Retire(30);
+    CHECK(tracker.WriterReadTarget(0x1084, 0x1090) == 0);
+}
+
+TEST_CASE("Split write tracker global and overflow fallbacks cover every acquire slot",
+          "[video_core][split_writes][acquire_target]") {
+    SplitWriteTracker tracker;
+    tracker.Entry(Effect::Gpu, 7);
+    CHECK(tracker.WriterReadTarget(0x1000, 0x1004) == 7);
+    CHECK(tracker.WriterReadTarget(0x800000, 0x800004) == 7);
+    tracker.Entry(Effect::Unknown, 9);
+    CHECK(tracker.WriterReadTarget(0x1000, 0x1004) == 9);
+    tracker.Reset();
+    u64 position = 0;
+    for (size_t i = 0; i <= SplitWriteTracker::MaxWrites; ++i) {
+        tracker.Write(i * 0x2000, i * 0x2000 + 0x1000, ++position);
+    }
+    CHECK(tracker.LastUnknown() == position);
+    CHECK(tracker.WriterReadTarget(0, 4) == position);
+    CHECK(tracker.WriterReadTarget(0x40000000, 0x40000004) == position);
+}

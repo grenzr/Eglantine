@@ -10,6 +10,7 @@
 #include <iomanip>
 #include <mutex>
 #include "common/common_types.h"
+#include "common/switches.h"
 
 namespace VideoCommon {
 namespace NativeQueryDiagnostics {
@@ -28,7 +29,7 @@ inline State& GetState() {
 }
 
 inline bool NativeQueryTraceEnabled() {
-    static const bool diagnostics = std::getenv("EDEN_NATIVE_DRAW_DIAGNOSTICS") != nullptr;
+    static const bool diagnostics = Common::Switch::Get("EDEN_NATIVE_DRAW_DIAGNOSTICS") != nullptr;
     return diagnostics;
 }
 

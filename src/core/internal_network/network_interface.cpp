@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include <chrono>
 #include <fstream>
 #include <sstream>
 #include <vector>
@@ -39,6 +40,7 @@
 #include "common/logging.h"
 #include "common/settings.h"
 #include "common/string_util.h"
+#include "core/internal_network/bounded_query.h"
 #include "core/internal_network/emu_net_state.h"
 #include "core/internal_network/network_interface.h"
 
@@ -217,9 +219,31 @@ std::vector<Network::NetworkInterface> GetAvailableNetworkInterfaces() {
 
 #endif
 
-std::optional<Network::NetworkInterface> GetSelectedNetworkInterface() {
+namespace {
+
+constexpr std::chrono::milliseconds AdapterWaitLimit{20};
+constexpr std::chrono::milliseconds SlowAdapterQuery{50};
+
+std::vector<NetworkInterface> TimedAvailableNetworkInterfaces() {
+    const auto start = std::chrono::steady_clock::now();
+    auto ifaces = GetAvailableNetworkInterfaces();
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - start);
+    if (elapsed >= SlowAdapterQuery) {
+        LOG_INFO(Network, "the host took {} ms to list its network adapters", elapsed.count());
+    }
+    return ifaces;
+}
+
+BoundedQuery<std::vector<NetworkInterface>>& AdapterQuery() {
+    static BoundedQuery<std::vector<NetworkInterface>> query{TimedAvailableNetworkInterfaces};
+    return query;
+}
+
+std::optional<NetworkInterface> SelectNetworkInterface(
+    const std::vector<NetworkInterface>& ifaces) {
     auto const& sel_if = Settings::values.network_interface.GetValue();
-    if (auto const ifaces = Network::GetAvailableNetworkInterfaces(); ifaces.size() > 0) {
+    if (ifaces.size() > 0) {
         if (sel_if.empty())
             return ifaces[0];
         if (auto const res = std::ranges::find_if(ifaces, [&sel_if](const auto& iface) {
@@ -235,6 +259,20 @@ std::optional<Network::NetworkInterface> GetSelectedNetworkInterface() {
     }
     LOG_WARNING(Network, "No interfaces");
     return std::nullopt;
+}
+
+}
+
+std::optional<NetworkInterface> GetSelectedNetworkInterface() {
+    return SelectNetworkInterface(GetAvailableNetworkInterfaces());
+}
+
+std::optional<NetworkInterface> GetSelectedNetworkInterfaceBounded() {
+    return SelectNetworkInterface(AdapterQuery().Get(AdapterWaitLimit));
+}
+
+void PrefetchNetworkInterfaces() {
+    AdapterQuery().Prefetch();
 }
 
 void SelectFirstNetworkInterface() {

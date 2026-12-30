@@ -29,13 +29,10 @@ pkgs.mkShellNoCC {
     boost
     fmt_11
     nlohmann_json
-    lz4
     zlib
     zstd
     enet
     libopus
-    vulkan-headers
-    vulkan-utility-libraries
     spirv-tools
     spirv-headers
     vulkan-loader
@@ -53,7 +50,6 @@ pkgs.mkShellNoCC {
     qt6.qtmultimedia
     qt6.qtwayland
     qt6.qttools
-    qt6.qtcharts
     qt6.qtwebengine
     qt6.qt5compat
     # eden-cli

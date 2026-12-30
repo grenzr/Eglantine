@@ -24,6 +24,7 @@
 #include "common/fs/path_util.h"
 #include "common/logging.h"
 #include "common/settings.h"
+#include "common/switches.h"
 #include "common/time_zone.h"
 
 #if defined(__linux__ ) && defined(ARCHITECTURE_arm64)
@@ -44,13 +45,19 @@ void Setting<CpuBackend, true>::LoadString(const std::string& input) {
         return;
     }
 #endif
-#ifdef HAS_SCARLETNX
+#if defined(HAS_SCARLETNX) && !defined(__ANDROID__)
     if (input == ToString(CpuBackend::ScarletNx)) {
         SetValue(CpuBackend::ScarletNx);
         return;
     }
 #endif
     SetValue(GetDefault());
+}
+
+template <>
+void Setting<RendererBackend, true>::LoadString(const std::string& input) {
+    SetValue(input == ToString(RendererBackend::Null) ? RendererBackend::Null
+                                                      : RendererBackend::Vulkan);
 }
 
 #ifndef CANNOT_EXPLICITLY_INSTANTIATE
@@ -267,12 +274,12 @@ NvnHleChoice ChooseNvnHle(const char* environment, GraphicsPath setting, bool sw
 }
 
 NvnHleChoice ResolveNvnHle() {
-    return ChooseNvnHle(std::getenv("EDEN_NX2_NVN_HLE"), values.graphics_path.GetValue(),
+    return ChooseNvnHle(Common::Switch::Get("EDEN_NX2_NVN_HLE"), values.graphics_path.GetValue(),
                         current_program_is_switch2);
 }
 
 bool EmulatedBindlessTable() {
-    const char* const environment = std::getenv("EDEN_NX2_BINDLESS_TABLE");
+    const char* const environment = Common::Switch::Get("EDEN_NX2_BINDLESS_TABLE");
     const bool enabled = environment == nullptr || environment[0] != '0';
     return enabled && current_program_is_switch2 && !ResolveNvnHle().hle;
 }
@@ -324,71 +331,7 @@ float Volume() {
 }
 
 const char* TranslateCategory(Category category) {
-    switch (category) {
-    case Category::Android:
-        return "Android";
-    case Category::Audio:
-        return "Audio";
-    case Category::Core:
-        return "Core";
-    case Category::Cpu:
-    case Category::CpuDebug:
-    case Category::CpuUnsafe:
-        return "Cpu";
-    case Category::Overlay:
-        return "Overlay";
-    case Category::Renderer:
-    case Category::RendererAdvanced:
-    case Category::RendererHacks:
-    case Category::RendererDebug:
-    case Category::RendererExtensions:
-    case Category::RendererMemory:
-        return "Renderer";
-    case Category::System:
-    case Category::SystemAudio:
-        return "System";
-    case Category::DataStorage:
-        return "Data Storage";
-    case Category::Debugging:
-    case Category::DebuggingGraphics:
-        return "Debugging";
-    case Category::GpuDriver:
-        return "GpuDriver";
-    case Category::LibraryApplet:
-        return "LibraryApplet";
-    case Category::Miscellaneous:
-        return "Miscellaneous";
-    case Category::Network:
-        return "Network";
-    case Category::WebService:
-        return "WebService";
-    case Category::AddOns:
-        return "DisabledAddOns";
-    case Category::Controls:
-        return "Controls";
-    case Category::Ui:
-    case Category::UiGeneral:
-        return "UI";
-    case Category::UiAudio:
-        return "UiAudio";
-    case Category::UiLayout:
-        return "UILayout";
-    case Category::UiGameList:
-        return "UIGameList";
-    case Category::Screenshots:
-        return "Screenshots";
-    case Category::Shortcuts:
-        return "Shortcuts";
-    case Category::Multiplayer:
-        return "Multiplayer";
-    case Category::Services:
-        return "Services";
-    case Category::Paths:
-        return "Paths";
-    case Category::MaxEnum:
-        break;
-    }
-    return "Miscellaneous";
+#include "common/settings_sections.inc"
 }
 
 void TranslateResolutionInfo(ResolutionSetup setup, ResolutionScalingInfo& info) {
@@ -624,18 +567,6 @@ void ToggleSlowMode() {
         SetSpeedMode(SpeedMode::Slow);
     else
         SetSpeedMode(SpeedMode::Standard);
-}
-
-bool IsOpenGL() {
-    const auto backend = Settings::values.renderer_backend.GetValue();
-    switch (backend) {
-    case RendererBackend::OpenGL_GLSL:
-    case RendererBackend::OpenGL_GLASM:
-    case RendererBackend::OpenGL_SPIRV:
-        return true;
-    default:
-        return false;
-    }
 }
 
 }

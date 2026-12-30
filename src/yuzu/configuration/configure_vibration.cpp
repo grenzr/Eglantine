@@ -1,38 +1,36 @@
 // SPDX-FileCopyrightText: Copyright 2020 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+
+#include <QEvent>
+#include <QUrl>
+#include <QVariantMap>
+
 #include "common/settings.h"
 #include "hid_core/frontend/emulated_controller.h"
 #include "hid_core/hid_core.h"
 #include "hid_core/hid_types.h"
-#include "ui_configure_vibration.h"
-#include "yuzu/configuration/configure_vibration.h"
 #include "input_common/drivers/renhdrum_pad.h"
 #include "yuzu/configuration/configure_hd_rumble.h"
+#include "yuzu/configuration/configure_vibration.h"
 
-#include <QButtonGroup>
-#include <QLabel>
-#include <QPushButton>
-#include <QRadioButton>
-#include <QVBoxLayout>
+namespace {
+constexpr int MinStrength = 1;
+constexpr int MaxStrength = 150;
+}
 
 ConfigureVibration::ConfigureVibration(QWidget* parent, Core::HID::HIDCore& hid_core_)
-    : QDialog(parent), ui(std::make_unique<Ui::ConfigureVibration>()), hid_core{hid_core_} {
-    ui->setupUi(this);
+    : QmlDialog(parent), hid_core{hid_core_} {
+    setObjectName(QStringLiteral("ConfigureVibration"));
+    setWindowTitle(tr("Configure Vibration"));
 
-    vibration_groupboxes = {
-        ui->vibrationGroupPlayer1, ui->vibrationGroupPlayer2, ui->vibrationGroupPlayer3,
-        ui->vibrationGroupPlayer4, ui->vibrationGroupPlayer5, ui->vibrationGroupPlayer6,
-        ui->vibrationGroupPlayer7, ui->vibrationGroupPlayer8,
-    };
-
-    vibration_spinboxes = {
-        ui->vibrationSpinPlayer1, ui->vibrationSpinPlayer2, ui->vibrationSpinPlayer3,
-        ui->vibrationSpinPlayer4, ui->vibrationSpinPlayer5, ui->vibrationSpinPlayer6,
-        ui->vibrationSpinPlayer7, ui->vibrationSpinPlayer8,
-    };
-
-    const auto& players = Settings::values.players.GetValue();
+    const auto& players_settings = Settings::values.players.GetValue();
+    for (std::size_t i = 0; i < NUM_PLAYERS; ++i) {
+        vibration_enabled[i] = players_settings[i].vibration_enabled;
+        vibration_strength[i] =
+            std::clamp(players_settings[i].vibration_strength, MinStrength, MaxStrength);
+    }
 
     for (std::size_t i = 0; i < NUM_PLAYERS; ++i) {
         auto controller = hid_core.GetEmulatedControllerByIndex(i);
@@ -42,79 +40,20 @@ ConfigureVibration::ConfigureVibration(QWidget* parent, Core::HID::HIDCore& hid_
             .is_npad_service = false,
         };
         controller_callback_key[i] = controller->SetCallback(engine_callback);
-        vibration_groupboxes[i]->setChecked(players[i].vibration_enabled);
-        vibration_spinboxes[i]->setValue(players[i].vibration_strength);
     }
 
-    ui->checkBoxAccurateVibration->setChecked(
-        Settings::values.enable_accurate_vibrations.GetValue());
+    accurate_vibration = Settings::values.enable_accurate_vibrations.GetValue();
+    hd_rumble_from_config = hdRumbleBuilt() && Settings::values.hd_rumble_enabled.GetValue();
+    hd_rumble = hd_rumble_from_config;
 
-    if (!Settings::IsConfiguringGlobal()) {
-        ui->checkBoxAccurateVibration->setDisabled(true);
-    }
-
-    auto* regular_radio = new QRadioButton(tr("Regular rumble"));
-    auto* hd_radio = new QRadioButton(tr("HD rumble"));
-    const bool renhdrum_built = InputCommon::IsRenHDrumBuilt();
-    ui->verticalLayout->addWidget(ui->vibrationStrengthGroup);
-    auto* regular_sub = new QWidget;
-    auto* regular_col = new QVBoxLayout(regular_sub);
-    regular_col->setContentsMargins(20, 0, 0, 0);
-    regular_col->addWidget(ui->checkBoxAccurateVibration);
-    auto* hd_sub = new QWidget;
-    auto* hd_col = new QVBoxLayout(hd_sub);
-    hd_col->setContentsMargins(20, 0, 0, 0);
-    hd_col->setSpacing(6);
-    auto* choice = new QButtonGroup(this);
-    choice->addButton(regular_radio);
-    choice->addButton(hd_radio);
-    const auto apply_choice = [regular_radio, regular_sub, hd_radio, hd_sub] {
-        regular_sub->setEnabled(regular_radio->isChecked());
-        hd_sub->setEnabled(hd_radio->isChecked());
-    };
-    const bool hd_from_config = renhdrum_built && Settings::values.hd_rumble_enabled.GetValue();
-    regular_radio->setChecked(!hd_from_config);
-    hd_radio->setChecked(hd_from_config);
-    apply_choice();
-    connect(regular_radio, &QRadioButton::toggled, regular_sub, apply_choice);
-    connect(hd_radio, &QRadioButton::toggled, hd_sub, apply_choice);
-    if (renhdrum_built) {
-        connect(hd_radio, &QRadioButton::toggled, this, [this](bool on) {
-            Settings::values.hd_rumble_enabled.SetValue(on);
-            if (on) {
-                ShowRenHDrumNoControllerWarningOnce(this);
-            }
-        });
-        connect(this, &QDialog::rejected, this, [hd_from_config] {
-            Settings::values.hd_rumble_enabled.SetValue(hd_from_config);
+    if (hdRumbleBuilt()) {
+        connect(this, &QDialog::rejected, this, [this] {
+            Settings::values.hd_rumble_enabled.SetValue(hd_rumble_from_config);
         });
     }
-    ui->verticalLayout->addWidget(regular_radio);
-    ui->verticalLayout->addWidget(regular_sub);
-    ui->verticalLayout->addWidget(hd_radio);
-    ui->verticalLayout->addWidget(hd_sub);
-    hd_radio->setVisible(renhdrum_built);
-    hd_sub->setVisible(renhdrum_built);
-    ui->verticalLayout->addStretch();
 
-    auto* hd_rumble_button = new QPushButton(tr("RenHDrum settings"));
-    hd_rumble_button->setToolTip(
-        tr("HD Rumble for Pro Controller / Joy-Con and DualSense haptics (RenHDrum)."));
-    connect(hd_rumble_button, &QPushButton::clicked, this, [this] {
-        ConfigureHdRumble dialog(hid_core, this);
-        if (dialog.exec() == QDialog::Accepted) {
-            dialog.ApplyConfiguration();
-        }
-    });
-    hd_col->addWidget(hd_rumble_button);
-
-    if (renhdrum_built) {
-        ui->checkBoxAccurateVibration->setToolTip(
-            tr("Not used while HD Rumble is on: the HD Rumble engine paces packets itself.\n"
-               "Otherwise, off drops vibrations that arrive less than 15 ms apart."));
-    }
-
-    RetranslateUI();
+    Expose(QStringLiteral("vibration"), this);
+    LoadQml(QUrl{QStringLiteral("qrc:/qml/ConfigureVibration.qml")});
 }
 
 ConfigureVibration::~ConfigureVibration() {
@@ -124,30 +63,95 @@ ConfigureVibration::~ConfigureVibration() {
         auto controller = hid_core.GetEmulatedControllerByIndex(i);
         controller->DeleteCallback(controller_callback_key[i]);
     }
-};
+}
+
+QVariantList ConfigureVibration::players() const {
+    QVariantList list;
+    for (std::size_t i = 0; i < NUM_PLAYERS; ++i) {
+        list.append(QVariantMap{
+            {QStringLiteral("enabled"), vibration_enabled[i]},
+            {QStringLiteral("strength"), vibration_strength[i].load()},
+        });
+    }
+    return list;
+}
+
+void ConfigureVibration::setPlayerEnabled(int player_index, bool enabled) {
+    if (player_index < 0 || player_index >= static_cast<int>(NUM_PLAYERS)) {
+        return;
+    }
+    auto& current = vibration_enabled[static_cast<std::size_t>(player_index)];
+    if (current == enabled) {
+        return;
+    }
+    current = enabled;
+    emit playersChanged();
+}
+
+void ConfigureVibration::setPlayerStrength(int player_index, int strength) {
+    if (player_index < 0 || player_index >= static_cast<int>(NUM_PLAYERS)) {
+        return;
+    }
+    strength = std::clamp(strength, MinStrength, MaxStrength);
+    auto& current = vibration_strength[static_cast<std::size_t>(player_index)];
+    if (current.load() == strength) {
+        return;
+    }
+    current = strength;
+    emit playersChanged();
+}
+
+void ConfigureVibration::setAccurateVibration(bool value) {
+    if (accurate_vibration == value) {
+        return;
+    }
+    accurate_vibration = value;
+    emit settingsChanged();
+}
+
+bool ConfigureVibration::accurateVibrationEditable() const {
+    return Settings::IsConfiguringGlobal();
+}
+
+bool ConfigureVibration::hdRumbleBuilt() const {
+    return InputCommon::IsRenHDrumBuilt();
+}
+
+void ConfigureVibration::setHdRumble(bool value) {
+    if (!hdRumbleBuilt() || hd_rumble == value) {
+        return;
+    }
+    hd_rumble = value;
+    emit settingsChanged();
+    Settings::values.hd_rumble_enabled.SetValue(value);
+    if (value) {
+        ShowRenHDrumNoControllerWarningOnce(this);
+    }
+}
+
+void ConfigureVibration::openHdRumbleSettings() {
+    ConfigureHdRumble dialog(hid_core, this);
+    if (dialog.exec() == QDialog::Accepted) {
+        dialog.ApplyConfiguration();
+    }
+}
 
 void ConfigureVibration::ApplyConfiguration() {
-    auto& players = Settings::values.players.GetValue();
+    auto& players_settings = Settings::values.players.GetValue();
 
     for (std::size_t i = 0; i < NUM_PLAYERS; ++i) {
-        players[i].vibration_enabled = vibration_groupboxes[i]->isChecked();
-        players[i].vibration_strength = vibration_spinboxes[i]->value();
+        players_settings[i].vibration_enabled = vibration_enabled[i];
+        players_settings[i].vibration_strength = vibration_strength[i];
     }
 
-    Settings::values.enable_accurate_vibrations.SetValue(
-        ui->checkBoxAccurateVibration->isChecked());
+    Settings::values.enable_accurate_vibrations.SetValue(accurate_vibration);
 }
 
 void ConfigureVibration::changeEvent(QEvent* event) {
     if (event->type() == QEvent::LanguageChange) {
-        RetranslateUI();
+        setWindowTitle(tr("Configure Vibration"));
     }
-
-    QDialog::changeEvent(event);
-}
-
-void ConfigureVibration::RetranslateUI() {
-    ui->retranslateUi(this);
+    QmlDialog::changeEvent(event);
 }
 
 void ConfigureVibration::VibrateController(Core::HID::ControllerTriggerType type,
@@ -158,16 +162,11 @@ void ConfigureVibration::VibrateController(Core::HID::ControllerTriggerType type
 
     auto& player = Settings::values.players.GetValue()[player_index];
     auto controller = hid_core.GetEmulatedControllerByIndex(player_index);
-    const int vibration_strength = vibration_spinboxes[player_index]->value();
+    const int strength = vibration_strength[player_index];
     const auto& buttons = controller->GetButtonsValues();
 
-    bool button_is_pressed = false;
-    for (std::size_t i = 0; i < buttons.size(); ++i) {
-        if (buttons[i].value) {
-            button_is_pressed = true;
-            break;
-        }
-    }
+    const bool button_is_pressed =
+        std::any_of(buttons.begin(), buttons.end(), [](const auto& button) { return button.value; });
 
     if (!button_is_pressed) {
         StopVibrations();
@@ -177,7 +176,7 @@ void ConfigureVibration::VibrateController(Core::HID::ControllerTriggerType type
     const bool old_vibration_enabled = player.vibration_enabled;
     const int old_vibration_strength = player.vibration_strength;
     player.vibration_enabled = true;
-    player.vibration_strength = vibration_strength;
+    player.vibration_strength = strength;
 
     const Core::HID::VibrationValue vibration{
         .low_amplitude = 1.0f,

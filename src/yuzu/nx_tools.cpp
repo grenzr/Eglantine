@@ -11,38 +11,17 @@
 #include <vector>
 
 #include <QApplication>
-#include <QBuffer>
-#include <QCheckBox>
-#include <QComboBox>
-#include <QDialog>
-#include <QDialogButtonBox>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QFormLayout>
-#include <QFrame>
 #include <QFuture>
-#include <QHBoxLayout>
-#include <QImage>
-#include <QImageReader>
-#include <QInputDialog>
-#include <QLabel>
-#include <QLineEdit>
-#include <QListWidget>
-#include <QMessageBox>
-#include <QMouseEvent>
-#include <QPainter>
-#include <QPainterPath>
 #include <QPixmap>
-#include <QPushButton>
 #include <QRegularExpression>
-#include <QSlider>
 #include <QTemporaryDir>
 #include <QTemporaryFile>
 #include <QTimer>
-#include <QVBoxLayout>
 #include <QtConcurrentRun>
 
 #include <nxformat.h>
@@ -62,8 +41,11 @@
 #include "core/loader/nx.h"
 #include "frontend_common/nx_archive.h"
 #include "qt_common/qt_common.h"
+#include "yuzu/checklist_dialog.h"
 #include "yuzu/nup_dialogs.h"
+#include "yuzu/nx_metadata_dialog.h"
 #include "yuzu/nx_tools.h"
+#include "yuzu/util/qml_message_box.h"
 
 namespace {
 
@@ -261,120 +243,6 @@ struct Snapshot {
     QString name;
 };
 
-class CropArea final : public QWidget {
-public:
-    CropArea(const QImage& image_, QWidget* parent) : QWidget(parent), image{image_} {
-        const QSize fit = image.size().scaled(360, 360, Qt::KeepAspectRatio);
-        setFixedSize(fit);
-        scale = static_cast<double>(fit.width()) / image.width();
-        side = std::min(image.width(), image.height());
-        center = QPointF(image.width() / 2.0, image.height() / 2.0);
-        setCursor(Qt::SizeAllCursor);
-    }
-
-    void SetZoom(int percent) {
-        side = std::min(image.width(), image.height()) * 100.0 / percent;
-        Clamp();
-    }
-
-    QRect Selection() const {
-        const int s = static_cast<int>(side);
-        const int x = std::clamp(static_cast<int>(center.x() - side / 2.0), 0, image.width() - s);
-        const int y = std::clamp(static_cast<int>(center.y() - side / 2.0), 0, image.height() - s);
-        return QRect(x, y, s, s);
-    }
-
-protected:
-    void paintEvent(QPaintEvent*) override {
-        QPainter painter(this);
-        painter.setRenderHint(QPainter::SmoothPixmapTransform);
-        painter.drawImage(rect(), image);
-        const QRect s = Selection();
-        const QRectF shown(s.x() * scale, s.y() * scale, s.width() * scale, s.height() * scale);
-        QPainterPath outside;
-        outside.addRect(QRectF(rect()));
-        outside.addRect(shown);
-        painter.fillPath(outside, QColor(0, 0, 0, 140));
-        painter.setPen(QPen(Qt::white, 2));
-        painter.drawRect(shown);
-    }
-    void mousePressEvent(QMouseEvent* event) override {
-        last = event->position();
-        pressed = event->position();
-    }
-    void mouseMoveEvent(QMouseEvent* event) override {
-        if ((event->buttons() & Qt::LeftButton) == 0) {
-            return;
-        }
-        center += (event->position() - last) / scale;
-        last = event->position();
-        Clamp();
-    }
-    void mouseReleaseEvent(QMouseEvent* event) override {
-        if (event->position() == pressed) {
-            center = event->position() / scale;
-            Clamp();
-        }
-    }
-
-private:
-    void Clamp() {
-        center.setX(std::clamp(center.x(), side / 2.0, image.width() - side / 2.0));
-        center.setY(std::clamp(center.y(), side / 2.0, image.height() - side / 2.0));
-        update();
-    }
-
-    QImage image;
-    double scale = 1.0;
-    double side = 0.0;
-    QPointF center;
-    QPointF last;
-    QPointF pressed;
-};
-
-std::optional<QRect> ChooseCrop(const QImage& image, QWidget* parent) {
-    QDialog dialog(parent);
-    dialog.setWindowTitle(QObject::tr("Crop Icon"));
-    auto* layout = new QVBoxLayout(&dialog);
-    layout->addWidget(new QLabel(
-        QObject::tr("Click or drag to move the square. Zoom to keep a smaller part."), &dialog));
-    auto* area = new CropArea(image, &dialog);
-    layout->addWidget(area, 0, Qt::AlignCenter);
-    auto* zoom_row = new QHBoxLayout;
-    zoom_row->addWidget(new QLabel(QObject::tr("Zoom:"), &dialog));
-    auto* zoom = new QSlider(Qt::Horizontal, &dialog);
-    zoom->setRange(100, 400);
-    QObject::connect(zoom, &QSlider::valueChanged, area,
-                     [area](int value) { area->SetZoom(value); });
-    zoom_row->addWidget(zoom, 1);
-    layout->addLayout(zoom_row);
-    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    layout->addWidget(buttons);
-    if (dialog.exec() != QDialog::Accepted) {
-        return std::nullopt;
-    }
-    return area->Selection();
-}
-
-QByteArray EncodeIcon(const QImage& source, const QRect& crop, int size) {
-    const QImage scaled =
-        source.copy(crop).scaled(size, size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-    QImage flat(size, size, QImage::Format_RGB32);
-    flat.fill(Qt::black);
-    QPainter painter(&flat);
-    painter.drawImage(0, 0, scaled);
-    painter.end();
-    QByteArray bytes;
-    QBuffer buffer(&bytes);
-    buffer.open(QIODevice::WriteOnly);
-    if (!flat.save(&buffer, "JPEG", 92)) {
-        return {};
-    }
-    return bytes;
-}
-
 }
 
 struct NxTools::Job {
@@ -523,10 +391,10 @@ bool NxTools::Loaded() const {
     if (NxFormatDynamic::Load(error)) {
         return true;
     }
-    QMessageBox::warning(parent_widget, tr("NX Archive"),
-                         tr("The NX tools need nxformat.dll next to the Eglantine "
-                            "executable.\n\n%1")
-                             .arg(QString::fromStdString(error)));
+    QmlMessageBox::warning(parent_widget, tr("NX Archive"),
+                           tr("The NX tools need nxformat.dll next to the Eglantine "
+                              "executable.\n\n%1")
+                               .arg(QString::fromStdString(error)));
     return false;
 #else
     return true;
@@ -554,8 +422,8 @@ void NxTools::ExtractNx(const std::string& archive_path) {
         return;
     }
     if (std::error_code ec; std::filesystem::exists(ToPath(ToUtf8(chosen)), ec)) {
-        QMessageBox::information(parent_widget, title,
-                                 tr("The target directory already exists:\n%1").arg(chosen));
+        QmlMessageBox::information(parent_widget, title,
+                                   tr("The target directory already exists:\n%1").arg(chosen));
         return;
     }
     auto job = std::make_shared<Job>();
@@ -593,8 +461,8 @@ void NxTools::ConvertToNx(const std::string& game_path) {
     const auto output = FrontendCommon::NxArchive::WithNxExtension(ToUtf8(chosen));
     chosen = QString::fromStdString(output);
     if (std::error_code ec; std::filesystem::exists(ToPath(output), ec)) {
-        QMessageBox::warning(parent_widget, title,
-                             tr("The archive already exists:\n%1").arg(chosen));
+        QmlMessageBox::warning(parent_widget, title,
+                               tr("The archive already exists:\n%1").arg(chosen));
         return;
     }
 
@@ -602,42 +470,31 @@ void NxTools::ConvertToNx(const std::string& game_path) {
     case Kind::Package: {
         job->args = {"pack"};
         if (const auto error = job->AddPackage(vfs, source); !error.isEmpty()) {
-            QMessageBox::warning(parent_widget, title, CannotDecrypt(source, error));
+            QmlMessageBox::warning(parent_widget, title, CannotDecrypt(source, error));
             return;
         }
         job->originals.push_back(source);
 
         const auto related = RelatedPackages(vfs, source);
         if (!related.empty()) {
-            QDialog dialog(parent_widget);
-            dialog.setWindowTitle(title);
-            auto* layout = new QVBoxLayout(&dialog);
-            layout->addWidget(
-                new QLabel(tr("Updates and DLC of this game were found in the same folder.\n"
-                              "The checked ones are added to the NX archive:"),
-                           &dialog));
-            auto* list = new QListWidget(&dialog);
+            QStringList names;
             for (const auto& related_path : related) {
-                auto* item = new QListWidgetItem(ToQString(related_path.filename()), list);
-                item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
-                item->setCheckState(Qt::Checked);
+                names.append(ToQString(related_path.filename()));
             }
-            list->setMinimumWidth(560);
-            layout->addWidget(list);
-            auto* buttons =
-                new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-            QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-            QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-            layout->addWidget(buttons);
+            ChecklistDialog dialog(parent_widget, title,
+                                   tr("Updates and DLC of this game were found in the same folder.\n"
+                                      "The checked ones are added to the NX archive:"),
+                                   names, true, QString{}, QSize(600, 0));
             if (dialog.exec() != QDialog::Accepted) {
                 return;
             }
+            const auto checked = dialog.Checked();
             for (std::size_t i = 0; i < related.size(); ++i) {
-                if (list->item(static_cast<int>(i))->checkState() != Qt::Checked) {
+                if (!checked[static_cast<qsizetype>(i)]) {
                     continue;
                 }
                 if (const auto error = job->AddPackage(vfs, related[i]); !error.isEmpty()) {
-                    QMessageBox::warning(parent_widget, title, CannotDecrypt(related[i], error));
+                    QmlMessageBox::warning(parent_widget, title, CannotDecrypt(related[i], error));
                     return;
                 }
                 job->originals.push_back(related[i]);
@@ -659,9 +516,9 @@ void NxTools::ConvertToNx(const std::string& game_path) {
         const auto manifest =
             FrontendCommon::NxArchive::TreeImportManifest(source, manifest_error);
         if (!manifest_error.empty()) {
-            QMessageBox::warning(parent_widget, title,
-                                 tr("This dump cannot be converted:\n%1")
-                                     .arg(QString::fromStdString(manifest_error)));
+            QmlMessageBox::warning(parent_widget, title,
+                                   tr("This dump cannot be converted:\n%1")
+                                       .arg(QString::fromStdString(manifest_error)));
             return;
         }
         if (manifest.empty()) {
@@ -681,8 +538,8 @@ void NxTools::ConvertToNx(const std::string& game_path) {
         if (!job->manifest_dir->isValid() || !manifest_file.open(QIODevice::WriteOnly) ||
             manifest_file.write(manifest.data(), static_cast<qint64>(manifest.size())) !=
                 static_cast<qint64>(manifest.size())) {
-            QMessageBox::warning(parent_widget, title,
-                                 tr("Cannot write the import manifest for this dump."));
+            QmlMessageBox::warning(parent_widget, title,
+                                   tr("Cannot write the import manifest for this dump."));
             return;
         }
         manifest_file.close();
@@ -724,25 +581,26 @@ void NxTools::AddToNx(const std::string& archive_path) {
     const auto platform = Loader::AppLoader_NX::ReadPlatform(
         vfs->OpenFile(archive_path, FileSys::OpenMode::Read), 0);
     if (platform == 0) {
-        QMessageBox::warning(parent_widget, title, tr("This NX archive cannot be read."));
+        QmlMessageBox::warning(parent_widget, title, tr("This NX archive cannot be read."));
         return;
     }
     const bool switch2 = platform == 2;
 
-    QMessageBox choice(QMessageBox::Question, title,
-                       tr("Add an update or DLC to this NX archive. The archive is changed in "
-                          "place; the content it already holds is kept."),
-                       QMessageBox::Cancel, parent_widget);
-    auto* folder_button = choice.addButton(tr("Update Folder..."), QMessageBox::AcceptRole);
-    auto* file_button = choice.addButton(tr("NSP or XCI Files..."), QMessageBox::AcceptRole);
+    QmlMessageBox choice(parent_widget, QmlMessageBox::Icon::Question, title,
+                         tr("Add an update or DLC to this NX archive. The archive is changed in "
+                            "place; the content it already holds is kept."),
+                         QmlMessageBox::Cancel);
+    const int folder_button = choice.AddButton(tr("Update Folder..."), QmlMessageBox::Role::Accept);
+    const int file_button =
+        choice.AddButton(tr("NSP or XCI Files..."), QmlMessageBox::Role::Accept);
     if (switch2) {
-        file_button->setVisible(false);
+        choice.SetButtonVisible(file_button, false);
     }
-    choice.exec();
+    choice.Exec();
 
     auto job = std::make_shared<Job>();
     job->title = tr("Adding to NX");
-    if (choice.clickedButton() == folder_button) {
+    if (choice.ClickedButton() == folder_button) {
         const QString chosen =
             QFileDialog::getExistingDirectory(parent_widget, tr("Select the Update Folder"),
                                               ToQString(ToPath(archive_path).parent_path()));
@@ -757,20 +615,19 @@ void NxTools::AddToNx(const std::string& archive_path) {
         if (QFileInfo(folder + QStringLiteral("/exefs")).isDir()) {
             auto version = VersionFromName(QFileInfo(folder).fileName());
             if (!version) {
-                bool ok = false;
-                const int value = QInputDialog::getInt(
+                const std::optional<int> value = QmlMessageBox::GetInt(
                     parent_widget, title,
                     tr("Version number of this update (for example 196608 for v196608):"), 65536, 1,
-                    std::numeric_limits<int>::max(), 1, &ok);
-                if (!ok) {
+                    std::numeric_limits<int>::max());
+                if (!value) {
                     return;
                 }
-                version = static_cast<u32>(value);
+                version = static_cast<u32>(*value);
             }
             job->args.push_back("--update-version");
             job->args.push_back(std::to_string(*version));
         }
-    } else if (choice.clickedButton() == file_button) {
+    } else if (choice.ClickedButton() == file_button) {
         const QStringList files = QFileDialog::getOpenFileNames(
             parent_widget, tr("Select Updates or DLC"),
             ToQString(ToPath(archive_path).parent_path()), tr("Switch packages (*.nsp *.xci)"));
@@ -781,7 +638,7 @@ void NxTools::AddToNx(const std::string& archive_path) {
         for (const auto& name : files) {
             const auto path = ToPath(ToUtf8(name));
             if (const auto error = job->AddPackage(vfs, path); !error.isEmpty()) {
-                QMessageBox::warning(parent_widget, title, CannotDecrypt(path, error));
+                QmlMessageBox::warning(parent_widget, title, CannotDecrypt(path, error));
                 return;
             }
         }
@@ -808,22 +665,18 @@ void NxTools::RemoveFromNx(const std::string& archive_path) {
                              }
                          });
         !error.isEmpty()) {
-        QMessageBox::warning(parent_widget, title,
-                             tr("This NX archive cannot be read: %1").arg(error));
+        QmlMessageBox::warning(parent_widget, title,
+                               tr("This NX archive cannot be read: %1").arg(error));
         return;
     }
     std::erase_if(snapshots, [](const Snapshot& s) { return s.kind == QStringLiteral("base"); });
     if (snapshots.empty()) {
-        QMessageBox::information(parent_widget, title,
-                                 tr("This NX archive holds no update or DLC to remove."));
+        QmlMessageBox::information(parent_widget, title,
+                                   tr("This NX archive holds no update or DLC to remove."));
         return;
     }
 
-    QDialog dialog(parent_widget);
-    dialog.setWindowTitle(title);
-    auto* layout = new QVBoxLayout(&dialog);
-    layout->addWidget(new QLabel(tr("Select the content to remove from the archive:"), &dialog));
-    auto* list = new QListWidget(&dialog);
+    QStringList labels;
     for (const auto& s : snapshots) {
         QString text = s.kind == QStringLiteral("dlc")
                            ? tr("DLC %1 (v%2)").arg(s.title_id.toUpper(), s.version)
@@ -831,28 +684,22 @@ void NxTools::RemoveFromNx(const std::string& archive_path) {
         if (s.kind == QStringLiteral("dlc") && !s.name.isEmpty()) {
             text += QStringLiteral(" - ") + s.name;
         }
-        auto* item = new QListWidgetItem(text, list);
-        item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
-        item->setCheckState(Qt::Unchecked);
-        item->setData(Qt::UserRole, s.identity);
+        labels.append(text);
     }
-    layout->addWidget(list);
-    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-    buttons->button(QDialogButtonBox::Ok)->setText(tr("Remove"));
-    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    layout->addWidget(buttons);
-    dialog.resize(480, 320);
+    ChecklistDialog dialog(parent_widget, title,
+                           tr("Select the content to remove from the archive:"), labels, false,
+                           tr("Remove"), QSize(480, 320));
     if (dialog.exec() != QDialog::Accepted) {
         return;
     }
+    const auto checked = dialog.Checked();
 
     auto job = std::make_shared<Job>();
     job->title = tr("Removing from NX");
     job->args = {"remove", archive_path};
-    for (int i = 0; i < list->count(); ++i) {
-        if (list->item(i)->checkState() == Qt::Checked) {
-            job->args.push_back(ToUtf8(list->item(i)->data(Qt::UserRole).toString()));
+    for (std::size_t i = 0; i < snapshots.size(); ++i) {
+        if (checked[static_cast<qsizetype>(i)]) {
+            job->args.push_back(ToUtf8(snapshots[i].identity));
         }
     }
     if (job->args.size() == 2) {
@@ -879,8 +726,8 @@ void NxTools::EditNxMetadata(const std::string& archive_path) {
         error = QStringLiteral("no application");
     }
     if (!error.isEmpty()) {
-        QMessageBox::warning(parent_widget, title,
-                             tr("This NX archive cannot be read: %1").arg(error));
+        QmlMessageBox::warning(parent_widget, title,
+                               tr("This NX archive cannot be read: %1").arg(error));
         return;
     }
 
@@ -897,124 +744,25 @@ void NxTools::EditNxMetadata(const std::string& archive_path) {
         loader.ReadOriginalIcon(application_id.toULongLong(nullptr, 16), original_icon);
     }
 
-    QDialog dialog(parent_widget);
-    dialog.setWindowTitle(title);
-    auto* layout = new QVBoxLayout(&dialog);
-    auto* form = new QFormLayout;
     const QString shown_title =
         current_title.empty() ? QFileInfo(QString::fromStdString(archive_path)).completeBaseName()
                               : QString::fromStdString(current_title);
-    auto* name_edit = new QLineEdit(shown_title, &dialog);
     const auto shown_publisher = QString::fromStdString(current_publisher);
-    auto* publisher_edit = new QLineEdit(shown_publisher, &dialog);
-    form->addRow(tr("Title:"), name_edit);
-    form->addRow(tr("Publisher:"), publisher_edit);
-
-    auto* icon_preview = new IconDropZone(128, &dialog);
-    QPixmap shown;
-    if (shown.loadFromData(current_icon.data(), static_cast<uint>(current_icon.size()))) {
-        icon_preview->SetIcon(shown);
-    }
-    auto* choose = new QPushButton(tr("Choose Image..."), &dialog);
-    auto* size_box = new QComboBox(&dialog);
-    size_box->addItem(tr("256 x 256 (default)"), 256);
-    size_box->addItem(tr("512 x 512"), 512);
-    size_box->addItem(tr("1024 x 1024"), 1024);
-    size_box->setToolTip(tr("Size of the icon stored in the archive"));
-    size_box->setEnabled(false);
-    auto* icon_buttons = new QVBoxLayout;
-    icon_buttons->addWidget(choose);
-    icon_buttons->addWidget(size_box);
-    auto* icon_row = new QHBoxLayout;
-    icon_row->addWidget(icon_preview, 0, Qt::AlignTop);
-    icon_row->addLayout(icon_buttons);
-    QByteArray new_icon;
-    QImage source;
-    QRect crop;
-    const auto encode = [&] {
-        if (source.isNull()) {
-            return;
-        }
-        new_icon = EncodeIcon(source, crop, size_box->currentData().toInt());
-        if (new_icon.isEmpty()) {
-            QMessageBox::warning(&dialog, title, tr("This image cannot be converted."));
-            return;
-        }
-        icon_preview->SetIcon(QPixmap::fromImage(source.copy(crop)));
-    };
-    const auto use_image = [&](const QString& path) {
-        QImageReader reader(path);
-        reader.setAutoTransform(true);
-        const QImage image = reader.read();
-        if (image.isNull()) {
-            QMessageBox::warning(&dialog, title, tr("This image cannot be read."));
-            return;
-        }
-        const auto selection = ChooseCrop(image, &dialog);
-        if (!selection) {
-            return;
-        }
-        source = image;
-        crop = *selection;
-        size_box->setEnabled(true);
-        encode();
-    };
-    const auto browse = [&] {
-        const QString path = QFileDialog::getOpenFileName(
-            &dialog, tr("Choose Image"), {}, tr("Images (*.png *.jpg *.jpeg *.bmp *.webp *.gif)"));
-        if (!path.isEmpty()) {
-            use_image(path);
-        }
-    };
-    connect(choose, &QPushButton::clicked, &dialog, browse);
-    connect(icon_preview, &IconDropZone::Clicked, &dialog, browse);
-    connect(icon_preview, &IconDropZone::FileDropped, &dialog, use_image);
-    connect(size_box, &QComboBox::currentIndexChanged, &dialog, encode);
-    QPixmap original;
-    if (!original_icon.empty() &&
-        (original.loadFromData(original_icon.data(), static_cast<uint>(original_icon.size()),
-                               "JPEG") ||
-         original.loadFromData(original_icon.data(), static_cast<uint>(original_icon.size()),
-                               "PNG"))) {
-        auto* restore = new QPushButton(tr("Restore Original Image"), &dialog);
-        icon_buttons->addWidget(restore);
-        connect(restore, &QPushButton::clicked, &dialog, [&] {
-            source = {};
-            size_box->setEnabled(false);
-            new_icon = original_icon == current_icon
-                           ? QByteArray{}
-                           : QByteArray(reinterpret_cast<const char*>(original_icon.data()),
-                                        static_cast<qsizetype>(original_icon.size()));
-            icon_preview->SetIcon(original);
-        });
-    }
-    icon_buttons->addStretch();
-    icon_row->addStretch();
-    form->addRow(tr("Icon:"), icon_row);
-    layout->addLayout(form);
-    layout->addWidget(
-        new QLabel(tr("The new title and icon are shown in every language. The game itself is not "
-                      "changed."),
-                   &dialog));
-
-    auto* buttons =
-        new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
-    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    layout->addWidget(buttons);
-    dialog.resize(520, 0);
+    NxMetadataDialog dialog(parent_widget, title, shown_title, shown_publisher, current_icon,
+                            original_icon);
     if (dialog.exec() != QDialog::Accepted) {
         return;
     }
+    const QByteArray new_icon = dialog.NewIcon();
 
     auto job = std::make_shared<Job>();
     job->title = tr("Editing NX metadata");
     job->args = {"set-metadata", archive_path, ToUtf8(application_id)};
-    const auto name = name_edit->text().trimmed();
+    const auto name = dialog.Name();
     if (FrontendCommon::NxArchive::IsTitleEdit(ToUtf8(name), ToUtf8(shown_title.trimmed()))) {
         job->args.push_back("title=" + name.toStdString());
     }
-    const auto publisher = publisher_edit->text().trimmed();
+    const auto publisher = dialog.Publisher();
     if (!publisher.isEmpty() && publisher != shown_publisher.trimmed()) {
         job->args.push_back("publisher=" + publisher.toStdString());
     }
@@ -1023,7 +771,7 @@ void NxTools::EditNxMetadata(const std::string& archive_path) {
                                                           QStringLiteral("/eglantine-icon-XXXXXX"));
         if (!job->icon_file->open() || job->icon_file->write(new_icon) != new_icon.size() ||
             !job->icon_file->flush()) {
-            QMessageBox::warning(parent_widget, title, tr("The icon cannot be saved."));
+            QmlMessageBox::warning(parent_widget, title, tr("The icon cannot be saved."));
             return;
         }
         job->icon_file->close();
@@ -1162,11 +910,10 @@ void NxTools::ReplyOriginal(Job& job, const QString& text) {
     } else {
         label = tr("Move the original game to the Recycle Bin:\n%1").arg(names.front());
     }
-    QMessageBox box(QMessageBox::Information, job.title, text,
-                    QMessageBox::Ok | QMessageBox::Cancel, parent_widget);
-    auto* remove = new QCheckBox(label, &box);
-    box.setCheckBox(remove);
-    if (box.exec() != QMessageBox::Ok || !remove->isChecked()) {
+    QmlMessageBox box(parent_widget, QmlMessageBox::Icon::Information, job.title, text,
+                      QmlMessageBox::Ok | QmlMessageBox::Cancel);
+    box.SetCheckBox(label);
+    if (box.StandardButtonOf(box.Exec()) != QmlMessageBox::Ok || !box.IsChecked()) {
         emit ArchivesChanged();
         return;
     }
@@ -1190,12 +937,12 @@ void NxTools::ReplyOriginal(Job& job, const QString& text) {
             }
         }
         if (failed.isEmpty() ||
-            QMessageBox::warning(parent_widget, job.title,
-                                 tr("The following originals could not be moved to the Recycle Bin.") +
-                                     QStringLiteral("\n\n") +
-                                     errors.join(QStringLiteral("\n\n")),
-                                 QMessageBox::Retry | QMessageBox::Cancel,
-                                 QMessageBox::Cancel) != QMessageBox::Retry) {
+            QmlMessageBox::warning(
+                parent_widget, job.title,
+                tr("The following originals could not be moved to the Recycle Bin.") +
+                    QStringLiteral("\n\n") + errors.join(QStringLiteral("\n\n")),
+                QmlMessageBox::Retry | QmlMessageBox::Cancel,
+                QmlMessageBox::Cancel) != QmlMessageBox::Retry) {
             break;
         }
         names = std::move(failed);
@@ -1250,11 +997,11 @@ void NxTools::Finished(std::shared_ptr<Job> job, int code, QString error) {
                     tr("Already in the archive: %1").arg(job->skipped.join(QStringLiteral(", ")));
         }
         if (job->warnings.isEmpty()) {
-            QMessageBox::information(parent_widget, job->title, text);
+            QmlMessageBox::information(parent_widget, job->title, text);
         } else {
-            QMessageBox::warning(parent_widget, job->title,
-                                 text + QStringLiteral("\n\n") +
-                                     job->warnings.join(QLatin1Char('\n')));
+            QmlMessageBox::warning(parent_widget, job->title,
+                                   text + QStringLiteral("\n\n") +
+                                       job->warnings.join(QLatin1Char('\n')));
         }
         if (!archive_write) {
             emit ArchivesChanged();
@@ -1263,7 +1010,7 @@ void NxTools::Finished(std::shared_ptr<Job> job, int code, QString error) {
     }
     case NXFORMAT_CANCELLED:
         if (changed) {
-            QMessageBox::information(parent_widget, job->title, tr("Cancelled.") + kept);
+            QmlMessageBox::information(parent_widget, job->title, tr("Cancelled.") + kept);
         } else if (job->args.front() == "extract") {
             std::error_code ec;
             const bool kept_files = std::filesystem::exists(ToPath(job->args[2]), ec);
@@ -1277,30 +1024,30 @@ void NxTools::Finished(std::shared_ptr<Job> job, int code, QString error) {
             } else {
                 text = tr("Cancelled. The partial extraction was removed.");
             }
-            QMessageBox::information(parent_widget, job->title, text);
+            QmlMessageBox::information(parent_widget, job->title, text);
         } else {
-            QMessageBox::information(parent_widget, job->title,
-                                     tr("Cancelled. Nothing was changed on disk."));
+            QmlMessageBox::information(parent_widget, job->title,
+                                       tr("Cancelled. Nothing was changed on disk."));
         }
         break;
     default: {
         if (job->CanRetryWithoutRecipe(error)) {
-            const auto answer = QMessageBox::question(
+            const auto answer = QmlMessageBox::question(
                 parent_widget, job->title,
                 tr("The operation failed because the rebuild recipe could not be kept:\n%1\n\n"
                    "Try again without the recipe? The game still runs from the NX archive, but "
                    "the original package cannot be rebuilt exactly from it.")
                         .arg(error) +
                     kept,
-                QMessageBox::Retry | QMessageBox::Cancel, QMessageBox::Retry);
-            if (answer == QMessageBox::Retry) {
+                QmlMessageBox::Retry | QmlMessageBox::Cancel, QmlMessageBox::Retry);
+            if (answer == QmlMessageBox::Retry) {
                 job->PrepareRetryWithoutRecipe();
                 Start(std::move(job));
                 break;
             }
         } else {
-            QMessageBox::warning(parent_widget, job->title,
-                                 tr("The operation failed:\n%1").arg(error) + kept);
+            QmlMessageBox::warning(parent_widget, job->title,
+                                   tr("The operation failed:\n%1").arg(error) + kept);
         }
         break;
     }

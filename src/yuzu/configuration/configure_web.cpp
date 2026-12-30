@@ -19,6 +19,16 @@
 ConfigureWeb::ConfigureWeb(QWidget* parent)
     : QmlTab(nullptr, parent), m_rng{QRandomGenerator::system()} {
     setAccessibleName(tr("Web"));
+    AddSearchItem(tr("Web Service Username"), tr("Eglantine Web Service"),
+                  tr("Multiplayer lobby account username"));
+    AddSearchItem(tr("Web Service Token"), tr("Eglantine Web Service"),
+                  tr("Multiplayer lobby account token"));
+    if (discordAvailable()) {
+        AddSearchItem(tr("Show Current Game in your Discord Status"), tr("Discord Presence"),
+                      tr("Discord Rich Presence"));
+    }
+    AddSearchItem(tr("SteamGridDB API Key"), tr("SteamGridDB"),
+                  tr("API key used to fetch game banners and icons"));
     Expose(QStringLiteral("page"), this);
     LoadQml(QUrl(QStringLiteral("qrc:/qml/ConfigureWeb.qml")));
     SetConfiguration();

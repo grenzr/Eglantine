@@ -4664,9 +4664,6 @@ Result KPageTableBase::UnmapPhysicalMemory(KProcessAddress address, size_t size)
 
     const KProcessAddress last_address = address + size - 1;
 
-    KProcessAddress map_start_address = 0;
-    KProcessAddress map_last_address = 0;
-
     KProcessAddress cur_address;
     size_t mapped_size;
     size_t num_allocator_blocks = 0;
@@ -4689,10 +4686,7 @@ Result KPageTableBase::UnmapPhysicalMemory(KProcessAddress address, size_t size)
             if (is_normal) {
                 R_UNLESS(info.GetAttribute() == KMemoryAttribute::None, ResultInvalidCurrentMemory);
 
-                if (map_start_address == 0) {
-                    map_start_address = cur_address;
-                }
-                map_last_address =
+                const KProcessAddress map_last_address =
                     (last_address >= info.GetLastAddress()) ? info.GetLastAddress() : last_address;
 
                 if (info.GetAddress() < GetInteger(address)) {
@@ -4723,12 +4717,6 @@ Result KPageTableBase::UnmapPhysicalMemory(KProcessAddress address, size_t size)
     R_TRY(allocator_result);
 
     KScopedPageTableUpdater updater(this);
-
-    const KPageProperties sep_properties = {KMemoryPermission::None, false, false,
-                                            DisableMergeAttribute::None};
-    R_TRY(this->Operate(updater.GetPageList(), map_start_address,
-                        (map_last_address + 1 - map_start_address) / PageSize, 0, false,
-                        sep_properties, OperationType::Separate, false));
 
     cur_address = address;
 
@@ -4925,9 +4913,6 @@ Result KPageTableBase::Operate(PageLinkedList* page_list, KProcessAddress virt_a
 
         R_SUCCEED();
     }
-    case OperationType::Separate: {
-        R_SUCCEED();
-    }
     case OperationType::ChangePermissions:
     case OperationType::ChangePermissionsAndRefresh:
     case OperationType::ChangePermissionsAndRefreshAndFlush: {
@@ -4976,10 +4961,7 @@ Result KPageTableBase::Operate(PageLinkedList* page_list, KProcessAddress virt_a
 }
 
 void KPageTableBase::FinalizeUpdate(PageLinkedList* page_list) {
-    while (page_list->Peek()) {
-        [[maybe_unused]] auto page = page_list->Pop();
-
-    }
+    ASSERT_MSG(page_list->Peek() == nullptr, "Page table pages are not allocated in guest memory");
 }
 
 }

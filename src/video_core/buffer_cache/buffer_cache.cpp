@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "video_core/buffer_cache/buffer_cache_base.h"
-#include "video_core/control/channel_state_cache.inc"
+#include "video_core/channel_state_cache.inc"
 
 namespace VideoCommon {
 

@@ -14,6 +14,7 @@
 
 #include "common/scope_exit.h"
 #include "common/settings.h"
+#include "common/switches.h"
 #include "video_core/host1x/ffmpeg.h"
 #include "video_core/host1x/nx2_video_decoder.h"
 
@@ -504,7 +505,7 @@ TEST_CASE("Nx2 video host GPU probe keeps a host GPU that rejects a later packet
 }
 
 TEST_CASE("Nx2 video decodes on the CPU even with GPU video decoding", "[nx2_video]") {
-    if (std::getenv("EDEN_NX2_VIDEO_GPU") != nullptr) {
+    if (Common::Switch::Get("EDEN_NX2_VIDEO_GPU") != nullptr) {
         SKIP("EDEN_NX2_VIDEO_GPU is set");
     }
     Decoder decoder{Settings::NvdecEmulation::Gpu, Fault::None, Avc()};

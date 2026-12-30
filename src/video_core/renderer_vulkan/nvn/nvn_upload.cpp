@@ -20,6 +20,7 @@
 
 #include "common/frame_stats.h"
 #include "common/cityhash.h"
+#include "common/switches.h"
 #include "common/thread.h"
 #include "video_core/nvn/guest_memory.h"
 #include "video_core/renderer_vulkan/nvn/nvn_upload.h"
@@ -352,7 +353,7 @@ void DecodeBlocks(const HostFormat& host, const BlockInfo& block, std::span<cons
 
 static void DumpDecodedLevel(const Storage& s, const UploadPlan& plan, const UploadPiece& piece,
                              const u8* rgba) {
-    static const char* const directory = std::getenv("EDEN_NX2_NVN_DUMP_ASTC");
+    static const char* const directory = Common::Switch::Get("EDEN_NX2_NVN_DUMP_ASTC");
     static std::atomic<u32> written{0};
     if (directory == nullptr || *directory == 0 || plan.decode != UploadPlan::Decode::Astc ||
         piece.level != 0 || piece.layer != 0 || piece.width < 256 || piece.slices != 1 ||

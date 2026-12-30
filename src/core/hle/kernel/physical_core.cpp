@@ -14,12 +14,12 @@
 #include "common/progress_counter.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
+#include "common/switches.h"
 #include "core/core.h"
 #include "core/core_timing.h"
 #include "core/debugger/debugger.h"
 #include "core/debugger/det_log.h"
 #include "core/debugger/trace_hooks.h"
-#include "core/det_mode.h"
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/kernel/k_scheduler.h"
 #include "core/hle/kernel/k_thread.h"
@@ -34,10 +34,7 @@
 namespace Kernel {
 
 PhysicalCore::PhysicalCore(KernelCore& kernel, std::size_t core_index)
-    : m_core_index{core_index}
-{
-    m_is_single_core = !kernel.IsMulticore();
-}
+    : m_core_index{core_index} {}
 PhysicalCore::~PhysicalCore() = default;
 
 void PhysicalCore::RunThread(KernelCore& kernel, Kernel::KThread* thread) {
@@ -103,16 +100,12 @@ void PhysicalCore::RunThread(KernelCore& kernel, Kernel::KThread* thread) {
                 const bool slice = Core::Det::g_slices_requested &&
                                    Core::Det::SliceTraceWanted(
                                        system.CoreTiming().GetGlobalTimeNs().count());
-                const u64 cycles_before = slice ? system.CoreTiming().ExecutedCycles() : 0;
-                const s64 downcount_before = system.CoreTiming().GetDowncount();
                 hr = interface->RunThread(thread);
                 if (slice) {
                     Kernel::Svc::ThreadContext context{};
                     interface->GetContext(context);
-                    Core::Det::OnSlice(system, m_core_index, thread->GetThreadId(),
-                                       system.CoreTiming().ExecutedCycles() - cycles_before,
-                                       context.pc, context.lr, static_cast<u64>(hr),
-                                       downcount_before);
+                    Core::Det::OnSlice(system, m_core_index, thread->GetThreadId(), context.pc,
+                                       context.lr, static_cast<u64>(hr));
                 }
             }
 
@@ -194,7 +187,7 @@ void PhysicalCore::RunThread(KernelCore& kernel, Kernel::KThread* thread) {
             return;
         }
 
-        if (interrupt || m_is_single_core) {
+        if (interrupt) {
             return;
         }
     }
@@ -259,7 +252,7 @@ void PhysicalCore::LogBacktrace(KernelCore& kernel) {
 void PhysicalCore::Idle(KernelCore& kernel) {
     const Common::FrameStats::GuestIdleScope idle{m_core_index};
     static const long long spin_setting = [] {
-        const char* text = std::getenv("EDEN_NX2_IDLE_SPIN_US");
+        const char* text = Common::Switch::Get("EDEN_NX2_IDLE_SPIN_US");
         return text ? std::strtoll(text, nullptr, 10) : -1LL;
     }();
     long long spin_us = spin_setting;
@@ -308,12 +301,7 @@ bool PhysicalCore::IsInterrupted() const {
 }
 
 void PhysicalCore::Interrupt() {
-    if (m_is_single_core && Core::Det::ModeActive() && !Core::Det::OnCpuThread()) {
-        Core::Det::OnHostInterrupt(m_core_index);
-        return;
-    }
-
-    bool notify;
+    bool notify = false;
     {
         std::scoped_lock lk{m_guard};
 

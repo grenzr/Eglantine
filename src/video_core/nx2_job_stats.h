@@ -16,6 +16,7 @@
 
 #include "common/common_types.h"
 #include "common/logging.h"
+#include "common/switches.h"
 
 namespace VideoCommon::Nx2JobStats {
 
@@ -32,7 +33,7 @@ inline constexpr std::array<const char*, static_cast<size_t>(Kind::Count)> names
     "front drain on map/unmap"};
 
 [[nodiscard]] inline bool Enabled() {
-    static const bool enabled = std::getenv("EDEN_NX2_GPU_JOB_STATS") != nullptr;
+    static const bool enabled = Common::Switch::Get("EDEN_NX2_GPU_JOB_STATS") != nullptr;
     return enabled;
 }
 
@@ -112,7 +113,7 @@ inline constexpr std::array<const char*, static_cast<size_t>(CondReason::Count)>
     "not dirty", "accepted"};
 inline std::array<std::atomic<u64>, static_cast<size_t>(CondReason::Count)> cond_reasons;
 [[nodiscard]] inline bool CondStatsEnabled() {
-    static const bool enabled = std::getenv("EDEN_NX2_COND_STATS") != nullptr;
+    static const bool enabled = Common::Switch::Get("EDEN_NX2_COND_STATS") != nullptr;
     return enabled;
 }
 inline void CondNote(CondReason reason) {

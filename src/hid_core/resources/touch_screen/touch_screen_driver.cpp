@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include "common/galaxy_mouse.h"
 #include "common/settings.h"
 #include "core/frontend/emu_window.h"
 #include "hid_core/hid_core.h"
@@ -93,6 +94,46 @@ Result TouchDriver::WaitForInput() {
             touch_entry.finger = active_fingers[id].id;
             touch_entry.attribute.raw = active_fingers[id].attribute.raw;
         }
+    }
+    f32 gtx = 0.5f;
+    f32 gty = 0.5f;
+    bool gtp = false;
+    const bool galaxy_touch_avail =
+        Common::Input::GalaxyMouseModule::Instance().GetHandheldTouchPointer(gtx, gty, gtp);
+    if (active_fingers_count == 0) {
+        if (galaxy_touch_avail && gtp) {
+            const u16 tx = static_cast<u16>(std::clamp(gtx, 0.0f, 1.0f) *
+                                            static_cast<f32>(TouchSensorWidth - 1));
+            const u16 ty = static_cast<u16>(std::clamp(gty, 0.0f, 1.0f) *
+                                            static_cast<f32>(TouchSensorHeight - 1));
+            touch_status.entry_count = 1;
+            auto& touch_entry = touch_status.states[0];
+            touch_entry.position = {.x = tx, .y = ty};
+            touch_entry.diameter_x = Settings::values.touchscreen.diameter_x;
+            touch_entry.diameter_y = Settings::values.touchscreen.diameter_y;
+            touch_entry.rotation_angle = Settings::values.touchscreen.rotation_angle;
+            touch_entry.finger = 0;
+            touch_entry.attribute.raw = 0;
+            if (!galaxy_touch_was_pressed) {
+                touch_entry.attribute.start_touch.Assign(1);
+            }
+            galaxy_touch_was_pressed = true;
+            galaxy_touch_last_x = tx;
+            galaxy_touch_last_y = ty;
+        } else if (galaxy_touch_was_pressed) {
+            touch_status.entry_count = 1;
+            auto& touch_entry = touch_status.states[0];
+            touch_entry.position = {.x = galaxy_touch_last_x, .y = galaxy_touch_last_y};
+            touch_entry.diameter_x = Settings::values.touchscreen.diameter_x;
+            touch_entry.diameter_y = Settings::values.touchscreen.diameter_y;
+            touch_entry.rotation_angle = Settings::values.touchscreen.rotation_angle;
+            touch_entry.finger = 0;
+            touch_entry.attribute.raw = 0;
+            touch_entry.attribute.end_touch.Assign(1);
+            galaxy_touch_was_pressed = false;
+        }
+    } else {
+        galaxy_touch_was_pressed = false;
     }
     return ResultSuccess;
 }

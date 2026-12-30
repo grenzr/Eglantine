@@ -27,7 +27,7 @@ Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: 140
             color: theme.base
-            radius: 8
+            radius: theme.controlRadius
             border.width: 1
             border.color: theme.mid
             clip: true
@@ -57,7 +57,7 @@ Rectangle {
                             padding: 0
                             hoverEnabled: true
                             background: Rectangle {
-                                radius: 6
+                                radius: theme.compactRadius
                                 color: sentReports.selectedId === row.modelData.id
                                        ? theme.highlight
                                        : (row.hovered ? theme.midlight : "transparent")
@@ -122,7 +122,7 @@ Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
             color: theme.base
-            radius: 8
+            radius: theme.controlRadius
             border.width: 1
             border.color: theme.mid
             clip: true
@@ -175,7 +175,7 @@ Rectangle {
                 Rectangle {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    radius: 6
+                    radius: theme.compactRadius
                     color: theme.window
                     border.width: 1
                     border.color: theme.mid
@@ -203,7 +203,7 @@ Rectangle {
 
                                     width: messagesColumn.width
                                     implicitHeight: messageLayout.implicitHeight + 16
-                                    radius: 8
+                                    radius: theme.controlRadius
                                     color: messageRow.modelData.author === "maintainer"
                                            ? theme.alternateBase : theme.base
                                     border.width: 1
@@ -288,7 +288,7 @@ Rectangle {
                     font.pixelSize: theme.fontSize
                     background: Rectangle {
                         color: theme.window
-                        radius: 6
+                        radius: theme.compactRadius
                         border.width: 1
                         border.color: replyArea.activeFocus ? theme.highlight : theme.mid
                     }

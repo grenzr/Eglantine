@@ -6,7 +6,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "common/game_ids.h"
-#include "core/hle/service/filesystem/fsp/fs_read_timing.h"
+#include "core/hle/service/filesystem.h"
 #include "core/hle/service/nx2_movie_pacing.h"
 #include "core/hle/service/nx2_video_input_queue.h"
 

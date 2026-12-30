@@ -385,7 +385,16 @@ void ApplyRoundedCorners(QWidget* window) {
 
 }
 
+namespace {
+int active_decorations{};
+constexpr char DecorationActiveProperty[] = "eglantineWindowDecorationActive";
+}
+
 WindowDecoration::WindowDecoration(QObject* parent) : QObject{parent} {
+    ++active_decorations;
+    if (qApp != nullptr) {
+        qApp->setProperty(DecorationActiveProperty, true);
+    }
     qApp->installEventFilter(this);
 #ifdef _WIN32
     qApp->installNativeEventFilter(this);
@@ -393,6 +402,10 @@ WindowDecoration::WindowDecoration(QObject* parent) : QObject{parent} {
 }
 
 WindowDecoration::~WindowDecoration() {
+    --active_decorations;
+    if (active_decorations == 0 && qApp != nullptr) {
+        qApp->setProperty(DecorationActiveProperty, false);
+    }
 #ifdef _WIN32
     if (qApp != nullptr) {
         qApp->removeNativeEventFilter(this);
@@ -487,8 +500,8 @@ bool WindowDecoration::nativeEventFilter(const QByteArray& event_type, void* mes
 #endif
 }
 
-bool WindowDecoration::CanDecorate(QWidget* window) const {
-    if (!UISettings::values.custom_window_decoration.GetValue()) {
+bool WindowChrome::CanDecorate(QWidget* window) {
+    if (window == nullptr || !UISettings::values.custom_window_decoration.GetValue()) {
         return false;
     }
     if (!window->isWindow() || window->property(DecorationProperty).toBool()) {
@@ -522,6 +535,14 @@ bool WindowDecoration::CanDecorate(QWidget* window) const {
     return true;
 }
 
+bool WindowChrome::IsDecorated(const QWidget* window) {
+    return window != nullptr && window->property(DecorationProperty).toBool();
+}
+
+bool WindowDecoration::CanDecorate(QWidget* window) const {
+    return WindowChrome::CanDecorate(window);
+}
+
 void WindowDecoration::Decorate(QWidget* window) {
     WindowChrome::MarkDecorated(window);
 #ifndef _WIN32
@@ -533,11 +554,18 @@ void WindowDecoration::Decorate(QWidget* window) {
 
     QMargins margins = window->layout()->contentsMargins();
     margins.setTop(margins.top() + bar_height);
+    margins.setLeft(margins.left() + TitleBarCornerRadius);
+    margins.setRight(margins.right() + TitleBarCornerRadius);
+    margins.setBottom(margins.bottom() + TitleBarCornerRadius);
     window->layout()->setContentsMargins(margins);
 
     if (window->height() > 0 && window->minimumHeight() == window->maximumHeight()) {
-        window->setMinimumHeight(window->minimumHeight() + bar_height);
-        window->setMaximumHeight(window->maximumHeight() + bar_height);
+        window->setMinimumHeight(window->minimumHeight() + bar_height + TitleBarCornerRadius);
+        window->setMaximumHeight(window->maximumHeight() + bar_height + TitleBarCornerRadius);
+    }
+    if (window->width() > 0 && window->minimumWidth() == window->maximumWidth()) {
+        window->setMinimumWidth(window->minimumWidth() + 2 * TitleBarCornerRadius);
+        window->setMaximumWidth(window->maximumWidth() + 2 * TitleBarCornerRadius);
     }
 
     UpdateTitleBarGeometry(window);
@@ -568,6 +596,16 @@ bool WindowDecoration::eventFilter(QObject* watched, QEvent* event) {
         return true;
     }
     switch (event->type()) {
+    case QEvent::ChildAdded:
+        if (widget != nullptr && widget->isWindow() &&
+            !widget->testAttribute(Qt::WA_DontShowOnScreen) &&
+            !widget->property("eglantineSkipWindowDecoration").toBool() &&
+            (widget->windowType() == Qt::Window || widget->windowType() == Qt::Dialog) &&
+            !widget->windowFlags().testFlag(Qt::FramelessWindowHint) &&
+            !widget->windowFlags().testFlag(Qt::BypassWindowManagerHint)) {
+            WindowChrome::PrepareWindow(widget);
+        }
+        break;
     case QEvent::Polish:
         if (widget != nullptr) {
             if (decorated) {

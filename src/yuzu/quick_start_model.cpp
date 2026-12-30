@@ -8,29 +8,13 @@
 
 #include <QCoreApplication>
 #include <QDir>
-#include <QDirIterator>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QLocale>
 #include <QPointer>
-#include <QSet>
 #include <QWidget>
 
-#include "common/fs/path_util.h"
 #include "qt_common/config/uisettings.h"
-
-namespace {
-
-QStringList LanguageSearchDirectories() {
-    const QString user_lang_dir = QString::fromStdString(
-                                      Common::FS::GetEdenPathString(Common::FS::EdenPath::ConfigDir)) +
-                                  QStringLiteral("/languages");
-    const QString exe_lang_dir =
-        QCoreApplication::applicationDirPath() + QStringLiteral("/languages");
-    return {user_lang_dir, exe_lang_dir, QStringLiteral(":/languages")};
-}
-
-}
+#include "yuzu/util/util.h"
 
 QuickStartModel::QuickStartModel(QuickStartSetup setup_, QWidget* window_, QObject* parent)
     : QObject{parent}, setup{std::move(setup_)}, window{window_} {
@@ -80,35 +64,9 @@ QVariantList QuickStartModel::themes() const {
 
 QVariantList QuickStartModel::languages() const {
     QVariantList list;
-    list.push_back(QVariantMap{{QStringLiteral("text"), tr("<System>")},
-                               {QStringLiteral("value"), QString{}}});
-    list.push_back(QVariantMap{{QStringLiteral("text"), tr("English")},
-                               {QStringLiteral("value"), QStringLiteral("en")}});
-    QSet<QString> seen_locales;
-    seen_locales.insert(QStringLiteral("en"));
-    for (const QString& dir_path : LanguageSearchDirectories()) {
-        if (!dir_path.startsWith(QLatin1Char{':'}) && !QDir(dir_path).exists()) {
-            continue;
-        }
-        QDirIterator it(dir_path, {QStringLiteral("*.qm")}, QDir::Files);
-        while (it.hasNext()) {
-            it.next();
-            const QString locale = it.fileInfo().completeBaseName();
-            if (seen_locales.contains(locale)) {
-                continue;
-            }
-            const QLocale loc(locale);
-            if (loc.language() == QLocale::C) {
-                continue;
-            }
-            seen_locales.insert(locale);
-            list.push_back(QVariantMap{
-                {QStringLiteral("text"),
-                 QStringLiteral("%1 (%2)")
-                     .arg(QLocale::languageToString(loc.language()),
-                          QLocale::territoryToString(loc.territory()))},
-                {QStringLiteral("value"), locale}});
-        }
+    for (const auto& language : AvailableLanguages(tr("<System>"), tr("English"))) {
+        list.push_back(QVariantMap{{QStringLiteral("text"), language.name},
+                                   {QStringLiteral("value"), language.locale}});
     }
     return list;
 }

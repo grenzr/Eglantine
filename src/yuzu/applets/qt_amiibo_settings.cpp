@@ -6,16 +6,19 @@
 
 #include <algorithm>
 #include <thread>
+#include <QBuffer>
+#include <QByteArray>
+#include <QImage>
+#include <QUrl>
 #include <fmt/ranges.h>
 #include <nlohmann/json.hpp>
 
 #include "common/assert.h"
 #include "common/string_util.h"
-#include "core/hle/service/nfc/common/device.h"
-#include "core/hle/service/nfp/nfp_result.h"
+#include "core/hle/service/nfc.h"
+#include "core/hle/service/nfp.h"
 #include "input_common/drivers/virtual_amiibo.h"
 #include "input_common/main.h"
-#include "ui_qt_amiibo_settings.h"
 #include "web_service/web_result.h"
 #ifdef ENABLE_WEB_SERVICE
 #include "web_service/web_backend.h"
@@ -27,14 +30,16 @@ QtAmiiboSettingsDialog::QtAmiiboSettingsDialog(QWidget* parent,
                                                Core::Frontend::CabinetParameters parameters_,
                                                InputCommon::InputSubsystem* input_subsystem_,
                                                std::shared_ptr<Service::NFC::NfcDevice> nfp_device_)
-    : QDialog(parent), ui(std::make_unique<Ui::QtAmiiboSettingsDialog>()),
-      input_subsystem{input_subsystem_}, nfp_device{std::move(nfp_device_)},
+    : QmlDialog(parent), input_subsystem{input_subsystem_}, nfp_device{std::move(nfp_device_)},
       parameters(std::move(parameters_)) {
-    ui->setupUi(this);
+    setObjectName(QStringLiteral("amiiboSettingsDialog"));
+    setWindowTitle(tr("Amiibo Settings"));
+    game_id_label = tr("Game Id");
 
     LoadInfo();
 
-    resize(0, 0);
+    Expose(QStringLiteral("amiibo"), this);
+    LoadQml(QUrl{QStringLiteral("qrc:/qml/AmiiboSettings.qml")});
 }
 
 QtAmiiboSettingsDialog::~QtAmiiboSettingsDialog() = default;
@@ -47,7 +52,41 @@ int QtAmiiboSettingsDialog::exec() {
 }
 
 std::string QtAmiiboSettingsDialog::GetName() const {
-    return ui->amiiboCustomNameValue->text().toStdString();
+    return custom_name.toStdString();
+}
+
+QString QtAmiiboSettingsDialog::creationDate() const {
+    return creation_date_.toString(QStringLiteral("dd/MM/yyyy"));
+}
+
+QString QtAmiiboSettingsDialog::modificationDate() const {
+    return modification_date_.toString(QStringLiteral("dd/MM/yyyy"));
+}
+
+void QtAmiiboSettingsDialog::setCustomName(const QString& value) {
+    const QString clipped = value.left(10);
+    if (names_read_only || custom_name == clipped) {
+        return;
+    }
+    custom_name = clipped;
+    emit changed();
+}
+
+void QtAmiiboSettingsDialog::setOwner(const QString& value) {
+    const QString clipped = value.left(10);
+    if (names_read_only || owner_ == clipped) {
+        return;
+    }
+    owner_ = clipped;
+    emit changed();
+}
+
+void QtAmiiboSettingsDialog::setFilePath(const QString& value) {
+    if (file_path == value) {
+        return;
+    }
+    file_path = value;
+    emit changed();
 }
 
 void QtAmiiboSettingsDialog::LoadInfo() {
@@ -66,8 +105,7 @@ void QtAmiiboSettingsDialog::LoadInfo() {
     LoadAmiiboData();
     LoadAmiiboGameInfo();
 
-    ui->amiiboDirectoryValue->setText(
-        QString::fromStdString(input_subsystem->GetVirtualAmiibo()->GetLastFilePath()));
+    file_path = QString::fromStdString(input_subsystem->GetVirtualAmiibo()->GetLastFilePath());
 
     SetSettingsDescription();
     is_initialized = true;
@@ -78,8 +116,8 @@ void QtAmiiboSettingsDialog::LoadAmiiboInfo() {
     const auto model_result = nfp_device->GetModelInfo(model_info);
 
     if (model_result.IsFailure()) {
-        ui->amiiboImageLabel->setVisible(false);
-        ui->amiiboInfoGroup->setVisible(false);
+        image_visible = false;
+        info_visible = false;
         return;
     }
 
@@ -89,11 +127,11 @@ void QtAmiiboSettingsDialog::LoadAmiiboInfo() {
                     model_info.series);
 
     LOG_DEBUG(Frontend, "Loading amiibo id {}", amiibo_id);
-    ui->amiiboImageLabel->setVisible(false);
-    ui->amiiboInfoGroup->setVisible(false);
+    image_visible = false;
+    info_visible = false;
 }
 
-void QtAmiiboSettingsDialog::LoadAmiiboApiInfo(std::string_view amiibo_id) {
+void QtAmiiboSettingsDialog::LoadAmiiboApiInfo([[maybe_unused]] std::string_view amiibo_id) {
 #ifdef ENABLE_WEB_SERVICE
     WebService::Client client{"https://amiiboapi.com", {}, {}};
     WebService::Client image_client{"https://raw.githubusercontent.com", {}, {}};
@@ -101,8 +139,8 @@ void QtAmiiboSettingsDialog::LoadAmiiboApiInfo(std::string_view amiibo_id) {
 
     const auto amiibo_json = client.GetJson(url_path, true).returned_data;
     if (amiibo_json.empty()) {
-        ui->amiiboImageLabel->setVisible(false);
-        ui->amiiboInfoGroup->setVisible(false);
+        image_visible = false;
+        info_visible = false;
         return;
     }
 
@@ -117,27 +155,33 @@ void QtAmiiboSettingsDialog::LoadAmiiboApiInfo(std::string_view amiibo_id) {
     parsed_amiibo_json_json.at("image").get_to(amiibo_image_url);
     parsed_amiibo_json_json.at("type").get_to(amiibo_type);
 
-    ui->amiiboSeriesValue->setText(QString::fromStdString(amiibo_series));
-    ui->amiiboNameValue->setText(QString::fromStdString(amiibo_name));
-    ui->amiiboTypeValue->setText(QString::fromStdString(amiibo_type));
+    series_ = QString::fromStdString(amiibo_series);
+    amiibo_name_ = QString::fromStdString(amiibo_name);
+    type_ = QString::fromStdString(amiibo_type);
 
     if (amiibo_image_url.size() < 34) {
-        ui->amiiboImageLabel->setVisible(false);
+        image_visible = false;
+        return;
     }
 
     const auto image_url_path = amiibo_image_url.substr(34, amiibo_image_url.size() - 34);
     const auto image_data = image_client.GetImage(image_url_path, true).returned_data;
 
     if (image_data.empty()) {
-        ui->amiiboImageLabel->setVisible(false);
+        image_visible = false;
+        return;
     }
 
-    QPixmap pixmap;
-    pixmap.loadFromData(reinterpret_cast<const u8*>(image_data.data()),
-                        static_cast<uint>(image_data.size()));
-    pixmap = pixmap.scaled(250, 350, Qt::AspectRatioMode::KeepAspectRatio,
-                           Qt::TransformationMode::SmoothTransformation);
-    ui->amiiboImageLabel->setPixmap(pixmap);
+    QImage image;
+    image.loadFromData(reinterpret_cast<const u8*>(image_data.data()),
+                       static_cast<int>(image_data.size()));
+    image = image.scaled(250, 350, Qt::AspectRatioMode::KeepAspectRatio,
+                         Qt::TransformationMode::SmoothTransformation);
+    QByteArray png;
+    QBuffer buffer{&png};
+    buffer.open(QIODevice::WriteOnly);
+    image.save(&buffer, "PNG");
+    image_source = QStringLiteral("data:image/png;base64,") + QString::fromLatin1(png.toBase64());
 #endif
 }
 
@@ -148,16 +192,15 @@ void QtAmiiboSettingsDialog::LoadAmiiboData() {
     const auto common_result = nfp_device->GetCommonInfo(common_info);
 
     if (register_result.IsFailure()) {
-        ui->creationDateValue->setDisabled(true);
-        ui->modificationDateValue->setDisabled(true);
-        ui->amiiboCustomNameValue->setReadOnly(false);
-        ui->amiiboOwnerValue->setReadOnly(false);
+        creation_date_enabled = false;
+        modification_date_enabled = false;
+        names_read_only = false;
         return;
     }
 
     if (parameters.mode == Service::NFP::CabinetMode::StartNicknameAndOwnerSettings) {
-        ui->creationDateValue->setDisabled(true);
-        ui->modificationDateValue->setDisabled(true);
+        creation_date_enabled = false;
+        modification_date_enabled = false;
     }
 
     const auto amiibo_name = std::string(register_info.amiibo_name.data());
@@ -167,21 +210,20 @@ void QtAmiiboSettingsDialog::LoadAmiiboData() {
         QDate(register_info.creation_date.year, register_info.creation_date.month,
               register_info.creation_date.day);
 
-    ui->amiiboCustomNameValue->setText(QString::fromStdString(amiibo_name));
-    ui->amiiboOwnerValue->setText(QString::fromStdString(owner_name));
-    ui->amiiboCustomNameValue->setReadOnly(true);
-    ui->amiiboOwnerValue->setReadOnly(true);
-    ui->creationDateValue->setDate(creation_date);
+    custom_name = QString::fromStdString(amiibo_name).left(10);
+    owner_ = QString::fromStdString(owner_name).left(10);
+    names_read_only = true;
+    creation_date_ = creation_date;
 
     if (common_result.IsFailure()) {
-        ui->modificationDateValue->setDisabled(true);
+        modification_date_enabled = false;
         return;
     }
 
     const auto modification_date =
         QDate(common_info.last_write_date.year, common_info.last_write_date.month,
               common_info.last_write_date.day);
-    ui->modificationDateValue->setDate(modification_date);
+    modification_date_ = modification_date;
 }
 
 void QtAmiiboSettingsDialog::LoadAmiiboGameInfo() {
@@ -189,8 +231,8 @@ void QtAmiiboSettingsDialog::LoadAmiiboGameInfo() {
     const auto application_result = nfp_device->GetApplicationAreaId(application_area_id);
 
     if (application_result.IsFailure()) {
-        ui->gameIdValue->setVisible(false);
-        ui->gameIdLabel->setText(tr("No game data present"));
+        game_id_visible = false;
+        game_id_label = tr("No game data present");
         return;
     }
 
@@ -213,31 +255,30 @@ void QtAmiiboSettingsDialog::SetGameDataName(u32 application_area_id) {
         {0x3B440400, "The Legend of Zelda: Link's Awakening"},
     };
 
-    for (const auto& [game_id, game_name] : game_name_list) {
-        if (application_area_id == game_id) {
-            ui->gameIdValue->setText(QString::fromStdString(game_name));
+    for (const auto& [known_id, game_name] : game_name_list) {
+        if (application_area_id == known_id) {
+            game_id = QString::fromStdString(game_name);
             return;
         }
     }
 
     const auto application_area_string = fmt::format("{:016x}", application_area_id);
-    ui->gameIdValue->setText(QString::fromStdString(application_area_string));
+    game_id = QString::fromStdString(application_area_string);
 }
 
 void QtAmiiboSettingsDialog::SetSettingsDescription() {
     switch (parameters.mode) {
     case Service::NFP::CabinetMode::StartFormatter:
-        ui->cabinetActionDescriptionLabel->setText(
-            tr("The following amiibo data will be formatted:"));
+        description_ = tr("The following amiibo data will be formatted:");
         break;
     case Service::NFP::CabinetMode::StartGameDataEraser:
-        ui->cabinetActionDescriptionLabel->setText(tr("The following game data will removed:"));
+        description_ = tr("The following game data will removed:");
         break;
     case Service::NFP::CabinetMode::StartNicknameAndOwnerSettings:
-        ui->cabinetActionDescriptionLabel->setText(tr("Set nickname and owner:"));
+        description_ = tr("Set nickname and owner:");
         break;
     case Service::NFP::CabinetMode::StartRestorer:
-        ui->cabinetActionDescriptionLabel->setText(tr("Do you wish to restore this amiibo?"));
+        description_ = tr("Do you wish to restore this amiibo?");
         break;
     }
 }

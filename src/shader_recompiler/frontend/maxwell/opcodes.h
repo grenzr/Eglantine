@@ -9,7 +9,7 @@ namespace Shader::Maxwell {
 
 enum class Opcode {
 #define INST(name, cute, encode) name,
-#include "maxwell.inc"
+#include "shader_recompiler/frontend/maxwell/sm53_opcodes.inc"
 #undef INST
 };
 

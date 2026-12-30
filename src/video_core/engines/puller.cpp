@@ -15,11 +15,11 @@
 #include "common/assert.h"
 #include "common/logging.h"
 #include "common/settings.h"
+#include "common/switches.h"
 #include "core/core.h"
-#include "core/det_mode.h"
 #include "video_core/nx2_perf.h"
 #include "video_core/nx2_profile.h"
-#include "video_core/control/channel_state.h"
+#include "video_core/control.h"
 #include "video_core/dma_pusher.h"
 #include "video_core/engines/fermi_2d.h"
 #include "video_core/engines/kepler_compute.h"
@@ -382,8 +382,8 @@ bool Puller::PollAcquire(DmaPusher& dma_pusher) {
                              : Settings::IsGPUFenceBehaviorBalanced() ||
                                    Settings::IsGPUFenceBehaviorAccurate();
     if (const auto now = std::chrono::steady_clock::now();
-        delayed && (Core::Det::ModeActive() ||
-                    now - pending_acquire->last_fences >= std::chrono::milliseconds{1})) {
+        delayed && now - pending_acquire->last_fences >= std::chrono::milliseconds{1}) {
+        pending_acquire->last_fences = now;
         ReleaseFences(dma_pusher);
         pending_acquire->last_fences = std::chrono::steady_clock::now();
         if (Nx2SemaphoreWaiters::Get().Latched(this) ||
@@ -509,7 +509,7 @@ void Puller::ProcessSemaphoreTriggerMethod(DmaPusher& dma_pusher) {
     const auto semaphoreOperationMask = 0xF;
     const auto op = GpuSemaphoreOperation(regs.semaphore_trigger & semaphoreOperationMask);
     static const GPUVAddr watch = [] {
-        const char* value = std::getenv("EDEN_NX2_SEM_WATCH");
+        const char* value = Common::Switch::Get("EDEN_NX2_SEM_WATCH");
         return value ? GPUVAddr{std::strtoull(value, nullptr, 16)} : GPUVAddr{};
     }();
     if (watch != 0 && (regs.semaphore_address.SemaphoreAddress() & ~GPUVAddr{0xf}) == watch) {
@@ -596,7 +596,7 @@ void Puller::ProcessSemaphoreTriggerMethod(DmaPusher& dma_pusher) {
             }
         }
         static const bool defer_check = [] {
-            const char* value = std::getenv("EDEN_NX2_DEFER_ACQUIRE");
+            const char* value = Common::Switch::Get("EDEN_NX2_DEFER_ACQUIRE");
             return value && value[0] == '1';
         }();
         if (defer_check && split.Active() && split.FrontMacros() &&
@@ -712,7 +712,7 @@ void Puller::ProcessSemaphoreExecute(DmaPusher& dma_pusher, u32 argument) {
 }
 
 void Puller::CallPullerMethod(DmaPusher& dma_pusher, const MethodCall& method_call) {
-    static const bool nx2_trace = std::getenv("EDEN_NX2_PULLER_TRACE") != nullptr;
+    static const bool nx2_trace = Common::Switch::Get("EDEN_NX2_PULLER_TRACE") != nullptr;
     if (nx2_trace) {
         LOG_INFO(HW_GPU, "nx2 puller sub={} method={:#x} arg={:#x}", method_call.subchannel,
                  method_call.method, method_call.argument);
@@ -784,6 +784,13 @@ void Puller::CallPullerMethod(DmaPusher& dma_pusher, const MethodCall& method_ca
         LOG_ERROR(HW_GPU, "Special puller engine method Yield not implemented");
         break;
     }
+    case BufferMethods::SemaphoreExecuteAddressLow:
+    case BufferMethods::SemaphoreExecuteAddressHigh:
+    case BufferMethods::SemaphoreExecutePayload:
+        if (g_nx2_ampere) {
+            break;
+        }
+        [[fallthrough]];
     default:
         LOG_ERROR(HW_GPU, "Special puller engine method {:X} not implemented", method);
         if (static bool dumped = false; g_nx2_ampere && !dumped) {
@@ -795,7 +802,7 @@ void Puller::CallPullerMethod(DmaPusher& dma_pusher, const MethodCall& method_ca
 }
 
 static bool Nx2MethodTrace() {
-    static const bool trace = std::getenv("EDEN_NX2_METHOD_TRACE") != nullptr;
+    static const bool trace = Common::Switch::Get("EDEN_NX2_METHOD_TRACE") != nullptr;
     return trace;
 }
 

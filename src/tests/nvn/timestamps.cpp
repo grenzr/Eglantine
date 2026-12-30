@@ -10,6 +10,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "common/settings.h"
+#include "common/switches.h"
 #include "tests/nvn/hle_rig.h"
 #include "video_core/nvn/timestamp_mode.h"
 
@@ -386,7 +387,7 @@ TEST_CASE("NVN timestamps: GpuClockMap forgets a window nothing was read in", "[
 }
 
 TEST_CASE("NVN timestamps: the mapping policy comes from EDEN_NX2_NVN_TS_OFFSET", "[nvn][timestamps]") {
-    const char* const value = std::getenv("EDEN_NX2_NVN_TS_OFFSET");
+    const char* const value = Common::Switch::Get("EDEN_NX2_NVN_TS_OFFSET");
     const auto expected = value != nullptr && std::string_view{value} == "global"
                               ? GpuClockMap::Policy::Global
                               : GpuClockMap::Policy::Window;

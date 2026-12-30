@@ -197,8 +197,7 @@ public:
     }
 
     u32 GetRegisteredAppendedBuffers(
-        boost::container::static_vector<AudioBuffer, N>& buffers_flushed, u32 max_buffers,
-        u64* unregistered_frames = nullptr) {
+        boost::container::static_vector<AudioBuffer, N>& buffers_flushed, u32 max_buffers) {
         std::scoped_lock l{lock};
         if (registered_count + appended_count == 0) {
             return 0;
@@ -234,11 +233,6 @@ public:
             }
 
             buffers_flushed.push_back(buffers[index]);
-            if (unregistered_frames != nullptr) {
-                *unregistered_frames +=
-                    buffers[index].end_timestamp - buffers[index].start_timestamp;
-            }
-
             appended_count--;
             released_count++;
             released_index = (released_index + 1) % append_limit;
@@ -284,13 +278,12 @@ public:
         return static_cast<u32>(appended_count + registered_count + released_count);
     }
 
-    bool FlushBuffers(u32& buffers_released, u64& unregistered_frames) {
+    bool FlushBuffers(u32& buffers_released) {
         std::scoped_lock l{lock};
         boost::container::static_vector<AudioBuffer, N> buffers_flushed{};
 
-        unregistered_frames = 0;
         buffers_released =
-            GetRegisteredAppendedBuffers(buffers_flushed, append_limit, &unregistered_frames);
+            GetRegisteredAppendedBuffers(buffers_flushed, append_limit);
 
         if (registered_count > 0) {
             return false;

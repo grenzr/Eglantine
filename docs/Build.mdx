@@ -163,6 +163,8 @@ The single-configuration build types are `Debug`, `Release`, `RelWithDebInfo`, a
 3. Configure the project with the Ninja generator and specify `clang-cl` as both the C and C++ compiler (see the Windows command-line tab).
 4. Open the cloned directory as a CMake project in Visual Studio and build.
 
+During configure, CMake uses the `clang.exe` driver from the Visual Studio LLVM tools to build the `ctil1` host code generator with Ninja.
+
 </details>
 
 ## Troubleshooting
@@ -201,6 +203,20 @@ python3 tools/configure.py
 
 Options whose prerequisite is disabled are dimmed and cannot be toggled. The defaults use `Release`, Ninja, the `build` directory, `ccache` when it is installed, `ENABLE_UPDATE_CHECKER=ON`, and the bundled-dependency flags from the CI workflows for your platform.
 
+The Qt frontend requires **Qt 6.8 or newer**; CMake rejects older versions. CI and release builds use Qt 6.8.3, and `tools/configure.py` selects a matching Qt automatically. It honors `--qt-prefix`, `Qt6_DIR`, `QT_ROOT_DIR`, `QTDIR`, and `CMAKE_PREFIX_PATH`, then looks for a Qt installation under `~/Qt` (as created by `aqtinstall`), preferring 6.8.3 and otherwise the newest 6.8+ installation, and finally falls back to the system Qt when it is new enough. If Qt 6.8+ is not found, configuration stops with an error instead of generating a build that renders incorrectly on Wayland. Switching a build directory to a different Qt clears its cached Qt entries automatically.
+
+```sh
+python3 tools/configure.py --qt-prefix ~/Qt/6.8.3/gcc_64
+```
+
+Use the Qt prefix for your platform instead of `gcc_64` where needed (for example `msvc2022_64` on Windows or `macos` on macOS).
+
+To install that Qt version locally with `aqtinstall`:
+
+```sh
+aqt install-qt linux desktop 6.8.3 linux_gcc_64 -m qtcharts
+```
+
 Non-interactive uses:
 
 ```sh
@@ -209,6 +225,7 @@ python3 tools/configure.py --dry-run               # print the CMake command
 python3 tools/configure.py --no-tui -B build/release
 python3 tools/configure.py --no-tui --build -j 8
 python3 tools/configure.py --define EGLANTINE_RELEASE_PLATFORM=linux-aarch64
+python3 tools/configure.py --qt-prefix ~/Qt/6.8.3/gcc_64
 ```
 
 ### On Qt Creator

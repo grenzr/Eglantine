@@ -17,6 +17,7 @@
 
 #include "common/frame_stats.h"
 #include "common/scope_exit.h"
+#include "common/switches.h"
 #include "video_core/nvn/recorder_impl.h"
 #include "video_core/nvn/submit_hashes.h"
 #include "video_core/nvn_draw_probe.h"
@@ -169,7 +170,7 @@ IdSnapshot DescriptorTable::Snapshot() {
 
 Recorder::Impl::Impl(GuestMemory& memory_, Sink& sink_)
     : memory{memory_}, sink{sink_}, recorded_word_pool{[] {
-          const char* value = std::getenv("EDEN_NX2_NVN_RECYCLE_RECORDED_WORDS");
+          const char* value = Common::Switch::Get("EDEN_NX2_NVN_RECYCLE_RECORDED_WORDS");
           return value == nullptr || std::string_view{value} != "0"
                      ? std::make_shared<RecordedWordPool>()
                      : nullptr;
@@ -819,7 +820,7 @@ void Recorder::Impl::ResolveDeferred(u64* record) {
 }
 
 u32 Recorder::Impl::DefaultExpandHelpers() {
-    if (const char* const value = std::getenv("EDEN_NX2_NVN_EXPAND_HELPERS")) {
+    if (const char* const value = Common::Switch::Get("EDEN_NX2_NVN_EXPAND_HELPERS")) {
         return static_cast<u32>(std::clamp(std::atoi(value), 0, 8));
     }
     return (std::min)(std::thread::hardware_concurrency() / 4, 3U);
@@ -2697,7 +2698,10 @@ void Recorder::EventSignal(u64 event_va, u32 mode, u32 value) {
     if (!event) {
         return;
     }
-    static const bool timeline = std::getenv("EDEN_NX2_NVN_TIMELINE") != nullptr;
+    static const bool timeline = [] {
+        const char* const value = Common::Switch::Get("EDEN_NX2_NVN_TIMELINE");
+        return value != nullptr && value[0] != '\0' && value[0] != '0';
+    }();
     using Clock = std::chrono::steady_clock;
     std::array<Clock::time_point, 5> times{};
     const auto mark = [&](size_t index) {

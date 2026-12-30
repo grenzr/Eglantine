@@ -26,6 +26,7 @@
 #include "common/logging.h"
 #include "common/scm_rev.h"
 #include "common/settings.h"
+#include "common/switches.h"
 #include "core/core.h"
 #include "core/perf_stats.h"
 #include "hid_core/hid_core.h"
@@ -49,10 +50,10 @@ public:
     explicit BenchmarkOverlay(Core::System& system)
         : application{argc, argv}, overlay{system} {
         PerfOverlayOptions options;
-        if (const char* layout = std::getenv("EDEN_NX2_BENCHMARK_OVERLAY_LAYOUT")) {
+        if (const char* layout = Common::Switch::Get("EDEN_NX2_BENCHMARK_OVERLAY_LAYOUT")) {
             options.layout = layout;
         }
-        if (const char* position = std::getenv("EDEN_NX2_BENCHMARK_OVERLAY_POSITION");
+        if (const char* position = Common::Switch::Get("EDEN_NX2_BENCHMARK_OVERLAY_POSITION");
             position && position[0] >= '0' && position[0] <= '3' && position[1] == '\0') {
             options.position = static_cast<PerfOverlayPosition>(position[0] - '0');
         }
@@ -186,7 +187,7 @@ double Nx2KeyClockSeconds() {
 
 void EmuWindow_SDL3::OnKeyEvent(int key, u8 state) {
     static std::FILE* const record = [] {
-        const char* path = std::getenv("EDEN_NX2_KEY_RECORD");
+        const char* path = Common::Switch::Get("EDEN_NX2_KEY_RECORD");
         return path ? std::fopen(path, "w") : nullptr;
     }();
     static std::array<bool, 512> held{};

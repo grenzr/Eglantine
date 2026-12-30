@@ -7,8 +7,13 @@
 // SPDX-FileCopyrightText: Copyright 2017 Citra Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include <QInputDialog>
-#include <QList>
+#include <optional>
+#include <string>
+#include <utility>
+#include <QQmlEngine>
+#include <QQuickWidget>
+#include <QSet>
+#include <QUrl>
 #include <QtConcurrentRun>
 #include "common/logging.h"
 #include "common/settings.h"
@@ -16,117 +21,126 @@
 #include "core/internal_network/network_interface.h"
 #include "network/network.h"
 #include "qt_common/config/uisettings.h"
-#include "ui_lobby.h"
-#include "qt_common/game_list/game_list_p.h"
-#include "yuzu/main_window.h"
-#include "yuzu/multiplayer/client_room.h"
 #include "yuzu/multiplayer/lobby.h"
-#include "yuzu/multiplayer/lobby_p.h"
 #include "yuzu/multiplayer/message.h"
-#include "yuzu/multiplayer/state.h"
+#include "yuzu/multiplayer/multiplayer_common.h"
 #include "yuzu/multiplayer/validation.h"
+#include "yuzu/util/qml_message_box.h"
 #ifdef ENABLE_WEB_SERVICE
 #include "web_service/web_backend.h"
 #endif
 
 Lobby::Lobby(QWidget* parent, QStandardItemModel* list,
              std::shared_ptr<Core::AnnounceMultiplayerSession> session, Core::System& system_)
-    : QDialog(parent, Qt::WindowTitleHint | Qt::WindowCloseButtonHint | Qt::WindowSystemMenuHint),
-      ui(std::make_unique<Ui::Lobby>()), announce_multiplayer_session(session), system{system_} {
-    ui->setupUi(this);
+    : QmlDialog(parent), announce_multiplayer_session(session),
+      watcher{new QFutureWatcher<void>(this)}, system{system_} {
+    setObjectName(QStringLiteral("Lobby"));
+    setWindowFlags(Qt::Dialog | Qt::WindowTitleHint | Qt::WindowCloseButtonHint |
+                   Qt::WindowSystemMenuHint);
+    setWindowTitle(tr("Public Room Browser"));
 
-    watcher = new QFutureWatcher<void>;
-
-    model = new QStandardItemModel(ui->room_list);
-
-    game_list = new QStandardItemModel;
     UpdateGameList(list);
 
-    proxy = new LobbyFilterProxyModel(this, game_list);
-    proxy->setSourceModel(model);
-    proxy->setDynamicSortFilter(true);
-    proxy->setFilterCaseSensitivity(Qt::CaseInsensitive);
-    proxy->setSortLocaleAware(true);
-    ui->room_list->setModel(proxy);
-    ui->room_list->header()->setSectionResizeMode(QHeaderView::Interactive);
-    ui->room_list->header()->stretchLastSection();
-    ui->room_list->setAlternatingRowColors(true);
-    ui->room_list->setSelectionMode(QHeaderView::SingleSelection);
-    ui->room_list->setSelectionBehavior(QHeaderView::SelectRows);
-    ui->room_list->setVerticalScrollMode(QHeaderView::ScrollPerPixel);
-    ui->room_list->setHorizontalScrollMode(QHeaderView::ScrollPerPixel);
-    ui->room_list->setSortingEnabled(true);
-    ui->room_list->setEditTriggers(QHeaderView::NoEditTriggers);
-    ui->room_list->setExpandsOnDoubleClick(false);
-    ui->room_list->setContextMenuPolicy(Qt::CustomContextMenu);
-
-    ui->nickname->setValidator(validation.GetNickname());
-    ui->nickname->setText(
-        QString::fromStdString(UISettings::values.multiplayer_nickname.GetValue()));
-
-    const QString stored_nickname = ui->nickname->text().trimmed();
+    nickname_ = QString::fromStdString(UISettings::values.multiplayer_nickname.GetValue());
+    const QString stored_nickname = nickname_.trimmed();
     if (stored_nickname.isEmpty() || NetworkMessage::IsShippedDefaultNickname(stored_nickname)) {
         const std::string profile_name = NetworkMessage::GetProfileUsername(system);
         if (!Settings::values.eden_username.GetValue().empty()) {
-            ui->nickname->setText(
-                QString::fromStdString(Settings::values.eden_username.GetValue()));
+            nickname_ = QString::fromStdString(Settings::values.eden_username.GetValue());
         } else if (!profile_name.empty()) {
-            ui->nickname->setText(QString::fromStdString(profile_name));
+            nickname_ = QString::fromStdString(profile_name);
         }
     }
-
-    connect(ui->refresh_list, &QPushButton::clicked, this, &Lobby::RefreshLobby);
-    connect(ui->search, &QLineEdit::textChanged, proxy, &LobbyFilterProxyModel::SetFilterSearch);
-    connect(ui->games_owned, &QCheckBox::toggled, proxy, &LobbyFilterProxyModel::SetFilterOwned);
-    connect(ui->hide_empty, &QCheckBox::toggled, proxy, &LobbyFilterProxyModel::SetFilterEmpty);
-    connect(ui->hide_full, &QCheckBox::toggled, proxy, &LobbyFilterProxyModel::SetFilterFull);
-    connect(ui->room_list, &QTreeView::doubleClicked, this, &Lobby::OnJoinRoom);
-    connect(ui->room_list, &QTreeView::clicked, this, &Lobby::OnExpandRoom);
 
     connect(&room_list_watcher, &QFutureWatcher<AnnounceMultiplayerRoom::RoomList>::finished, this,
             &Lobby::OnRefreshLobby);
 
-    ui->search->setText(
-        QString::fromStdString(UISettings::values.multiplayer_filter_text.GetValue()));
-    ui->games_owned->setChecked(UISettings::values.multiplayer_filter_games_owned.GetValue());
-    ui->hide_empty->setChecked(UISettings::values.multiplayer_filter_hide_empty.GetValue());
-    ui->hide_full->setChecked(UISettings::values.multiplayer_filter_hide_full.GetValue());
+    setSearch(QString::fromStdString(UISettings::values.multiplayer_filter_text.GetValue()));
+    setGamesOwned(UISettings::values.multiplayer_filter_games_owned.GetValue());
+    setHideEmpty(UISettings::values.multiplayer_filter_hide_empty.GetValue());
+    setHideFull(UISettings::values.multiplayer_filter_hide_full.GetValue());
+
+    MultiplayerImages::Install(View()->engine());
+    Expose(QStringLiteral("lobby"), this);
+    LoadQml(QUrl{QStringLiteral("qrc:/qml/Lobby.qml")});
 }
 
 Lobby::~Lobby() = default;
 
 void Lobby::UpdateGameList(QStandardItemModel* list) {
-    game_list->clear();
-    for (int i = 0; i < list->rowCount(); i++) {
-        auto parent = list->item(i, 0);
-        for (int j = 0; j < parent->rowCount(); j++) {
-            game_list->appendRow(parent->child(j)->clone());
+    game_icons.clear();
+    QSet<u64> owned;
+    for (const auto& game : CollectMultiplayerGames(list)) {
+        if (game.program_id == 0) {
+            continue;
+        }
+        owned.insert(game.program_id);
+        if (!game.icon.isNull()) {
+            game_icons.insert(game.program_id, game.icon);
         }
     }
-    if (proxy)
-        proxy->UpdateGameList(game_list);
-    ui->room_list->sortByColumn(Column::GAME_NAME, Qt::AscendingOrder);
+    model.SetOwnedGames(std::move(owned));
+    model.Sort(LobbyRoomModel::GameName, true);
 }
 
 void Lobby::RetranslateUi() {
-    ui->retranslateUi(this);
+    setWindowTitle(tr("Public Room Browser"));
+    View()->engine()->retranslate();
 }
 
-QString Lobby::PasswordPrompt() {
-    bool ok;
-    const QString text =
-        QInputDialog::getText(this, tr("Password Required to Join"), tr("Password:"),
-                              QLineEdit::Password, QString(), &ok);
-    return ok ? text : QString();
+void Lobby::setNickname(const QString& value) {
+    if (nickname_ != value) {
+        nickname_ = value;
+        emit nicknameChanged();
+    }
 }
 
-
-void Lobby::OnExpandRoom(const QModelIndex& index) {
-    QModelIndex member_index = proxy->index(index.row(), Column::MEMBER);
-    auto member_list = proxy->data(member_index, LobbyItemMemberList::MemberListRole).toList();
+void Lobby::setSearch(const QString& value) {
+    if (search_ != value) {
+        search_ = value;
+        model.SetFilterSearch(value);
+        emit filtersChanged();
+    }
 }
 
-void Lobby::OnJoinRoom(const QModelIndex& source) {
+void Lobby::setGamesOwned(bool value) {
+    if (games_owned != value) {
+        games_owned = value;
+        model.SetFilterOwned(value);
+        emit filtersChanged();
+    }
+}
+
+void Lobby::setHideEmpty(bool value) {
+    if (hide_empty != value) {
+        hide_empty = value;
+        model.SetFilterEmpty(value);
+        emit filtersChanged();
+    }
+}
+
+void Lobby::setHideFull(bool value) {
+    if (hide_full != value) {
+        hide_full = value;
+        model.SetFilterFull(value);
+        emit filtersChanged();
+    }
+}
+
+void Lobby::SetRefreshing(bool value) {
+    if (refreshing_ != value) {
+        refreshing_ = value;
+        emit refreshingChanged();
+    }
+}
+
+void Lobby::joinRoom(int row) {
+    const LobbyRoomEntry* selected = model.RoomAt(row);
+    if (selected == nullptr) {
+        return;
+    }
+    const LobbyRoomEntry room = *selected;
+
     if (!Network::GetSelectedNetworkInterface()) {
         LOG_INFO(WebService, "Automatically selected network interface for room network.");
         Network::SelectFirstNetworkInterface();
@@ -153,34 +167,34 @@ void Lobby::OnJoinRoom(const QModelIndex& source) {
             }
         }
     }
-    QModelIndex index = source;
-    if (source.parent() != QModelIndex()) {
-        index = source.parent();
-    }
-    if (!ui->nickname->hasAcceptableInput()) {
+    if (!Validation::Accepts(validation.GetNickname(), nickname_)) {
         NetworkMessage::ErrorManager::ShowError(NetworkMessage::ErrorManager::USERNAME_NOT_VALID);
         return;
     }
 
-    if (!NetworkMessage::ConfirmDisplayName(this, system, ui->nickname,
-                                            [this] { emit RequestProfileConfiguration(); })) {
+    QString confirmed_nickname = nickname_;
+    const bool confirmed = NetworkMessage::ConfirmDisplayName(
+        this, system, confirmed_nickname, [this] { emit RequestProfileConfiguration(); },
+        [this] { emit focusNickname(); });
+    setNickname(confirmed_nickname);
+    if (!confirmed) {
         return;
     }
 
-    QModelIndex password_index = proxy->index(index.row(), Column::ROOM_NAME);
-    bool has_password = proxy->data(password_index, LobbyItemName::PasswordRole).toBool();
-    const std::string password = has_password ? PasswordPrompt().toStdString() : "";
-    if (has_password && password.empty()) {
-        return;
+    std::string password;
+    if (room.has_password) {
+        const std::optional<QString> entered =
+            QmlMessageBox::GetPassword(this, tr("Password Required to Join"), tr("Password:"));
+        if (!entered.has_value() || entered->isEmpty()) {
+            return;
+        }
+        password = entered->toStdString();
     }
 
-    QModelIndex connection_index = proxy->index(index.row(), Column::HOST);
-    const std::string nickname = ui->nickname->text().toStdString();
-    const std::string ip =
-        proxy->data(connection_index, LobbyItemHost::HostIPRole).toString().toStdString();
-    int port = proxy->data(connection_index, LobbyItemHost::HostPortRole).toInt();
-    const std::string verify_uid =
-        proxy->data(connection_index, LobbyItemHost::HostVerifyUIDRole).toString().toStdString();
+    const std::string nickname = nickname_.toStdString();
+    const std::string ip = room.ip.toStdString();
+    const int port = room.port;
+    const std::string verify_uid = room.verify_uid.toStdString();
 
     QFuture<void> f = QtConcurrent::run([nickname, ip, port, password, verify_uid] {
         std::string token;
@@ -199,204 +213,35 @@ void Lobby::OnJoinRoom(const QModelIndex& source) {
         }
 #endif
         if (auto room_member = Network::GetRoomMember().lock()) {
-            room_member->Join(nickname, ip.c_str(), port, 0, Network::NoPreferredIP, password,
-                              token);
+            room_member->Join(nickname, ip.c_str(), static_cast<u16>(port), 0,
+                              Network::NoPreferredIP, password, token);
         }
     });
     watcher->setFuture(f);
 
-
-    UISettings::values.multiplayer_nickname = ui->nickname->text().toStdString();
-    UISettings::values.multiplayer_filter_text = ui->search->text().toStdString();
-    UISettings::values.multiplayer_filter_games_owned = ui->games_owned->isChecked();
-    UISettings::values.multiplayer_filter_hide_empty = ui->hide_empty->isChecked();
-    UISettings::values.multiplayer_filter_hide_full = ui->hide_full->isChecked();
-    UISettings::values.multiplayer_ip =
-        proxy->data(connection_index, LobbyItemHost::HostIPRole).value<QString>().toStdString();
-    UISettings::values.multiplayer_port =
-        proxy->data(connection_index, LobbyItemHost::HostPortRole).toInt();
+    UISettings::values.multiplayer_nickname = nickname;
+    UISettings::values.multiplayer_filter_text = search_.toStdString();
+    UISettings::values.multiplayer_filter_games_owned = games_owned;
+    UISettings::values.multiplayer_filter_hide_empty = hide_empty;
+    UISettings::values.multiplayer_filter_hide_full = hide_full;
+    UISettings::values.multiplayer_ip = ip;
+    UISettings::values.multiplayer_port = room.port;
     emit SaveConfig();
-}
-
-void Lobby::ResetModel() {
-    model->clear();
-    model->insertColumns(0, Column::TOTAL);
-    model->setHeaderData(Column::MEMBER, Qt::Horizontal, tr("Players"), Qt::DisplayRole);
-    model->setHeaderData(Column::ROOM_NAME, Qt::Horizontal, tr("Room Name"), Qt::DisplayRole);
-    model->setHeaderData(Column::GAME_NAME, Qt::Horizontal, tr("Preferred Game"), Qt::DisplayRole);
-    model->setHeaderData(Column::HOST, Qt::Horizontal, tr("Host"), Qt::DisplayRole);
 }
 
 void Lobby::RefreshLobby() {
     if (auto session = announce_multiplayer_session.lock()) {
-        ResetModel();
-        ui->refresh_list->setEnabled(false);
-        ui->refresh_list->setText(tr("Refreshing"));
+        model.Clear();
+        SetRefreshing(true);
         room_list_watcher.setFuture(
             QtConcurrent::run([session]() { return session->GetRoomList(); }));
-    } else {
     }
 }
 
 void Lobby::OnRefreshLobby() {
-    AnnounceMultiplayerRoom::RoomList new_room_list = room_list_watcher.result();
-    for (auto room : new_room_list) {
-        QPixmap smdh_icon;
-        for (int r = 0; r < game_list->rowCount(); ++r) {
-            auto index = game_list->index(r, 0);
-            auto game_id = game_list->data(index, GameListItemPath::ProgramIdRole).toULongLong();
-
-            if (game_id != 0 && room.information.preferred_game.id == game_id) {
-                smdh_icon = game_list->data(index, Qt::DecorationRole).value<QPixmap>();
-            }
-        }
-
-        QList<QVariant> members;
-        for (auto member : room.members) {
-            QVariant var;
-            var.setValue(LobbyMember{QString::fromStdString(member.username),
-                                     QString::fromStdString(member.nickname), member.game.id,
-                                     QString::fromStdString(member.game.name)});
-            members.append(var);
-        }
-
-        auto first_item = new LobbyItemGame(
-            room.information.preferred_game.id,
-            QString::fromStdString(room.information.preferred_game.name), smdh_icon);
-        auto row = QList<QStandardItem*>({
-            first_item,
-            new LobbyItemName(room.has_password, QString::fromStdString(room.information.name)),
-            new LobbyItemMemberList(members, room.information.member_slots),
-            new LobbyItemHost(QString::fromStdString(room.information.host_username),
-                              QString::fromStdString(room.ip), room.information.port,
-                              QString::fromStdString(room.verify_uid)),
-        });
-        model->appendRow(row);
-        if (!room.information.description.empty()) {
-            first_item->appendRow(
-                new LobbyItemDescription(QString::fromStdString(room.information.description)));
-        }
-        if (!room.members.empty()) {
-            first_item->appendRow(new LobbyItemExpandedMemberList(members));
-        }
-    }
-
-    ui->refresh_list->setEnabled(true);
-    ui->refresh_list->setText(tr("Refresh List"));
-    ui->room_list->header()->stretchLastSection();
-    for (int i = 0; i < Column::TOTAL - 1; ++i) {
-        ui->room_list->resizeColumnToContents(i);
-    }
-
-    for (int i = 0; i < proxy->rowCount(); i++) {
-        auto parent = model->item(i, 0);
-        for (int j = 0; j < parent->rowCount(); j++) {
-            ui->room_list->setFirstColumnSpanned(j, proxy->index(i, 0), true);
-        }
-    }
-
-    ui->room_list->sortByColumn(Column::GAME_NAME, Qt::AscendingOrder);
-}
-
-LobbyFilterProxyModel::LobbyFilterProxyModel(QWidget* parent, QStandardItemModel* list)
-    : QSortFilterProxyModel(parent), game_list(list) {}
-
-void LobbyFilterProxyModel::UpdateGameList(QStandardItemModel* list) {
-    game_list = list;
-}
-
-bool LobbyFilterProxyModel::filterAcceptsRow(int sourceRow, const QModelIndex& sourceParent) const {
-
-    if (sourceParent != QModelIndex()) {
-        return true;
-    }
-
-    if (filter_empty) {
-        QModelIndex member_list = sourceModel()->index(sourceRow, Column::MEMBER, sourceParent);
-        int player_count =
-            sourceModel()->data(member_list, LobbyItemMemberList::MemberListRole).toList().size();
-        if (player_count == 0) {
-            return false;
-        }
-    }
-
-    if (filter_full) {
-        QModelIndex member_list = sourceModel()->index(sourceRow, Column::MEMBER, sourceParent);
-        int player_count =
-            sourceModel()->data(member_list, LobbyItemMemberList::MemberListRole).toList().size();
-        int max_players =
-            sourceModel()->data(member_list, LobbyItemMemberList::MaxPlayerRole).toInt();
-        if (player_count >= max_players) {
-            return false;
-        }
-    }
-
-    if (!filter_search.isEmpty()) {
-        QModelIndex game_name = sourceModel()->index(sourceRow, Column::GAME_NAME, sourceParent);
-        QModelIndex room_name = sourceModel()->index(sourceRow, Column::ROOM_NAME, sourceParent);
-        QModelIndex host_name = sourceModel()->index(sourceRow, Column::HOST, sourceParent);
-        bool preferred_game_match = sourceModel()
-                                        ->data(game_name, LobbyItemGame::GameNameRole)
-                                        .toString()
-                                        .contains(filter_search, filterCaseSensitivity());
-        bool room_name_match = sourceModel()
-                                   ->data(room_name, LobbyItemName::NameRole)
-                                   .toString()
-                                   .contains(filter_search, filterCaseSensitivity());
-        bool username_match = sourceModel()
-                                  ->data(host_name, LobbyItemHost::HostUsernameRole)
-                                  .toString()
-                                  .contains(filter_search, filterCaseSensitivity());
-        if (!preferred_game_match && !room_name_match && !username_match) {
-            return false;
-        }
-    }
-
-    if (filter_owned) {
-        QModelIndex game_name = sourceModel()->index(sourceRow, Column::GAME_NAME, sourceParent);
-        QList<QModelIndex> owned_games;
-        for (int r = 0; r < game_list->rowCount(); ++r) {
-            owned_games.append(QModelIndex(game_list->index(r, 0)));
-        }
-        auto current_id = sourceModel()->data(game_name, LobbyItemGame::TitleIDRole).toLongLong();
-        if (current_id == 0) {
-            return false;
-        }
-        bool owned = false;
-        for (const auto& game : owned_games) {
-            auto game_id = game_list->data(game, GameListItemPath::ProgramIdRole).toLongLong();
-            if (current_id == game_id) {
-                owned = true;
-            }
-        }
-        if (!owned) {
-            return false;
-        }
-    }
-
-    return true;
-}
-
-void LobbyFilterProxyModel::sort(int column, Qt::SortOrder order) {
-    sourceModel()->sort(column, order);
-}
-
-void LobbyFilterProxyModel::SetFilterOwned(bool filter) {
-    filter_owned = filter;
-    invalidate();
-}
-
-void LobbyFilterProxyModel::SetFilterEmpty(bool filter) {
-    filter_empty = filter;
-    invalidate();
-}
-
-void LobbyFilterProxyModel::SetFilterFull(bool filter) {
-    filter_full = filter;
-    invalidate();
-}
-
-void LobbyFilterProxyModel::SetFilterSearch(const QString& filter) {
-    filter_search = filter;
-    invalidate();
+    model.SetRooms(LobbyRoomModel::FromRoomList(room_list_watcher.result(), game_icons));
+    model.Sort(LobbyRoomModel::GameName, true);
+    refreshed_once = true;
+    SetRefreshing(false);
+    emit refreshingChanged();
 }

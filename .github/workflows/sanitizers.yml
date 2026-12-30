@@ -32,7 +32,7 @@ env:
 
 concurrency:
   group: sanitizers-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/nx2-experimental') }}
 
 jobs:
   # Fail-closed gate (pattern from prosper's CI): a PR that changes no built files skips the builds, but
@@ -122,7 +122,12 @@ jobs:
             libva-dev libvdpau-dev spirv-tools spirv-headers libusb-1.0-0-dev \
             libboost-dev libboost-fiber-dev libboost-context-dev \
             libopus-dev libasound2-dev ccache catch2 \
-            "clang-$LLVM_VERSION" "lld-$LLVM_VERSION" "libclang-rt-$LLVM_VERSION-dev"
+            "clang-$LLVM_VERSION" "lld-$LLVM_VERSION" "libclang-rt-$LLVM_VERSION-dev" "llvm-$LLVM_VERSION"
+          symbolizer="/usr/lib/llvm-$LLVM_VERSION/bin/llvm-symbolizer"
+          "$symbolizer" --version
+          echo "ASAN_SYMBOLIZER_PATH=$symbolizer" >> "$GITHUB_ENV"
+          echo "LLVM_SYMBOLIZER_PATH=$symbolizer" >> "$GITHUB_ENV"
+          echo "$(dirname "$symbolizer")" >> "$GITHUB_PATH"
           "clang-$LLVM_VERSION" --version
 
       # Pull requests only read the caches; pushes to nx2 and nx2-experimental and the weekly run
@@ -177,8 +182,6 @@ jobs:
             -DYUZU_ROOM=OFF \
             -DYUZU_ROOM_STANDALONE=OFF \
             -DYUZU_USE_BUNDLED_SDL3=ON \
-            -DVulkanHeaders_FORCE_BUNDLED=ON \
-            -DVulkanUtilityLibraries_FORCE_BUNDLED=ON \
             -DENABLE_UPDATE_CHECKER=OFF \
             -DUSE_DISCORD_PRESENCE=OFF \
             -DENABLE_WERROR=OFF \

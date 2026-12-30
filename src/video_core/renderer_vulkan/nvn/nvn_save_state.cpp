@@ -595,6 +595,7 @@ bool Context::Impl::GuestRewroteGpuImage(Storage& s) {
 
 void Context::Impl::NoteRestoredImage(Storage& s, const VC::GpuContentHeader& header) {
     s.current_layout = VK_IMAGE_LAYOUT_GENERAL;
+    ++s.content_gen;
     s.contents_valid = true;
     s.force_upload = false;
     s.force_check = false;

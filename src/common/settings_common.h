@@ -17,68 +17,11 @@
 
 namespace Settings {
 
-enum class Category : u32 {
-    Android,
-    Audio,
-    Core,
-    Cpu,
-    CpuDebug,
-    CpuUnsafe,
-    Overlay,
-    Renderer,
-    RendererAdvanced,
-    RendererHacks,
-    RendererExtensions,
-    RendererDebug,
-    System,
-    SystemAudio,
-    DataStorage,
-    Debugging,
-    DebuggingGraphics,
-    GpuDriver,
-    Miscellaneous,
-    Network,
-    WebService,
-    AddOns,
-    Controls,
-    Ui,
-    UiAudio,
-    UiGeneral,
-    UiLayout,
-    UiGameList,
-    Screenshots,
-    Shortcuts,
-    Multiplayer,
-    Services,
-    Paths,
-    LibraryApplet,
-    RendererMemory,
-    MaxEnum,
-};
-
 constexpr u8 SpecializationTypeMask = 0xf;
 constexpr u8 SpecializationAttributeMask = 0xf0;
 constexpr u8 SpecializationAttributeOffset = 4;
 
-enum class RestartRequirement : u8 {
-    None,
-    Game,
-    Emulator,
-};
-
-enum Specialization : u8 {
-    Default = 0,
-    Time = 1,
-    Hex = 2,
-    List = 3,
-    RuntimeList = 4,
-    Scalar = 5,
-    Countable = 6,
-    Paired = 7,
-    Radio = 8,
-
-    Percentage = (1 << SpecializationAttributeOffset),
-};
+#include "common/settings_categories.inc"
 
 class BasicSetting;
 

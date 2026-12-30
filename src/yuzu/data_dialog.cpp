@@ -1,119 +1,152 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include "data_dialog.h"
-#include "frontend_common/data_manager.h"
-#include "qt_common/icons.h"
-#include "qt_common/qt_string_lookup.h"
-#include "qt_common/util/content.h"
-#include "ui_data_dialog.h"
-#include "util/util.h"
+#include "yuzu/data_dialog.h"
 
 #include <QDesktopServices>
-#include <QFileDialog>
 #include <QFutureWatcher>
-#include <QProgressDialog>
+#include <QPointer>
+#include <QUrl>
+#include <QVariantMap>
 #include <QtConcurrentRun>
 
-#include <core/frontend/applets/profile_select.h>
+#include "qt_common/util/content.h"
+#include "yuzu/util/util.h"
 
-#include <applets/qt_profile_select.h>
+DataDialog::DataDialog(QWidget* parent) : QmlDialog(parent) {
+    using FrontendCommon::DataManager::DataDir;
+    namespace Lookup = QtCommon::StringLookup;
+    setObjectName(QStringLiteral("dataDialog"));
+    setWindowTitle(tr("Data Manager"));
+    setMinimumSize(300, 320);
 
-DataDialog::DataDialog(QWidget* parent) : QDialog(parent), ui(std::make_unique<Ui::DataDialog>()) {
-    ui->setupUi(this);
+    page_list = {
+        {tr("Shaders"), DataDir::Shaders, Lookup::DataManagerShadersTooltip,
+         QStringLiteral("Shaders"), {}},
+        {tr("User NAND"), DataDir::UserNand, Lookup::DataManagerUserNandTooltip,
+         QStringLiteral("UserNand"), {}},
+        {tr("System NAND"), DataDir::SysNand, Lookup::DataManagerSysNandTooltip,
+         QStringLiteral("SysNand"), {}},
+        {tr("Mods"), DataDir::Mods, Lookup::DataManagerModsTooltip, QStringLiteral("Mods"), {}},
+        {tr("Saves"), DataDir::Saves, Lookup::DataManagerSavesTooltip, QStringLiteral("Saves"),
+         {}},
+    };
 
-#define WIDGET(label, name)                                                                        \
-    ui->pages->addTab(new DataWidget(FrontendCommon::DataManager::DataDir::name,                   \
-                                     QtCommon::StringLookup::DataManager##name##Tooltip,           \
-                                     QStringLiteral(#name), this),                                 \
-                      label);
-
-    WIDGET(tr("Shaders"), Shaders)
-    WIDGET(tr("User NAND"), UserNand)
-    WIDGET(tr("System NAND"), SysNand)
-    WIDGET(tr("Mods"), Mods)
-    WIDGET(tr("Saves"), Saves)
-
-#undef WIDGET
+    LoadQml(QUrl{QStringLiteral("qrc:/qml/DataManager.qml")});
+    for (int i = 0; i < static_cast<int>(page_list.size()); ++i) {
+        scan(i);
+    }
 }
 
 DataDialog::~DataDialog() = default;
 
-DataWidget::DataWidget(FrontendCommon::DataManager::DataDir data_dir,
-                       QtCommon::StringLookup::StringKey tooltip, const QString& exportName,
-                       QWidget* parent)
-    : QWidget(parent), ui(std::make_unique<Ui::DataWidget>()), m_dir(data_dir),
-      m_exportName(exportName) {
-    ui->setupUi(this);
-
-    ui->tooltip->setText(QtCommon::StringLookup::Lookup(tooltip));
-
-    ui->clear->setIcon(QtCommon::Icons::Get(QStringLiteral("user-trash")));
-    ui->open->setIcon(QtCommon::Icons::Get(QStringLiteral("folder")));
-    ui->upload->setIcon(QtCommon::Icons::Get(QStringLiteral("upload")));
-    ui->download->setIcon(QtCommon::Icons::Get(QStringLiteral("download")));
-
-    connect(ui->clear, &QPushButton::clicked, this, &DataWidget::clear);
-    connect(ui->open, &QPushButton::clicked, this, &DataWidget::open);
-    connect(ui->upload, &QPushButton::clicked, this, &DataWidget::upload);
-    connect(ui->download, &QPushButton::clicked, this, &DataWidget::download);
-
-    scan();
+QVariantList DataDialog::pages() const {
+    QVariantList list;
+    for (const Page& page : page_list) {
+        list.append(QVariantMap{{QStringLiteral("title"), page.title},
+                                {QStringLiteral("tooltip"),
+                                 QtCommon::StringLookup::Lookup(page.tooltip)}});
+    }
+    return list;
 }
 
-void DataWidget::clear() {
-    std::optional<std::string> user_id = selectProfile();
-    if (!user_id)
-        return;
-    QtCommon::Content::ClearDataDir(m_dir, user_id.value());
-    scan();
+QStringList DataDialog::sizes() const {
+    QStringList list;
+    for (const Page& page : page_list) {
+        list.append(page.size);
+    }
+    return list;
 }
 
-void DataWidget::open() {
-    std::optional<std::string> user_id = selectProfile();
-    if (!user_id)
+const DataDialog::Page* DataDialog::PageAt(int index) const {
+    if (index < 0 || index >= static_cast<int>(page_list.size())) {
+        return nullptr;
+    }
+    return &page_list[static_cast<std::size_t>(index)];
+}
+
+std::optional<std::string> DataDialog::SelectProfile(const Page& page) const {
+    std::string user_id{};
+    if (page.dir == FrontendCommon::DataManager::DataDir::Saves) {
+        user_id = GetProfileIDString();
+        if (user_id.empty()) {
+            return std::nullopt;
+        }
+    }
+    return user_id;
+}
+
+void DataDialog::clear(int index) {
+    const Page* page = PageAt(index);
+    if (page == nullptr) {
         return;
+    }
+    const auto user_id = SelectProfile(*page);
+    if (!user_id) {
+        return;
+    }
+    QtCommon::Content::ClearDataDir(page->dir, *user_id);
+    scan(index);
+}
+
+void DataDialog::open(int index) {
+    const Page* page = PageAt(index);
+    if (page == nullptr) {
+        return;
+    }
+    const auto user_id = SelectProfile(*page);
+    if (!user_id) {
+        return;
+    }
     QDesktopServices::openUrl(QUrl::fromLocalFile(QString::fromStdString(
-        FrontendCommon::DataManager::GetDataDirString(m_dir, user_id.value()))));
+        FrontendCommon::DataManager::GetDataDirString(page->dir, *user_id))));
 }
 
-void DataWidget::upload() {
-    std::optional<std::string> user_id = selectProfile();
-    if (!user_id)
+void DataDialog::upload(int index) {
+    const Page* page = PageAt(index);
+    if (page == nullptr) {
         return;
-    QtCommon::Content::ExportDataDir(m_dir, user_id.value(), m_exportName);
-}
-
-void DataWidget::download() {
-    std::optional<std::string> user_id = selectProfile();
-    if (!user_id)
+    }
+    const auto user_id = SelectProfile(*page);
+    if (!user_id) {
         return;
-    QtCommon::Content::ImportDataDir(m_dir, user_id.value(), std::bind(&DataWidget::scan, this));
+    }
+    QtCommon::Content::ExportDataDir(page->dir, *user_id, page->export_name);
 }
 
-void DataWidget::scan() {
-    ui->size->setText(tr("Calculating..."));
+void DataDialog::download(int index) {
+    const Page* page = PageAt(index);
+    if (page == nullptr) {
+        return;
+    }
+    const auto user_id = SelectProfile(*page);
+    if (!user_id) {
+        return;
+    }
+    QPointer<DataDialog> self{this};
+    QtCommon::Content::ImportDataDir(page->dir, *user_id, [self, index] {
+        if (self) {
+            self->scan(index);
+        }
+    });
+}
 
-    QFutureWatcher<u64>* watcher = new QFutureWatcher<u64>(this);
+void DataDialog::scan(int index) {
+    if (PageAt(index) == nullptr) {
+        return;
+    }
+    auto& page = page_list[static_cast<std::size_t>(index)];
+    page.size = tr("Calculating...");
+    emit sizesChanged();
 
-    connect(watcher, &QFutureWatcher<u64>::finished, this, [=, this]() {
-        u64 size = watcher->result();
-        ui->size->setText(
-            QString::fromStdString(FrontendCommon::DataManager::ReadableBytesSize(size)));
+    auto* watcher = new QFutureWatcher<u64>(this);
+    connect(watcher, &QFutureWatcher<u64>::finished, this, [this, watcher, index] {
+        page_list[static_cast<std::size_t>(index)].size = QString::fromStdString(
+            FrontendCommon::DataManager::ReadableBytesSize(watcher->result()));
+        emit sizesChanged();
         watcher->deleteLater();
     });
-
+    const auto dir = page.dir;
     watcher->setFuture(
-        QtConcurrent::run([this]() { return FrontendCommon::DataManager::DataDirSize(m_dir); }));
-}
-
-std::optional<std::string> DataWidget::selectProfile() {
-    std::string user_id{};
-    if (m_dir == FrontendCommon::DataManager::DataDir::Saves) {
-        user_id = GetProfileIDString();
-        if (user_id.empty())
-            return std::nullopt;
-    }
-
-    return user_id;
+        QtConcurrent::run([dir] { return FrontendCommon::DataManager::DataDirSize(dir); }));
 }

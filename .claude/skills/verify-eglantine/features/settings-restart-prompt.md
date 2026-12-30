@@ -26,30 +26,32 @@ Build and run the target with an isolated evidence directory:
 ```sh
 cmake -S . -B build -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DYUZU_QT_UI_TESTS=ON
 ninja -C build -j"$(nproc)" qt-ui-tests
-QT_QPA_PLATFORM=offscreen ./build/bin/qt-ui-tests
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software ./build/bin/qt-ui-tests
 ```
 
 Focused test functions:
 
 ```sh
-QT_QPA_PLATFORM=offscreen ./build/bin/qt-ui-tests \
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software ./build/bin/qt-ui-tests \
   restartPromptShowsEmulatorRestartAndAccepts
-QT_QPA_PLATFORM=offscreen ./build/bin/qt-ui-tests \
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software ./build/bin/qt-ui-tests \
   restartPromptDefaultsToLaterOnEscape
-QT_QPA_PLATFORM=offscreen ./build/bin/qt-ui-tests \
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software ./build/bin/qt-ui-tests \
   gameRestartPromptReturnsGameWhenRunning
-QT_QPA_PLATFORM=offscreen ./build/bin/qt-ui-tests \
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software ./build/bin/qt-ui-tests \
   configSavePersistsChangedSetting
 ```
 
 The production seam is `ConfigurationShared::AskRestart(parent, changes,
 game_running)` in `src/yuzu/configuration/configuration_shared.cpp`. It takes a
 `Settings::RestartChanges` from `Settings::CompareSettings`, creates a
-`QMessageBox` with title `Restart Required`, and returns `RestartChoice::Emulator`,
+`QmlMessageBox` with title `Restart Required`, and returns `RestartChoice::Emulator`,
 `RestartChoice::Game`, or `RestartChoice::Later`. Tests schedule a
-`QTimer::singleShot(0, ...)` callback, locate the visible modal `QMessageBox`,
+`QTimer::singleShot(0, ...)` callback, locate the visible modal `QmlMessageBox`,
 read its title, text, buttons, and default button, grab a screenshot, and click
-the real button with `QTest::mouseClick` or send Escape with `QTest::keyClick`.
+the real QML button (found by object name under `View()->rootObject()`) with
+`QTest::mouseClick` on the dialog's `QQuickWidget`, or send Escape with
+`QTest::keyClick`.
 
 Selectors and expected values:
 
@@ -82,8 +84,10 @@ restart action. The same emit-and-save wiring exists for
   exist before `QtConfig` is constructed. `CreateEdenPaths()` creates it.
 - `AskRestart` returns immediately when a change only requires a game restart
   and no game is running; no dialog is shown.
-- The prompt is modal and blocks in `QMessageBox::exec()`. Schedule the driver
+- The prompt is modal and blocks in `QmlMessageBox::Exec()`. Schedule the driver
   callback with `QTimer::singleShot(0, ...)` before calling `AskRestart`.
+- The prompt is a QML view: run with `QT_QUICK_BACKEND=software` next to
+  `QT_QPA_PLATFORM=offscreen`.
 - `QT_QPA_PLATFORM=offscreen` emits `This plugin does not support
   propagateSizeHints()`; that warning is expected and does not fail the test.
 - Keep the evidence directory outside the repository and outside the user's real

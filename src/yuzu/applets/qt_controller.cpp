@@ -5,20 +5,25 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <iterator>
 #include <thread>
+
+#include <QCoreApplication>
+#include <QIcon>
+#include <QKeyEvent>
+#include <QUrl>
+#include <QVariantMap>
 
 #include "common/assert.h"
 #include "common/settings.h"
 #include "common/settings_enums.h"
 #include "common/string_util.h"
 #include "core/core.h"
-#include "core/hle/service/sm/sm.h"
+#include "core/hle/service/sm.h"
 #include "hid_core/frontend/emulated_controller.h"
 #include "hid_core/hid_core.h"
 #include "hid_core/hid_types.h"
 #include "hid_core/resources/npad/npad.h"
-#include "qt_common/qt_compat.h"
-#include "ui_qt_controller.h"
 #include "yuzu/applets/qt_controller.h"
 #include "yuzu/configuration/configure_input.h"
 #include "yuzu/configuration/configure_input_profile_dialog.h"
@@ -66,76 +71,10 @@ bool IsControllerCompatible(Core::HID::NpadStyleIndex controller_type,
 QtControllerSelectorDialog::QtControllerSelectorDialog(
     QWidget* parent, Core::Frontend::ControllerParameters parameters_,
     InputCommon::InputSubsystem* input_subsystem_, Core::System& system_)
-    : QDialog(parent), ui(std::make_unique<Ui::QtControllerSelectorDialog>()),
-      parameters(std::move(parameters_)), input_subsystem{input_subsystem_},
+    : QmlDialog(parent), parameters(std::move(parameters_)), input_subsystem{input_subsystem_},
       input_profiles(std::make_unique<InputProfiles>()), system{system_} {
-    ui->setupUi(this);
-
-    player_widgets = {
-        ui->widgetPlayer1, ui->widgetPlayer2, ui->widgetPlayer3, ui->widgetPlayer4,
-        ui->widgetPlayer5, ui->widgetPlayer6, ui->widgetPlayer7, ui->widgetPlayer8,
-    };
-
-    player_groupboxes = {
-        ui->groupPlayer1Connected, ui->groupPlayer2Connected, ui->groupPlayer3Connected,
-        ui->groupPlayer4Connected, ui->groupPlayer5Connected, ui->groupPlayer6Connected,
-        ui->groupPlayer7Connected, ui->groupPlayer8Connected,
-    };
-
-    connected_controller_icons = {
-        ui->controllerPlayer1, ui->controllerPlayer2, ui->controllerPlayer3, ui->controllerPlayer4,
-        ui->controllerPlayer5, ui->controllerPlayer6, ui->controllerPlayer7, ui->controllerPlayer8,
-    };
-
-    led_patterns_boxes = {{
-        {ui->checkboxPlayer1LED1, ui->checkboxPlayer1LED2, ui->checkboxPlayer1LED3,
-         ui->checkboxPlayer1LED4},
-        {ui->checkboxPlayer2LED1, ui->checkboxPlayer2LED2, ui->checkboxPlayer2LED3,
-         ui->checkboxPlayer2LED4},
-        {ui->checkboxPlayer3LED1, ui->checkboxPlayer3LED2, ui->checkboxPlayer3LED3,
-         ui->checkboxPlayer3LED4},
-        {ui->checkboxPlayer4LED1, ui->checkboxPlayer4LED2, ui->checkboxPlayer4LED3,
-         ui->checkboxPlayer4LED4},
-        {ui->checkboxPlayer5LED1, ui->checkboxPlayer5LED2, ui->checkboxPlayer5LED3,
-         ui->checkboxPlayer5LED4},
-        {ui->checkboxPlayer6LED1, ui->checkboxPlayer6LED2, ui->checkboxPlayer6LED3,
-         ui->checkboxPlayer6LED4},
-        {ui->checkboxPlayer7LED1, ui->checkboxPlayer7LED2, ui->checkboxPlayer7LED3,
-         ui->checkboxPlayer7LED4},
-        {ui->checkboxPlayer8LED1, ui->checkboxPlayer8LED2, ui->checkboxPlayer8LED3,
-         ui->checkboxPlayer8LED4},
-    }};
-
-    explain_text_labels = {
-        ui->labelPlayer1Explain, ui->labelPlayer2Explain, ui->labelPlayer3Explain,
-        ui->labelPlayer4Explain, ui->labelPlayer5Explain, ui->labelPlayer6Explain,
-        ui->labelPlayer7Explain, ui->labelPlayer8Explain,
-    };
-
-    emulated_controllers = {
-        ui->comboPlayer1Emulated, ui->comboPlayer2Emulated, ui->comboPlayer3Emulated,
-        ui->comboPlayer4Emulated, ui->comboPlayer5Emulated, ui->comboPlayer6Emulated,
-        ui->comboPlayer7Emulated, ui->comboPlayer8Emulated,
-    };
-
-    player_labels = {
-        ui->labelPlayer1, ui->labelPlayer2, ui->labelPlayer3, ui->labelPlayer4,
-        ui->labelPlayer5, ui->labelPlayer6, ui->labelPlayer7, ui->labelPlayer8,
-    };
-
-    connected_controller_labels = {
-        ui->labelConnectedPlayer1, ui->labelConnectedPlayer2, ui->labelConnectedPlayer3,
-        ui->labelConnectedPlayer4, ui->labelConnectedPlayer5, ui->labelConnectedPlayer6,
-        ui->labelConnectedPlayer7, ui->labelConnectedPlayer8,
-    };
-
-    connected_controller_checkboxes = {
-        ui->checkboxPlayer1Connected, ui->checkboxPlayer2Connected, ui->checkboxPlayer3Connected,
-        ui->checkboxPlayer4Connected, ui->checkboxPlayer5Connected, ui->checkboxPlayer6Connected,
-        ui->checkboxPlayer7Connected, ui->checkboxPlayer8Connected,
-    };
-
-    ui->labelError->setVisible(false);
+    setObjectName(QStringLiteral("controllerSelectorDialog"));
+    setWindowTitle(tr("Controller Applet"));
 
     SetSupportedControllers();
     DisableUnsupportedPlayers();
@@ -153,79 +92,28 @@ QtControllerSelectorDialog::QtControllerSelectorDialog(
         UpdateControllerIcon(i);
         UpdateLEDPattern(i);
         UpdateBorderColor(i);
-
-        connect(player_groupboxes[i], &QGroupBox::toggled, [this, i](bool checked) {
-            const bool reconnect_first = !checked && i < player_groupboxes.size() - 1 &&
-                                         player_groupboxes[i + 1]->isChecked();
-
-            if (connected_controller_checkboxes[i]->isChecked() != checked) {
-                PropagatePlayerNumberChanged(i, checked, reconnect_first);
-            }
-        });
-        connect(connected_controller_checkboxes[i], &QCheckBox::clicked, [this, i](bool checked) {
-            const bool reconnect_first = !checked &&
-                                         i < connected_controller_checkboxes.size() - 1 &&
-                                         connected_controller_checkboxes[i + 1]->isChecked();
-
-            PropagatePlayerNumberChanged(i, checked, reconnect_first);
-        });
-
-        connect(emulated_controllers[i], qOverload<int>(&QComboBox::currentIndexChanged),
-                [this, i](int) {
-                    UpdateControllerIcon(i);
-                    UpdateControllerState(i);
-                    UpdateLEDPattern(i);
-                    CheckIfParametersMet();
-                });
-
-        connect(connected_controller_checkboxes[i], &QCheckBox::STATE_CHANGED,
-                [this, i](int state) {
-                    player_groupboxes[i]->setChecked(state == Qt::Checked);
-                    UpdateControllerIcon(i);
-                    UpdateControllerState(i);
-                    UpdateLEDPattern(i);
-                    UpdateBorderColor(i);
-                    CheckIfParametersMet();
-                });
-
-        if (i == 0) {
-            connect(emulated_controllers[i], qOverload<int>(&QComboBox::currentIndexChanged),
-                    [this, i](int index) {
-                        UpdateDockedState(GetControllerTypeFromIndex(index, i) ==
-                                          Core::HID::NpadStyleIndex::Handheld);
-                    });
-        }
     }
 
-    connect(ui->vibrationButton, &QPushButton::clicked, this,
-            &QtControllerSelectorDialog::CallConfigureVibrationDialog);
-
-    connect(ui->motionButton, &QPushButton::clicked, this,
-            &QtControllerSelectorDialog::CallConfigureMotionTouchDialog);
-
-    connect(ui->inputConfigButton, &QPushButton::clicked, this,
-            &QtControllerSelectorDialog::CallConfigureInputProfileDialog);
-
-    connect(ui->buttonBox, &QDialogButtonBox::accepted, this,
-            &QtControllerSelectorDialog::ApplyConfiguration);
-
-    connect(controller_navigation, &ControllerNavigation::TriggerKeyboardEvent,
+    connect(controller_navigation, &ControllerNavigation::TriggerKeyboardEvent, this,
             [this](Qt::Key key) {
                 QKeyEvent* event = new QKeyEvent(QEvent::KeyPress, key, Qt::NoModifier);
                 QCoreApplication::postEvent(this, event);
             });
 
-    if (CheckIfParametersMet() && parameters.enable_single_mode) {
-        return;
-    }
+    Expose(QStringLiteral("controllers"), this);
 
-    if (!parameters.keep_controllers_connected) {
-        for (auto player : player_groupboxes) {
-            player->setChecked(false);
+    if (!(CheckIfParametersMet() && parameters.enable_single_mode) &&
+        !parameters.keep_controllers_connected) {
+        for (std::size_t i = 0; i < NUM_PLAYERS; ++i) {
+            if (!player_states[i].connected) {
+                continue;
+            }
+            const bool reconnect_first = i < NUM_PLAYERS - 1 && player_states[i + 1].connected;
+            PropagatePlayerNumberChanged(i, false, reconnect_first);
         }
     }
 
-    resize(0, 0);
+    LoadQml(QUrl{QStringLiteral("qrc:/qml/ControllerSelector.qml")});
 }
 
 QtControllerSelectorDialog::~QtControllerSelectorDialog() {
@@ -240,15 +128,106 @@ int QtControllerSelectorDialog::exec() {
     return QDialog::exec();
 }
 
+QVariantList QtControllerSelectorDialog::players() const {
+    QVariantList list;
+    for (const auto& player : player_states) {
+        QVariantMap entry;
+        entry.insert(QStringLiteral("connected"), player.connected);
+        entry.insert(QStringLiteral("enabled"), player.enabled);
+        entry.insert(QStringLiteral("visible"), player.visible);
+        entry.insert(QStringLiteral("connectedBoxVisible"), player.connected_box_visible);
+        entry.insert(QStringLiteral("emulatedIndex"), player.emulated_index);
+        entry.insert(QStringLiteral("emulatedNames"), player.emulated_names);
+        entry.insert(QStringLiteral("icon"), player.icon);
+        entry.insert(QStringLiteral("explain"), player.explain);
+        entry.insert(QStringLiteral("border"), player.border);
+        entry.insert(QStringLiteral("hasBorder"), player.border.isValid());
+        QVariantList leds;
+        for (const bool led : player.leds) {
+            leds.append(led);
+        }
+        entry.insert(QStringLiteral("leds"), leds);
+        list.append(entry);
+    }
+    return list;
+}
+
+void QtControllerSelectorDialog::setDocked(bool value) {
+    if (docked_ == value) {
+        return;
+    }
+    docked_ = value;
+    emit dockedChanged();
+}
+
+void QtControllerSelectorDialog::setVibrationEnabled(bool value) {
+    if (vibration_enabled == value) {
+        return;
+    }
+    vibration_enabled = value;
+    emit optionsChanged();
+}
+
+void QtControllerSelectorDialog::setMotionEnabled(bool value) {
+    if (motion_enabled == value) {
+        return;
+    }
+    motion_enabled = value;
+    emit optionsChanged();
+}
+
+void QtControllerSelectorDialog::togglePlayer(int player_index, bool checked) {
+    if (player_index < 0 || player_index >= static_cast<int>(NUM_PLAYERS)) {
+        return;
+    }
+    const auto i = static_cast<std::size_t>(player_index);
+    if (!player_states[i].enabled || player_states[i].connected == checked) {
+        return;
+    }
+    const bool reconnect_first = !checked && i < NUM_PLAYERS - 1 && player_states[i + 1].connected;
+    PropagatePlayerNumberChanged(i, checked, reconnect_first);
+}
+
+void QtControllerSelectorDialog::setEmulatedIndex(int player_index, int index) {
+    if (player_index < 0 || player_index >= static_cast<int>(NUM_PLAYERS)) {
+        return;
+    }
+    const auto i = static_cast<std::size_t>(player_index);
+    auto& player = player_states[i];
+    if (index < 0 || index >= player.emulated_names.size() || player.emulated_index == index) {
+        return;
+    }
+    player.emulated_index = index;
+
+    UpdateControllerIcon(i);
+    UpdateControllerState(i);
+    UpdateLEDPattern(i);
+    CheckIfParametersMet();
+
+    if (i == 0) {
+        UpdateDockedState(GetControllerTypeFromIndex(index, i) ==
+                          Core::HID::NpadStyleIndex::Handheld);
+    }
+    emit playersChanged();
+}
+
+void QtControllerSelectorDialog::acceptConfiguration() {
+    if (!parameters_met) {
+        SetErrorVisible(true);
+        return;
+    }
+    ApplyConfiguration();
+    accept();
+}
+
 void QtControllerSelectorDialog::ApplyConfiguration() {
     const bool pre_docked_mode = Settings::IsDockedMode();
-    const bool docked_mode_selected = ui->radioDocked->isChecked();
-    Settings::values.use_docked_mode.SetValue(
-        docked_mode_selected ? Settings::ConsoleMode::Docked : Settings::ConsoleMode::Handheld);
-    OnDockedModeChanged(pre_docked_mode, docked_mode_selected, system);
+    Settings::values.use_docked_mode.SetValue(docked_ ? Settings::ConsoleMode::Docked
+                                                      : Settings::ConsoleMode::Handheld);
+    OnDockedModeChanged(pre_docked_mode, docked_, system);
 
-    Settings::values.vibration_enabled.SetValue(ui->vibrationGroup->isChecked());
-    Settings::values.motion_enabled.SetValue(ui->motionGroup->isChecked());
+    Settings::values.vibration_enabled.SetValue(vibration_enabled);
+    Settings::values.motion_enabled.SetValue(motion_enabled);
 }
 
 void QtControllerSelectorDialog::LoadConfiguration() {
@@ -259,19 +238,18 @@ void QtControllerSelectorDialog::LoadConfiguration() {
         const auto* controller = system.HIDCore().GetEmulatedControllerByIndex(index);
         const auto connected =
             controller->IsConnected(true) || (index == 0 && handheld->IsConnected(true));
-        player_groupboxes[index]->setChecked(connected);
-        connected_controller_checkboxes[index]->setChecked(connected);
-        emulated_controllers[index]->setCurrentIndex(
-            GetIndexFromControllerType(controller->GetNpadStyleIndex(true), index));
+        player_states[index].connected = connected;
+        player_states[index].emulated_index =
+            GetIndexFromControllerType(controller->GetNpadStyleIndex(true), index);
     }
 
     UpdateDockedState(handheld->IsConnected(true));
 
-    ui->vibrationGroup->setChecked(Settings::values.vibration_enabled.GetValue());
-    ui->motionGroup->setChecked(Settings::values.motion_enabled.GetValue());
+    vibration_enabled = Settings::values.vibration_enabled.GetValue();
+    motion_enabled = Settings::values.motion_enabled.GetValue();
 }
 
-void QtControllerSelectorDialog::CallConfigureVibrationDialog() {
+void QtControllerSelectorDialog::configureVibration() {
     ConfigureVibration dialog(this, system.HIDCore());
 
     dialog.setWindowFlags(Qt::Dialog | Qt::CustomizeWindowHint | Qt::WindowTitleHint |
@@ -283,7 +261,7 @@ void QtControllerSelectorDialog::CallConfigureVibrationDialog() {
     }
 }
 
-void QtControllerSelectorDialog::CallConfigureMotionTouchDialog() {
+void QtControllerSelectorDialog::configureMotionTouch() {
     ConfigureMotionTouch dialog(this, input_subsystem);
 
     dialog.setWindowFlags(Qt::Dialog | Qt::CustomizeWindowHint | Qt::WindowTitleHint |
@@ -295,7 +273,7 @@ void QtControllerSelectorDialog::CallConfigureMotionTouchDialog() {
     }
 }
 
-void QtControllerSelectorDialog::CallConfigureInputProfileDialog() {
+void QtControllerSelectorDialog::configureInputProfiles() {
     ConfigureInputProfileDialog dialog(this, input_subsystem, input_profiles.get(), system);
 
     dialog.setWindowFlags(Qt::Dialog | Qt::CustomizeWindowHint | Qt::WindowTitleHint |
@@ -304,32 +282,35 @@ void QtControllerSelectorDialog::CallConfigureInputProfileDialog() {
     dialog.exec();
 }
 
+int QtControllerSelectorDialog::ConnectedPlayerCount() const {
+    return static_cast<int>(std::count_if(player_states.begin(), player_states.end(),
+                                          [](const Player& player) { return player.connected; }));
+}
+
 void QtControllerSelectorDialog::keyPressEvent(QKeyEvent* evt) {
-    const auto num_connected_players = static_cast<int>(
-        std::count_if(player_groupboxes.begin(), player_groupboxes.end(),
-                      [](const QGroupBox* player) { return player->isChecked(); }));
+    const auto num_connected_players = ConnectedPlayerCount();
 
     const auto min_supported_players = parameters.enable_single_mode ? 1 : parameters.min_players;
     const auto max_supported_players = parameters.enable_single_mode ? 1 : parameters.max_players;
 
-    if ((evt->key() == Qt::Key_Enter || evt->key() == Qt::Key_Return) && !parameters_met) {
-        ui->labelError->setVisible(true);
+    if (evt->key() == Qt::Key_Enter || evt->key() == Qt::Key_Return) {
+        acceptConfiguration();
         return;
     } else if (evt->key() == Qt::Key_Left && num_connected_players > min_supported_players) {
-        connected_controller_checkboxes[num_connected_players - 1]->setChecked(false);
+        SetConnected(static_cast<std::size_t>(num_connected_players - 1), false);
+        emit playersChanged();
         return;
     } else if (evt->key() == Qt::Key_Right && num_connected_players < max_supported_players) {
-        ui->labelError->setVisible(false);
-        connected_controller_checkboxes[num_connected_players]->setChecked(true);
+        SetErrorVisible(false);
+        SetConnected(static_cast<std::size_t>(num_connected_players), true);
+        emit playersChanged();
         return;
     }
     QDialog::keyPressEvent(evt);
 }
 
 bool QtControllerSelectorDialog::CheckIfParametersMet() {
-    const auto num_connected_players = static_cast<int>(
-        std::count_if(player_groupboxes.begin(), player_groupboxes.end(),
-                      [](const QGroupBox* player) { return player->isChecked(); }));
+    const auto num_connected_players = ConnectedPlayerCount();
 
     const auto min_supported_players = parameters.enable_single_mode ? 1 : parameters.min_players;
     const auto max_supported_players = parameters.enable_single_mode ? 1 : parameters.max_players;
@@ -337,19 +318,18 @@ bool QtControllerSelectorDialog::CheckIfParametersMet() {
     if (num_connected_players < min_supported_players ||
         num_connected_players > max_supported_players) {
         parameters_met = false;
-        ui->buttonBox->button(QDialogButtonBox::Ok)->setEnabled(parameters_met);
         return parameters_met;
     }
 
     const auto all_controllers_compatible = [this] {
         for (std::size_t index = 0; index < NUM_PLAYERS; ++index) {
-            if (!player_groupboxes[index]->isChecked() || !player_groupboxes[index]->isEnabled()) {
+            const auto& player = player_states[index];
+            if (!player.connected || !player.enabled) {
                 continue;
             }
 
             const auto compatible = IsControllerCompatible(
-                GetControllerTypeFromIndex(emulated_controllers[index]->currentIndex(), index),
-                parameters);
+                GetControllerTypeFromIndex(player.emulated_index, index), parameters);
 
             if (!compatible) {
                 return false;
@@ -360,12 +340,11 @@ bool QtControllerSelectorDialog::CheckIfParametersMet() {
     }();
 
     parameters_met = all_controllers_compatible;
-    ui->buttonBox->button(QDialogButtonBox::Ok)->setEnabled(parameters_met);
     return parameters_met;
 }
 
 void QtControllerSelectorDialog::SetSupportedControllers() {
-    const QString theme = [] {
+    const QString icon_theme = [] {
         if (QIcon::themeName().contains(QStringLiteral("dark"))) {
             return QStringLiteral("_dark");
         } else if (QIcon::themeName().contains(QStringLiteral("midnight"))) {
@@ -375,71 +354,45 @@ void QtControllerSelectorDialog::SetSupportedControllers() {
         }
     }();
 
-    if (parameters.enable_single_mode && parameters.allow_handheld) {
-        ui->controllerSupported1->setStyleSheet(
-            QStringLiteral("image: url(:/controller/applet_handheld%0); ").arg(theme));
-    } else {
-        ui->controllerSupported1->setStyleSheet(
-            QStringLiteral("image: url(:/controller/applet_handheld%0_disabled); ").arg(theme));
-    }
+    const auto icon = [&icon_theme](const char* name, bool allowed) {
+        return QStringLiteral("qrc:/controller/%1%2%3")
+            .arg(QLatin1String(name), icon_theme,
+                 allowed ? QString{} : QStringLiteral("_disabled"));
+    };
 
-    if (parameters.AllowsJoyDual()) {
-        ui->controllerSupported2->setStyleSheet(
-            QStringLiteral("image: url(:/controller/applet_dual_joycon%0); ").arg(theme));
-    } else {
-        ui->controllerSupported2->setStyleSheet(
-            QStringLiteral("image: url(:/controller/applet_dual_joycon%0_disabled); ").arg(theme));
-    }
-
-    if (parameters.allow_left_joycon) {
-        ui->controllerSupported3->setStyleSheet(
-            QStringLiteral("image: url(:/controller/applet_joycon_left%0); ").arg(theme));
-    } else {
-        ui->controllerSupported3->setStyleSheet(
-            QStringLiteral("image: url(:/controller/applet_joycon_left%0_disabled); ").arg(theme));
-    }
-
-    if (parameters.allow_right_joycon) {
-        ui->controllerSupported4->setStyleSheet(
-            QStringLiteral("image: url(:/controller/applet_joycon_right%0); ").arg(theme));
-    } else {
-        ui->controllerSupported4->setStyleSheet(
-            QStringLiteral("image: url(:/controller/applet_joycon_right%0_disabled); ").arg(theme));
-    }
-
-    if (parameters.allow_pro_controller || parameters.allow_gamecube_controller) {
-        ui->controllerSupported5->setStyleSheet(
-            QStringLiteral("image: url(:/controller/applet_pro_controller%0); ").arg(theme));
-    } else {
-        ui->controllerSupported5->setStyleSheet(
-            QStringLiteral("image: url(:/controller/applet_pro_controller%0_disabled); ")
-                .arg(theme));
-    }
+    supported_icons = {
+        icon("applet_handheld", parameters.enable_single_mode && parameters.allow_handheld),
+        icon("applet_dual_joycon", parameters.AllowsJoyDual()),
+        icon("applet_joycon_left", parameters.allow_left_joycon),
+        icon("applet_joycon_right", parameters.allow_right_joycon),
+        icon("applet_pro_controller",
+             parameters.allow_pro_controller || parameters.allow_gamecube_controller),
+    };
 
     if (parameters.enable_single_mode) {
-        ui->numberSupportedLabel->setText(QStringLiteral("1"));
+        players_supported = QStringLiteral("1");
         return;
     }
 
     if (parameters.min_players == parameters.max_players) {
-        ui->numberSupportedLabel->setText(QStringLiteral("%1").arg(parameters.max_players));
+        players_supported = QStringLiteral("%1").arg(parameters.max_players);
     } else {
-        ui->numberSupportedLabel->setText(
-            QStringLiteral("%1 - %2").arg(parameters.min_players).arg(parameters.max_players));
+        players_supported =
+            QStringLiteral("%1 - %2").arg(parameters.min_players).arg(parameters.max_players);
     }
 }
 
 void QtControllerSelectorDialog::SetEmulatedControllers(std::size_t player_index) {
     const auto npad_style_set = system.HIDCore().GetSupportedStyleTag();
-    auto& pairs = index_controller_type_pairs[player_index];
+    auto& player = player_states[player_index];
 
-    pairs.clear();
-    emulated_controllers[player_index]->clear();
+    player.emulated_names.clear();
+    player.emulated_types.clear();
 
     const auto add_item = [&](Core::HID::NpadStyleIndex controller_type,
                               const QString& controller_name) {
-        pairs.emplace_back(emulated_controllers[player_index]->count(), controller_type);
-        emulated_controllers[player_index]->addItem(controller_name);
+        player.emulated_types.push_back(controller_type);
+        player.emulated_names.append(controller_name);
     };
 
     if (npad_style_set.fullkey == 1) {
@@ -494,65 +447,59 @@ void QtControllerSelectorDialog::SetEmulatedControllers(std::size_t player_index
 
 Core::HID::NpadStyleIndex QtControllerSelectorDialog::GetControllerTypeFromIndex(
     int index, std::size_t player_index) const {
-    const auto& pairs = index_controller_type_pairs[player_index];
+    const auto& types = player_states[player_index].emulated_types;
 
-    const auto it = std::find_if(pairs.begin(), pairs.end(),
-                                 [index](const auto& pair) { return pair.first == index; });
-
-    if (it == pairs.end()) {
+    if (index < 0 || static_cast<std::size_t>(index) >= types.size()) {
         return Core::HID::NpadStyleIndex::Fullkey;
     }
 
-    return it->second;
+    return types[static_cast<std::size_t>(index)];
 }
 
 int QtControllerSelectorDialog::GetIndexFromControllerType(Core::HID::NpadStyleIndex type,
                                                            std::size_t player_index) const {
-    const auto& pairs = index_controller_type_pairs[player_index];
+    const auto& types = player_states[player_index].emulated_types;
 
-    const auto it = std::find_if(pairs.begin(), pairs.end(),
-                                 [type](const auto& pair) { return pair.second == type; });
+    const auto it = std::find(types.begin(), types.end(), type);
 
-    if (it == pairs.end()) {
+    if (it == types.end()) {
         return 0;
     }
 
-    return it->first;
+    return static_cast<int>(std::distance(types.begin(), it));
 }
 
 void QtControllerSelectorDialog::UpdateControllerIcon(std::size_t player_index) {
-    if (!player_groupboxes[player_index]->isChecked()) {
-        connected_controller_icons[player_index]->setStyleSheet(QString{});
-        player_labels[player_index]->show();
+    auto& player = player_states[player_index];
+    if (!player.connected) {
+        player.icon.clear();
         return;
     }
 
-    const QString stylesheet = [this, player_index] {
-        switch (GetControllerTypeFromIndex(emulated_controllers[player_index]->currentIndex(),
-                                           player_index)) {
+    const QString name = [this, &player, player_index] {
+        switch (GetControllerTypeFromIndex(player.emulated_index, player_index)) {
         case Core::HID::NpadStyleIndex::Fullkey:
         case Core::HID::NpadStyleIndex::GameCube:
-            return QStringLiteral("image: url(:/controller/applet_pro_controller%0); ");
+            return QStringLiteral("applet_pro_controller");
         case Core::HID::NpadStyleIndex::JoyconDual:
-            return QStringLiteral("image: url(:/controller/applet_dual_joycon%0); ");
+            return QStringLiteral("applet_dual_joycon");
         case Core::HID::NpadStyleIndex::JoyconLeft:
-            return QStringLiteral("image: url(:/controller/applet_joycon_left%0); ");
+            return QStringLiteral("applet_joycon_left");
         case Core::HID::NpadStyleIndex::JoyconRight:
-            return QStringLiteral("image: url(:/controller/applet_joycon_right%0); ");
+            return QStringLiteral("applet_joycon_right");
         case Core::HID::NpadStyleIndex::Handheld:
-            return QStringLiteral("image: url(:/controller/applet_handheld%0); ");
+            return QStringLiteral("applet_handheld");
         default:
             return QString{};
         }
     }();
 
-    if (stylesheet.isEmpty()) {
-        connected_controller_icons[player_index]->setStyleSheet(QString{});
-        player_labels[player_index]->show();
+    if (name.isEmpty()) {
+        player.icon.clear();
         return;
     }
 
-    const QString theme = [] {
+    const QString icon_theme = [] {
         if (QIcon::themeName().contains(QStringLiteral("dark"))) {
             return QStringLiteral("_dark");
         } else if (QIcon::themeName().contains(QStringLiteral("midnight"))) {
@@ -562,17 +509,16 @@ void QtControllerSelectorDialog::UpdateControllerIcon(std::size_t player_index) 
         }
     }();
 
-    connected_controller_icons[player_index]->setStyleSheet(stylesheet.arg(theme));
-    player_labels[player_index]->hide();
+    player.icon = QStringLiteral("qrc:/controller/%1%2").arg(name, icon_theme);
 }
 
 void QtControllerSelectorDialog::UpdateControllerState(std::size_t player_index) {
     auto* controller = system.HIDCore().GetEmulatedControllerByIndex(player_index);
+    const auto& player = player_states[player_index];
 
-    const auto controller_type = GetControllerTypeFromIndex(
-        emulated_controllers[player_index]->currentIndex(), player_index);
-    const auto player_connected = player_groupboxes[player_index]->isChecked() &&
-                                  controller_type != Core::HID::NpadStyleIndex::Handheld;
+    const auto controller_type = GetControllerTypeFromIndex(player.emulated_index, player_index);
+    const auto player_connected =
+        player.connected && controller_type != Core::HID::NpadStyleIndex::Handheld;
 
     if (controller->GetNpadStyleIndex(true) == controller_type &&
         controller->IsConnected(true) == player_connected) {
@@ -585,8 +531,7 @@ void QtControllerSelectorDialog::UpdateControllerState(std::size_t player_index)
         if (controller_type == Core::HID::NpadStyleIndex::Handheld) {
             auto* handheld =
                 system.HIDCore().GetEmulatedController(Core::HID::NpadIdType::Handheld);
-            UpdateController(handheld, Core::HID::NpadStyleIndex::Handheld,
-                             player_groupboxes[player_index]->isChecked());
+            UpdateController(handheld, Core::HID::NpadStyleIndex::Handheld, player.connected);
         }
     }
 
@@ -594,129 +539,108 @@ void QtControllerSelectorDialog::UpdateControllerState(std::size_t player_index)
 }
 
 void QtControllerSelectorDialog::UpdateLEDPattern(std::size_t player_index) {
-    if (!player_groupboxes[player_index]->isChecked() ||
-        GetControllerTypeFromIndex(emulated_controllers[player_index]->currentIndex(),
-                                   player_index) == Core::HID::NpadStyleIndex::Handheld) {
-        led_patterns_boxes[player_index][0]->setChecked(false);
-        led_patterns_boxes[player_index][1]->setChecked(false);
-        led_patterns_boxes[player_index][2]->setChecked(false);
-        led_patterns_boxes[player_index][3]->setChecked(false);
+    auto& player = player_states[player_index];
+    if (!player.connected || GetControllerTypeFromIndex(player.emulated_index, player_index) ==
+                                 Core::HID::NpadStyleIndex::Handheld) {
+        player.leds = {};
         return;
     }
 
     const auto* controller = system.HIDCore().GetEmulatedControllerByIndex(player_index);
     const auto led_pattern = controller->GetLedPattern();
-    led_patterns_boxes[player_index][0]->setChecked(led_pattern.position1);
-    led_patterns_boxes[player_index][1]->setChecked(led_pattern.position2);
-    led_patterns_boxes[player_index][2]->setChecked(led_pattern.position3);
-    led_patterns_boxes[player_index][3]->setChecked(led_pattern.position4);
+    player.leds = {led_pattern.position1 != 0, led_pattern.position2 != 0,
+                   led_pattern.position3 != 0, led_pattern.position4 != 0};
 }
 
 void QtControllerSelectorDialog::UpdateBorderColor(std::size_t player_index) {
+    auto& player = player_states[player_index];
     if (!parameters.enable_border_color ||
         player_index >= static_cast<std::size_t>(parameters.max_players) ||
-        player_groupboxes[player_index]->styleSheet().contains(QStringLiteral("QGroupBox"))) {
+        player_index >= parameters.border_colors.size() || player.border.isValid()) {
         return;
     }
 
-    player_groupboxes[player_index]->setStyleSheet(
-        player_groupboxes[player_index]->styleSheet().append(
-            QStringLiteral("QGroupBox#groupPlayer%1Connected:checked "
-                           "{ border: 1px solid rgba(%2, %3, %4, %5); }")
-                .arg(player_index + 1)
-                .arg(parameters.border_colors[player_index][0])
-                .arg(parameters.border_colors[player_index][1])
-                .arg(parameters.border_colors[player_index][2])
-                .arg(parameters.border_colors[player_index][3])));
+    const auto& color = parameters.border_colors[player_index];
+    player.border = QColor(color[0], color[1], color[2], color[3]);
 }
 
 void QtControllerSelectorDialog::SetExplainText(std::size_t player_index) {
     if (!parameters.enable_explain_text ||
-        player_index >= static_cast<std::size_t>(parameters.max_players)) {
+        player_index >= static_cast<std::size_t>(parameters.max_players) ||
+        player_index >= parameters.explain_text.size()) {
         return;
     }
 
-    explain_text_labels[player_index]->setText(QString::fromStdString(
+    player_states[player_index].explain = QString::fromStdString(
         Common::StringFromFixedZeroTerminatedBuffer(parameters.explain_text[player_index].data(),
-                                                    parameters.explain_text[player_index].size())));
+                                                    parameters.explain_text[player_index].size()));
 }
 
 void QtControllerSelectorDialog::UpdateDockedState(bool is_handheld) {
-    ui->radioDocked->setEnabled(!is_handheld);
-    ui->radioUndocked->setEnabled(!is_handheld);
+    docked_enabled = !is_handheld;
+    docked_ = is_handheld ? false : Settings::IsDockedMode();
+    emit dockedChanged();
+}
 
-    ui->radioDocked->setChecked(Settings::IsDockedMode());
-    ui->radioUndocked->setChecked(!Settings::IsDockedMode());
-
-    if (is_handheld) {
-        ui->radioUndocked->setChecked(true);
+void QtControllerSelectorDialog::SetErrorVisible(bool visible) {
+    if (error_visible == visible) {
+        return;
     }
+    error_visible = visible;
+    emit errorVisibleChanged();
+}
+
+void QtControllerSelectorDialog::SetConnected(std::size_t player_index, bool connected) {
+    if (player_states[player_index].connected == connected) {
+        return;
+    }
+    player_states[player_index].connected = connected;
+
+    UpdateControllerIcon(player_index);
+    UpdateControllerState(player_index);
+    UpdateLEDPattern(player_index);
+    UpdateBorderColor(player_index);
+    CheckIfParametersMet();
 }
 
 void QtControllerSelectorDialog::PropagatePlayerNumberChanged(size_t player_index, bool checked,
                                                               bool reconnect_current) {
-    connected_controller_checkboxes[player_index]->setChecked(checked);
-    ui->labelError->setVisible(false);
+    SetConnected(player_index, checked);
+    SetErrorVisible(false);
 
     if (checked) {
         if (player_index > 0) {
             PropagatePlayerNumberChanged(player_index - 1, checked);
         }
     } else {
-        if (player_index < connected_controller_checkboxes.size() - 1) {
+        if (player_index < NUM_PLAYERS - 1) {
             PropagatePlayerNumberChanged(player_index + 1, checked);
         }
     }
 
     if (reconnect_current) {
-        connected_controller_checkboxes[player_index]->setCheckState(Qt::Checked);
+        SetConnected(player_index, true);
     }
+    emit playersChanged();
 }
 
 void QtControllerSelectorDialog::DisableUnsupportedPlayers() {
     const auto max_supported_players = parameters.enable_single_mode ? 1 : parameters.max_players;
 
-    switch (max_supported_players) {
-    case 0:
-    default:
+    if (max_supported_players <= 0 || max_supported_players > static_cast<int>(NUM_PLAYERS)) {
         ASSERT(false);
         return;
-    case 1:
-        ui->widgetSpacer->hide();
-        ui->widgetSpacer2->hide();
-        ui->widgetSpacer3->hide();
-        ui->widgetSpacer4->hide();
-        break;
-    case 2:
-        ui->widgetSpacer->hide();
-        ui->widgetSpacer2->hide();
-        ui->widgetSpacer3->hide();
-        break;
-    case 3:
-        ui->widgetSpacer->hide();
-        ui->widgetSpacer2->hide();
-        break;
-    case 4:
-        ui->widgetSpacer->hide();
-        break;
-    case 5:
-    case 6:
-    case 7:
-    case 8:
-        break;
     }
 
     for (std::size_t index = max_supported_players; index < NUM_PLAYERS; ++index) {
         auto* controller = system.HIDCore().GetEmulatedControllerByIndex(index);
         UpdateController(controller, controller->GetNpadStyleIndex(true), false);
+        auto& player = player_states[index];
         if (max_supported_players <= 4) {
-            player_widgets[index]->hide();
+            player.visible = false;
         }
-
-        player_widgets[index]->setDisabled(true);
-        connected_controller_checkboxes[index]->setDisabled(true);
-        connected_controller_labels[index]->hide();
-        connected_controller_checkboxes[index]->hide();
+        player.enabled = false;
+        player.connected_box_visible = false;
     }
 }
 

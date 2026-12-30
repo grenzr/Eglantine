@@ -29,11 +29,11 @@
 
 #include "common/cityhash.h"
 #include "common/logging.h"
+#include "common/switches.h"
 #include "core/arm/arm_interface.h"
 #include "core/core.h"
 #include "core/core_timing.h"
 #include "core/debugger/det_log.h"
-#include "core/det_mode.h"
 #include "core/hle/kernel/k_light_lock.h"
 #include "core/hle/kernel/k_memory_block.h"
 #include "core/hle/kernel/k_process.h"
@@ -44,10 +44,16 @@
 
 namespace Core::Det {
 
-extern const bool g_slices_requested = std::getenv("EDEN_NX2_DET_TRACE_SLICES") != nullptr &&
-                                       std::getenv("EDEN_NX2_DET_TRACE") != nullptr;
-extern const bool g_enabled = std::getenv("EDEN_NX2_DET_LOG") != nullptr ||
-                              std::getenv("EDEN_NX2_DET_TRACE") != nullptr;
+bool g_slices_requested{};
+const Common::Switch::Latch g_slices_requested_latch{[] {
+    g_slices_requested = Common::Switch::Get("EDEN_NX2_DET_TRACE_SLICES") != nullptr &&
+                                           Common::Switch::Get("EDEN_NX2_DET_TRACE") != nullptr;
+}};
+bool g_enabled{};
+const Common::Switch::Latch g_enabled_latch{[] {
+    g_enabled = Common::Switch::Get("EDEN_NX2_DET_LOG") != nullptr ||
+                                  Common::Switch::Get("EDEN_NX2_DET_TRACE") != nullptr;
+}};
 
 std::atomic<u64> g_exclusive_fails{0};
 std::atomic<u64> g_exclusive_fail_addr{0};
@@ -121,7 +127,6 @@ struct State {
     u64 trace_last = ~u64{};
     u64 trace_max = 5'000'000;
     std::atomic<u64> trace_records{0};
-    bool trace_host = false;
     s64 slice_from = -1;
     s64 slice_to = -1;
     std::chrono::steady_clock::time_point last_flush{};
@@ -134,23 +139,21 @@ struct State {
     bool header_written = false;
 
     State() {
-        if (const char* path = std::getenv("EDEN_NX2_DET_LOG")) {
+        if (const char* path = Common::Switch::Get("EDEN_NX2_DET_LOG")) {
             log = OpenPrivate(path);
             if (log == nullptr) {
                 LOG_ERROR(Core, "EDEN_NX2_DET_LOG: cannot open {}", path);
             }
         }
-        if (const char* path = std::getenv("EDEN_NX2_DET_TRACE")) {
+        if (const char* path = Common::Switch::Get("EDEN_NX2_DET_TRACE")) {
             trace = OpenPrivate(path);
             if (trace == nullptr) {
                 LOG_ERROR(Core, "EDEN_NX2_DET_TRACE: cannot open {}", path);
             } else {
                 std::setvbuf(trace, nullptr, _IOFBF, 1 << 20);
-                const char* host = std::getenv("EDEN_NX2_DET_TRACE_HOST");
-                trace_host = host != nullptr && *host != '\0' && std::strcmp(host, "0") != 0;
             }
         }
-        if (const char* text = std::getenv("EDEN_NX2_DET_LOG_MEM")) {
+        if (const char* text = Common::Switch::Get("EDEN_NX2_DET_LOG_MEM")) {
             const std::string_view mode{text};
             if (mode == "none") {
                 mem_mode = MemMode::None;
@@ -164,19 +167,19 @@ struct State {
                 LOG_WARNING(Core, "EDEN_NX2_DET_LOG_MEM={} unknown, using sampled", text);
             }
         }
-        if (const char* text = std::getenv("EDEN_NX2_DET_TRACE_RANGE")) {
+        if (const char* text = Common::Switch::Get("EDEN_NX2_DET_TRACE_RANGE")) {
             char* end = nullptr;
             trace_first = std::strtoull(text, &end, 10);
             trace_last = end != nullptr && *end == '-' ? std::strtoull(end + 1, nullptr, 10)
                                                        : trace_first;
         }
-        if (const char* text = std::getenv("EDEN_NX2_DET_TRACE_SLICES")) {
+        if (const char* text = Common::Switch::Get("EDEN_NX2_DET_TRACE_SLICES")) {
             char* end = nullptr;
             slice_from = std::strtoll(text, &end, 10);
             slice_to = end != nullptr && *end == '-' ? std::strtoll(end + 1, nullptr, 10)
                                                      : slice_from;
         }
-        if (const char* text = std::getenv("EDEN_NX2_DET_TRACE_MAX")) {
+        if (const char* text = Common::Switch::Get("EDEN_NX2_DET_TRACE_MAX")) {
             trace_max = std::strtoull(text, nullptr, 10);
         }
         if (trace != nullptr) {
@@ -196,11 +199,8 @@ struct State {
         }
     }
 
-    void WriteTraceHeader(bool deterministic) {
-        std::fputs(fmt::format("# eglantine det-trace v1 deterministic={}{}\n",
-                               deterministic ? 1 : 0, trace_host ? " host=1" : "")
-                       .c_str(),
-                   trace);
+    void WriteTraceHeader() {
+        std::fputs("# eglantine det-trace v2\n", trace);
     }
 
     std::jthread flusher;
@@ -237,7 +237,7 @@ void AppendWords(fmt::memory_buffer& out, const Words& words) {
     }
 }
 
-void EmitIpc(State& state, const PendingIpc& ipc, u64 present, u64 tick, s64 ns, u64 rem) {
+void EmitIpc(State& state, const PendingIpc& ipc, u64 present, u64 tick, s64 ns) {
     u64 hash = Common::CityHash64(ipc.service.data(), ipc.service.size());
     hash = Mix(hash, (u64{ipc.command} << 32) | ipc.type);
     hash = Mix(hash, ipc.result);
@@ -251,8 +251,8 @@ void EmitIpc(State& state, const PendingIpc& ipc, u64 present, u64 tick, s64 ns,
     if (TraceActive(state, present)) {
         fmt::memory_buffer line;
         fmt::format_to(std::back_inserter(line),
-                       "p={} tick={} ns={} rem={} ipc={}:{} type={} t={} res={:x} req=", present,
-                       tick, ns, rem, ipc.service, ipc.command, ipc.type, ipc.thread_id,
+                       "p={} tick={} ns={} ipc={}:{} type={} t={} res={:x} req=", present,
+                       tick, ns, ipc.service, ipc.command, ipc.type, ipc.thread_id,
                        ipc.result);
         AppendWords(line, ipc.request);
         fmt::format_to(std::back_inserter(line), " rsp=");
@@ -414,7 +414,7 @@ MemHashes HashMemory(Kernel::KProcess& process, MemMode mode, u64 slices, u64 pr
 }
 
 void DumpChunks(Kernel::KProcess& process, u64 present) {
-    static const char* const spec = std::getenv("EDEN_NX2_DET_MEM_DUMP");
+    static const char* const spec = Common::Switch::Get("EDEN_NX2_DET_MEM_DUMP");
     if (spec == nullptr) {
         return;
     }
@@ -491,11 +491,10 @@ void OnSvc(Core::System& system, const Kernel::KThread& thread, u32 imm,
     const u64 present = Core::g_nx2_present_count.load(std::memory_order_relaxed);
     const u64 tick = system.CoreTiming().GetClockTicks();
     const s64 ns = system.CoreTiming().GetGlobalTimeNs().count();
-    const u64 rem = system.CoreTiming().CycleRemainder();
     std::scoped_lock lk{state.mutex};
     for (auto it = state.pending.begin(); it != state.pending.end();) {
         if (it->thread_id == thread_id) {
-            EmitIpc(state, *it, present, tick, ns, rem);
+            EmitIpc(state, *it, present, tick, ns);
             it = state.pending.erase(it);
         } else {
             ++it;
@@ -512,8 +511,8 @@ void OnSvc(Core::System& system, const Kernel::KThread& thread, u32 imm,
     ++state.svc_count;
     if (TraceActive(state, present)) {
         fmt::memory_buffer line;
-        fmt::format_to(std::back_inserter(line), "p={} tick={} ns={} rem={} svc={:x} t={} in=",
-                       present, tick, ns, rem, imm, thread_id);
+        fmt::format_to(std::back_inserter(line), "p={} tick={} ns={} svc={:x} t={} in=", present,
+                       tick, ns, imm, thread_id);
         AppendWords(line, in);
         fmt::format_to(std::back_inserter(line), " out=");
         AppendWords(line, out);
@@ -579,8 +578,6 @@ void OnPresent(Core::System& system) {
     const u64 tick = system.CoreTiming().GetClockTicks();
     auto& kernel = system.Kernel();
     auto* process = system.ApplicationProcess();
-    const auto* current = Kernel::GetCurrentThreadPointer(kernel);
-    const bool on_core = !kernel.IsMulticore() && current != nullptr && !current->IsDummyThread();
     u32 thread_count = 0;
     u64 regs = 0;
     MemHashes mem;
@@ -589,9 +586,7 @@ void OnPresent(Core::System& system) {
         if (state.mem_mode != MemMode::None) {
             mem = HashMemory(*process, state.mem_mode, state.slices, present);
         }
-        if (on_core) {
-            DumpChunks(*process, present);
-        }
+        DumpChunks(*process, present);
     }
     std::scoped_lock lk{state.mutex};
     if (state.log != nullptr) {
@@ -601,26 +596,15 @@ void OnPresent(Core::System& system) {
             const char* mode = state.mem_mode == MemMode::None   ? "none"
                                : state.mem_mode == MemMode::Full ? "full"
                                                                  : "sampled";
-            text = fmt::format(
-                "# eglantine det-log v1 mem={} slices={} multicore={} deterministic={}\n", mode,
-                state.slices, kernel.IsMulticore() ? 1 : 0, Core::Det::ModeActive() ? 1 : 0);
-            if (kernel.IsMulticore()) {
-                text += "# multicore: SVC/IPC order and thread contexts are not deterministic\n";
-            } else if (!Core::Det::ModeActive()) {
-                text += "# EDEN_NX2_DETERMINISTIC unset: host-thread service latency moves guest "
-                        "time\n";
-            }
+            text = fmt::format("# eglantine det-log v2 mem={} slices={}\n", mode, state.slices);
         }
         text += fmt::format(
-            "present={} tick={} on_core={} threads={} regs={:016x} map={:016x} data={:016x} "
+            "present={} tick={} threads={} regs={:016x} map={:016x} data={:016x} "
             "heap={:016x} gpu={:016x} svc={:016x} nsvc={} ipc={:016x} nipc={} pending={} "
-            "dropped={} mem_bytes={}{}\n",
-            present, tick, on_core ? 1 : 0, thread_count, regs, mem.map, mem.data, mem.heap,
-            mem.gpu, state.svc_hash, state.svc_count, state.ipc_hash, state.ipc_count,
-            state.pending.size(), state.ipc_dropped, mem.bytes,
-            Core::Det::ModeActive()
-                ? fmt::format(" stalls={}", Core::Det::GetWaitStats().stalls)
-                : std::string{});
+            "dropped={} mem_bytes={}\n",
+            present, tick, thread_count, regs, mem.map, mem.data, mem.heap, mem.gpu, state.svc_hash,
+            state.svc_count, state.ipc_hash, state.ipc_count, state.pending.size(),
+            state.ipc_dropped, mem.bytes);
         std::fputs(text.c_str(), state.log);
         std::fflush(state.log);
     }
@@ -640,64 +624,10 @@ void OnPresent(Core::System& system) {
     state.ipc_count = 0;
 }
 
-void OnGpuPublish(Core::System& system, u64 window, std::string_view site, u64 work,
-                  std::span<const std::pair<u32, u32>> changed, bool pending) {
-    if (work == 0 && changed.empty()) {
-        return;
-    }
-    State& state = GetState();
-    const u64 present = Core::g_nx2_present_count.load(std::memory_order_relaxed);
-    const u64 tick = system.CoreTiming().GetClockTicks();
-    std::scoped_lock lk{state.mutex};
-    if (!TraceActive(state, present)) {
-        return;
-    }
-    fmt::memory_buffer line;
-    fmt::format_to(std::back_inserter(line), "p={} tick={} ns={} gpub={} win={} work={} pend={} sp=",
-                   present, tick, system.CoreTiming().GetGlobalTimeNs().count(), site, window,
-                   work, pending ? 1 : 0);
-    for (size_t i = 0; i < changed.size(); ++i) {
-        fmt::format_to(std::back_inserter(line), "{}{}:{:x}", i == 0 ? "" : ",", changed[i].first,
-                       changed[i].second);
-    }
-    line.push_back('\n');
-    std::fwrite(line.data(), 1, line.size(), state.trace);
-    ++state.trace_records;
-    MaybeFlushTrace(state);
-}
-
-void OnHostWake(Core::System& system, std::size_t core, const char* from) {
-    State& state = GetState();
-    if (!state.trace_host) {
-        return;
-    }
-    const u64 present = Core::g_nx2_present_count.load(std::memory_order_relaxed);
-    const u64 tick = system.CoreTiming().GetClockTicks();
-    const s64 ns = system.CoreTiming().GetGlobalTimeNs().count();
-    u32 running = 0;
-    auto& kernel = system.Kernel();
-    for (std::size_t i = 0; i < Core::Hardware::NUM_CPU_CORES; ++i) {
-        running |= kernel.Scheduler(i).IsIdle() ? 0U : 1U << i;
-    }
-    std::scoped_lock lk{state.mutex};
-    if (!TraceActive(state, present)) {
-        return;
-    }
-    std::fputs(fmt::format("p={} tick={} ns={} hostwake core={} from={} running={:x}\n", present,
-                           tick, ns, core, from, running)
-                   .c_str(),
-               state.trace);
-    ++state.trace_records;
-    MaybeFlushTrace(state);
-}
-
 namespace {
 
-void WriteTimeRecord(Core::System& system, std::string_view what, bool host_record = true) {
+void WriteTimeRecord(Core::System& system, std::string_view what) {
     State& state = GetState();
-    if (host_record && !state.trace_host) {
-        return;
-    }
     const u64 present = Core::g_nx2_present_count.load(std::memory_order_relaxed);
     const u64 tick = system.CoreTiming().GetClockTicks();
     const s64 ns = system.CoreTiming().GetGlobalTimeNs().count();
@@ -722,21 +652,19 @@ bool SliceTraceWanted(s64 now_ns) {
            TraceActive(state, Core::g_nx2_present_count.load(std::memory_order_relaxed));
 }
 
-void OnSlice(Core::System& system, std::size_t core, u64 thread_id, u64 cycles, u64 pc, u64 lr,
-             u64 halt, s64 downcount) {
+void OnSlice(Core::System& system, std::size_t core, u64 thread_id, u64 pc, u64 lr, u64 halt) {
     State& state = GetState();
     const u64 present = Core::g_nx2_present_count.load(std::memory_order_relaxed);
     const u64 tick = system.CoreTiming().GetClockTicks();
     const s64 ns = system.CoreTiming().GetGlobalTimeNs().count();
-    const u64 rem = system.CoreTiming().CycleRemainder();
     std::scoped_lock lk{state.mutex};
     if (!TraceActive(state, present)) {
         return;
     }
-    std::fputs(fmt::format("p={} tick={} ns={} rem={} slice core={} t={} cyc={} pc={:x} lr={:x} "
-                           "hr={:x} dc={} xf={} xa={:x}\n",
-                           present, tick, ns, rem, core, thread_id, cycles, pc, lr, halt,
-                           downcount, g_exclusive_fails.load(std::memory_order_relaxed),
+    std::fputs(fmt::format("p={} tick={} ns={} slice core={} t={} pc={:x} lr={:x} hr={:x} "
+                           "xf={} xa={:x}\n",
+                           present, tick, ns, core, thread_id, pc, lr, halt,
+                           g_exclusive_fails.load(std::memory_order_relaxed),
                            g_exclusive_fail_addr.load(std::memory_order_relaxed))
                    .c_str(),
                state.trace);
@@ -744,31 +672,19 @@ void OnSlice(Core::System& system, std::size_t core, u64 thread_id, u64 cycles, 
     MaybeFlushTrace(state);
 }
 
-void OnHostSchedule(Core::System& system, std::string_view name, s64 at_ns, const char* from) {
-    WriteTimeRecord(system, fmt::format("hostwake sched={} at={} from={}", name, at_ns, from));
-}
-
-void OnSkip(Core::System& system, std::string_view name, s64 to_ns) {
-    WriteTimeRecord(system, fmt::format("skip to={} event={}", to_ns, name));
-}
-
-void OnHostGpuWindow(Core::System& system, std::string&& text) {
-    WriteTimeRecord(system, "hostwake " + text);
-}
-
 void OnSched(Core::System& system, std::string&& text) {
     if (!SliceTraceWanted(system.CoreTiming().GetGlobalTimeNs().count())) {
         return;
     }
-    WriteTimeRecord(system, fmt::format("sched {}{}", text, OnCpuThread() ? "" : " host=1"), false);
+    WriteTimeRecord(system, fmt::format("sched {}", text));
 }
 
-void BeginLogRun(bool deterministic) {
+void BeginLogRun() {
     State& state = GetState();
     std::scoped_lock lk{state.mutex};
     if (state.runs++ == 0) {
         if (state.trace != nullptr) {
-            state.WriteTraceHeader(deterministic);
+            state.WriteTraceHeader();
         }
         return;
     }
@@ -781,7 +697,7 @@ void BeginLogRun(bool deterministic) {
     state.ipc_count = 0;
     state.ipc_dropped = 0;
     if (state.trace != nullptr) {
-        state.WriteTraceHeader(deterministic);
+        state.WriteTraceHeader();
         std::fflush(state.trace);
     }
 }

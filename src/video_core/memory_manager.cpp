@@ -11,11 +11,17 @@
 #include <array>
 #include <atomic>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
+#if defined(ARCHITECTURE_x86_64)
+#include <emmintrin.h>
+#endif
 
 #include "common/alignment.h"
+#include "common/fast_copy.h"
 #include "common/assert.h"
 #include "common/logging.h"
+#include "common/switches.h"
 #include "core/core.h"
 #include "core/hle/kernel/k_page_table.h"
 #include "core/hle/kernel/k_process.h"
@@ -41,6 +47,68 @@ struct MappingHints {
 
     std::array<size_t, 64> indices{};
 };
+
+struct alignas(32) PageTlbEntry {
+    u64 owner_id{};
+    u64 serial{};
+    u64 page{};
+    DAddr dev_base{};
+};
+
+constexpr size_t BigTlbSize = 512;
+constexpr size_t SmallTlbSize = 1024;
+constexpr u64 TlbFibMul = 0x9E3779B97F4A7C15ULL;
+thread_local PageTlbEntry g_last_tlb{};
+thread_local std::array<PageTlbEntry, BigTlbSize> g_big_tlb{};
+thread_local std::array<PageTlbEntry, SmallTlbSize> g_small_tlb{};
+
+inline size_t BigTlbIndex(u64 big_page) noexcept {
+    return static_cast<size_t>((big_page * TlbFibMul) >> 55);
+}
+
+inline size_t SmallTlbIndex(u64 small_page) noexcept {
+    return static_cast<size_t>((small_page * TlbFibMul) >> 54);
+}
+
+inline void SmallCopyBytes(u8* dst, const u8* src, std::size_t size) noexcept {
+#if defined(ARCHITECTURE_x86_64)
+    if (size <= 256) [[likely]] {
+        if (size >= 16) [[likely]] {
+            std::size_t off = 0;
+            while (off + 16 < size) {
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + off),
+                                 _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + off)));
+                off += 16;
+            }
+            _mm_storeu_si128(
+                reinterpret_cast<__m128i*>(dst + size - 16),
+                _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + size - 16)));
+            return;
+        }
+        if (size >= 8) {
+            u64 a, b;
+            std::memcpy(&a, src, 8);
+            std::memcpy(&b, src + size - 8, 8);
+            std::memcpy(dst, &a, 8);
+            std::memcpy(dst + size - 8, &b, 8);
+            return;
+        }
+        if (size >= 4) {
+            u32 a, b;
+            std::memcpy(&a, src, 4);
+            std::memcpy(&b, src + size - 4, 4);
+            std::memcpy(dst, &a, 4);
+            std::memcpy(dst + size - 4, &b, 4);
+            return;
+        }
+        for (std::size_t i = 0; i < size; ++i) {
+            dst[i] = src[i];
+        }
+        return;
+    }
+#endif
+    std::memcpy(dst, src, size);
+}
 
 }
 
@@ -74,9 +142,9 @@ MemoryManager::MemoryManager(Core::System& system_, MaxwellDeviceMemoryManager& 
     big_page_table_mask = big_page_table_size - 1;
 
     big_page_table_dev.ResizeAndClear(big_page_table_size);
-    big_entries.resize(big_page_table_size / 32, 0);
+    big_entries.ResizeAndClear(big_page_table_size / 32);
     big_page_continuous.resize(big_page_table_size / continuous_bits, 0);
-    entries.resize(page_table_size / 32, 0);
+    entries.ResizeAndClear(page_table_size / 32);
 }
 
 MemoryManager::MemoryManager(Core::System& system_, u64 address_space_bits_,
@@ -106,19 +174,10 @@ std::optional<u32> MemoryManager::SyncpointShimId(GPUVAddr address) const {
 MemoryManager::~MemoryManager() = default;
 
 void MemoryManager::SetEntry(size_t position, MemoryManager::EntryType entry, bool is_big_page) {
-    if (is_big_page) {
-        position = position >> big_page_bits;
-        const u64 entry_mask = big_entries[position / 32];
-        const size_t sub_index = position % 32;
-        big_entries[position / 32] =
-            (~(3ULL << sub_index * 2) & entry_mask) | (static_cast<u64>(entry) << sub_index * 2);
-    } else {
-        position = position >> page_bits;
-        const u64 entry_mask = entries[position / 32];
-        const size_t sub_index = position % 32;
-        entries[position / 32] =
-            (~(3ULL << sub_index * 2) & entry_mask) | (static_cast<u64>(entry) << sub_index * 2);
-    }
+    const size_t page = position >> (is_big_page ? big_page_bits : page_bits);
+    const size_t shift = 2 * (page % 32);
+    u64& word = (is_big_page ? big_entries : entries).GetAndFault(page / 32);
+    word = (word & ~(3ULL << shift)) | (static_cast<u64>(entry) << shift);
 }
 
 PTEKind MemoryManager::GetPageKind(GPUVAddr gpu_addr) const {
@@ -313,30 +372,26 @@ void MemoryManager::ReportInvalidAddress(GPUVAddr gpu_addr, DAddr device_addr) {
 }
 
 std::optional<DAddr> MemoryManager::TranslatePage(GPUVAddr gpu_addr) const {
-    struct alignas(32) TlbEntry {
-        u64 owner{};
-        u64 serial{};
-        u64 page{};
-        DAddr base{};
-    };
-    static constexpr size_t BigTlbSize = 512;
-    static constexpr size_t SmallTlbSize = 1024;
-    static thread_local std::array<TlbEntry, BigTlbSize> big_tlb{};
-    static thread_local std::array<TlbEntry, SmallTlbSize> small_tlb{};
     const u64 owner = static_cast<u64>(unique_identifier) + 1;
     const u64 serial = map_serial.load(std::memory_order_acquire);
-    const u64 big_page = gpu_addr >> big_page_bits;
-    TlbEntry& big_slot =
-        big_tlb[static_cast<size_t>((big_page ^ (big_page >> 9)) & (BigTlbSize - 1))];
-    if (big_slot.owner == owner && big_slot.serial == serial && big_slot.page == big_page) {
-        return big_slot.base + (gpu_addr & big_page_mask);
-    }
     const u64 small_page = gpu_addr >> page_bits;
-    TlbEntry& small_slot =
-        small_tlb[static_cast<size_t>((small_page ^ (small_page >> 10)) & (SmallTlbSize - 1))];
-    if (small_slot.owner == owner && small_slot.serial == serial &&
+    if (g_last_tlb.owner_id == owner && g_last_tlb.serial == serial &&
+        g_last_tlb.page == small_page) [[likely]] {
+        return g_last_tlb.dev_base + (gpu_addr & page_mask);
+    }
+    const u64 big_page = gpu_addr >> big_page_bits;
+    PageTlbEntry& big_slot = g_big_tlb[BigTlbIndex(big_page)];
+    if (big_slot.owner_id == owner && big_slot.serial == serial &&
+        big_slot.page == big_page) {
+        const DAddr result = big_slot.dev_base + (gpu_addr & big_page_mask);
+        g_last_tlb = PageTlbEntry{owner, serial, small_page, result & ~DAddr{page_mask}};
+        return result;
+    }
+    PageTlbEntry& small_slot = g_small_tlb[SmallTlbIndex(small_page)];
+    if (small_slot.owner_id == owner && small_slot.serial == serial &&
         small_slot.page == small_page) {
-        return small_slot.base + (gpu_addr & page_mask);
+        g_last_tlb = small_slot;
+        return small_slot.dev_base + (gpu_addr & page_mask);
     }
     if (GetEntry(gpu_addr, true) == EntryType::Mapped) {
         const size_t index = PageEntryIndex(gpu_addr, true);
@@ -346,8 +401,9 @@ std::optional<DAddr> MemoryManager::TranslatePage(GPUVAddr gpu_addr) const {
             ReportInvalidAddress(gpu_addr, device_addr);
             return std::nullopt;
         }
-        if (map_serial.load(std::memory_order_acquire) == serial) {
-            big_slot = {owner, serial, big_page, base};
+        if (map_serial.load(std::memory_order_acquire) == serial) [[likely]] {
+            big_slot = PageTlbEntry{owner, serial, big_page, base};
+            g_last_tlb = PageTlbEntry{owner, serial, small_page, device_addr & ~DAddr{page_mask}};
         }
         return device_addr;
     }
@@ -361,10 +417,44 @@ std::optional<DAddr> MemoryManager::TranslatePage(GPUVAddr gpu_addr) const {
         ReportInvalidAddress(gpu_addr, device_addr);
         return std::nullopt;
     }
-    if (map_serial.load(std::memory_order_acquire) == serial) {
-        small_slot = {owner, serial, small_page, base};
+    if (map_serial.load(std::memory_order_acquire) == serial) [[likely]] {
+        small_slot = PageTlbEntry{owner, serial, small_page, base};
+        g_last_tlb = small_slot;
     }
     return device_addr;
+}
+
+std::pair<std::optional<DAddr>, u64> MemoryManager::GpuToCpuSpan(GPUVAddr gpu_addr,
+                                                                 u64 max_size) const {
+    if (max_size == 0 || !IsWithinGPUAddressRange(gpu_addr)) [[unlikely]] {
+        return {std::nullopt, max_size};
+    }
+    const u64 owner = static_cast<u64>(unique_identifier) + 1;
+    const u64 serial = map_serial.load(std::memory_order_acquire);
+    const u64 small_page = gpu_addr >> page_bits;
+    if (g_last_tlb.owner_id == owner && g_last_tlb.serial == serial &&
+        g_last_tlb.page == small_page) [[likely]] {
+        const u64 step = page_size - (gpu_addr & page_mask);
+        return {g_last_tlb.dev_base + (gpu_addr & page_mask), (std::min)(max_size, step)};
+    }
+    const u64 big_page = gpu_addr >> big_page_bits;
+    PageTlbEntry& big_slot = g_big_tlb[BigTlbIndex(big_page)];
+    if (big_slot.owner_id == owner && big_slot.serial == serial && big_slot.page == big_page) {
+        const u64 rem = big_page_size - (gpu_addr & big_page_mask);
+        return {big_slot.dev_base + (gpu_addr & big_page_mask), (std::min)(max_size, rem)};
+    }
+    PageTlbEntry& small_slot = g_small_tlb[SmallTlbIndex(small_page)];
+    if (small_slot.owner_id == owner && small_slot.serial == serial &&
+        small_slot.page == small_page) {
+        const u64 rem = page_size - (gpu_addr & page_mask);
+        g_last_tlb = small_slot;
+        return {small_slot.dev_base + (gpu_addr & page_mask), (std::min)(max_size, rem)};
+    }
+    const auto dev = GpuToCpuAddress(gpu_addr);
+    const u64 rem = GetEntry(gpu_addr, true) == EntryType::Mapped
+                        ? big_page_size - (gpu_addr & big_page_mask)
+                        : page_size - (gpu_addr & page_mask);
+    return {dev, (std::min)(max_size, rem)};
 }
 
 std::optional<DAddr> MemoryManager::CachedAddress(GPUVAddr gpu_addr, u64 serial) const {
@@ -376,7 +466,7 @@ std::optional<DAddr> MemoryManager::CachedAddress(GPUVAddr gpu_addr, u64 serial)
     };
     static constexpr size_t CacheSize = 2048;
     static thread_local std::array<CachedPage, CacheSize> cache{};
-    static const bool use_cache = std::getenv("EDEN_NX2_NO_TRANSLATION_CACHE") == nullptr;
+    static const bool use_cache = Common::Switch::Get("EDEN_NX2_NO_TRANSLATION_CACHE") == nullptr;
     constexpr u64 SubpageBits = 12;
     constexpr u64 SubpageMask = (u64{1} << SubpageBits) - 1;
     const u64 owner_id = (u64{unique_identifier} << 1) | 1;
@@ -432,11 +522,13 @@ std::optional<DAddr> MemoryManager::GpuToCpuAddress(GPUVAddr addr, std::size_t s
     size_t page_index{addr >> page_bits};
     const size_t page_last{(addr + size + page_size - 1) >> page_bits};
     while (page_index < page_last) {
-        const auto page_addr{GpuToCpuAddress(page_index << page_bits)};
-        if (page_addr) {
-            return page_addr;
+        const GPUVAddr page_addr = page_index << page_bits;
+        const auto [device, step] = GpuToCpuSpan(page_addr, page_size);
+        if (device) {
+            return *device;
         }
-        ++page_index;
+        const u64 pages = (std::max<u64>)(1, step >> page_bits);
+        page_index += static_cast<size_t>(pages);
     }
     return std::nullopt;
 }
@@ -484,6 +576,24 @@ u32 MemoryManager::ReadU32(GPUVAddr addr, ReadPageCache& cache) const {
         return Read<u32>(addr);
     }
     u32 value;
+    std::memcpy(&value, cache.pointer + offset, sizeof(value));
+    return value;
+}
+
+u64 MemoryManager::ReadU64(GPUVAddr addr, ReadPageCache& cache) const {
+    const GPUVAddr offset = addr & (page_size - 1);
+    if (offset > page_size - sizeof(u64)) {
+        return Read<u64>(addr);
+    }
+    const GPUVAddr page = addr - offset;
+    if (page != cache.page) {
+        cache.page = page;
+        cache.pointer = GetPointer(page);
+    }
+    if (cache.pointer == nullptr) {
+        return Read<u64>(addr);
+    }
+    u64 value;
     std::memcpy(&value, cache.pointer + offset, sizeof(value));
     return value;
 }
@@ -613,12 +723,12 @@ void MemoryManager::ReadBlockImpl(GPUVAddr gpu_src_addr, void* dest_buffer, std:
                                   [[maybe_unused]] VideoCommon::CacheType which,
                                   bool unsafe) const {
     if (!IsWithinGPUAddressRange(gpu_src_addr) || size > address_space_size - gpu_src_addr) {
-        std::memset(dest_buffer, 0, size);
+        Common::ClearBytes(dest_buffer, size);
         return;
     }
     auto set_to_zero = [&]([[maybe_unused]] std::size_t page_index,
                            [[maybe_unused]] std::size_t offset, std::size_t copy_amount) {
-        std::memset(dest_buffer, 0, copy_amount);
+        Common::ClearBytes(dest_buffer, copy_amount);
         dest_buffer = static_cast<u8*>(dest_buffer) + copy_amount;
     };
     auto mapped_normal = [&](std::size_t page_index, std::size_t offset, std::size_t copy_amount) {
@@ -627,9 +737,9 @@ void MemoryManager::ReadBlockImpl(GPUVAddr gpu_src_addr, void* dest_buffer, std:
             rasterizer->FlushRegion(dev_addr_base, copy_amount, which);
         }
         if (const u8* physical = memory.GetPointer<u8>(dev_addr_base)) [[likely]] {
-            std::memcpy(dest_buffer, physical, copy_amount);
+            Common::CopyBytes(dest_buffer, physical, copy_amount);
         } else {
-            std::memset(dest_buffer, 0, copy_amount);
+            Common::ClearBytes(dest_buffer, copy_amount);
         }
         dest_buffer = static_cast<u8*>(dest_buffer) + copy_amount;
     };
@@ -642,7 +752,7 @@ void MemoryManager::ReadBlockImpl(GPUVAddr gpu_src_addr, void* dest_buffer, std:
         u8* const physical =
             IsBigPageContinuous(page_index) ? memory.GetPointer<u8>(dev_addr_base) : nullptr;
         if (physical != nullptr) [[likely]] {
-            std::memcpy(dest_buffer, physical, copy_amount);
+            Common::CopyBytes(dest_buffer, physical, copy_amount);
         } else {
             memory.ReadBlockUnsafe(dev_addr_base, dest_buffer, copy_amount);
         }
@@ -663,12 +773,42 @@ void MemoryManager::ReadBlock(GPUVAddr gpu_src_addr, void* dest_buffer, std::siz
 
 void MemoryManager::ReadBlockUnsafe(GPUVAddr gpu_src_addr, void* dest_buffer,
                                     const std::size_t size) const {
+    if (size == 0) {
+        return;
+    }
     constexpr std::size_t SmallPage = 0x1000;
-    if (size <= SmallPage && (gpu_src_addr & (SmallPage - 1)) + size <= SmallPage) {
-        if (const u8* const pointer = GetPointer(gpu_src_addr)) {
-            std::memcpy(dest_buffer, pointer, size);
+    if (size <= SmallPage && (gpu_src_addr & (SmallPage - 1)) + size <= SmallPage) [[likely]] {
+        if (const u8* const pointer = GetPointer(gpu_src_addr)) [[likely]] {
+            SmallCopyBytes(static_cast<u8*>(dest_buffer), pointer, size);
             return;
         }
+    } else if (IsWithinGPUAddressRange(gpu_src_addr) && size <= address_space_size - gpu_src_addr)
+        [[likely]] {
+        u8* dst = static_cast<u8*>(dest_buffer);
+        GPUVAddr cur = gpu_src_addr;
+        std::size_t rem = size;
+        while (rem > 0) {
+            const auto [device, step] = GpuToCpuSpan(cur, rem);
+            if (!device) [[unlikely]] {
+                ReadBlockImpl(cur, dst, rem, VideoCommon::CacheType::None, true);
+                return;
+            }
+            const bool single_host_page = ((*device & (SmallPage - 1)) + step) <= SmallPage;
+            if (single_host_page || IsBigPageContinuous(PageEntryIndex(cur, true))) [[likely]] {
+                if (const u8* const physical = memory.GetPointer<u8>(*device)) [[likely]] {
+                    SmallCopyBytes(dst, physical, static_cast<std::size_t>(step));
+                } else {
+                    ReadBlockImpl(cur, dst, rem, VideoCommon::CacheType::None, true);
+                    return;
+                }
+            } else {
+                memory.ReadBlockUnsafe(*device, dst, static_cast<std::size_t>(step));
+            }
+            dst += step;
+            cur += step;
+            rem -= static_cast<std::size_t>(step);
+        }
+        return;
     }
     ReadBlockImpl(gpu_src_addr, dest_buffer, size, VideoCommon::CacheType::None, true);
 }
@@ -708,7 +848,7 @@ void MemoryManager::WriteBlockImpl(GPUVAddr gpu_dest_addr, const void* src_buffe
             rasterizer->PrepareRegionWrite(dev_addr_base, copy_amount, which);
         }
         if (u8* physical = memory.GetPointer<u8>(dev_addr_base)) [[likely]] {
-            std::memcpy(physical, src_buffer, copy_amount);
+            Common::CopyBytes(physical, src_buffer, copy_amount);
         }
         finish_copy(dev_addr_base, copy_amount);
     };
@@ -721,7 +861,7 @@ void MemoryManager::WriteBlockImpl(GPUVAddr gpu_dest_addr, const void* src_buffe
         u8* const physical =
             IsBigPageContinuous(page_index) ? memory.GetPointer<u8>(dev_addr_base) : nullptr;
         if (physical != nullptr) [[likely]] {
-            std::memcpy(physical, src_buffer, copy_amount);
+            Common::CopyBytes(physical, src_buffer, copy_amount);
         } else {
             memory.WriteBlockUnsafe(dev_addr_base, src_buffer, copy_amount);
         }
@@ -747,7 +887,7 @@ void MemoryManager::WriteBlockUnsafe(GPUVAddr gpu_dest_addr, const void* src_buf
         (gpu_dest_addr + size <= Tegra::g_nx2_sparse_low.load(std::memory_order_relaxed) ||
          gpu_dest_addr >= Tegra::g_nx2_sparse_high.load(std::memory_order_relaxed))) {
         if (u8* const pointer = GetPointer(gpu_dest_addr)) {
-            std::memcpy(pointer, src_buffer, size);
+            Common::CopyBytes(pointer, src_buffer, size);
             return;
         }
     }

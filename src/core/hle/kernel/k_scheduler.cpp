@@ -66,7 +66,7 @@ void KScheduler::EnableScheduling(KernelCore& kernel, u64 cores_needing_scheduli
 
     auto* scheduler{kernel.CurrentScheduler()};
 
-    if (!scheduler || kernel.IsPhantomModeForSingleCore()) {
+    if (!scheduler) {
         KScheduler::RescheduleCores(kernel, cores_needing_scheduling);
         KScheduler::RescheduleCurrentHLEThread(kernel);
         return;
@@ -111,20 +111,7 @@ void KScheduler::ScheduleOnInterrupt(KernelCore& kernel) {
     GetCurrentThread(kernel).EnableDispatch(kernel);
 }
 
-void KScheduler::PreemptSingleCore(KernelCore& kernel) {
-    GetCurrentThread(kernel).DisableDispatch(kernel);
-
-    auto* thread = GetCurrentThreadPointer(kernel);
-    auto& previous_scheduler = kernel.Scheduler(thread->GetCurrentCore());
-    previous_scheduler.Unload(kernel, thread);
-
-    Common::Fiber::YieldTo(thread->GetHostContext(), *m_switch_fiber);
-
-    GetCurrentThread(kernel).EnableDispatch(kernel);
-}
-
 void KScheduler::RescheduleCurrentCore(KernelCore& kernel) {
-    ASSERT(!kernel.IsPhantomModeForSingleCore());
     ASSERT(GetCurrentThread(kernel).GetDisableDispatchCount() == 1);
 
     GetCurrentThread(kernel).EnableDispatch(kernel);

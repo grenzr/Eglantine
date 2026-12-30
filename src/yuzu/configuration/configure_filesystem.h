@@ -7,6 +7,7 @@
 #pragma once
 
 #include <QString>
+#include <QStringList>
 
 #include "yuzu/configuration/qml_tab.h"
 
@@ -20,14 +21,14 @@ class ConfigureFilesystem : public ConfigurationShared::QmlTab {
                    NOTIFY gamecardPathChanged)
     Q_PROPERTY(QString dumpPath READ dumpPath WRITE setDumpPath NOTIFY dumpPathChanged)
     Q_PROPERTY(QString loadPath READ loadPath WRITE setLoadPath NOTIFY loadPathChanged)
+    Q_PROPERTY(QStringList externalDirectories READ externalDirectories
+                   NOTIFY externalDirectoriesChanged)
     Q_PROPERTY(bool gamecardInserted READ gamecardInserted WRITE setGamecardInserted
                    NOTIFY gamecardInsertedChanged)
     Q_PROPERTY(bool gamecardCurrentGame READ gamecardCurrentGame WRITE setGamecardCurrentGame
                    NOTIFY gamecardCurrentGameChanged)
     Q_PROPERTY(bool dumpNso READ dumpNso WRITE setDumpNso NOTIFY dumpNsoChanged)
     Q_PROPERTY(bool dumpExefs READ dumpExefs WRITE setDumpExefs NOTIFY dumpExefsChanged)
-    Q_PROPERTY(bool cacheGameList READ cacheGameList WRITE setCacheGameList
-                   NOTIFY cacheGameListChanged)
 
 public:
     explicit ConfigureFilesystem(QWidget* parent = nullptr);
@@ -60,6 +61,9 @@ public:
         return load_path_;
     }
     void setLoadPath(const QString& path);
+    [[nodiscard]] QStringList externalDirectories() const {
+        return external_directories_;
+    }
     [[nodiscard]] bool gamecardInserted() const {
         return gamecard_inserted_;
     }
@@ -76,10 +80,6 @@ public:
         return dump_exefs_;
     }
     void setDumpExefs(bool dump);
-    [[nodiscard]] bool cacheGameList() const {
-        return cache_game_list_;
-    }
-    void setCacheGameList(bool cache);
 
     Q_INVOKABLE void browseNand();
     Q_INVOKABLE void browseSdmc();
@@ -87,20 +87,22 @@ public:
     Q_INVOKABLE void browseGamecard();
     Q_INVOKABLE void browseDump();
     Q_INVOKABLE void browseLoad();
-    Q_INVOKABLE void resetMetadataCache();
+    Q_INVOKABLE void addExternalContentDirectory();
+    Q_INVOKABLE void removeExternalContentDirectory(int index);
 
 signals:
+    void ExternalContentDirsChanged();
     void nandPathChanged();
     void sdmcPathChanged();
     void savePathChanged();
     void gamecardPathChanged();
     void dumpPathChanged();
     void loadPathChanged();
+    void externalDirectoriesChanged();
     void gamecardInsertedChanged();
     void gamecardCurrentGameChanged();
     void dumpNsoChanged();
     void dumpExefsChanged();
-    void cacheGameListChanged();
 
 private:
     enum class DirectoryTarget {
@@ -112,6 +114,8 @@ private:
         Load,
     };
 
+    void RegisterSearchItems();
+    void UpdateExternalContentList();
     void SetDirectory(DirectoryTarget target);
     void SetSaveDirectory();
     void PromptSaveMigration(const QString& from_path, const QString& to_path);
@@ -122,9 +126,9 @@ private:
     QString gamecard_path_;
     QString dump_path_;
     QString load_path_;
+    QStringList external_directories_;
     bool gamecard_inserted_{};
     bool gamecard_current_game_{};
     bool dump_nso_{};
     bool dump_exefs_{};
-    bool cache_game_list_{};
 };

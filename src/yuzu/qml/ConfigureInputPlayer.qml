@@ -3,6 +3,7 @@
 
 import QtQuick
 import QtQuick.Layouts
+import Eglantine.Items
 
 SettingsPage {
     id: pageRoot
@@ -12,7 +13,8 @@ SettingsPage {
     readonly property real mainHeight: Math.max(
         360, pageRoot.height - 24 - topRow.height
              - (consoleBar.visible ? consoleBar.height : 0)
-             - (consoleBar.visible ? pageRoot.spacing * 2 : pageRoot.spacing))
+             - (consoleBar.visible ? pageRoot.spacing * 2 : pageRoot.spacing)
+             - (dialogRow.visible ? dialogRow.height + pageRoot.spacing : 0))
 
     function analogAt(index) {
         const list = page.analogData;
@@ -320,12 +322,7 @@ SettingsPage {
                         rowSpacing: 4
 
                         Repeater {
-                            model: [
-                                { button: 12, label: qsTr("Left") },
-                                { button: 13, label: qsTr("Up") },
-                                { button: 15, label: qsTr("Down") },
-                                { button: 14, label: qsTr("Right") }
-                            ]
+                            model: page.buttonLabels.length > 0 ? page.buttonGroup("dpad") : []
 
                             delegate: InputBindingButton {
                                 id: dpadButton
@@ -364,7 +361,7 @@ SettingsPage {
                     InputBindingButton {
                         visible: page.buttonVisible[17] ?? false
                         Layout.preferredWidth: 62
-                        label: qsTr("SR")
+                        label: page.buttonLabels[17] ?? ""
                         text: page.buttonTexts[17] ?? ""
                         onClicked: page.configureButton(17)
                         onMenuRequested: function(globalX, globalY) {
@@ -375,7 +372,7 @@ SettingsPage {
                     InputBindingButton {
                         visible: page.buttonVisible[16] ?? false
                         Layout.preferredWidth: 62
-                        label: qsTr("SL")
+                        label: page.buttonLabels[16] ?? ""
                         text: page.buttonTexts[16] ?? ""
                         onClicked: page.configureButton(16)
                         onMenuRequested: function(globalX, globalY) {
@@ -386,7 +383,7 @@ SettingsPage {
                     InputBindingButton {
                         visible: page.showLeftShoulder
                         Layout.preferredWidth: 62
-                        label: page.gameCubeLayout ? qsTr("L") : qsTr("ZL")
+                        label: page.buttonLabels[8] ?? ""
                         text: page.buttonTexts[8] ?? ""
                         sliderVisible: visible
                         sliderValue: page.zlThreshold
@@ -400,7 +397,7 @@ SettingsPage {
                     InputBindingButton {
                         visible: page.showLeftShoulder
                         Layout.preferredWidth: 62
-                        label: qsTr("L")
+                        label: page.buttonLabels[6] ?? ""
                         text: page.buttonTexts[6] ?? ""
                         enabled: page.buttonEnabled[6] ?? true
                         onClicked: page.configureButton(6)
@@ -417,7 +414,7 @@ SettingsPage {
                     InputBindingButton {
                         visible: page.buttonVisible[11] ?? false
                         Layout.preferredWidth: 62
-                        label: qsTr("Minus")
+                        label: page.buttonLabels[11] ?? ""
                         text: page.buttonTexts[11] ?? ""
                         onClicked: page.configureButton(11)
                         onMenuRequested: function(globalX, globalY) {
@@ -428,7 +425,7 @@ SettingsPage {
                     InputBindingButton {
                         visible: page.buttonVisible[10] ?? false
                         Layout.preferredWidth: 62
-                        label: page.gameCubeLayout ? qsTr("Start / Pause") : qsTr("Plus")
+                        label: page.buttonLabels[10] ?? ""
                         text: page.buttonTexts[10] ?? ""
                         onClicked: page.configureButton(10)
                         onMenuRequested: function(globalX, globalY) {
@@ -444,7 +441,7 @@ SettingsPage {
                     InputBindingButton {
                         visible: page.showRightShoulder
                         Layout.preferredWidth: 62
-                        label: page.gameCubeLayout ? qsTr("Z") : qsTr("R")
+                        label: page.buttonLabels[7] ?? ""
                         text: page.buttonTexts[7] ?? ""
                         onClicked: page.configureButton(7)
                         onMenuRequested: function(globalX, globalY) {
@@ -455,7 +452,7 @@ SettingsPage {
                     InputBindingButton {
                         visible: page.showRightShoulder
                         Layout.preferredWidth: 62
-                        label: page.gameCubeLayout ? qsTr("R") : qsTr("ZR")
+                        label: page.buttonLabels[9] ?? ""
                         text: page.buttonTexts[9] ?? ""
                         sliderVisible: visible
                         sliderValue: page.zrThreshold
@@ -469,7 +466,7 @@ SettingsPage {
                     InputBindingButton {
                         visible: page.buttonVisible[21] ?? false
                         Layout.preferredWidth: 62
-                        label: qsTr("SR")
+                        label: page.buttonLabels[21] ?? ""
                         text: page.buttonTexts[21] ?? ""
                         onClicked: page.configureButton(21)
                         onMenuRequested: function(globalX, globalY) {
@@ -480,7 +477,7 @@ SettingsPage {
                     InputBindingButton {
                         visible: page.buttonVisible[20] ?? false
                         Layout.preferredWidth: 62
-                        label: qsTr("SL")
+                        label: page.buttonLabels[20] ?? ""
                         text: page.buttonTexts[20] ?? ""
                         onClicked: page.configureButton(20)
                         onMenuRequested: function(globalX, globalY) {
@@ -489,17 +486,13 @@ SettingsPage {
                     }
                 }
 
-                Image {
+                ControllerPreview {
                     id: controllerPreview
 
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     Layout.minimumHeight: 120
-                    sourceSize.width: Math.max(1, Math.round(width))
-                    sourceSize.height: Math.max(1, Math.round(height))
-                    source: "image://controllerPreview/" + page.previewRevision
-                    cache: false
-                    smooth: true
+                    Component.onCompleted: page.attachPreview(controllerPreview)
                 }
 
                 RowLayout {
@@ -538,7 +531,7 @@ SettingsPage {
                     InputBindingButton {
                         visible: page.buttonVisible[18] ?? false
                         Layout.preferredWidth: 120
-                        label: qsTr("Home")
+                        label: page.buttonLabels[18] ?? ""
                         text: page.buttonTexts[18] ?? ""
                         enabled: page.buttonEnabled[18] ?? true
                         onClicked: page.configureButton(18)
@@ -579,12 +572,7 @@ SettingsPage {
                         rowSpacing: 4
 
                         Repeater {
-                            model: [
-                                { button: 2, label: qsTr("X") },
-                                { button: 0, label: qsTr("A") },
-                                { button: 3, label: qsTr("Y") },
-                                { button: 1, label: qsTr("B") }
-                            ]
+                            model: page.buttonLabels.length > 0 ? page.buttonGroup("face") : []
 
                             delegate: InputBindingButton {
                                 id: faceButton
@@ -759,5 +747,42 @@ SettingsPage {
         visible: page.consoleInput !== null
         consoleInput: page.consoleInput
         playerPage: page
+    }
+
+    RowLayout {
+        id: dialogRow
+        objectName: "dialogButtonRow"
+        width: parent.width
+        visible: page.dialogButtons > 0
+        spacing: 8
+
+        SettingsButton {
+            objectName: "clearAllButton"
+            text: qsTr("Clear")
+            onClicked: page.ClearAll()
+        }
+
+        SettingsButton {
+            objectName: "restoreDefaultsButton"
+            text: qsTr("Defaults")
+            onClicked: page.RestoreDefaults()
+        }
+
+        Item {
+            Layout.fillWidth: true
+        }
+
+        SettingsButton {
+            objectName: "okButton"
+            text: qsTr("OK")
+            onClicked: page.acceptDialog()
+        }
+
+        SettingsButton {
+            objectName: "cancelButton"
+            visible: page.dialogButtons > 1
+            text: qsTr("Cancel")
+            onClicked: page.rejectDialog()
+        }
     }
 }

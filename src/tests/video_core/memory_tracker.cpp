@@ -21,6 +21,7 @@
 #include "core/device_memory.h"
 #include "core/memory.h"
 #include "core/memory/rasterizer_read_traps.h"
+#include "core/memory/rasterizer_readback.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 
 namespace {
@@ -648,6 +649,26 @@ TEST_CASE("Rasterizer read traps rearm only unprotected cached pages",
     REQUIRE(traps.Empty());
 }
 
+TEST_CASE("Aliased readback consumes both virtual read traps", "[cpu_readback][read_traps]") {
+    Core::Memory::RasterizerReadTraps traps;
+    traps.Arm(1, 2, [](u64) { return true; }, [](u64, u64) {});
+    traps.Arm(3, 4, [](u64) { return true; }, [](u64, u64) {});
+    VideoCore::RasterizerDownloadArea area{};
+    unsigned downloads = 0;
+    const auto download = [&](DAddr address, size_t size) {
+        ++downloads;
+        return VideoCore::RasterizerDownloadArea{address, address + size, true};
+    };
+    const auto read = [&](u64 page) {
+        Core::Memory::ReadRasterizerCachedArea(
+            area, c, PAGE, [&] { traps.Disarm(page, page + 1, [](u64, u64) {}); }, download);
+    };
+    read(1);
+    read(3);
+    CHECK(downloads == 1);
+    CHECK(traps.Empty());
+}
+
 TEST_CASE("Rasterizer read traps handle fragmented images", "[cpu_readback][read_traps]") {
     Core::Memory::RasterizerReadTraps traps;
     std::vector<Range> changed;
@@ -926,4 +947,90 @@ TEST_CASE("DeviceMemoryManager: UpdatePagesCachedBatch basic") {
     ranges.emplace_back(Core::Memory::YUZU_PAGESIZE, Core::Memory::YUZU_PAGESIZE);
     manager.UpdatePagesCachedBatch(ranges, 1);
     SUCCEED("UpdatePagesCachedBatch executed without error");
+}
+
+TEST_CASE("MemoryTracker tracked engine writes avoid the external dirty serial",
+          "[video_core][memory_tracker]") {
+    RasterizerInterface rasterizer;
+    MemoryTracker tracker{rasterizer};
+    tracker.UnmarkRegionAsCpuModified(c, WORD * 2);
+    const u64 ext = tracker.ExternalCpuDirtySerial();
+    const u64 tracked = tracker.TrackedWriteSerial();
+    tracker.MarkRegionAsWrittenTracked(c + PAGE, PAGE);
+    CHECK(tracker.ExternalCpuDirtySerial() == ext);
+    CHECK(tracker.TrackedWriteSerial() != tracked);
+    CHECK(tracker.IsRegionCpuModified(c + PAGE, PAGE));
+    CHECK_FALSE(tracker.CleanSince(ext, tracked, c + PAGE, PAGE));
+    CHECK(tracker.CleanSince(ext, tracked, c + 2 * PAGE, PAGE));
+    tracker.MarkRegionAsWrittenTracked(c + 2 * PAGE, PAGE);
+    CHECK(tracker.IsRegionCpuModified(c + 2 * PAGE, PAGE));
+    CHECK(tracker.ExternalCpuDirtySerial() == ext);
+    CHECK(tracker.CleanSince(ext, tracker.TrackedWriteSerial(), c + 3 * PAGE, PAGE));
+    tracker.MarkRegionAsCpuModified(c + 4 * PAGE, 1);
+    CHECK(tracker.ExternalCpuDirtySerial() != ext);
+}
+
+TEST_CASE("MemoryTracker serialized clean checks separate external from tracked writes",
+          "[video_core][memory_tracker]") {
+    RasterizerInterface rasterizer;
+    MemoryTracker tracker{rasterizer};
+    tracker.UnmarkRegionAsCpuModified(c, WORD * 2);
+    const u64 ext = tracker.ExternalCpuDirtySerial();
+    const u64 tracked = tracker.TrackedWriteSerial();
+    const u64 gpu = tracker.GpuDirtySerial();
+    CHECK(tracker.CleanSince(ext, tracked, c, WORD));
+    tracker.NoteTrackedWrite(c + 3 * PAGE, PAGE);
+    CHECK(tracker.ExternalCpuDirtySerial() == ext);
+    CHECK(tracker.TrackedWriteSerial() != tracked);
+    CHECK_FALSE(tracker.CleanSince(ext, tracked, c + 2 * PAGE, 2 * PAGE));
+    CHECK(tracker.CleanSince(ext, tracked, c, 2 * PAGE));
+    CHECK(tracker.CleanSince(ext, tracker.TrackedWriteSerial(), c + 3 * PAGE, PAGE));
+    tracker.MarkRegionAsCpuModified(c + PAGE, 1);
+    CHECK(tracker.ExternalCpuDirtySerial() != ext);
+    CHECK_FALSE(tracker.CleanSince(ext, tracked, c, WORD));
+    const u64 ext_after = tracker.ExternalCpuDirtySerial();
+    const u64 tracked_after = tracker.TrackedWriteSerial();
+    tracker.MarkRegionAsGpuModified(c + 2 * PAGE, PAGE);
+    CHECK(tracker.GpuDirtySerial() != gpu);
+    CHECK(tracker.CleanSince(ext_after, tracked_after, c, WORD));
+    for (u32 i = 0; i < 70; ++i) {
+        tracker.NoteTrackedWrite(c + WORD + i * PAGE, PAGE);
+    }
+    CHECK_FALSE(tracker.CleanSince(ext_after, tracked_after, c + WORD, PAGE));
+    tracker.NoteExternalCpuWrite();
+    CHECK(tracker.ExternalCpuDirtySerial() != ext_after);
+}
+
+TEST_CASE("MemoryTracker: Deferred page caching untracks in order and tracks at once",
+          "[video_core]") {
+    RasterizerInterface rasterizer;
+    std::optional<MemoryTracker> memory_track(rasterizer);
+    memory_track->UnmarkRegionAsCpuModified(c, WORD);
+    REQUIRE(rasterizer.Count(c + PAGE) == 1);
+    const size_t calls = rasterizer.UpdateCalls();
+
+    VideoCommon::DeferredPageCaching deferred;
+    VideoCommon::t_deferred_page_caching = &deferred;
+    memory_track->MarkRegionAsCpuModified(c + PAGE, PAGE);
+    memory_track->UnmarkRegionAsCpuModified(c + PAGE, PAGE);
+    memory_track->MarkRegionAsCpuModified(c + PAGE * 3, PAGE);
+    VideoCommon::t_deferred_page_caching = nullptr;
+
+    REQUIRE(rasterizer.UpdateCalls() == calls + 1);
+    REQUIRE(memory_track->ModifiedCpuRegion(c, WORD) == Range{c + PAGE * 3, c + PAGE * 4});
+    REQUIRE(rasterizer.Count(c + PAGE) == 2);
+    REQUIRE(rasterizer.Count(c + PAGE * 3) == 1);
+
+    deferred.ApplyAll();
+    REQUIRE(deferred.Empty());
+    REQUIRE(rasterizer.UpdateCalls() == calls + 3);
+    REQUIRE(rasterizer.Count(c + PAGE) == 1);
+    REQUIRE(rasterizer.Count(c + PAGE * 3) == 0);
+    const auto& list = rasterizer.UpdateCallsList();
+    REQUIRE(list[list.size() - 3] == std::tuple{c + PAGE, PAGE, 1});
+    REQUIRE(list[list.size() - 2] == std::tuple{c + PAGE, PAGE, -1});
+    REQUIRE(list[list.size() - 1] == std::tuple{c + PAGE * 3, PAGE, -1});
+
+    deferred.ApplyAll();
+    REQUIRE(rasterizer.UpdateCalls() == calls + 3);
 }

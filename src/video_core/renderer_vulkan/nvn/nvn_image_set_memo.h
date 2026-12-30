@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <span>
 #include <vector>
 
@@ -40,6 +41,62 @@ struct ImageSetStamp {
     u64 samplers{};
 
     bool operator==(const ImageSetStamp&) const = default;
+};
+
+class HandleTableMemo {
+public:
+    static constexpr size_t TABLES = 16;
+
+    struct Key {
+        u64 address{};
+        u32 count{};
+        u32 stride{};
+        u32 texture_base{};
+
+        bool operator==(const Key&) const = default;
+    };
+
+    template <typename IsEmpty>
+    [[nodiscard]] std::span<const u32> Filled(const Key& key, const ImageSetStamp& stamp,
+                                              std::span<const u8> bytes, IsEmpty&& is_empty) {
+        Table* table = &tables.front();
+        for (Table& candidate : tables) {
+            if (candidate.key == key) {
+                table = &candidate;
+                break;
+            }
+            if (candidate.used < table->used) {
+                table = &candidate;
+            }
+        }
+        table->used = ++clock;
+        if (table->key == key && table->stamp == stamp && std::ranges::equal(table->bytes, bytes)) {
+            return table->filled;
+        }
+        table->key = key;
+        table->stamp = stamp;
+        table->bytes.assign(bytes.begin(), bytes.end());
+        table->filled.clear();
+        for (u32 i = 0; i < key.count; ++i) {
+            u32 word;
+            std::memcpy(&word, table->bytes.data() + size_t{i} * key.stride, sizeof(word));
+            if (!is_empty(word)) {
+                table->filled.push_back(i);
+            }
+        }
+        return table->filled;
+    }
+
+private:
+    struct Table {
+        Key key;
+        ImageSetStamp stamp;
+        std::vector<u8> bytes;
+        std::vector<u32> filled;
+        u64 used{};
+    };
+    std::array<Table, TABLES> tables;
+    u64 clock{};
 };
 
 class ImageSetMemo {

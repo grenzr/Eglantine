@@ -79,6 +79,21 @@ TEST_CASE("Vertex repacking requires the captured tail and stride", "[vertex_rep
     REQUIRE(Vulkan::VertexRepackMask(regs) == 0);
 }
 
+TEST_CASE("Vertex repacking only inspects attributes on 69-byte streams", "[vertex_repack]") {
+    auto regs = MakeLayout();
+    regs.vertex_streams[0].stride.Assign(68);
+    regs.vertex_streams[17].stride.Assign(69);
+    REQUIRE(Vulkan::VertexRepackMask(regs) == 0);
+    auto& attr = regs.vertex_attrib_format[2];
+    attr.constant.Assign(0);
+    attr.buffer.Assign(17);
+    attr.offset.Assign(65);
+    attr.size.Assign(Size::Size_A2_B10_G10_R10);
+    REQUIRE(Vulkan::VertexRepackMask(regs) == (1U << 17));
+    regs.vertex_streams[17].stride.Assign(70);
+    REQUIRE(Vulkan::VertexRepackMask(regs) == 0);
+}
+
 TEST_CASE("Static vertex repacking follows the device stride alignment", "[vertex_repack]") {
     REQUIRE(Vulkan::VertexRepackInputSupported(true, false));
     REQUIRE_FALSE(Vulkan::VertexRepackInputSupported(false, false));

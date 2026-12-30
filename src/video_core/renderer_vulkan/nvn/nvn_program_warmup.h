@@ -31,6 +31,10 @@ namespace Vulkan::Nvn::Detail {
     return large_program && live_workers >= 4 ? 1 : 0;
 }
 
+[[nodiscard]] constexpr bool IsLargeStage(size_t code_bytes) {
+    return code_bytes > 128 * 1024;
+}
+
 class ProgramWarmup {
 public:
     using Clock = std::chrono::steady_clock;
@@ -46,6 +50,7 @@ public:
         std::shared_ptr<const void> owner;
         Recipe recipe;
         std::optional<Clock::time_point> created{};
+        bool large{};
     };
 
     struct ComputeWork {
@@ -104,6 +109,7 @@ public:
     [[nodiscard]] std::optional<ComputeWork> NextCompute();
 
     std::optional<Clock::time_point> FinishSlow(const Stages& stages, Clock::time_point finished);
+    void FinishLarge();
     [[nodiscard]] std::vector<SlowUse> TakeSlowUses() {
         return std::exchange(slow_uses, {});
     }
@@ -122,6 +128,7 @@ public:
         size_t pending{};
         size_t guesses{};
         size_t alternates{};
+        size_t large{};
     };
 
     [[nodiscard]] const FirstUses& Uses() const {
@@ -129,7 +136,7 @@ public:
     }
 
     [[nodiscard]] Sizes Backlog() const {
-        return {pending.Size(), guesses.Size(), alternates.Size()};
+        return {pending.Size(), guesses.Size(), alternates.Size(), waiting_large.size()};
     }
 
     [[nodiscard]] bool TakeChanged() {
@@ -290,6 +297,7 @@ private:
     void Apply(const ComputeCandidate& note);
 
     [[nodiscard]] static bool IsGraphicsProgram(const Stages& stages);
+    [[nodiscard]] static bool IsLarge(const Stages& stages);
     [[nodiscard]] static Program Identify(const Stages& stages);
     [[nodiscard]] static Signature Describe(const Stages& stages);
     [[nodiscard]] static Shape ShapeOf(const Stages& stages);
@@ -323,6 +331,8 @@ private:
     Queue guesses;
     Queue alternates;
     std::deque<Candidate> settled;
+    std::vector<Candidate> waiting_large;
+    bool large_running{};
     bool feeds_missing_inputs{};
     std::map<u64, ShapeUse> geometry_shapes;
     std::map<u64, ShapeUse> fragment_shapes;

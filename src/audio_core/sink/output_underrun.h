@@ -7,7 +7,7 @@
 #include <cstddef>
 #include <span>
 
-#include "audio_core/common/common.h"
+#include "audio_core/common.h"
 
 namespace AudioCore::Sink {
 

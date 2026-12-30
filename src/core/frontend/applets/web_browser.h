@@ -6,7 +6,7 @@
 #include <functional>
 
 #include "core/frontend/applets/applet.h"
-#include "core/hle/service/am/frontend/applet_web_browser_types.h"
+#include "core/hle/service/am.h"
 
 namespace Core::Frontend {
 

@@ -18,6 +18,7 @@
 #include <fmt/format.h>
 
 #include "common/logging.h"
+#include "common/switches.h"
 #include "video_core/renderer_vulkan/nvn/nvn_debug.h"
 #include "video_core/renderer_vulkan/nvn/nvn_gpu_profile.h"
 #include "video_core/renderer_vulkan/nvn/nvn_vtxcov.h"
@@ -26,14 +27,14 @@ namespace Vulkan::Nvn::Debug {
 namespace {
 
 u64 EnvNumber(const char* name, u64 fallback) {
-    if (const char* value = std::getenv(name); value != nullptr && *value != '\0') {
+    if (const char* value = Common::Switch::Find(name); value != nullptr && *value != '\0') {
         return std::strtoull(value, nullptr, 0);
     }
     return fallback;
 }
 
 bool EnvFlag(const char* name, bool fallback = false) {
-    const char* value = std::getenv(name);
+    const char* value = Common::Switch::Find(name);
     if (value == nullptr || *value == '\0') {
         return fallback;
     }
@@ -43,10 +44,10 @@ bool EnvFlag(const char* name, bool fallback = false) {
 Config Read() {
     Config config;
     config.draw_log = static_cast<u32>(EnvNumber("EDEN_NX2_NVN_DRAWLOG", 0));
-    if (const char* dir = std::getenv("EDEN_NX2_NVN_DUMP_TARGETS"); dir != nullptr && *dir != '\0') {
+    if (const char* dir = Common::Switch::Get("EDEN_NX2_NVN_DUMP_TARGETS"); dir != nullptr && *dir != '\0') {
         config.dump_dir = dir;
     }
-    if (const char* list = std::getenv("EDEN_NX2_NVN_DUMP_FRAME"); list != nullptr && *list != '\0') {
+    if (const char* list = Common::Switch::Get("EDEN_NX2_NVN_DUMP_FRAME"); list != nullptr && *list != '\0') {
         for (const char* it = list; *it != '\0';) {
             char* end = nullptr;
             const u64 frame = std::strtoull(it, &end, 0);
@@ -60,7 +61,7 @@ Config Read() {
         }
     }
     config.dump_count = static_cast<u32>(EnvNumber("EDEN_NX2_NVN_DUMP_COUNT", 1));
-    if (const char* dir = std::getenv("EDEN_NX2_NVN_DUMP_SPIRV"); dir != nullptr && *dir != '\0') {
+    if (const char* dir = Common::Switch::Get("EDEN_NX2_NVN_DUMP_SPIRV"); dir != nullptr && *dir != '\0') {
         config.dump_spirv = dir;
     }
     config.dump_draw = static_cast<u32>(EnvNumber("EDEN_NX2_NVN_DUMP_DRAW", 0));
@@ -79,7 +80,7 @@ Config Read() {
     config.astc_verify = EnvFlag("EDEN_NX2_NVN_ASTC_VERIFY");
     config.no_depth = EnvFlag("EDEN_NX2_NVN_NO_DEPTH");
     config.depth_probe = static_cast<u32>(EnvNumber("EDEN_NX2_NVN_DEPTH_PROBE", 0));
-    if (const char* list = std::getenv("EDEN_NX2_NVN_ONLY_DRAWS"); list != nullptr && *list != '\0') {
+    if (const char* list = Common::Switch::Get("EDEN_NX2_NVN_ONLY_DRAWS"); list != nullptr && *list != '\0') {
         for (const char* p = list; *p != '\0';) {
             char* end = nullptr;
             const unsigned long value = std::strtoul(p, &end, 10);
@@ -90,7 +91,7 @@ Config Read() {
             p = *end == ',' ? end + 1 : end;
         }
     }
-    if (const char* list = std::getenv("EDEN_NX2_NVN_ONLY_VS"); list != nullptr && *list != '\0') {
+    if (const char* list = Common::Switch::Get("EDEN_NX2_NVN_ONLY_VS"); list != nullptr && *list != '\0') {
         for (const char* p = list; *p != '\0';) {
             char* end = nullptr;
             const unsigned long long value = std::strtoull(p, &end, 16);
@@ -102,27 +103,27 @@ Config Read() {
         }
     }
     config.flip_viewport = EnvFlag("EDEN_NX2_NVN_FLIP_VIEWPORT");
-    config.gpu_profile = GpuProf::ParseMode(std::getenv("EDEN_NX2_NVN_GPU_PROFILE"));
+    config.gpu_profile = GpuProf::ParseMode(Common::Switch::Get("EDEN_NX2_NVN_GPU_PROFILE"));
     config.no_zero_size = EnvFlag("EDEN_NX2_NVN_NO_ZERO_SIZE");
     config.no_state_elide = EnvFlag("EDEN_NX2_NVN_NO_STATE_ELIDE");
-    if (const char* split = std::getenv("EDEN_NX2_NVN_COSTSPLIT");
+    if (const char* split = Common::Switch::Get("EDEN_NX2_NVN_COSTSPLIT");
         split != nullptr && *split != '\0') {
         config.costsplit = split;
     }
-    if (const char* stage = std::getenv("EDEN_NX2_NVN_VERTEX_STAGE");
+    if (const char* stage = Common::Switch::Get("EDEN_NX2_NVN_VERTEX_STAGE");
         stage != nullptr && std::strcmp(stage, "0") == 0) {
         config.vertex_stage = false;
     }
-    if (const char* stage = std::getenv("EDEN_NX2_NVN_INDEX_STAGE");
+    if (const char* stage = Common::Switch::Get("EDEN_NX2_NVN_INDEX_STAGE");
         stage != nullptr && std::strcmp(stage, "0") == 0) {
         config.index_stage = false;
     }
     config.feedback_log = EnvFlag("EDEN_NX2_NVN_FEEDBACK_LOG");
-    if (const char* shadow = std::getenv("EDEN_NX2_NVN_SHADOW_STORAGE");
+    if (const char* shadow = Common::Switch::Get("EDEN_NX2_NVN_SHADOW_STORAGE");
         shadow != nullptr && std::strcmp(shadow, "0") == 0) {
         config.shadow_storage = false;
     }
-    if (const char* prefetch = std::getenv("EDEN_NX2_NVN_CONDITION_PREFETCH");
+    if (const char* prefetch = Common::Switch::Get("EDEN_NX2_NVN_CONDITION_PREFETCH");
         prefetch != nullptr && std::strcmp(prefetch, "0") == 0) {
         config.condition_prefetch = false;
     }
@@ -156,7 +157,7 @@ Config Read() {
     config.try_vtx_mirror = EnvFlag("EDEN_NX2_TRY_VTX_MIRROR", true);
     config.try_vtxcov = EnvFlag("EDEN_NX2_TRY_VTXCOV", true) ? VTXCOV_ALL : 0u;
     const auto vtxcov_switch = [&](const char* name, u32 bit) {
-        if (const char* value = std::getenv(name); value != nullptr && *value != '\0') {
+        if (const char* value = Common::Switch::Find(name); value != nullptr && *value != '\0') {
             config.try_vtxcov = std::strcmp(value, "0") != 0 ? (config.try_vtxcov | bit)
                                                             : (config.try_vtxcov & ~bit);
         }
@@ -170,14 +171,14 @@ Config Read() {
     config.try_refused_shadow = EnvFlag("EDEN_NX2_TRY_REFUSED_SHADOW", true);
     config.refused_shadow_max_bytes = EnvNumber("EDEN_NX2_NVN_REFUSED_SHADOW_MAX_KIB", 4096) << 10;
     config.diag_ro_raw_keep = EnvFlag("EDEN_NX2_NVN_DIAG_RO_RAW_KEEP");
-    if (const char* mode = std::getenv("EDEN_NX2_NVN_DEPTH_MODE"); mode != nullptr && *mode != '\0') {
+    if (const char* mode = Common::Switch::Get("EDEN_NX2_NVN_DEPTH_MODE"); mode != nullptr && *mode != '\0') {
         config.depth_mode = std::atoi(mode) != 0 ? 1 : 0;
     }
     config.early_interval_us = static_cast<u32>(EnvNumber("EDEN_NX2_NVN_EARLY_SUBMIT_US", 1500));
     config.early_first_us = static_cast<u32>(EnvNumber("EDEN_NX2_NVN_EARLY_FIRST_US", 300));
     config.early_pass_us = static_cast<u32>(EnvNumber("EDEN_NX2_NVN_EARLY_PASS_US", 4000));
     config.op_log = EnvFlag("EDEN_NX2_NVN_OPLOG");
-    if (const char* watch = std::getenv("EDEN_NX2_NVN_WATCH"); watch != nullptr && *watch != '\0') {
+    if (const char* watch = Common::Switch::Get("EDEN_NX2_NVN_WATCH"); watch != nullptr && *watch != '\0') {
         char* end = nullptr;
         if (std::strncmp(watch, "peek", 4) == 0 || std::strncmp(watch, "disp", 4) == 0) {
             config.watch_address = watch[0] == 'p' ? 3 : 4;
@@ -192,7 +193,7 @@ Config Read() {
             config.watch_size = static_cast<u32>(std::strtoul(end + 1, nullptr, 16));
         }
     }
-    if (const char* peek = std::getenv("EDEN_NX2_NVN_PEEK"); peek != nullptr && *peek != '\0') {
+    if (const char* peek = Common::Switch::Get("EDEN_NX2_NVN_PEEK"); peek != nullptr && *peek != '\0') {
         char* end = nullptr;
         config.peek_program = std::strtoull(peek, &end, 16);
         if (*end == ':') {
@@ -205,7 +206,7 @@ Config Read() {
             config.peek_words = static_cast<u32>(std::strtoul(end + 1, &end, 10));
         }
     }
-    if (const char* backing = std::getenv("EDEN_NX2_NVN_LOG_BACKING");
+    if (const char* backing = Common::Switch::Get("EDEN_NX2_NVN_LOG_BACKING");
         backing != nullptr && *backing != '\0') {
         char* end = nullptr;
         config.log_backing_program = std::strtoull(backing, &end, 16);
@@ -216,7 +217,7 @@ Config Read() {
         }
     }
 
-    if (const char* poke = std::getenv("EDEN_NX2_NVN_POKE"); poke != nullptr && *poke != '\0') {
+    if (const char* poke = Common::Switch::Get("EDEN_NX2_NVN_POKE"); poke != nullptr && *poke != '\0') {
         char* end = nullptr;
         config.poke_index = static_cast<u32>(std::strtoul(poke, &end, 10));
         if (*end == ':') {
@@ -224,7 +225,7 @@ Config Read() {
             config.poke_set = true;
         }
     }
-    if (const char* chase = std::getenv("EDEN_NX2_NVN_PEEK_CHASE"); chase != nullptr && *chase != '\0') {
+    if (const char* chase = Common::Switch::Get("EDEN_NX2_NVN_PEEK_CHASE"); chase != nullptr && *chase != '\0') {
         char* end = nullptr;
         config.chase_word = static_cast<u32>(std::strtoul(chase, &end, 10));
         if (*end == ':') {
@@ -395,14 +396,16 @@ bool KeepsRaw(VkFormat format, VkImageAspectFlags aspect) {
 
 }
 
-Config g_config = Read();
+Config g_config;
 
-bool g_timeline = EnvFlag("EDEN_NX2_NVN_TIMELINE");
+bool g_timeline{};
 
 void Reload() {
     g_config = Read();
     g_timeline = EnvFlag("EDEN_NX2_NVN_TIMELINE");
 }
+
+const Common::Switch::Latch g_reload_latch{Reload};
 
 void TimelineEvent(const char* event, u64 seq, std::string_view detail) {
     const auto us = std::chrono::duration_cast<std::chrono::microseconds>(

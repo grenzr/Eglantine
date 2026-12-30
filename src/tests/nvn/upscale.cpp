@@ -8,6 +8,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <tuple>
@@ -841,6 +842,33 @@ TEST_CASE("NVN upscale: a dispatch that does not write the network input leaves 
     }
 }
 
+TEST_CASE("NVN upscale: the movie input is chosen by who wrote it and by its area",
+          "[nvn][upscale][movie-network]") {
+    using VideoCore::Upscaler::ChooseMovieInput;
+    using VideoCore::Upscaler::MovieInputCandidate;
+    constexpr MovieInputCandidate Film{1920, 1080, true, true};
+    constexpr MovieInputCandidate Portrait{512, 608, true, false};
+    constexpr MovieInputCandidate Small{480, 270, true, true};
+    constexpr MovieInputCandidate SmallUnwritten{480, 270, true, false};
+    constexpr MovieInputCandidate Noise{64, 64, true, true};
+    constexpr MovieInputCandidate Strip{4096, 64, true, true};
+    constexpr MovieInputCandidate History{2560, 1440, true, false};
+    constexpr MovieInputCandidate Unusable{1920, 1080, false, true};
+    const auto choose = [](std::vector<MovieInputCandidate> candidates) {
+        return ChooseMovieInput(candidates);
+    };
+    CHECK(choose({}) == std::nullopt);
+    CHECK(choose({Portrait}) == 0);
+    CHECK(choose({Noise, Portrait}) == 1);
+    CHECK(choose({History, Film}) == 1);
+    CHECK(choose({History, Portrait}) == 0);
+    CHECK(choose({Small, History}) == 1);
+    CHECK(choose({Noise, Small}) == 1);
+    CHECK(choose({{640, 360, true, false}}) == 0);
+    CHECK(choose({SmallUnwritten}) == std::nullopt);
+    CHECK(choose({Noise, Strip, Unusable}) == std::nullopt);
+}
+
 TEST_CASE("NVN upscale: a movie tensor network upscales into the output extent",
           "[nvn][upscale]") {
     auto vulkan = MakeHeadlessVulkan();
@@ -889,6 +917,92 @@ TEST_CASE("NVN upscale: a movie tensor network upscales into the output extent",
     Dispatch(list);
     Push(list, VC::Op::CopyTextureToBuffer, CopyToBuffer(BUFFER_POOL_VA, 21, OUT_W, OUT_H));
     rig.Submit(std::move(list), {200, 201, 20, 21, 1, 2}, {0, 20, 21});
+
+    const std::vector<u8> output(rig.readback, rig.readback + size_t{OUT_W} * OUT_H * 4);
+    const auto check_point = [&](u32 x, u32 y, const Color& source, int tolerance) {
+        const size_t at = (static_cast<size_t>(y) * OUT_W + x) * 4;
+        INFO("pixel " << x << "," << y << " actual " << int(output[at]) << ","
+                      << int(output[at + 1]) << "," << int(output[at + 2]) << ","
+                      << int(output[at + 3]) << " expected " << int(source.r) << ","
+                      << int(source.g) << "," << int(source.b) << "," << int(source.a));
+        CHECK(Near(output[at], source.r, tolerance));
+        CHECK(Near(output[at + 1], source.g, tolerance));
+        CHECK(Near(output[at + 2], source.b, tolerance));
+        CHECK(Near(output[at + 3], source.a, tolerance));
+    };
+    for (size_t index = 0; index < QuadrantColors.size(); ++index) {
+        const u32 cx = (index % 2 == 0) ? 2 : OUT_W - 3;
+        const u32 cy = (index / 2 == 0) ? 2 : OUT_H - 3;
+        check_point(cx, cy, QuadrantColors[index], 24);
+    }
+    check_point(OUT_W / 2 - 40, OUT_H / 2 - 40, QuadrantColors[0], 40);
+    check_point(OUT_W / 2 + 40, OUT_H / 2 + 40, QuadrantColors[3], 40);
+    const Vulkan::Nvn::ContextStats stats = rig.context.Stats();
+    CHECK(stats.ops_failed == 0);
+    CHECK(stats.ops_unsupported == 0);
+}
+
+TEST_CASE("NVN upscale: a small portrait movie is upscaled past ordinary dispatches",
+          "[nvn][upscale]") {
+    auto vulkan = MakeHeadlessVulkan();
+    if (!vulkan) {
+        SKIP("no Vulkan device");
+    }
+    const int saved_sharpening = Settings::values.fsr_sharpening_slider.GetValue();
+    Settings::values.fsr_sharpening_slider.SetValue(0);
+    SCOPE_EXIT { Settings::values.fsr_sharpening_slider.SetValue(saved_sharpening); };
+
+    constexpr u32 IN_W = 512;
+    constexpr u32 IN_H = 608;
+    constexpr u32 OUT_W = 1024;
+    constexpr u32 OUT_H = 1216;
+    Rig rig{*vulkan};
+    rig.context.CreateTexture(MakeTexture(20, NVN_FORMAT_RGBA8, IN_W, IN_H, 0));
+    rig.context.CreateTexture(MakeTexture(21, NVN_FORMAT_RGBA8_SRGB, OUT_W, OUT_H, 4_MiB));
+    rig.context.CreateProgram(MakeProgram(ProgramSpec{
+        .serial = 200,
+        .threads = {32, 1, 1},
+        .textures = 1,
+        .images = 0,
+        .push_words = 0,
+        .code_words = TensorCode(),
+    }));
+    rig.context.CreateProgram(MakeProgram(ProgramSpec{
+        .serial = 201,
+        .threads = {128, 1, 1},
+        .textures = 1,
+        .images = 1,
+        .push_words = 0,
+        .code_words = TensorCode(),
+    }));
+
+    rig.context.CreateProgram(MakeProgram(ProgramSpec{
+        .serial = 202,
+        .threads = {8, 8, 1},
+        .textures = 1,
+        .images = 0,
+        .push_words = 0,
+        .code_words = {0x0000794d, 0, 0x03800000, 0x000fea00},
+    }));
+
+    constexpr u64 INPUT_ID = 1;
+    constexpr u64 OUTPUT_ID = 2;
+    std::vector<u64> list;
+    ClearQuadrants(list, 20, IN_W, IN_H);
+    Push(list, VC::Op::ClearTexture, ClearRect(21, 0, 0, OUT_W, OUT_H, {255, 0, 255, 255}), {},
+         0xF);
+    BindComputeProgram(list, 200);
+    BindTexture(list, INPUT_ID);
+    Dispatch(list);
+    BindComputeProgram(list, 202);
+    for (u32 index = 0; index < 3; ++index) {
+        Dispatch(list);
+    }
+    BindComputeProgram(list, 201);
+    BindImages(list, {OUTPUT_ID});
+    Dispatch(list);
+    Push(list, VC::Op::CopyTextureToBuffer, CopyToBuffer(BUFFER_POOL_VA, 21, OUT_W, OUT_H));
+    rig.Submit(std::move(list), {200, 201, 202, 20, 21, 1, 2}, {0, 20, 21});
 
     const std::vector<u8> output(rig.readback, rig.readback + size_t{OUT_W} * OUT_H * 4);
     const auto check_point = [&](u32 x, u32 y, const Color& source, int tolerance) {

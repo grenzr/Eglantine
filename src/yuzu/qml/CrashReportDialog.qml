@@ -85,7 +85,7 @@ Rectangle {
                     font.pixelSize: theme.fontSize
                     background: Rectangle {
                         color: theme.base
-                        radius: 8
+                        radius: theme.controlRadius
                         border.width: 1
                         border.color: descriptionArea.activeFocus ? theme.highlight : theme.mid
                     }
@@ -145,7 +145,7 @@ Rectangle {
 
                         Layout.fillWidth: true
                         implicitHeight: 104
-                        radius: 8
+                        radius: theme.controlRadius
                         color: theme.base
                         border.width: 1
                         border.color: theme.mid
@@ -158,7 +158,7 @@ Rectangle {
                             Rectangle {
                                 Layout.preferredWidth: 160
                                 Layout.preferredHeight: 88
-                                radius: 6
+                                radius: theme.compactRadius
                                 color: theme.window
                                 clip: true
 
@@ -237,7 +237,7 @@ Rectangle {
                     font.pixelSize: Math.max(10, theme.fontSize - 1)
                     background: Rectangle {
                         color: theme.base
-                        radius: 8
+                        radius: theme.controlRadius
                         border.width: 1
                         border.color: theme.mid
                     }

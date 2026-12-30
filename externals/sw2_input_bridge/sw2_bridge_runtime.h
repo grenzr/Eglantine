@@ -40,6 +40,7 @@ public:
     void SleepSlot(uint32_t slot_index);
     void SetBleBackend(BleBackendKind backend);
     void SetSleepOnSuspend(bool enabled);
+    void SetHostBondEnabled(bool enabled);
     std::string GetDiagnosticsText() const;
 
 private:

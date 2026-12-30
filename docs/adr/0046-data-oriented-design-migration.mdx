@@ -1,0 +1,47 @@
+---
+title: "ADR 0046: Data-oriented design for hot emulator paths"
+sidebar_label: "0033 Data-oriented design"
+---
+
+# ADR 0046: Data-oriented design for hot emulator paths
+
+- Status: Accepted
+- Date: 2026-12-24
+
+## Context
+
+Hot CPU, shader, GPU and kernel paths contain deep object graphs, heap-allocated
+polymorphic nodes, scattered ownership and virtual dispatch. Those shapes cost
+cache locality, allocation time and predictable execution. Applying a full
+rewrite at once would put correctness and performance at risk.
+
+## Decision
+
+- Move hot emulator, CPU, GPU and shader code toward data-oriented design:
+  plain data structs and arrays with explicit lifetimes, handles/indices and
+  ownership tables, contiguous storage, struct-of-arrays where a hot update
+  touches one or two fields across many items, spans, explicit update or
+  transform passes, and compile-time or table dispatch.
+- Replace unnecessary virtual hierarchies, `dynamic_cast`/`typeid` and RTTI in
+  designated hot-path targets. Keep polymorphic or OOP interfaces at real
+  boundaries (Qt/QML, OS/API adapters, external interfaces) and on cold paths
+  where the abstraction earns its cost.
+- Preserve external ABI and save-state formats through explicit serialization
+  rather than making runtime layout an accidental format.
+- Migrate one subsystem at a time after dead backends are removed, in this
+  order: kernel/scheduler/memory, shader compiler, GPU/NVN renderer,
+  texture/buffer caches and guest memory tracking, HLE/audio/input, then the
+  frontend/core boundary.
+- Before each conversion, define a measurable correctness and performance check
+  (unit/formal tests and microbenchmark or profile). A regression means redesign
+  or revert; the conversion is not accepted on architecture alone.
+- Enforce the direction with architecture lint/clang-tidy ratchets on
+  designated targets, not only prose.
+
+## Consequences
+
+- New code in hot paths should use data-oriented shapes immediately; migrating
+  existing code waits until its subsystem and benchmark exist.
+- Some OOP boundaries remain intentionally, so the rule is scoped to designated
+  hot targets rather than banning classes tree-wide.
+- Each conversion carries benchmark and test maintenance overhead.

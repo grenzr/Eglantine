@@ -15,9 +15,9 @@
 #include "common/fs/fs.h"
 #include "common/fs/path_util.h"
 #include "common/logging.h"
+#include "common/switches.h"
 #include "core/arm/arm_interface.h"
 #include "core/core.h"
-#include "core/det_mode.h"
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/kernel/k_thread.h"
 #include "core/hle/kernel/kernel.h"
@@ -442,7 +442,7 @@ SdkProcNames FindSdkProcNames(std::span<const u8> image) {
 }
 
 std::filesystem::path OutputDirectory() {
-    if (const char* directory = std::getenv("EDEN_NX2_NVN_OUTPUT_DIR");
+    if (const char* directory = Common::Switch::Get("EDEN_NX2_NVN_OUTPUT_DIR");
         directory != nullptr && *directory != '\0') {
         return std::filesystem::path{directory};
     }
@@ -987,9 +987,6 @@ bool Bridge::Handle(Core::System& system, Kernel::KThread* thread, Core::ArmInte
 
 bool Bridge::CanRunScalar(Core::System& system, Core::ArmInterface& cpu, Kernel::KThread* thread,
                           Kernel::KProcess* process, u32 core) {
-    if (Core::Det::ModeActive()) {
-        return false;
-    }
     auto& kernel = system.Kernel();
     return thread && process && !system.DebuggerEnabled() && core < Hardware::NUM_CPU_CORES &&
            kernel.GetCurrentHostThreadID() == core && !kernel.PhysicalCore(core).IsInterrupted() &&

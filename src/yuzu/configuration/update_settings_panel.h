@@ -5,15 +5,18 @@
 
 #include <functional>
 #include <QFutureWatcher>
-#include <QWidget>
+#include <QObject>
+#include <QString>
 #include "common/settings_enums.h"
 #include "frontend_common/update_checker.h"
 
-class QLabel;
-class QPushButton;
+class QWidget;
 
-class UpdateSettingsPanel : public QWidget {
+class UpdateSettingsPanel : public QObject {
     Q_OBJECT
+
+    Q_PROPERTY(QString status READ status NOTIFY changed)
+    Q_PROPERTY(bool checking READ checking NOTIFY changed)
 
 public:
     struct Choice {
@@ -21,16 +24,29 @@ public:
         Settings::UpdateVariant variant;
     };
 
-    explicit UpdateSettingsPanel(std::function<Choice()> choice, QWidget* parent = nullptr);
+    explicit UpdateSettingsPanel(std::function<Choice()> choice, QWidget* owner);
     ~UpdateSettingsPanel() override;
 
+    [[nodiscard]] QString status() const {
+        return m_status;
+    }
+    [[nodiscard]] bool checking() const {
+        return m_checking;
+    }
+
+    Q_INVOKABLE void checkForUpdates();
+
+signals:
+    void changed();
+
 private:
-    void CheckForUpdates();
     void OnChecked();
+    void SetStatus(const QString& status);
 
     std::function<Choice()> m_choice;
-    QLabel* m_status;
-    QPushButton* m_check;
+    QWidget* m_owner;
+    QString m_status;
+    bool m_checking{};
 
     QFutureWatcher<UpdateChecker::CheckResult> m_check_watcher;
     Settings::UpdateChannel m_checked_channel{Settings::UpdateChannel::Stable};

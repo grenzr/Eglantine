@@ -22,6 +22,7 @@
 #include "common/bit_field.h"
 #include "common/common_types.h"
 #include "common/scratch_buffer.h"
+#include "common/switches.h"
 #include "video_core/engines/engine_interface.h"
 #include "video_core/engines/puller.h"
 
@@ -66,6 +67,9 @@ enum class BufferMethods : u32 {
     MemOpC = 0xC,
     MemOpD = 0xD,
     RefCnt = 0x14,
+    SemaphoreExecuteAddressLow = 0x17,
+    SemaphoreExecuteAddressHigh = 0x18,
+    SemaphoreExecutePayload = 0x19,
     SemaphoreAcquire = 0x1A,
     SemaphoreRelease = 0x1B,
     SyncpointPayload = 0x1C,
@@ -220,7 +224,7 @@ public:
 
     static bool ResnapshotEnabled() {
         static const bool enabled = [] {
-            const char* value = std::getenv("EDEN_NX2_RESNAPSHOT");
+            const char* value = Common::Switch::Get("EDEN_NX2_RESNAPSHOT");
             return value == nullptr || value[0] != '0';
         }();
         return enabled;

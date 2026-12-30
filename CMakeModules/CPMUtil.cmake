@@ -1118,7 +1118,7 @@ function(AddQt repo version)
         endif()
     endforeach()
 
-    find_package(Qt6 REQUIRED PATHS ${Qt6_SOURCE_DIR} NO_DEFAULT_PATH)
+    find_package(Qt6 6.8 REQUIRED PATHS ${Qt6_SOURCE_DIR} NO_DEFAULT_PATH)
 
     Propagate(CMAKE_PREFIX_PATH)
     Propagate(Qt6_SOURCE_DIR)

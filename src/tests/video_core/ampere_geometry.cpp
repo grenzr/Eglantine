@@ -9,6 +9,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "common/switches.h"
 #include "video_core/shader_environment.h"
 #include "shader_recompiler/environment.h"
 #include "shader_recompiler/frontend/ampere/control_flow.h"
@@ -181,7 +182,7 @@ TEST_CASE("Ampere output instructions stay rejected outside geometry programs",
 }
 
 TEST_CASE("Native geometry follows the driver default unless overridden", "[video_core][ampere]") {
-    if (std::getenv("EDEN_NX2_EXPERIMENTAL_GEOMETRY") != nullptr) {
+    if (Common::Switch::Get("EDEN_NX2_EXPERIMENTAL_GEOMETRY") != nullptr) {
         SKIP("EDEN_NX2_EXPERIMENTAL_GEOMETRY overrides the driver default");
     }
     VideoCommon::SetNativeGeometryAllowed(true);

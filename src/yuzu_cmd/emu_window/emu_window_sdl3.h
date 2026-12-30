@@ -24,6 +24,7 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_timer.h>
 
+#include "common/switches.h"
 #include "core/frontend/emu_window.h"
 #include "core/frontend/graphics_context.h"
 
@@ -37,7 +38,7 @@ enum class MouseButton;
 }
 
 inline SDL_WindowFlags Nx2HiddenWindowFlags() {
-    const char* hide = std::getenv("EDEN_NX2_HIDE_WINDOW");
+    const char* hide = Common::Switch::Get("EDEN_NX2_HIDE_WINDOW");
     return hide != nullptr && hide[0] != '0' ? SDL_WINDOW_HIDDEN | SDL_WINDOW_NOT_FOCUSABLE
                                                          : SDL_WindowFlags{0};
 }
@@ -89,7 +90,7 @@ protected:
     std::atomic<std::string*> pending_title{};
 
 #ifdef __linux__
-    const char* benchmark_directory = std::getenv("EDEN_NX2_BENCHMARK_DIR");
+    const char* benchmark_directory = Common::Switch::Get("EDEN_NX2_BENCHMARK_DIR");
     bool benchmark_trace_initialized{};
     std::ofstream benchmark_trace;
     std::chrono::steady_clock::time_point next_benchmark_sample{};

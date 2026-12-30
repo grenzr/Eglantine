@@ -5,7 +5,7 @@
 #include <vector>
 #include <catch2/catch_test_macros.hpp>
 
-#include "audio_core/opus/hardware_opus.h"
+#include "audio_core/opus.h"
 #include "core/core.h"
 
 TEST_CASE("Opus clients share requests and replies without overwriting each other", "[audio_core]") {

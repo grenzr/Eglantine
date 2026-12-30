@@ -39,7 +39,7 @@
 #include "video_core/texture_cache/pending_download.h"
 #include "common/thread_worker.h"
 #include "video_core/compatible_formats.h"
-#include "video_core/control/channel_state_cache.h"
+#include "video_core/control.h"
 #include "video_core/delayed_destruction_ring.h"
 #include "video_core/engines/fermi_2d.h"
 #include "video_core/game_dlss_status.h"
@@ -152,8 +152,7 @@ public:
     };
     std::array<ResolvedImageEntry, 256> resolved_image_entries{};
 
-    TextureCacheGPUMap* gpu_page_table = nullptr;
-    TextureCacheGPUMap* sparse_page_table = nullptr;
+    size_t gpu_page_table_index{};
 };
 
 template <class P>
@@ -161,10 +160,10 @@ class TextureCache : public VideoCommon::ChannelSetupCaches<TextureCacheChannelI
     static constexpr u64 YUZU_PAGEBITS = 20;
 
     static constexpr bool ENABLE_VALIDATION = P::ENABLE_VALIDATION;
-    static constexpr bool FRAMEBUFFER_BLITS = P::FRAMEBUFFER_BLITS;
-    static constexpr bool HAS_EMULATED_COPIES = P::HAS_EMULATED_COPIES;
-    static constexpr bool HAS_DEVICE_MEMORY_INFO = P::HAS_DEVICE_MEMORY_INFO;
-    static constexpr bool IMPLEMENTS_ASYNC_DOWNLOADS = P::IMPLEMENTS_ASYNC_DOWNLOADS;
+    static constexpr bool FRAMEBUFFER_BLITS = false;
+    static constexpr bool HAS_EMULATED_COPIES = false;
+    static constexpr bool HAS_DEVICE_MEMORY_INFO = true;
+    static constexpr bool IMPLEMENTS_ASYNC_DOWNLOADS = true;
 
     static constexpr size_t UNSET_CHANNEL{(std::numeric_limits<size_t>::max)()};
 
@@ -490,6 +489,8 @@ public:
 
     [[nodiscard]] bool HasAsyncFlushWork() const noexcept;
 
+    [[nodiscard]] bool RenderTargetsDirty() const noexcept;
+
     [[nodiscard]] bool ShouldWaitAsyncFlushes() const noexcept;
 
     void CommitAsyncFlushes();
@@ -556,6 +557,8 @@ private:
     void RunGarbageCollector();
 
     ImageViewId VisitImageView(u32 index, bool compute);
+
+    ImageViewId VisitImageViewPrepared(u32 index, bool compute, bool byte_offsets);
 
     FramebufferId GetFramebufferId(const RenderTargets& key);
 

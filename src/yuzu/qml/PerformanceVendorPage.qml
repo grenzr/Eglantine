@@ -31,7 +31,7 @@ Item {
                 anchors.right: parent.right
                 anchors.top: parent.top
                 text: root.vendorPage ? root.vendorPage.warning : ""
-                color: "#d98e00"
+                color: theme.warning
                 font.pixelSize: theme.fontSize
                 wrapMode: Text.WordWrap
             }

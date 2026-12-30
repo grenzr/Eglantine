@@ -6,104 +6,32 @@ import QtQuick
 SettingsPage {
     id: pageRoot
 
-    spacing: 12
+    spacing: theme.contentPadding
 
     SettingsCard {
-        title: qsTr("General")
+        visible: page.behaviorRows.length > 0
+        title: qsTr("Behavior & Startup")
 
-        Repeater {
-            model: page.rows
-            delegate: SettingRow {
-                required property var modelData
-                row: modelData
-            }
-        }
+        SettingsRows { model: page.behaviorRows }
     }
 
     SettingsCard {
-        title: qsTr("External Content")
+        visible: page.platformRows.length > 0
+        title: qsTr("Platform & Migration")
 
-        Text {
-            width: parent.width
-            text: qsTr("Add directories to scan for DLCs and Updates without installing to NAND")
-            color: theme.disabledText
-            font.pixelSize: theme.fontSize
-            wrapMode: Text.WordWrap
-        }
-
-        Rectangle {
-            width: parent.width
-            height: 150
-            radius: 6
-            color: theme.base
-            border.width: 1
-            border.color: theme.mid
-
-            ListView {
-                id: externalList
-                anchors.fill: parent
-                anchors.margins: 4
-                clip: true
-                spacing: 2
-                currentIndex: -1
-                model: page.externalDirectories
-
-                delegate: Rectangle {
-                    required property var modelData
-                    required property int index
-
-                    width: externalList.width
-                    height: 26
-                    radius: 4
-                    color: ListView.isCurrentItem || externalMouse.containsMouse
-                               ? (ListView.isCurrentItem ? theme.highlight : theme.alternateBase)
-                               : "transparent"
-
-                    Text {
-                        anchors.left: parent.left
-                        anchors.leftMargin: 8
-                        anchors.right: parent.right
-                        anchors.rightMargin: 8
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: modelData
-                        color: ListView.isCurrentItem ? theme.highlightedText : theme.text
-                        font.pixelSize: theme.fontSize
-                        elide: Text.ElideRight
-                    }
-
-                    MouseArea {
-                        id: externalMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        onClicked: externalList.currentIndex = index
-                    }
-                }
-            }
-        }
-
-        Row {
-            spacing: 8
-
-            SettingsButton {
-                text: qsTr("Add Directory")
-                onClicked: page.addExternalContentDirectory()
-            }
-
-            SettingsButton {
-                text: qsTr("Remove Selected")
-                enabled: externalList.currentIndex >= 0
-                onClicked: {
-                    page.removeExternalContentDirectory(externalList.currentIndex);
-                    externalList.currentIndex = -1;
-                }
-            }
-        }
+        SettingsRows { model: page.platformRows }
     }
 
-    SettingsButton {
+    SettingsCard {
         visible: page.canReset
-        text: qsTr("Reset All Settings")
-        onClicked: page.resetDefaults()
+        title: qsTr("Reset")
+        subtitle: qsTr("Resets all global and per-game settings to defaults without deleting game directories, profiles, or input profiles.")
+        spacing: 8
+
+        SettingsButton {
+            text: qsTr("Reset All Settings")
+            onClicked: page.resetDefaults()
+        }
     }
 
     Item {

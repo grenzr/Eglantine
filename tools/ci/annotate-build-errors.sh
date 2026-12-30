@@ -11,7 +11,7 @@ fi
 limit=${BUILD_ERROR_LIMIT:-25}
 
 strip_ansi() {
-    sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' "$log"
+    sed -E $'s/\x1b\\[[0-9;]*[A-Za-z]//g' "$log"
 }
 
 data_escape() {
@@ -30,7 +30,7 @@ prop_escape() {
     printf '%s' "$value"
 }
 
-declare -A seen=()
+declare -a seen=()
 declare -a found=()
 declare -a fallback=()
 count=0
@@ -38,9 +38,12 @@ count=0
 emit() {
     local file=$1 line=$2 col=$3 msg=$4
     local key="$file:$line:$col:$msg"
-    [[ -n ${seen[$key]:-} ]] && return
-    seen[$key]=1
     ((count >= limit)) && return
+    local previous
+    for previous in ${seen[@]+"${seen[@]}"}; do
+        [[ $previous == "$key" ]] && return
+    done
+    seen+=("$key")
     ((count++))
     found+=("${file:+$file:$line}${col:+:$col}${file:+: }$msg")
     if [[ -n $file ]]; then

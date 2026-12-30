@@ -14,7 +14,7 @@ namespace Shader::Maxwell {
 const char* NameOf(Opcode opcode) {
     constexpr const char* NAME_TABLE[] = {
 #define INST(name, cute, encode) cute,
-#include "maxwell.inc"
+#include "shader_recompiler/frontend/maxwell/sm53_opcodes.inc"
 #undef INST
     };
     if (size_t(opcode) >= sizeof(NAME_TABLE) / sizeof(NAME_TABLE[0]))

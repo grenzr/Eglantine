@@ -33,6 +33,24 @@ namespace {
 
 using Vulkan::Nvn::PassBoundState;
 
+TEST_CASE("NVN split vertex mirror: a page written every few frames rests in guest memory",
+          "[nvn][pass_state]") {
+    Vulkan::Nvn::MirrorPageHeat page;
+    CHECK_FALSE(page.Rests(100));
+    page.NoteUpload(65530);
+    CHECK_FALSE(page.Rests(65530));
+    page.NoteUpload(65530);
+    page.NoteUpload(65532);
+    page.NoteUpload(65535);
+    CHECK_FALSE(page.Rests(65535));
+    page.NoteUpload(65537);
+    CHECK(page.Rests(65537));
+    CHECK(page.Rests(65537 + 239));
+    CHECK_FALSE(page.Rests(65537 + 240));
+    page.NoteUpload(65537 + 240);
+    CHECK_FALSE(page.Rests(65537 + 240));
+}
+
 TEST_CASE("NVN device fault: the address names every range it touches", "[nvn]") {
     using Vulkan::Nvn::FaultRange;
     const std::vector<FaultRange> ranges{
@@ -584,6 +602,25 @@ TEST_CASE("NVN pass state: a mip chain copies the freshly rendered mip, repeat d
     REQUIRE(scratch.from.expired());
     const auto replacement = std::make_shared<int>(0);
     REQUIRE_FALSE(scratch.Serves(replacement, &context_a, epoch.value, all_mips));
+}
+
+TEST_CASE("NVN pass state: a copy of unchanged contents serves later epochs",
+          "[nvn][pass_state][feedback-contents]") {
+    using namespace Vulkan::Nvn;
+    FeedbackSnapshot<int> snapshot;
+    const auto source = std::make_shared<int>(1);
+    const auto other = std::make_shared<int>(1);
+    const int context = 0;
+    const SubresourceSpan slice{0, 1, 0, 1};
+    snapshot.Record(source, &context, 1, slice, 7);
+    CHECK_FALSE(snapshot.Serves(source, &context, 2, slice));
+    CHECK(snapshot.HoldsContents(source, &context, 7, slice));
+    CHECK_FALSE(snapshot.HoldsContents(source, &context, 8, slice));
+    CHECK_FALSE(snapshot.HoldsContents(other, &context, 7, slice));
+    CHECK_FALSE(snapshot.HoldsContents(source, &other, 7, slice));
+    CHECK_FALSE(snapshot.HoldsContents(source, &context, 7, {0, 2, 0, 1}));
+    snapshot.Record(source, &context, 3, slice);
+    CHECK_FALSE(snapshot.HoldsContents(source, &context, 0, slice));
 }
 
 TEST_CASE("NVN pass state: vertex and index bindings", "[nvn][pass_state]") {

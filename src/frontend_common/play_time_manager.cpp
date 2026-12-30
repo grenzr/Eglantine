@@ -10,7 +10,7 @@
 #include "common/logging.h"
 #include "common/settings.h"
 #include "common/thread.h"
-#include "core/hle/service/acc/profile_manager.h"
+#include "core/hle/service/acc.h"
 #include "play_time_manager.h"
 
 #include <fmt/format.h>

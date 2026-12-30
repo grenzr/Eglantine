@@ -1,0 +1,64 @@
+---
+title: "ADR 0048: Shader ISA definitions come from xspe"
+sidebar_label: "0048 Shader ISA definitions"
+---
+
+# ADR 0048: Shader ISA definitions come from xspe
+
+- Status: Accepted
+- Date: 2026-12-25
+
+## Context
+
+The shader recompiler maintained handwritten ISA tables in two places:
+`src/shader_recompiler/frontend/maxwell/maxwell.inc` duplicated Maxwell (`sm53`)
+opcode names and bit masks for string-parsed decoding, and the Ampere (`sm86`)
+frontend duplicated 12-bit opcode hex literals, operand-form flags, bitfield
+offsets, uniform-guard predicate sets, and translator dispatch tables across
+`control_flow.cpp`, `instruction.h`, `translate.cpp`, and `translate/impl/`.
+Meanwhile, [xspe](https://github.com/scarletnx/xspe) already carries derived
+Maxwell (`src/isa/nvsass/gen/sm53-enc.lisp`) and Ampere
+(`src/isa/nvsass/gen/sm86-enc.lisp`, `src/isa/nvsass/sass128-*.lisp`)
+instruction encoding tables.
+
+## Decision
+
+xspe's `src/isa/nvsass/` declarations are the single source of truth for
+Maxwell (`sm53`) and Ampere (`sm86`) instruction encodings, common operand
+bitfield locations, ALU operand forms, and Ampere uniform-guard predicate sets.
+
+- `.patch/xspe/0006-nvsass-shader-recompiler.patch` adds the encodings and
+  uniform-guard entries that Eglantine's shader recompiler translates and that
+  xspe's pinned commit omitted (28 `sm53` encodings, 19 `sm86` encodings from
+  `gen/sidl-sm86.lisp`, and `s2ur`, `uplop3`, `uvote`, `redux`, and `brxu` in
+  `uguard-mac`).
+- While CMake configures (`CMakeModules/DeclarativeSources.cmake`),
+  `tools/codegen/nvsass.py` parses xspe's `nvsass` files and writes:
+  - `<build>/generated/shader_recompiler/frontend/maxwell/sm53_opcodes.inc`
+  - `<build>/generated/shader_recompiler/frontend/maxwell/sm53_decode.inc`
+  - `<build>/generated/shader_recompiler/frontend/maxwell/sm53_fields.h`
+  - `<build>/generated/shader_recompiler/frontend/ampere/sm86_isa.h`
+- `src/shader_recompiler/frontend/maxwell/maxwell.inc` is removed. Maxwell
+  decoding uses the generated 256-bucket prefix table (`sm53_decode.inc`), and
+  shared bitfield extraction uses `Shader::Maxwell::Sm53::*`.
+- The Ampere frontend (`instruction.h`, `control_flow.cpp`, `translate.cpp`,
+  and `translate/impl/`) dispatches through `Shader::Ampere::Sm86::OpcodeTable`,
+  `Sm86::Opcode`, `Sm86::Family`, `Sm86::AluForm`, and `Sm86::*` field helpers,
+  with `UsesUniformGuardPredicate` reading `Sm86::InfoOf(opcode).uses_uniform_guard`
+  directly and unified thread/uniform operand helpers replacing per-variant
+  boilerplate.
+- Instruction-for-instruction IR equivalence (same input instruction produces
+  identical IR) is guarded by
+  `src/tests/video_core/nvsass_ir_equivalence.cpp` across both Maxwell and
+  Ampere instruction corpora and exhaustive opcode/prefix tables.
+
+## Consequences
+
+- Adding a new Maxwell or Ampere instruction encoding starts in xspe (or
+  `.patch/xspe/0006-nvsass-shader-recompiler.patch` until upstreamed), rather
+  than duplicating hex masks or opcode tables across C++ files.
+- Updating the xspe pin in `cpmfile.json` requires rebasing
+  `.patch/xspe/0006-nvsass-shader-recompiler.patch` and dropping entries that
+  xspe adds upstream.
+- Instruction-specific modifier bits that xspe leaves untagged remain local to
+  each translator implementation until xspe models them explicitly.

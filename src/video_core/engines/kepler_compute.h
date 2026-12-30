@@ -15,6 +15,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 #include "common/bit_field.h"
@@ -27,6 +28,8 @@
 #include "video_core/native_qmd.h"
 #include "video_core/split_write_tracker.h"
 #include "video_core/textures/texture.h"
+
+struct KeplerComputeTestAccess;
 
 namespace Core {
 class System;
@@ -63,6 +66,7 @@ extern std::atomic<u64> g_nx2_scene_target_size;
     (offsetof(Tegra::Engines::KeplerCompute::LaunchParams, field_name) / sizeof(u32))
 
 class KeplerCompute final : public EngineInterface {
+    friend struct ::KeplerComputeTestAccess;
     friend struct ::Tegra::SaveStateAccess;
 public:
     explicit KeplerCompute(MemoryManager& memory_manager);
@@ -75,8 +79,10 @@ public:
     }
     void SetNativeMacroMode(MacroEngine* shared_macro, std::span<u32> positions,
                             NativeMacroContext* context = nullptr) {
-        if (native_context != context)
+        if (native_context != context) {
             native_compute_uploaded = false;
+            native_starts = {};
+        }
         native_context = context;
         native_mode = shared_macro != nullptr;
         native_compute = native_mode;
@@ -252,6 +258,7 @@ public:
                     bool is_last_call) override;
 
     void CallStateMethod(Core::System& system, u32 method, u32 method_argument) override;
+    size_t CallStateMethodRun(const u64* entry, size_t max_words);
 
     void CallMultiMethod(Core::System& system, u32 method, const u32* base_start, u32 amount,
                          u32 methods_pending) override;
@@ -287,18 +294,105 @@ public:
 private:
 public:
     bool SaveStateNative(std::array<u32, 0x1000>& registers, u32& bind_pointer,
-                         bool& compute_uploaded) const;
+                         bool& compute_uploaded, NativeMacroStarts& starts) const;
 
 private:
     struct FrontState;
+    [[nodiscard]] u32 NativeMacroStart(const NativeMacroStarts& starts, bool compute_uploaded,
+                                       size_t index) const;
+    void BindNativeMacroStart(NativeMacroStarts& starts, u32 index, u32 start);
+    void RunMacroDma(VideoCommon::GpuSplit* split, std::span<const u32> registers,
+                     std::vector<u32>& fifo, u32 method, u32 value);
     FrontState& Front(VideoCommon::GpuSplit& split);
     void ReleaseFront();
     void FrontApply(FrontState& state, u32 method, u32 argument);
     MacroEngine& FrontMacroEngine(FrontState& state);
-    std::span<u32> FrontMacroPositions(FrontState& state);
     void FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& split, FrontState& state);
-    VideoCommon::SplitWriteTracker::Effect FrontEffect(u32 method) const;
-    void FrontNoteWrites(VideoCommon::GpuSplit& split, FrontState& state, u32 method);
+    struct PlannedRange {
+        GPUVAddr address;
+        u64 size;
+    };
+    struct WritePlan {
+        std::array<PlannedRange, 16> writes{};
+        u32 count{};
+        bool placeable{};
+        bool qmd_write{};
+        GPUVAddr qmd_address{};
+    };
+    struct FrontQmdState {
+        bool unknown{};
+        bool loaded{};
+        bool scheduled{};
+        bool completed{};
+        s32 dependencies{};
+        s32 deferred{};
+        bool bytes_valid{};
+        std::array<u32, 64> descriptor{};
+        u64 bytes_epoch{};
+        u64 bytes_memory_id{};
+        u64 bytes_map_serial{};
+    };
+    std::unordered_map<GPUVAddr, FrontQmdState> qmd_states;
+    bool qmd_mirror_unknown{};
+    u64 qmd_restore_epoch{};
+    void ClearQmdTracking();
+    void RefreshQmdTracking();
+    bool CanPlaceFrontRange(const VideoCommon::GpuSplit& split, GPUVAddr address, u64 size) const;
+    bool ReadStableFrontRange(const VideoCommon::GpuSplit& split, GPUVAddr address, size_t size,
+                              void* out) const;
+    bool FrontRangeClean(const VideoCommon::GpuSplit& split, GPUVAddr address, size_t size,
+                         u64 epoch) const;
+    bool ReadFrontRange(const VideoCommon::GpuSplit& split, GPUVAddr address, size_t size,
+                        void* out) const;
+    bool LoadQmdDescriptor(VideoCommon::GpuSplit& split, GPUVAddr address, FrontQmdState& state,
+                           std::array<u32, 64>& qmd);
+    bool AddDescriptorRanges(VideoCommon::GpuSplit& split, const std::array<u32, 64>& qmd,
+                             const std::array<u32, 0x1000>& registers, WritePlan& plan);
+    bool SimulateQmdSignal(VideoCommon::GpuSplit& split, GPUVAddr address, u32 action, u32 count,
+                           const std::array<u32, 64>* initial_descriptor,
+                           const std::array<u32, 0x1000>& registers, WritePlan& plan);
+    bool PlanFrontWrites(VideoCommon::GpuSplit& split,
+                         const std::array<u32, 0x1000>& registers, u32 method, u32 argument,
+                         WritePlan& plan);
+    bool ApplyFrontPlan(VideoCommon::GpuSplit& split, const WritePlan& plan);
+    struct UploadPlan {
+        bool known{};
+        GPUVAddr address{};
+        u64 size{};
+    };
+    UploadPlan PlanUploadWrite(const VideoCommon::GpuSplit& split,
+                               const std::array<u32, 0x1000>& registers) const;
+    void ApplyUploadPlan(VideoCommon::GpuSplit& split, const UploadPlan& plan);
+    struct UploadShadow {
+        bool valid{};
+        bool byte_shadow{};
+        GPUVAddr dest{};
+        u32 copy_size{};
+        u32 write_offset{};
+    };
+    struct UploadCacheEntry {
+        bool valid{};
+        GPUVAddr dest{};
+        u64 memory_id{};
+        u64 map_serial{};
+        u64 bytes_epoch{};
+        u32 covered{};
+        std::vector<u8> bytes;
+    };
+    UploadShadow upload_shadow;
+    std::array<UploadCacheEntry, 64> upload_cache{};
+    u32 upload_cache_next{};
+    void FrontUploadExec(const std::array<u32, 0x1000>& registers, u64 position);
+    void FrontUploadData(const std::array<u32, 0x1000>& registers, const u32* words, u32 count,
+                         u64 position);
+    void FrontUploadSingleData(const std::array<u32, 0x1000>& registers, u64 position);
+    static bool SignalsQmd(u32 method, u32 argument) {
+        return (method == 0xaf && (argument & 2) != 0) ||
+               (method == 0xb0 && (argument & 15) > 1);
+    }
+    VideoCommon::SplitWriteTracker::Effect FrontEffect(u32 method, u32 argument) const;
+    void FrontNoteWrites(VideoCommon::GpuSplit& split, FrontState& state, u32 method,
+                         const WritePlan* plan);
     std::unique_ptr<FrontState> front;
     bool front_macros{};
 
@@ -394,6 +488,7 @@ public:
 private:
     NativeMacroContext* native_context{};
     bool native_compute_uploaded{};
+    NativeMacroStarts native_starts{};
     MacroEngine* native_macro{};
     std::array<u32, 0x1000> native_registers{};
     std::bitset<0xe00> native_plain_methods;

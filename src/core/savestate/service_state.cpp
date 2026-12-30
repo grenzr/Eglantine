@@ -12,7 +12,7 @@
 #include <unordered_set>
 #include <vector>
 
-#include "audio_core/common/common.h"
+#include "audio_core/common.h"
 #include "audio_core/device/audio_buffer.h"
 #include "audio_core/device/audio_buffers.h"
 #include "common/logging.h"
@@ -25,12 +25,9 @@
 #include "core/hle/kernel/kernel.h"
 #include "core/memory.h"
 #include "core/hle/service/hle_ipc.h"
-#include "core/hle/service/nvdrv/core/container.h"
-#include "core/hle/service/nvdrv/core/syncpoint_manager.h"
-#include "core/hle/service/nvdrv/devices/nvdevice.h"
-#include "core/hle/service/nvdrv/nvdrv.h"
-#include "core/hle/service/nvdrv/nvdrv_interface.h"
-#include "core/hle/service/sm/sm.h"
+#include "core/hle/service/nvdrv_types.h"
+#include "core/hle/service/nvdrv.h"
+#include "core/hle/service/sm.h"
 #include "core/savestate/service_inventory.h"
 #include "core/savestate/service_state.h"
 #include "core/savestate/service_state_blobs.h"

@@ -112,14 +112,16 @@ bool InputUse::Correct(std::array<u8, MAX_VERTEX_ATTRIBUTES>& types) const {
     return changed;
 }
 
-void InputUse::FillMissing(std::array<u8, MAX_VERTEX_ATTRIBUTES>& types) const {
+void InputUse::FillMissing(std::array<u8, MAX_VERTEX_ATTRIBUTES>& types, u32 locations) const {
     using Shader::AttributeType;
     for (u32 location = 0; location < MAX_VERTEX_ATTRIBUTES; ++location) {
-        if (types[location] == static_cast<u8>(AttributeType::Disabled)) {
-            const bool is_integer = ((integers & ~floats) & (1U << location)) != 0;
-            types[location] = static_cast<u8>(is_integer ? AttributeType::UnsignedInt
-                                                         : AttributeType::Float);
+        if ((locations & (1U << location)) == 0 ||
+            types[location] != static_cast<u8>(AttributeType::Disabled)) {
+            continue;
         }
+        const bool is_integer = ((integers & ~floats) & (1U << location)) != 0;
+        types[location] =
+            static_cast<u8>(is_integer ? AttributeType::UnsignedInt : AttributeType::Float);
     }
 }
 

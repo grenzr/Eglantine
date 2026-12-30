@@ -17,6 +17,7 @@
 #include "common/settings_common.h"
 #include "common/settings_enums.h"
 #include "common/string_util.h"
+#include "common/switches.h"
 #include "config.h"
 
 #include <boost/algorithm/string/replace.hpp>
@@ -54,6 +55,41 @@ void Config::ReadGlobalSettingEarly(const std::string& config_name,
     }
     if (const char* const value = ini.GetValue(section, key.c_str())) {
         setting.LoadString(value);
+    }
+}
+
+namespace {
+
+void ApplyConfigSwitches(const CSimpleIniA& ini) {
+    CSimpleIniA::TNamesDepend keys;
+    ini.GetAllKeys("Switches", keys);
+    for (const auto& key : keys) {
+        if (!Common::Switch::Set(key.pItem, ini.GetValue("Switches", key.pItem, ""),
+                                 Common::Switch::Source::Config)) {
+            LOG_WARNING(Config, "Unknown switch {} in the configuration", key.pItem);
+        }
+    }
+}
+
+}
+
+void Config::ReadSwitchesEarly(const std::string& config_name) {
+    const auto path = FS::GetEdenPath(FS::EdenPath::ConfigDir) / fmt::format("{}.ini", config_name);
+    FILE* fp = nullptr;
+#ifdef _WIN32
+    _wfopen_s(&fp, path.c_str(), L"rb, ccs=UTF-8");
+#else
+    fp = fopen(path.c_str(), "rb");
+#endif
+    if (fp == nullptr) {
+        return;
+    }
+    CSimpleIniA ini;
+    ini.SetUnicode(true);
+    const SI_Error rc = ini.LoadFile(fp);
+    fclose(fp);
+    if (rc >= 0) {
+        ApplyConfigSwitches(ini);
     }
 }
 
@@ -152,6 +188,9 @@ void Config::SetUpIni() {
         LOG_ERROR(Frontend, "Config file could not be loaded!");
     }
     fclose(fp);
+    if (type == ConfigType::GlobalConfig) {
+        ApplyConfigSwitches(*config);
+    }
 }
 
 bool Config::IsCustomConfig() const {

@@ -156,7 +156,7 @@ private:
 };
 
 struct Sw2GyroConfig {
-    Sw2GyroMode mode{Sw2GyroMode::NineAxisAssist};
+    Sw2GyroMode mode{Sw2GyroMode::SixAxisOnly};
     bool horizon_lock{false};
     f32 soft_deadzone_dps{0.0f};
 };

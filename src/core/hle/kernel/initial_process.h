@@ -5,8 +5,7 @@
 
 #include "common/common_types.h"
 #include "common/literals.h"
-#include "core/hle/kernel/board/nintendo/nx/k_memory_layout.h"
-#include "core/hle/kernel/board/nintendo/nx/k_system_control.h"
+#include "core/hle/kernel/board.h"
 
 namespace Kernel {
 

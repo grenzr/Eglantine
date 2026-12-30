@@ -7,10 +7,13 @@ import re
 
 
 SCHEMA_VERSION = 1
-POLICY_VERSION = 6
+POLICY_VERSION = 10
+MIN_POLICY_VERSION = 3
 MAX_FRAMES = 64
 MAX_THREAD_STACKS = 16
 MAX_THREAD_FRAMES = 32
+MAX_IPC_CALLS = 24
+MAX_GPU_BREADCRUMBS = 24
 MAX_SETTINGS = 128
 REPORT_ID_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
@@ -40,6 +43,24 @@ SETTING_NAMES = frozenset({
     "disable_macro_hle", "debug", "shader_feedback", "nsight_aftermath", "reporting_services",
     "extended_logging", "use_debug_asserts", "enable_fs_access_log", "dump_guest_shaders",
     "dump_macros", "use_dev_keys",
+})
+
+GRAPHICS_SETTING_NAMES = frozenset({
+    "renderer_backend", "graphics_path", "resolution_setup", "use_docked_mode", "use_vsync",
+    "vsync_mode", "frame_pacing_mode", "scaling_filter", "upscaler", "anti_aliasing",
+    "aspect_ratio", "max_anisotropy", "accelerate_astc", "astc_recompression",
+    "use_disk_shader_cache", "use_vulkan_driver_pipeline_cache", "graphics_pipeline_library",
+    "use_asynchronous_gpu_emulation", "gpu_accuracy", "dma_accuracy", "gpu_fence_behavior",
+    "nvdec_emulation", "sync_memory_operations", "async_presentation",
+    "use_asynchronous_shaders", "vram_usage_mode", "vram_reserve_mib", "mesh_shader_mode",
+    "enable_compute_pipelines", "use_reactive_flushing", "barrier_feedback_loops",
+    "enable_buffer_history", "cold_hint_mode", "vertex_input_dynamic_state",
+    "sample_shading_fraction", "emulate_bgr565", "fix_bloom_effects", "force_max_clock",
+    "use_video_framerate", "mkw_30fps", "mkw_60fps", "mkw_dynamic_fps", "hyrule_dynamic_fps",
+    "hyrule_30fps", "nvidia_dlss", "nvidia_dlss_quality", "frame_gen", "frame_gen_type",
+    "frame_gen_multiplier", "frame_gen_target_rate", "frame_gen_queue_target",
+    "disable_shader_loop_safety_checks", "disable_buffer_reorder", "disable_macro_jit",
+    "disable_macro_hle", "nvn_hle",
 })
 
 THREAD_NAMES = frozenset({
@@ -76,6 +97,9 @@ SAFE_TEXT_RE = re.compile(r"^[A-Za-z0-9 ._+()/,\-]{1,100}$")
 SOURCE_RE = re.compile(r"^[a-z0-9_]{1,60}\.(cpp|h|hpp|inc)$")
 OFFSET_RE = re.compile(r"^0x[0-9a-fA-F]{1,16}$")
 HEX_CODE_RE = re.compile(r"^0x[0-9a-fA-F]{1,16}$")
+IPC_SERVICE_RE = re.compile(r"^[A-Za-z0-9_:.\-]{1,64}$")
+IPC_FUNCTION_RE = re.compile(r"^[A-Za-z0-9_:.\-<>~,*]{0,96}$")
+GPU_BREADCRUMB_KINDS = frozenset({"submit", "fence", "allocation", "pipeline", "vram"})
 REPORT_ID_RE = re.compile(r"^ER-[A-Z0-9]{4}-[A-Z0-9]{4}$")
 LOG_LEVEL_RE = re.compile(
     r"^\[[^\]\r\n]*\]\s+\S+\s+<(?P<level>Trace|Debug|Info|Warning|Error|Critical)>"
@@ -91,6 +115,9 @@ GPU_FAULT_VALUES = frozenset({
     "unavailable", "none", "read_invalid", "write_invalid", "execute_invalid",
     "instruction_pointer_invalid", "instruction_pointer_unknown", "instruction_pointer_fault",
     "vendor", "other",
+})
+SESSION_EVENTS = frozenset({
+    "launch", "shutdown_requested", "force_stop", "shutdown_complete", "abandoned",
 })
 REPORT_KINDS = ("crash", "freeze", "manual", "device_lost", "out_of_memory", "launch_failed")
 REPORT_STATUSES = ("unreviewed", "not_fixed", "fixed_untested", "fixed", "finished")
@@ -117,7 +144,10 @@ REPORT_SUMMARY_FIELDS = (
     "description", "attachment_count", "size_bytes", "os", "os_version", "arch", "gpu",
     "gpu_driver", "gpu_api", "cpu", "memory_gib", "available_gib", "pagefile_gib",
     "fault_access", "fault_error", "gpu_fault", "thread_count", "state", "build_channel", "log_bytes", "log_warnings",
-    "log_errors", "log_criticals", "log_nvn_lines",
+    "log_errors", "log_criticals", "log_nvn_lines", "force_stopped", "after_shutdown",
+    "first_failure_kind", "first_failure_code", "ipc_count",
+    "gpu_breadcrumb_count", "gpu_last_kind", "gpu_last_api", "gpu_last_result",
+    "commit_used_gib", "commit_limit_gib", "failed_api", "failed_result", "allocation_bytes",
 )
 REPORT_STRING_FILTERS = {
     "kind": "kind",
@@ -178,6 +208,8 @@ REPORT_BOOL_FILTERS = {
     "has_messages": "message_count",
     "has_unread_messages": "unread_messages",
     "has_notes": "notes",
+    "force_stopped": "force_stopped",
+    "after_shutdown": "after_shutdown",
 }
 REPORT_SORT_FIELDS = {
     "id": "id",
@@ -319,7 +351,8 @@ def validate_report(report, max_log_bytes=524_288, max_attachment_bytes=2_097_15
     if not isinstance(report, dict):
         raise ValidationError("report must be an object")
     required = set(SETTING_KEYS)
-    allowed = required | {"log", "description", "attachments"}
+    allowed = required | {"log", "description", "attachments", "session",
+                          "first_failure", "ipc", "gpu_breadcrumbs", "failed_api", "graphics"}
     if required - set(report.keys()):
         raise ValidationError("report is missing fields")
     if set(report.keys()) - allowed:
@@ -345,7 +378,9 @@ def validate_report(report, max_log_bytes=524_288, max_attachment_bytes=2_097_15
 
     consent = report["consent"]
     require_keys(consent, ("granted", "version"), "consent")
-    if consent["granted"] is not True or consent["version"] != POLICY_VERSION:
+    policy_version = consent["version"]
+    if (consent["granted"] is not True or type(policy_version) is not int
+            or not (MIN_POLICY_VERSION <= policy_version <= POLICY_VERSION)):
         raise ValidationError("consent missing or out of date")
 
     build = report["build"]
@@ -375,20 +410,34 @@ def validate_report(report, max_log_bytes=524_288, max_attachment_bytes=2_097_15
         raise ValidationError("state is invalid")
 
     hardware = report["hardware"]
-    require_keys(
-        hardware,
-        ("cpu", "memory_gib", "available_gib", "pagefile_gib", "gpu", "gpu_driver", "gpu_api"),
-        "hardware",
-    )
+    hardware_required = {"cpu", "memory_gib", "gpu", "gpu_driver", "gpu_api"}
+    if policy_version >= 6:
+        hardware_required.update({"available_gib", "pagefile_gib"})
+    hardware_optional = {
+        "available_gib", "pagefile_gib", "commit_used_gib", "commit_limit_gib",
+    }
+    if not isinstance(hardware, dict):
+        raise ValidationError("hardware must be an object")
+    if hardware_required - set(hardware.keys()):
+        raise ValidationError("hardware has unexpected fields")
+    if set(hardware.keys()) - hardware_required - hardware_optional:
+        raise ValidationError("hardware has unexpected fields")
     require_string(hardware["cpu"], "hardware.cpu", SAFE_TEXT_RE, 100)
     if hardware["cpu"] != "other" and not SAFE_TEXT_RE.fullmatch(hardware["cpu"]):
         raise ValidationError("hardware.cpu is invalid")
     if type(hardware["memory_gib"]) is not int or hardware["memory_gib"] not in MEMORY_SIZES:
         raise ValidationError("hardware.memory_gib is invalid")
     for field in ("available_gib", "pagefile_gib"):
+        if field not in hardware:
+            continue
         value = hardware[field]
         if type(value) is not int or value < 0 or value > MAX_ROUNDED_GIB:
             raise ValidationError(f"hardware.{field} is invalid")
+    for field in hardware_optional:
+        if field in hardware:
+            value = hardware[field]
+            if type(value) is not int or value < 0 or value > MAX_ROUNDED_GIB:
+                raise ValidationError(f"hardware.{field} is invalid")
     if hardware["gpu"]:
         require_string(hardware["gpu"], "hardware.gpu", SAFE_TEXT_RE, 100)
     if hardware["gpu_driver"]:
@@ -397,11 +446,16 @@ def validate_report(report, max_log_bytes=524_288, max_attachment_bytes=2_097_15
         raise ValidationError("hardware.gpu_api is invalid")
 
     failure = report["failure"]
-    allowed_failure = {"code", "where", "thread", "access", "error", "gpu_fault",
-                       "frames", "threads"}
+    failure_required = {"code", "where", "thread", "frames"}
+    if policy_version >= 6:
+        failure_required.update({"access", "error", "gpu_fault", "threads"})
+    allowed_failure = failure_required | {"access", "error", "gpu_fault", "threads"}
     if kind == "freeze":
         allowed_failure.update({"elapsed_s", "still_s"})
-    require_keys(failure, allowed_failure, "failure")
+    if not isinstance(failure, dict):
+        raise ValidationError("failure must be an object")
+    if failure_required - set(failure.keys()) or set(failure.keys()) - allowed_failure:
+        raise ValidationError("failure has unexpected fields")
     code = require_string(failure["code"], "failure.code", None, 32)
     if kind == "crash":
         if code not in CRASH_CODES and not HEX_CODE_RE.fullmatch(code):
@@ -417,19 +471,25 @@ def validate_report(report, max_log_bytes=524_288, max_attachment_bytes=2_097_15
     require_string(failure["thread"], "failure.thread", None, 32)
     if failure["thread"] not in THREAD_NAMES:
         raise ValidationError("failure.thread is invalid")
-    require_string(failure["access"], "failure.access", None, 32)
-    require_string(failure["error"], "failure.error", None, 32)
+    access = failure.get("access", "")
+    error = failure.get("error", "")
+    require_string(access, "failure.access", None, 32)
+    require_string(error, "failure.error", None, 32)
     if kind == "crash":
-        if (failure["access"] not in FAULT_ACCESS_VALUES
-                or failure["error"] not in FAULT_ERROR_VALUES):
+        if (access and access not in FAULT_ACCESS_VALUES) or (
+                error and error not in FAULT_ERROR_VALUES):
             raise ValidationError("failure fault category is invalid")
-    elif failure["access"] or failure["error"]:
+        if policy_version >= 6 and (access not in FAULT_ACCESS_VALUES
+                                    or error not in FAULT_ERROR_VALUES):
+            raise ValidationError("failure fault category is invalid")
+    elif access or error:
         raise ValidationError("failure fault category must be empty")
-    require_string(failure["gpu_fault"], "failure.gpu_fault", None, 32)
+    gpu_fault = failure.get("gpu_fault", "")
+    require_string(gpu_fault, "failure.gpu_fault", None, 32)
     if kind == "device_lost":
-        if failure["gpu_fault"] not in GPU_FAULT_VALUES:
+        if (policy_version >= 6 or gpu_fault) and gpu_fault not in GPU_FAULT_VALUES:
             raise ValidationError("failure.gpu_fault is invalid")
-    elif failure["gpu_fault"]:
+    elif gpu_fault:
         raise ValidationError("failure.gpu_fault must be empty")
     def validate_frames(frames, maximum, label):
         if not isinstance(frames, list) or len(frames) > maximum:
@@ -446,7 +506,7 @@ def validate_report(report, max_log_bytes=524_288, max_attachment_bytes=2_097_15
 
     frames = failure["frames"]
     failure["frames"] = validate_frames(frames, MAX_FRAMES, "failure")
-    threads = failure["threads"]
+    threads = failure.get("threads", [])
     if not isinstance(threads, list) or len(threads) > MAX_THREAD_STACKS:
         raise ValidationError("failure.threads is invalid")
     cleaned_threads = []
@@ -473,6 +533,138 @@ def validate_report(report, max_log_bytes=524_288, max_attachment_bytes=2_097_15
         raise ValidationError("crash report has no frames")
     if kind == "manual" and frames:
         raise ValidationError("manual report has frames")
+
+    session = report.get("session")
+    if session is not None:
+        require_keys(session, ("id", "force_stopped", "after_shutdown", "events"), "session")
+        require_string(session["id"], "session.id", re.compile(r"^0x[0-9a-f]{1,16}$"), 18)
+        for field in ("force_stopped", "after_shutdown"):
+            if type(session[field]) is not bool:
+                raise ValidationError(f"session.{field} must be a boolean")
+        events = session["events"]
+        if not isinstance(events, list) or len(events) > 32:
+            raise ValidationError("session.events is invalid")
+        for item in events:
+            require_keys(item, ("at_s", "event"), "session event")
+            value = item["at_s"]
+            if type(value) is not int or value < 0 or value > 86400:
+                raise ValidationError("session event at_s is invalid")
+            if item["event"] not in SESSION_EVENTS:
+                raise ValidationError("session event is invalid")
+
+    first = report.get("first_failure")
+    if first is not None:
+        if kind == "manual":
+            raise ValidationError("manual reports may not have a first failure")
+        require_keys(
+            first,
+            ("kind", "code", "where", "thread", "access", "error", "gpu_fault", "at_s"),
+            "first_failure",
+        )
+        first_kind = first["kind"]
+        if first_kind not in ("crash", "device_lost", "out_of_memory", "freeze",
+                              "launch_failed"):
+            raise ValidationError("first_failure.kind is invalid")
+        first_code = require_string(first["code"], "first_failure.code", None, 32)
+        if first_kind == "crash":
+            if first_code not in CRASH_CODES and not HEX_CODE_RE.fullmatch(first_code):
+                raise ValidationError("first_failure.code is invalid")
+        elif first_code not in FAILURE_CODES[first_kind]:
+            raise ValidationError("first_failure.code is invalid")
+        require_string(first["where"], "first_failure.where", None, 64)
+        if first["where"] and not SOURCE_RE.fullmatch(first["where"]):
+            raise ValidationError("first_failure.where is invalid")
+        require_string(first["thread"], "first_failure.thread", None, 32)
+        if first["thread"] not in THREAD_NAMES:
+            raise ValidationError("first_failure.thread is invalid")
+        require_string(first["access"], "first_failure.access", None, 32)
+        require_string(first["error"], "first_failure.error", None, 32)
+        if first_kind == "crash":
+            if (first["access"] not in FAULT_ACCESS_VALUES
+                    or first["error"] not in FAULT_ERROR_VALUES):
+                raise ValidationError("first_failure fault category is invalid")
+        elif first["access"] or first["error"]:
+            raise ValidationError("first_failure fault category must be empty")
+        require_string(first["gpu_fault"], "first_failure.gpu_fault", None, 32)
+        if first_kind == "device_lost":
+            if first["gpu_fault"] not in GPU_FAULT_VALUES:
+                raise ValidationError("first_failure.gpu_fault is invalid")
+        elif first["gpu_fault"]:
+            raise ValidationError("first_failure.gpu_fault must be empty")
+        if type(first["at_s"]) is not int or first["at_s"] < 0 or first["at_s"] > 86400:
+            raise ValidationError("first_failure.at_s is invalid")
+
+    ipc = report.get("ipc")
+    if ipc is not None:
+        if kind == "manual":
+            raise ValidationError("manual reports may not have IPC calls")
+        if not isinstance(ipc, list) or len(ipc) > MAX_IPC_CALLS:
+            raise ValidationError("ipc is invalid")
+        for call in ipc:
+            require_keys(call, ("at_s", "service", "command", "result", "function"),
+                         "ipc call")
+            if type(call["at_s"]) is not int or call["at_s"] < 0 or call["at_s"] > 86400:
+                raise ValidationError("ipc call at_s is invalid")
+            require_string(call["service"], "ipc call service", IPC_SERVICE_RE, 64)
+            require_string(call["function"], "ipc call function", IPC_FUNCTION_RE, 96)
+            if (type(call["command"]) is not int or call["command"] < 0
+                    or call["command"] > 4_294_967_295):
+                raise ValidationError("ipc call command is invalid")
+            if (type(call["result"]) is not int or call["result"] < 0
+                    or call["result"] > 4_294_967_295):
+                raise ValidationError("ipc call result is invalid")
+
+    breadcrumbs = report.get("gpu_breadcrumbs")
+    if breadcrumbs is not None:
+        if kind == "manual":
+            raise ValidationError("manual reports may not have GPU breadcrumbs")
+        if not isinstance(breadcrumbs, list) or len(breadcrumbs) > MAX_GPU_BREADCRUMBS:
+            raise ValidationError("gpu_breadcrumbs is invalid")
+        for item in breadcrumbs:
+            require_keys(
+                item,
+                ("at_s", "kind", "api", "result", "hash", "size_bytes", "budget_bytes", "tick"),
+                "GPU breadcrumb",
+            )
+            if type(item["at_s"]) is not int or item["at_s"] < 0 or item["at_s"] > 86400:
+                raise ValidationError("GPU breadcrumb at_s is invalid")
+            if item["kind"] not in GPU_BREADCRUMB_KINDS:
+                raise ValidationError("GPU breadcrumb kind is invalid")
+            require_string(item["api"], "GPU breadcrumb api",
+                           re.compile(r"^[A-Za-z0-9_.\-]{1,64}$"), 64)
+            require_string(item["result"], "GPU breadcrumb result",
+                           re.compile(r"^[A-Za-z0-9_.\-]{1,64}$"), 64)
+            require_string(item["hash"], "GPU breadcrumb hash", OFFSET_RE, 18)
+            for field, maximum in (("size_bytes", 1 << 50), ("budget_bytes", 1 << 50),
+                                   ("tick", 1 << 62)):
+                value = item[field]
+                if type(value) is not int or value < 0 or value > maximum:
+                    raise ValidationError(f"GPU breadcrumb {field} is invalid")
+
+    failed_api = report.get("failed_api")
+    if failed_api is not None:
+        if kind == "manual":
+            raise ValidationError("manual reports may not have a failed API")
+        require_keys(failed_api, ("api", "result", "allocation_bytes"), "failed_api")
+        require_string(failed_api["api"], "failed_api.api",
+                       re.compile(r"^[A-Za-z0-9_.\-]{1,64}$"), 64)
+        require_string(failed_api["result"], "failed_api.result",
+                       re.compile(r"^[A-Za-z0-9_.\-]{1,64}$"), 64)
+        value = failed_api["allocation_bytes"]
+        if type(value) is not int or value < 0 or value > (1 << 50):
+            raise ValidationError("failed_api.allocation_bytes is invalid")
+
+    graphics = report.get("graphics")
+    if graphics is not None:
+        if not isinstance(graphics, dict):
+            raise ValidationError("graphics is invalid")
+        for key, value in graphics.items():
+            if key not in GRAPHICS_SETTING_NAMES:
+                raise ValidationError("graphic setting is not allowed")
+            if not isinstance(value, (bool, int)) or isinstance(value, float):
+                raise ValidationError("graphic setting value must be boolean or integer")
+            if type(value) is int and (value < -2_147_483_648 or value > 4_294_967_295):
+                raise ValidationError("graphic setting integer is out of range")
 
     description = report.get("description")
     attachments = report.get("attachments")

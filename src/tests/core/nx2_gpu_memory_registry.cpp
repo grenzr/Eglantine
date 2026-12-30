@@ -8,7 +8,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "common/scope_exit.h"
-#include "core/hle/service/nvdrv/devices/nx2_stub_device.h"
+#include "core/hle/service/nvdrv_types.h"
 #include "core/savestate/enabled.h"
 
 TEST_CASE("NX2 sparse aliases cover the entire tile backing", "[nx2_memory]") {

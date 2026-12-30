@@ -7,90 +7,194 @@
 // SPDX-FileCopyrightText: Copyright 2017 Citra Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include <future>
-#include <QColor>
-#include <QImage>
-#include <QList>
-#include <QLocale>
-#include <QMessageBox>
-#include <QMetaType>
-#include <QTime>
-#include <QtConcurrentRun>
+#include <algorithm>
+#include <iterator>
+#include <QQmlEngine>
+#include <QQuickWidget>
+#include <QUrl>
+#include <QVariantMap>
 #include "common/logging.h"
 #include "common/settings.h"
 #include "core/core.h"
 #include "core/internal_network/network_interface.h"
 #include "network/announce_multiplayer_session.h"
 #include "qt_common/config/uisettings.h"
-#include "ui_host_room.h"
-#include "qt_common/game_list/game_list_p.h"
-#include "yuzu/main_window.h"
 #include "yuzu/multiplayer/host_room.h"
 #include "yuzu/multiplayer/message.h"
 #include "yuzu/multiplayer/state.h"
 #include "yuzu/multiplayer/validation.h"
+#include "yuzu/util/qml_message_box.h"
 #ifdef ENABLE_WEB_SERVICE
 #include "web_service/verify_user_jwt.h"
 #endif
 
-HostRoomWindow::HostRoomWindow(QWidget* parent, QStandardItemModel* list,
+HostRoomWindow::HostRoomWindow(QWidget* parent, MultiplayerState& state_,
+                               QStandardItemModel* list,
                                std::shared_ptr<Core::AnnounceMultiplayerSession> session,
                                Core::System& system_)
-    : QDialog(parent, Qt::WindowTitleHint | Qt::WindowCloseButtonHint | Qt::WindowSystemMenuHint),
-      ui(std::make_unique<Ui::HostRoom>()), announce_multiplayer_session(session), system{system_} {
-    ui->setupUi(this);
+    : QmlDialog(parent), state{state_}, announce_multiplayer_session(session), system{system_} {
+    setObjectName(QStringLiteral("HostRoom"));
+    setWindowFlags(Qt::Dialog | Qt::WindowTitleHint | Qt::WindowCloseButtonHint |
+                   Qt::WindowSystemMenuHint);
+    setWindowTitle(tr("Create Room"));
 
-    ui->room_name->setValidator(validation.GetRoomName());
-    ui->username->setValidator(validation.GetNickname());
-    ui->port->setValidator(validation.GetPort());
-    ui->port->setPlaceholderText(QString::number(Network::DefaultRoomPort));
-
-    game_list = new QStandardItemModel;
     UpdateGameList(list);
 
-    proxy = new ComboBoxProxyModel;
-    proxy->setSourceModel(game_list);
-    proxy->sort(0, Qt::AscendingOrder);
-    ui->game_list->setModel(proxy);
+    username_ = QString::fromStdString(UISettings::values.multiplayer_room_nickname.GetValue());
+    if (username_.isEmpty() && !Settings::values.eden_username.GetValue().empty()) {
+        username_ = QString::fromStdString(Settings::values.eden_username.GetValue());
+    }
+    room_name = QString::fromStdString(UISettings::values.multiplayer_room_name.GetValue());
+    port_ = QString::number(UISettings::values.multiplayer_room_port.GetValue());
+    max_players = std::clamp(static_cast<int>(UISettings::values.multiplayer_max_player.GetValue()),
+                             MinPlayers, MaxPlayers);
+    const int type = static_cast<int>(UISettings::values.multiplayer_host_type.GetValue());
+    if (type >= 0 && type < 2) {
+        host_type = type;
+    }
+    const auto game_id = static_cast<u64>(UISettings::values.multiplayer_game_id.GetValue());
+    const auto found = std::find_if(games.begin(), games.end(), [game_id](const auto& game) {
+        return game.program_id == game_id;
+    });
+    if (found != games.end()) {
+        game_index = static_cast<int>(std::distance(games.begin(), found));
+    }
+    description_ =
+        QString::fromStdString(UISettings::values.multiplayer_room_description.GetValue());
 
-    connect(ui->host, &QPushButton::clicked, this, &HostRoomWindow::Host);
-
-    ui->username->setText(
-        QString::fromStdString(UISettings::values.multiplayer_room_nickname.GetValue()));
-    if (ui->username->text().isEmpty() && !Settings::values.eden_username.GetValue().empty()) {
-        ui->username->setText(QString::fromStdString(Settings::values.eden_username.GetValue()));
-    }
-    ui->room_name->setText(
-        QString::fromStdString(UISettings::values.multiplayer_room_name.GetValue()));
-    ui->port->setText(QString::number(UISettings::values.multiplayer_room_port.GetValue()));
-    ui->max_player->setValue(UISettings::values.multiplayer_max_player.GetValue());
-    int index = UISettings::values.multiplayer_host_type.GetValue();
-    if (index < ui->host_type->count()) {
-        ui->host_type->setCurrentIndex(index);
-    }
-    index = ui->game_list->findData(UISettings::values.multiplayer_game_id.GetValue(),
-                                    GameListItemPath::ProgramIdRole);
-    if (index != -1) {
-        ui->game_list->setCurrentIndex(index);
-    }
-    ui->room_description->setText(
-        QString::fromStdString(UISettings::values.multiplayer_room_description.GetValue()));
+    MultiplayerImages::Install(View()->engine());
+    Expose(QStringLiteral("hostRoom"), this);
+    LoadQml(QUrl{QStringLiteral("qrc:/qml/HostRoom.qml")});
 }
 
 HostRoomWindow::~HostRoomWindow() = default;
 
 void HostRoomWindow::UpdateGameList(QStandardItemModel* list) {
-    game_list->clear();
-    for (int i = 0; i < list->rowCount(); i++) {
-        auto parent = list->item(i, 0);
-        for (int j = 0; j < parent->rowCount(); j++) {
-            game_list->appendRow(parent->child(j)->clone());
+    const u64 selected = game_index >= 0 && game_index < static_cast<int>(games.size())
+                             ? games[static_cast<std::size_t>(game_index)].program_id
+                             : 0;
+    games = CollectMultiplayerGames(list);
+    std::stable_sort(games.begin(), games.end(), [](const auto& left, const auto& right) {
+        return left.title.compare(right.title) < 0;
+    });
+    game_index = games.empty() ? -1 : 0;
+    for (std::size_t i = 0; i < games.size(); ++i) {
+        if (selected != 0 && games[i].program_id == selected) {
+            game_index = static_cast<int>(i);
+            break;
         }
     }
+    emit gamesChanged();
+    emit fieldsChanged();
+}
+
+QVariantList HostRoomWindow::gameOptions() const {
+    QVariantList options;
+    options.reserve(static_cast<qsizetype>(games.size()));
+    for (std::size_t i = 0; i < games.size(); ++i) {
+        const auto& game = games[i];
+        const QImage icon =
+            game.icon.isNull() ? QImage{}
+                               : game.icon.scaled(16, 16, Qt::KeepAspectRatio,
+                                                  Qt::SmoothTransformation);
+        options.push_back(QVariantMap{
+            {QStringLiteral("text"), game.display_name},
+            {QStringLiteral("icon"),
+             MultiplayerImages::Source(
+                 QStringLiteral("host/%1/%2").arg(i).arg(game.program_id, 16, 16, QLatin1Char('0')),
+                 icon)},
+        });
+    }
+    return options;
+}
+
+int HostRoomWindow::defaultPort() const {
+    return Network::DefaultRoomPort;
 }
 
 void HostRoomWindow::RetranslateUi() {
-    ui->retranslateUi(this);
+    setWindowTitle(tr("Create Room"));
+    View()->engine()->retranslate();
+}
+
+void HostRoomWindow::setRoomName(const QString& value) {
+    if (room_name != value) {
+        room_name = value;
+        emit fieldsChanged();
+    }
+}
+
+void HostRoomWindow::setUsername(const QString& value) {
+    if (username_ != value) {
+        username_ = value;
+        emit fieldsChanged();
+    }
+}
+
+void HostRoomWindow::setPassword(const QString& value) {
+    if (password_ != value) {
+        password_ = value;
+        emit fieldsChanged();
+    }
+}
+
+void HostRoomWindow::setPort(const QString& value) {
+    if (port_ != value) {
+        port_ = value;
+        emit fieldsChanged();
+    }
+}
+
+void HostRoomWindow::portEdited(const QString& value) {
+    port_modified = true;
+    setPort(value);
+}
+
+void HostRoomWindow::setDescription(const QString& value) {
+    if (description_ != value) {
+        description_ = value;
+        emit fieldsChanged();
+    }
+}
+
+void HostRoomWindow::setMaxPlayers(int value) {
+    value = std::clamp(value, MinPlayers, MaxPlayers);
+    if (max_players != value) {
+        max_players = value;
+        emit fieldsChanged();
+    }
+}
+
+void HostRoomWindow::setHostType(int value) {
+    value = std::clamp(value, 0, 1);
+    if (host_type != value) {
+        host_type = value;
+        emit fieldsChanged();
+    }
+}
+
+void HostRoomWindow::setLoadBanList(bool value) {
+    if (load_ban_list != value) {
+        load_ban_list = value;
+        emit fieldsChanged();
+    }
+}
+
+void HostRoomWindow::setGameIndex(int value) {
+    if (value < -1 || value >= static_cast<int>(games.size())) {
+        return;
+    }
+    if (game_index != value) {
+        game_index = value;
+        emit fieldsChanged();
+    }
+}
+
+void HostRoomWindow::SetHosting(bool value) {
+    if (hosting_ != value) {
+        hosting_ = value;
+        emit hostingChanged();
+    }
 }
 
 std::unique_ptr<Network::VerifyUser::Backend> HostRoomWindow::CreateVerifyBackend(
@@ -109,29 +213,33 @@ std::unique_ptr<Network::VerifyUser::Backend> HostRoomWindow::CreateVerifyBacken
     return verify_backend;
 }
 
-void HostRoomWindow::Host() {
+void HostRoomWindow::host() {
     if (!Network::GetSelectedNetworkInterface()) {
         NetworkMessage::ErrorManager::ShowError(
             NetworkMessage::ErrorManager::NO_INTERFACE_SELECTED);
         return;
     }
-    if (!ui->username->hasAcceptableInput()) {
+    if (!Validation::Accepts(validation.GetNickname(), username_)) {
         NetworkMessage::ErrorManager::ShowError(NetworkMessage::ErrorManager::USERNAME_NOT_VALID);
         return;
     }
-    if (!NetworkMessage::ConfirmDisplayName(this, system, ui->username,
-                                            [this] { emit RequestProfileConfiguration(); })) {
+    QString confirmed_username = username_;
+    const bool confirmed = NetworkMessage::ConfirmDisplayName(
+        this, system, confirmed_username, [this] { emit RequestProfileConfiguration(); },
+        [this] { emit focusUsername(); });
+    setUsername(confirmed_username);
+    if (!confirmed) {
         return;
     }
-    if (!ui->room_name->hasAcceptableInput()) {
+    if (!Validation::Accepts(validation.GetRoomName(), room_name)) {
         NetworkMessage::ErrorManager::ShowError(NetworkMessage::ErrorManager::ROOMNAME_NOT_VALID);
         return;
     }
-    if (!ui->port->hasAcceptableInput()) {
+    if (!Validation::Accepts(validation.GetPort(), port_)) {
         NetworkMessage::ErrorManager::ShowError(NetworkMessage::ErrorManager::PORT_NOT_VALID);
         return;
     }
-    if (ui->game_list->currentIndex() == -1) {
+    if (game_index < 0 || game_index >= static_cast<int>(games.size())) {
         NetworkMessage::ErrorManager::ShowError(NetworkMessage::ErrorManager::GAME_NOT_SELECTED);
         return;
     }
@@ -144,37 +252,36 @@ void HostRoomWindow::Host() {
         if (member->GetState() == Network::RoomMember::State::Joining) {
             return;
         } else if (member->IsConnected()) {
-            auto parent = static_cast<MultiplayerState*>(parentWidget());
-            if (!parent->OnCloseRoom()) {
+            if (!state.OnCloseRoom()) {
                 close();
                 return;
             }
         }
-        ui->host->setDisabled(true);
+        SetHosting(true);
+        const MultiplayerGame selected_game = games[static_cast<std::size_t>(game_index)];
 
         const AnnounceMultiplayerRoom::GameInfo game{
-            .name = ui->game_list->currentData(Qt::DisplayRole).toString().toStdString(),
-            .id = ui->game_list->currentData(GameListItemPath::ProgramIdRole).toULongLong(),
+            .name = selected_game.display_name.toStdString(),
+            .id = selected_game.program_id,
         };
-        const auto port =
-            ui->port->isModified() ? ui->port->text().toInt() : Network::DefaultRoomPort;
-        const auto password = ui->password->text().toStdString();
-        const bool is_public = ui->host_type->currentIndex() == 0;
+        const auto port = port_modified ? port_.toInt() : Network::DefaultRoomPort;
+        const auto password = password_.toStdString();
+        const bool is_public = host_type == 0;
         Network::Room::BanList ban_list{};
-        if (ui->load_ban_list->isChecked()) {
+        if (load_ban_list) {
             ban_list = UISettings::values.multiplayer_ban_list;
         }
         if (auto room = Network::GetRoom().lock()) {
             const bool created =
-                room->Create(ui->room_name->text().toStdString(),
-                             ui->room_description->toPlainText().toStdString(), "", port, password,
-                             ui->max_player->value(), Settings::values.eden_username.GetValue(),
-                             game, CreateVerifyBackend(is_public), ban_list);
+                room->Create(room_name.toStdString(), description_.toStdString(), "", port,
+                             password, static_cast<u32>(max_players),
+                             Settings::values.eden_username.GetValue(), game,
+                             CreateVerifyBackend(is_public), ban_list);
             if (!created) {
                 NetworkMessage::ErrorManager::ShowError(
                     NetworkMessage::ErrorManager::COULD_NOT_CREATE_ROOM);
                 LOG_ERROR(Network, "Could not create room!");
-                ui->host->setEnabled(true);
+                SetHosting(false);
                 return;
             }
         }
@@ -182,15 +289,14 @@ void HostRoomWindow::Host() {
             if (auto session = announce_multiplayer_session.lock()) {
                 WebService::WebResult result = session->Register();
                 if (result.result_code != WebService::WebResult::Code::Success) {
-                    QMessageBox::warning(
+                    QmlMessageBox::Warning(
                         this, tr("Error"),
                         tr("Failed to announce the room to the public lobby. In order to host a "
                            "room publicly, you must have a valid Eglantine account configured in "
                            "Emulation -> Configure -> Web. If you do not want to publish a room in "
                            "the public lobby, then select Unlisted instead.\nDebug Message: ") +
-                            QString::fromStdString(result.result_string),
-                        QMessageBox::Ok);
-                    ui->host->setEnabled(true);
+                            QString::fromStdString(result.result_string));
+                    SetHosting(false);
                     if (auto room = Network::GetRoom().lock()) {
                         room->Destroy();
                     }
@@ -217,46 +323,23 @@ void HostRoomWindow::Host() {
             }
         }
 #endif
-        member->Join(ui->username->text().toStdString(), "127.0.0.1", port, 0,
-                     Network::NoPreferredIP, password, token);
+        member->Join(username_.toStdString(), "127.0.0.1", port, 0, Network::NoPreferredIP,
+                     password, token);
 
-        UISettings::values.multiplayer_room_nickname = ui->username->text().toStdString();
-        UISettings::values.multiplayer_room_name = ui->room_name->text().toStdString();
-        UISettings::values.multiplayer_game_id =
-            ui->game_list->currentData(GameListItemPath::ProgramIdRole).toLongLong();
-        UISettings::values.multiplayer_max_player = ui->max_player->value();
+        UISettings::values.multiplayer_room_nickname = username_.toStdString();
+        UISettings::values.multiplayer_room_name = room_name.toStdString();
+        UISettings::values.multiplayer_game_id = selected_game.program_id;
+        UISettings::values.multiplayer_max_player = static_cast<u8>(max_players);
 
-        UISettings::values.multiplayer_host_type = ui->host_type->currentIndex();
-        if (ui->port->isModified() && !ui->port->text().isEmpty()) {
-            UISettings::values.multiplayer_room_port = ui->port->text().toInt();
+        UISettings::values.multiplayer_host_type = static_cast<u8>(host_type);
+        if (port_modified && !port_.isEmpty()) {
+            UISettings::values.multiplayer_room_port = static_cast<u16>(port_.toInt());
         } else {
             UISettings::values.multiplayer_room_port = Network::DefaultRoomPort;
         }
-        UISettings::values.multiplayer_room_description =
-            ui->room_description->toPlainText().toStdString();
-        ui->host->setEnabled(true);
+        UISettings::values.multiplayer_room_description = description_.toStdString();
+        SetHosting(false);
         emit SaveConfig();
         close();
     }
-}
-
-QVariant ComboBoxProxyModel::data(const QModelIndex& idx, int role) const {
-    if (role != Qt::DisplayRole) {
-        auto val = QSortFilterProxyModel::data(idx, role);
-        if (role == Qt::DecorationRole)
-            val = val.value<QImage>().scaled(16, 16, Qt::KeepAspectRatio);
-        return val;
-    }
-    std::string filename;
-    Common::SplitPath(
-        QSortFilterProxyModel::data(idx, GameListItemPath::FullPathRole).toString().toStdString(),
-        nullptr, &filename, nullptr);
-    QString title = QSortFilterProxyModel::data(idx, GameListItemPath::TitleRole).toString();
-    return title.isEmpty() ? QString::fromStdString(filename) : title;
-}
-
-bool ComboBoxProxyModel::lessThan(const QModelIndex& left, const QModelIndex& right) const {
-    auto leftData = left.data(GameListItemPath::TitleRole).toString();
-    auto rightData = right.data(GameListItemPath::TitleRole).toString();
-    return leftData.compare(rightData) < 0;
 }

@@ -88,8 +88,6 @@
 
     <string name="use_sync_core">Synchronizovat rychlost jádra</string>
     <string name="use_sync_core_description">Synchronizuje rychlost jádra s nastaveným limitem rychlosti, aby se zlepšil výkon bez zrychlení samotné hry.</string>
-    <string name="cpuopt_unsafe_host_mmu">Povolit emulaci hostitelské MMU</string>
-    <string name="cpuopt_unsafe_host_mmu_description">Tato optimalizace zrychluje hostovanému programu přístupy do paměti. Zapnutím této funkce se čtení i zápisy do paměti provádějí přímo a využívají hostitelskou MMU. Při vypnutí musí všechny přístupy do paměti použít softwarovou emulaci MMU. </string>
     <string name="debug_knobs">Ladící parametry</string>
     <string name="debug_knobs_description">Pouze pro účely vývoje.</string>
     <string name="debug_knobs_hint">0 až 65535</string>
@@ -400,7 +398,6 @@
     <string name="frame_limit_slider">Procento omezení rychlosti</string>
     <string name="frame_limit_slider_description">Určuje procentuální limit rychlosti. 100% je normální rychlost. Vyšší hodnoty hru zrychlí, nižší zpomalí.</string>
     <string name="cpu_backend">Backend CPU</string>
-    <string name="cpu_accuracy">Přesnost CPU</string>
     <string name="value_with_units">%1$s%2$s</string>
 
     <!-- System settings strings -->
@@ -415,9 +412,6 @@
     <string name="use_custom_rtc_description">Umožňuje nastavit vlastní hodiny reálného času nezávisle na systému.</string>
     <string name="set_custom_rtc">Nastavit vlastní RTC</string>
 
-    <string name="custom_cpu_ticks">Vlastní hodnota CPU cyků</string>
-    <string name="custom_cpu_ticks_description">Nastavte vlastní hodnotu cyklů CPU. Vyšší hodnoty mohou zvýšit výkon, ale mohou také způsobit zamrznutí hry. Doporučený rozsah hodnot je 77–21000.</string>
-    <string name="cpu_ticks">Cykly</string>
     <string name="memory_layout">Rozvržení paměti</string>
     <string name="memory_layout_description">(EXPERIMENTÁLNÍ) Změní rozvržení emulované paměti. Toto nastavení nezvyšuje výkon, ale může pomoci hrám, které běží ve vysokém rozlišení s pomoci modů. Nepoužívejte na telefonech s 8 GB RAM a méně. Funguje pouze na backendu Dynarmic (JIT).</string>
 
@@ -489,7 +483,6 @@
     <string name="renderer_api">API</string>
     <string name="renderer_debug">Ladění grafiky</string>
     <string name="renderer_debug_description">Pomalý ladící režim</string>
-    <string name="fastmem">Fastmem</string>
 
     <string name="log">Protokolování</string>
     <string name="flush_by_line">Vypisovat ladicí záznamy po řádcích</string>
@@ -707,8 +700,6 @@
     <!-- Screen Layouts -->
     <string name="screen_layout_auto">Automatické</string>
     <!-- CPU Accuracy -->
-    <string name="cpu_accuracy_accurate">Přesné</string>
-    <string name="cpu_accuracy_unsafe">Nebezpečné</string>
     <string name="gamepad_home">Home</string>
     <!-- Disk shader cache -->
     <string name="building_shaders">Budování shaderů</string>

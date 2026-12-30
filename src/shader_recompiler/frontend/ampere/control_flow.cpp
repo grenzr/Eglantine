@@ -52,9 +52,9 @@ struct Compare {
 }
 
 void MarkBranchTargets(std::span<u8> targets, u32 index, const Instruction& insn) {
-    const u32 opcode = insn.Bits(0, 12);
-    const u32 predicate = insn.Bits(12, 4);
-    if (predicate == 15 || (opcode == 0x947 && insn.Bits(32, 2) == 2)) {
+    const Sm86::Opcode op = Sm86::OpcodeOf(insn);
+    const u32 predicate = Sm86::GuardPred(insn);
+    if (predicate == 15 || (op == Sm86::Opcode::BRA && insn.Bits(32, 2) == 2)) {
         return;
     }
     const auto mark = [&](s64 target) {
@@ -62,11 +62,12 @@ void MarkBranchTargets(std::span<u8> targets, u32 index, const Instruction& insn
             targets[static_cast<size_t>(target)] = 1;
         }
     };
-    if ((opcode == 0x947 || opcode == 0x94d) && predicate != 7 && insn.Bits(87, 4) != 7) {
+    if ((op == Sm86::Opcode::BRA || op == Sm86::Opcode::EXIT) && predicate != 7 &&
+        Sm86::FlowCondPred(insn) != 7) {
         mark(index + 1);
     }
-    if (opcode == 0x944 || opcode == 0x947) {
-        const u32 low = opcode == 0x947 ? insn.words[1] & ~3U : insn.words[1];
+    if (op == Sm86::Opcode::CALL_REL || op == Sm86::Opcode::BRA) {
+        const u32 low = op == Sm86::Opcode::BRA ? insn.words[1] & ~3U : insn.words[1];
         const u64 raw = low | (u64{insn.words[2] & 0x3ffff} << 32);
         const s64 target = s64{index} * 16 + 16 + SignExtend50(raw);
         if (target >= 0 && target % 16 == 0) {
@@ -80,16 +81,16 @@ void MarkBranchTargets(std::span<u8> targets, u32 index, const Instruction& insn
 }
 
 [[nodiscard]] constexpr bool ValidCbuf(const Instruction& insn) noexcept {
-    return !insn.Bits(91, 1) && CbufBank(insn) < 18 && (insn.Bits(38, 16) % 4) == 0;
+    return !Sm86::CbufCx(insn) && CbufBank(insn) < 18 && (Sm86::CbufOffsetRaw(insn) % 4) == 0;
 }
 
 [[nodiscard]] constexpr bool WritesDouble(const Instruction& insn) noexcept {
-    switch (insn.Bits(0, 12)) {
-    case 0x310:
+    switch (Sm86::OpcodeOf(insn)) {
+    case Sm86::Opcode::F2F64_RR:
         return insn.Bits(75, 2) == 3U;
-    case 0x228: case 0xa28:
-    case 0x229: case 0x629:
-    case 0x22b: case 0x62b: case 0xa2b:
+    case Sm86::Opcode::DMUL_RR: case Sm86::Opcode::DMUL_CR:
+    case Sm86::Opcode::DADD_RR: case Sm86::Opcode::DADD_RC:
+    case Sm86::Opcode::DFMA_RR: case Sm86::Opcode::DFMA_RC: case Sm86::Opcode::DFMA_CR:
         return true;
     default:
         return false;
@@ -366,19 +367,19 @@ void Split(Flow::Block* old_block, Flow::Block* new_block, Maxwell::Location pc)
         }
         return true;
     }
-    case 0x219: case 0x419: case 0x819: case 0xa19: case 0xc19:
+    case 0x219: case 0x419: case 0x619: case 0x819: case 0xa19: case 0xc19:
     case 0x299: case 0x499: case 0x899: {
         const bool is_uniform = opcode == 0x299 || opcode == 0x499 || opcode == 0x899;
         if (is_uniform && (dest > 63 || insn.Bits(24, 8) > 63 || insn.Bits(64, 8) > 63)) {
             return fail("native uniform shift mode");
         }
-        if (opcode == 0xa19 && (!ValidCbuf(insn) || insn.Bits(62, 2))) {
+        if ((opcode == 0x619 || opcode == 0xa19) && (!ValidCbuf(insn) || insn.Bits(62, 2))) {
             return fail("native constant buffer address");
         }
         if (insn.Bits(73, 2) == 0) {
             return fail("native funnel-shift mode");
         }
-        if (opcode == 0x419 || opcode == 0x499) {
+        if (opcode == 0x419 || opcode == 0x499 || opcode == 0x619) {
             const u32 zero_reg = is_uniform ? 63U : 255U;
             const u32 expected_w2 = is_uniform ? 0x08010600U : 0x00010600U;
             if (insn.Bits(24, 8) != zero_reg || (insn.words[2] & ~0x000008ffU) != expected_w2) {
@@ -391,6 +392,11 @@ void Split(Flow::Block* old_block, Flow::Block* new_block, Maxwell::Location pc)
         return (!(insn.words[2] & ~0x200U) && insn.words[1] <= 32 && dest < 255)
                    ? true
                    : fail("native sign extend mode");
+    case 0x89a:
+        return ((insn.words[2] & ~0x200U) == 0x08000000U && insn.words[1] <= 32 && dest <= 63 &&
+                insn.Bits(24, 8) <= 63)
+                   ? true
+                   : fail("native uniform sign extend mode");
     case 0x21a:
         return (!(insn.words[2] & ~0x200U) && insn.words[1] <= 0xffU && dest < 255)
                    ? true
@@ -618,6 +624,7 @@ struct AmpereBranchTableInfo {
     case 0x2a5: case 0x8a5:
     case 0x292: case 0x892:
     case 0x299: case 0x499: case 0x899:
+    case 0x89a:
     case 0x896:
     case 0x2bd: case 0x2be: case 0x2bf:
     case 0x287: case 0x887:
@@ -748,19 +755,68 @@ struct AmpereBranchTableInfo {
     }
 }
 
+[[nodiscard]] bool IsCrossableBranch(const Instruction& insn) noexcept {
+    const u32 op = insn.Bits(0, 12);
+    return op == 0x947 || op == 0x941;
+}
+
+[[nodiscard]] bool OnlyEnteredThrough(std::span<const Instruction> code, u32 first,
+                                      u32 last) noexcept {
+    for (u32 i = 0; i < code.size(); ++i) {
+        const Instruction& insn = code[i];
+        if ((i > first && i <= last) || insn.Bits(12, 4) == 15U) {
+            continue;
+        }
+        const u32 op = insn.Bits(0, 12);
+        if (op == 0x949 || op == 0x958) {
+            return false;
+        }
+        const bool is_branch = op == 0x947 && insn.Bits(32, 2) != 2U;
+        if (!is_branch && op != 0x944 && op != 0x945) {
+            continue;
+        }
+        const u64 raw = (insn.words[1] & ~3U) | (u64{insn.words[2] & 0x3ffff} << 32);
+        const s64 target = s64{i} + 1 + SignExtend50(raw) / 16;
+        if (target <= s64{first} || target > s64{last}) {
+            continue;
+        }
+        if (op != 0x945) {
+            return false;
+        }
+        for (u32 sync = i + 1; sync <= first; ++sync) {
+            if (code[sync].Bits(0, 12) == 0x941 && code[sync].Bits(12, 4) != 15U &&
+                code[sync].Bits(16, 4) == insn.Bits(16, 4)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 [[nodiscard]] std::optional<AmpereBranchTableInfo> TrackGprJumpTable(
-    std::span<const Instruction> code, u32 start_idx, u32 ldc_reg, u32 cbuf_index,
-    u32 cbuf_offset, IR::Reg branch_reg) noexcept {
+    std::span<const Instruction> code, u32 start_idx, u32 brx_index, bool crossed_branch,
+    u32 ldc_reg, u32 cbuf_index, u32 cbuf_offset, IR::Reg branch_reg) {
+    std::vector<u32> definitions{start_idx};
+    const auto always_defined = [&] {
+        return !crossed_branch || std::ranges::all_of(definitions, [&](u32 definition) {
+            return OnlyEnteredThrough(code, definition, brx_index);
+        });
+    };
     std::optional<u32> shl_idx;
     u32 shl_reg = ldc_reg;
     for (u32 i = start_idx; i-- > 0;) {
         const Instruction& insn = code[i];
         if (StopsJumpTableScan(insn)) {
-            return std::nullopt;
+            if (!IsCrossableBranch(insn)) {
+                return std::nullopt;
+            }
+            crossed_branch = true;
+            continue;
         }
         if (!InstructionWritesGpr(insn, shl_reg)) {
             continue;
         }
+        definitions.push_back(i);
         const u32 op = insn.Bits(0, 12);
         if (op == 0x202 && insn.Bits(12, 4) == 7 && !insn.Bits(72, 20) && !insn.Bits(40, 24)) {
             shl_reg = insn.Bits(32, 8);
@@ -792,17 +848,25 @@ struct AmpereBranchTableInfo {
     for (u32 i = *shl_idx; i-- > 0;) {
         const Instruction& insn = code[i];
         if (StopsJumpTableScan(insn)) {
-            return std::nullopt;
+            if (!IsCrossableBranch(insn)) {
+                return std::nullopt;
+            }
+            crossed_branch = true;
+            continue;
         }
         if (!InstructionWritesGpr(insn, shl_reg)) {
             continue;
         }
+        definitions.push_back(i);
         const u32 op = insn.Bits(0, 12);
         if (op == 0x202 && insn.Bits(12, 4) == 7 && !insn.Bits(72, 20) && !insn.Bits(40, 24)) {
             shl_reg = insn.Bits(32, 8);
             continue;
         }
         if (op == 0x817 && insn.Bits(87, 4) == 7 && (insn.words[1] >> 31) == 0) {
+            if (!always_defined()) {
+                return std::nullopt;
+            }
             return AmpereBranchTableInfo{
                 .cbuf_index = cbuf_index,
                 .cbuf_offset = cbuf_offset,
@@ -838,7 +902,8 @@ struct AmpereBranchTableInfo {
                         const u32 sel_val = insn.words[1];
                         const u32 n =
                             (cmp_op == 1U && sel_val + 1U <= max_val) ? max_val : (sel_val + 1U);
-                        if (n > 0U && n < 0x10000U) {
+                        definitions.push_back(j);
+                        if (n > 0U && n < 0x10000U && always_defined()) {
                             return AmpereBranchTableInfo{
                                 .cbuf_index = cbuf_index,
                                 .cbuf_offset = cbuf_offset,
@@ -856,32 +921,8 @@ struct AmpereBranchTableInfo {
     return std::nullopt;
 }
 
-[[nodiscard]] bool OnlyEnteredThrough(std::span<const Instruction> code, u32 first,
-                                      u32 last) noexcept {
-    for (u32 i = 0; i < code.size(); ++i) {
-        const Instruction& insn = code[i];
-        if ((i > first && i <= last) || insn.Bits(12, 4) == 15U) {
-            continue;
-        }
-        const u32 op = insn.Bits(0, 12);
-        if (op == 0x949 || op == 0x958) {
-            return false;
-        }
-        const bool is_branch = op == 0x947 && insn.Bits(32, 2) != 2U;
-        if (!is_branch && op != 0x944) {
-            continue;
-        }
-        const u64 raw = (insn.words[1] & ~3U) | (u64{insn.words[2] & 0x3ffff} << 32);
-        const s64 target = s64{i} + 1 + SignExtend50(raw) / 16;
-        if (target > s64{first} && target <= s64{last}) {
-            return false;
-        }
-    }
-    return true;
-}
-
 [[nodiscard]] std::optional<AmpereBranchTableInfo> TrackAmpereIndirectBranchTable(
-    std::span<const Instruction> code, u32 brx_index) noexcept {
+    std::span<const Instruction> code, u32 brx_index) {
     const Instruction& brx = code[brx_index];
     const u32 brx_op = brx.Bits(0, 12);
     const bool is_uniform = brx_op == 0x958;
@@ -894,7 +935,7 @@ struct AmpereBranchTableInfo {
         for (u32 i = brx_index; i-- > 0;) {
             const Instruction& insn = code[i];
             if (StopsJumpTableScan(insn)) {
-                if (const u32 op = insn.Bits(0, 12); op == 0x947 || op == 0x941) {
+                if (IsCrossableBranch(insn)) {
                     crossed_branch = true;
                     continue;
                 }
@@ -917,12 +958,12 @@ struct AmpereBranchTableInfo {
             }
             break;
         }
-        if (!ldc_idx || ldc_reg >= 255 ||
-            (crossed_branch && !OnlyEnteredThrough(code, *ldc_idx, brx_index))) {
+        if (!ldc_idx || ldc_reg >= 255) {
             return std::nullopt;
         }
         const Instruction& ldc = code[*ldc_idx];
-        return TrackGprJumpTable(code, *ldc_idx, ldc_reg, CbufBank(ldc), IndexedConstantOffset(ldc),
+        return TrackGprJumpTable(code, *ldc_idx, brx_index, crossed_branch, ldc_reg,
+                                 CbufBank(ldc), IndexedConstantOffset(ldc),
                                  GprReg(brx.Bits(24, 8)));
     }
 
@@ -973,8 +1014,8 @@ struct AmpereBranchTableInfo {
             continue;
         }
         if (op == 0x3c2) {
-            return TrackGprJumpTable(code, i, insn.Bits(24, 8), cbuf_index, cbuf_offset,
-                                     UniformReg(brx.Bits(24, 8)));
+            return TrackGprJumpTable(code, i, brx_index, false, insn.Bits(24, 8), cbuf_index,
+                                     cbuf_offset, UniformReg(brx.Bits(24, 8)));
         }
         if (op == 0x899 && !insn.Bits(80, 1) && !insn.Bits(76, 1) && insn.Bits(64, 8) == 63 &&
             insn.Bits(73, 2) == 3 && insn.words[1] == 2) {
@@ -1370,7 +1411,7 @@ struct AmpereBranchTableInfo {
     case 0x307: case 0xb07:
         if ((insn.Bits(75, 2) != 1U && insn.Bits(75, 2) != 2U) ||
             insn.Bits(84, 2) != insn.Bits(75, 2) || insn.Bits(81, 3) ||
-            (insn.Bits(75, 2) == 1U && (insn.Bits(60, 2) || (insn.words[3] & 0xc00001ffU) ||
+            (insn.Bits(75, 2) == 1U && (insn.Bits(61, 1) || (insn.words[3] & 0xc00001ffU) ||
                                         (opcode == 0xb07 && insn.Bits(59, 3)))) ||
             insn.Bits(86, 6)) {
             return fail("native floating round format");
@@ -1390,6 +1431,10 @@ struct AmpereBranchTableInfo {
         }
         if ((insn.words[2] & ~0x400U) == (uniform ? 0x08101000U : 0x00101000U) &&
             !(insn.words[1] & 0xefffff00U)) {
+            return true;
+        }
+        if ((insn.words[2] & ~0x400U) == (uniform ? 0x08100800U : 0x00100800U) &&
+            !(insn.words[1] & ~0xffU)) {
             return true;
         }
         if ((insn.words[2] & ~0x400U) != (uniform ? 0x08001000U : 0x1000U) ||
@@ -1729,9 +1774,11 @@ struct AmpereBranchTableInfo {
         const u32 a = insn.Bits(24, 8), b = insn.Bits(32, 8);
         const u32 count = static_cast<u32>(std::popcount(mask));
         const u32 low_count = (std::min)(count, 2U);
+        const bool array = insn.Bits(61, 3) == 5U;
         if (insn.Bits(40, 19) || !insn.Bits(59, 1) || !insn.Bits(60, 1) ||
-            insn.Bits(61, 3) != 1U || insn.Bits(76, 5) || insn.Bits(81, 3) != 7U ||
-            insn.Bits(89, 1) || insn.Bits(91, 1) || !mask || a >= 254U || b == 255U ||
+            (insn.Bits(61, 3) != 1U && !array) || insn.Bits(76, 5) || insn.Bits(81, 3) != 7U ||
+            insn.Bits(89, 1) || insn.Bits(91, 1) || !mask || a >= 254U ||
+            b >= (array ? 254U : 255U) ||
             (dest != 255U && dest + low_count > 255U) ||
             (dest2 != 255U && (count <= 2U || dest2 + count - 2U > 255U))) {
             return fail("native bindless texture gather mode");
@@ -1756,7 +1803,7 @@ struct AmpereBranchTableInfo {
         }
         if ((insn.Bits(61, 3) != 1U && !array) || offset_mode == 3U || (!f16 && insn.Bits(79, 1)) ||
             insn.Bits(81, 3) != 7U || insn.Bits(59, 1) ||
-            (bindless && (offset_mode == 2U || depth)) || (offset_mode && source_b == 255U) ||
+            (bindless && offset_mode == 2U) || (offset_mode && source_b == 255U) ||
             insn.Bits(89, 1) || mask == 0U ||
             (bindless ? (insn.Bits(40, 6) >= 63U || insn.Bits(46, 13) || !insn.Bits(91, 1))
                       : (insn.Bits(40, 14) > 0x1fffU || binding >= 18U))) {
@@ -2062,7 +2109,8 @@ struct AmpereBranchTableInfo {
         const u32 dimension = insn.Bits(61, 3);
         const u32 operation = insn.Bits(87, 4);
         if ((insn.words[2] & ~0x078000ffU) != 0x001ee000U ||
-            (operation != 0U && operation != 6U && operation != 8U) || insn.Bits(40, 21) ||
+            (operation != 0U && operation != 2U && operation != 6U && operation != 8U) ||
+            insn.Bits(40, 21) ||
             insn.Bits(64, 8) == 255U || dimension == 2U || dimension > 5U ||
             coordinate > (dimension >= 4U ? 252U : dimension <= 1U ? 254U : 253U)) {
             return fail("native bindless surface atomic mode");
@@ -2074,9 +2122,10 @@ struct AmpereBranchTableInfo {
         const u32 offset = insn.Bits(40, 14);
         const u32 coordinate = insn.Bits(24, 8);
         const u32 dimension = insn.Bits(61, 3);
-        const u32 operation = insn.Bits(87, 3);
-        if ((insn.words[2] & ~0x03800000U) != 0x001ee000U ||
-            (operation != 0U && operation != 6U) || dimension == 2U || dimension > 5U ||
+        const u32 operation = insn.Bits(87, 4);
+        if ((insn.words[2] & ~0x07800000U) != 0x001ee000U ||
+            (operation != 0U && operation != 2U && operation != 6U && operation != 8U) ||
+            dimension == 2U || dimension > 5U ||
             binding >= 18U || offset > 0x1fffU || insn.Bits(59, 2) ||
             coordinate > (dimension >= 4U ? 252U : dimension <= 1U ? 254U : 253U)) {
             return fail("native surface reduction mode");
@@ -2257,29 +2306,7 @@ std::optional<u32> FindGatherPtpOffsetImmediate(std::span<const Instruction> cod
 }
 
 bool UsesUniformGuardPredicate(u32 opcode) noexcept {
-    switch (opcode) {
-    case 0x287: case 0x887:
-    case 0x28c: case 0x88c:
-    case 0x290: case 0x890:
-    case 0x291: case 0x891:
-    case 0x292: case 0x892:
-    case 0x299: case 0x499: case 0x899:
-    case 0x2a4: case 0x4a4: case 0x8a4:
-    case 0x2a5: case 0x8a5:
-    case 0x2bd: case 0x2be: case 0x2bf:
-    case 0x882: case 0xc82:
-    case 0x883:
-    case 0x886:
-    case 0x896:
-    case 0x89c:
-    case 0xab9: case 0xabb:
-    case 0x9c3:
-    case 0x3c4:
-    case 0x958:
-        return true;
-    default:
-        return false;
-    }
+    return Sm86::InfoOf(opcode).uses_uniform_guard;
 }
 
 IR::Condition GuardCondition(u32 opcode, u32 pred_bits) noexcept {
@@ -2296,37 +2323,59 @@ IR::Condition GuardCondition(u32 opcode, u32 pred_bits) noexcept {
 }
 
 bool IsDirectTier1Opcode(u32 opcode) noexcept {
-    switch (opcode) {
-    case 0x202: case 0x802: case 0xa02: case 0xc02:
-    case 0x882: case 0xc82:
-    case 0xb82: case 0xab9: case 0xabb:
-    case 0x919: case 0x9c3: case 0x805: case 0x34e:
-    case 0x918:
-    case 0x945: case 0x941: case 0x942: case 0x948: case 0x348: case 0xf55: case 0xf56:
-    case 0x357: case 0x957:
-    case 0x210: case 0x810: case 0xa10: case 0xc10: case 0x290: case 0x890:
-    case 0x211: case 0x811: case 0xa11: case 0xc11: case 0x291: case 0x891:
-    case 0x213: case 0xa13: case 0xc13:
-    case 0x217: case 0x817: case 0xa17: case 0xc17:
-    case 0x224: case 0x424: case 0x624: case 0x824: case 0xa24: case 0xc24: case 0xe24:
-    case 0x2a4: case 0x4a4: case 0x8a4:
-    case 0x225: case 0x227: case 0x625: case 0x825: case 0x827: case 0xa27:
-    case 0x2a5: case 0x8a5:
-    case 0x226:
-    case 0x212: case 0x812: case 0xa12: case 0xc12: case 0x292: case 0x892:
-    case 0x219: case 0x419: case 0x819: case 0xa19: case 0xc19:
-    case 0x299: case 0x499: case 0x899:
-    case 0x21a: case 0x81a: case 0x21b:
-    case 0x816: case 0x896:
-    case 0x300: case 0xd00: case 0x2bd:
-    case 0x309: case 0xd09: case 0x2bf:
-    case 0x301: case 0x2be:
-    case 0x20c: case 0x80c: case 0xa0c: case 0xc0c: case 0x28c: case 0x88c:
-    case 0x207: case 0x807: case 0xa07: case 0xc07: case 0x287: case 0x887:
-    case 0x81c: case 0x89c:
-    case 0x803: case 0x804: case 0x883:
-    case 0x80d:
-    case 0x806: case 0x886: case 0x3c2: case 0x3c4:
+    switch (Sm86::InfoOf(opcode).opcode) {
+    case Sm86::Opcode::MOV_RR: case Sm86::Opcode::MOV_IR:
+    case Sm86::Opcode::MOV_CR: case Sm86::Opcode::MOV_UR:
+    case Sm86::Opcode::UMOV_IR: case Sm86::Opcode::UMOV_UR:
+    case Sm86::Opcode::LDC: case Sm86::Opcode::ULDC: case Sm86::Opcode::ULDC_IDX:
+    case Sm86::Opcode::S2R: case Sm86::Opcode::S2UR:
+    case Sm86::Opcode::CS2R: case Sm86::Opcode::LEPC:
+    case Sm86::Opcode::NOP:
+    case Sm86::Opcode::BSSY: case Sm86::Opcode::BSYNC: case Sm86::Opcode::BREAK:
+    case Sm86::Opcode::WARPSYNC_IR: case Sm86::Opcode::WARPSYNC_RR:
+    case Sm86::Opcode::BMOV_BL: case Sm86::Opcode::BMOV_PQUAD:
+    case Sm86::Opcode::STUB_SET: case Sm86::Opcode::STUB_END:
+    case Sm86::Opcode::IADD3_RR: case Sm86::Opcode::IADD3_IR:
+    case Sm86::Opcode::IADD3_CR: case Sm86::Opcode::IADD3_UR:
+    case Sm86::Opcode::UIADD3_RR: case Sm86::Opcode::UIADD3_IR:
+    case Sm86::Opcode::LEA_RR: case Sm86::Opcode::LEA_IR:
+    case Sm86::Opcode::LEA_CR: case Sm86::Opcode::LEA_UR:
+    case Sm86::Opcode::ULEA_RR: case Sm86::Opcode::ULEA_IR:
+    case Sm86::Opcode::IABS_RR: case Sm86::Opcode::IABS_CR: case Sm86::Opcode::IABS_UR:
+    case Sm86::Opcode::IMNMX_RR: case Sm86::Opcode::IMNMX_IR:
+    case Sm86::Opcode::IMNMX_CR: case Sm86::Opcode::IMNMX_UR:
+    case Sm86::Opcode::IMAD_RR: case Sm86::Opcode::IMAD_RI: case Sm86::Opcode::IMAD_RC:
+    case Sm86::Opcode::IMAD_IR: case Sm86::Opcode::IMAD_CR:
+    case Sm86::Opcode::IMAD_UR: case Sm86::Opcode::IMAD_RU:
+    case Sm86::Opcode::UIMAD_RR: case Sm86::Opcode::UIMAD_RI: case Sm86::Opcode::UIMAD_IR:
+    case Sm86::Opcode::IMAD_WIDE_RR: case Sm86::Opcode::IMAD_HI_RR:
+    case Sm86::Opcode::IMAD_WIDE_RC: case Sm86::Opcode::IMAD_WIDE_IR:
+    case Sm86::Opcode::IMAD_HI_IR: case Sm86::Opcode::IMAD_HI_CR:
+    case Sm86::Opcode::UIMAD_WIDE_RR: case Sm86::Opcode::UIMAD_WIDE_IR:
+    case Sm86::Opcode::IDP2A_RR:
+    case Sm86::Opcode::LOP3_RR: case Sm86::Opcode::LOP3_IR:
+    case Sm86::Opcode::LOP3_CR: case Sm86::Opcode::LOP3_UR:
+    case Sm86::Opcode::ULOP3_RR: case Sm86::Opcode::ULOP3_IR:
+    case Sm86::Opcode::SHF_RR: case Sm86::Opcode::SHF_RI: case Sm86::Opcode::SHF_RC:
+    case Sm86::Opcode::SHF_IR: case Sm86::Opcode::SHF_CR: case Sm86::Opcode::SHF_UR:
+    case Sm86::Opcode::USHF_RR: case Sm86::Opcode::USHF_RI: case Sm86::Opcode::USHF_IR:
+    case Sm86::Opcode::SGXT_RR: case Sm86::Opcode::SGXT_IR: case Sm86::Opcode::USGXT_IR:
+    case Sm86::Opcode::BMSK_RR:
+    case Sm86::Opcode::PRMT_IR: case Sm86::Opcode::UPRMT_IR:
+    case Sm86::Opcode::FLO_RR: case Sm86::Opcode::FLO_UR: case Sm86::Opcode::UFLO_RR:
+    case Sm86::Opcode::POPC_RR: case Sm86::Opcode::POPC_UR: case Sm86::Opcode::UPOPC_RR:
+    case Sm86::Opcode::BREV_RR: case Sm86::Opcode::UBREV_RR:
+    case Sm86::Opcode::ISETP_RR: case Sm86::Opcode::ISETP_IR:
+    case Sm86::Opcode::ISETP_CR: case Sm86::Opcode::ISETP_UR:
+    case Sm86::Opcode::UISETP_RR: case Sm86::Opcode::UISETP_IR:
+    case Sm86::Opcode::SEL_RR: case Sm86::Opcode::SEL_IR:
+    case Sm86::Opcode::SEL_CR: case Sm86::Opcode::SEL_UR:
+    case Sm86::Opcode::USEL_RR: case Sm86::Opcode::USEL_IR:
+    case Sm86::Opcode::PLOP3: case Sm86::Opcode::UPLOP3:
+    case Sm86::Opcode::P2R_IR: case Sm86::Opcode::R2P_IR: case Sm86::Opcode::UP2UR_IR:
+    case Sm86::Opcode::PSETP:
+    case Sm86::Opcode::VOTE: case Sm86::Opcode::UVOTE:
+    case Sm86::Opcode::R2UR: case Sm86::Opcode::REDUX:
         return true;
     default:
         return false;
@@ -2334,62 +2383,72 @@ bool IsDirectTier1Opcode(u32 opcode) noexcept {
 }
 
 bool IsDirectTier2Opcode(u32 opcode) noexcept {
-    switch (opcode) {
-    case 0x223: case 0x423: case 0x623: case 0x823: case 0xa23: case 0xc23: case 0xe23:
-    case 0x220: case 0x820: case 0xa20: case 0xc20:
-    case 0x221: case 0x421: case 0x621: case 0x821: case 0xa21: case 0xe21:
-    case 0x209: case 0x809: case 0xa09: case 0xc09:
-    case 0x308: case 0xb08: case 0xd08:
-    case 0x326: case 0x526:
-    case 0x208: case 0x808: case 0xa08: case 0xc08:
-    case 0x20a: case 0x80a: case 0xa0a: case 0xc0a:
-    case 0x20b: case 0x80b: case 0xa0b: case 0xc0b:
-    case 0x304: case 0x310:
-    case 0x228: case 0xa28: case 0x229: case 0x629:
-    case 0x22b: case 0x62b: case 0xa2b:
-    case 0x23e:
-    case 0xa3e:
-    case 0xc3e:
-    case 0x232: case 0x832: case 0xa32:
-    case 0x230: case 0x430: case 0x630:
-    case 0x231: case 0x431: case 0x631: case 0x831: case 0xa31:
-    case 0x233: case 0x433: case 0x633:
-    case 0x234: case 0x434: case 0x634:
-    case 0x240: case 0x840:
-    case 0x822:
-    case 0x311:
-    case 0x312:
-    case 0x243:
-    case 0x305: case 0xb05: case 0xd05:
-    case 0x307: case 0xb07:
-    case 0x306: case 0xd06: case 0x906:
-    case 0x245: case 0x845: case 0xa45: case 0xc45:
-    case 0x381: case 0x981:
-    case 0x386: case 0x986:
-    case 0x3a8: case 0x9a8:
-    case 0x98e:
-    case 0x388: case 0x984: case 0x988:
-    case 0x38c: case 0xf8c:
-    case 0xfae:
-    case 0x387: case 0x983: case 0x987:
-    case 0x91a: case 0x992: case 0x9ab: case 0x9af: case 0xb1d:
-    case 0x321: case 0x322: case 0x920:
-    case 0x324: case 0x924:
-    case 0x923: case 0x927:
-    case 0xb60: case 0xf60: case 0x361:
-    case 0x364: case 0xb63: case 0xf63:
-    case 0xb66: case 0xf66: case 0x367:
-    case 0xb69: case 0xf69: case 0x36a:
-    case 0xb6c: case 0xf6c: case 0x36d:
-    case 0xb6f: case 0xf6f: case 0x370:
-    case 0xb97: case 0x998: case 0xf97:
-    case 0x99c: case 0xb9b: case 0xf9b:
-    case 0xb9d:
-    case 0x394: case 0x593:
-    case 0x3a0: case 0x59f: case 0xf9f:
-    case 0x589: case 0x989: case 0xf89:
-    case 0x3a1:
-    case 0x23a: case 0x23c: case 0x83b:
+    switch (Sm86::InfoOf(opcode).opcode) {
+    case Sm86::Opcode::FFMA_RR: case Sm86::Opcode::FFMA_RI: case Sm86::Opcode::FFMA_RC:
+    case Sm86::Opcode::FFMA_IR: case Sm86::Opcode::FFMA_CR:
+    case Sm86::Opcode::FFMA_UR: case Sm86::Opcode::FFMA_RU:
+    case Sm86::Opcode::FMUL_RR: case Sm86::Opcode::FMUL_IR:
+    case Sm86::Opcode::FMUL_CR: case Sm86::Opcode::FMUL_UR:
+    case Sm86::Opcode::FADD_RR: case Sm86::Opcode::FADD_RI: case Sm86::Opcode::FADD_RC:
+    case Sm86::Opcode::FADD_IR: case Sm86::Opcode::FADD_CR: case Sm86::Opcode::FADD_RU:
+    case Sm86::Opcode::FMNMX_RR: case Sm86::Opcode::FMNMX_IR:
+    case Sm86::Opcode::FMNMX_CR: case Sm86::Opcode::FMNMX_UR:
+    case Sm86::Opcode::MUFU_RR: case Sm86::Opcode::MUFU_CR: case Sm86::Opcode::MUFU_UR:
+    case Sm86::Opcode::IPA: case Sm86::Opcode::IPA_U:
+    case Sm86::Opcode::FSEL_RR: case Sm86::Opcode::FSEL_IR: case Sm86::Opcode::FSEL_CR:
+    case Sm86::Opcode::FSEL_UR:
+    case Sm86::Opcode::FSET_RR: case Sm86::Opcode::FSET_IR:
+    case Sm86::Opcode::FSET_CR: case Sm86::Opcode::FSET_UR:
+    case Sm86::Opcode::FSETP_RR: case Sm86::Opcode::FSETP_IR:
+    case Sm86::Opcode::FSETP_CR: case Sm86::Opcode::FSETP_UR:
+    case Sm86::Opcode::F2F_RR: case Sm86::Opcode::F2F64_RR:
+    case Sm86::Opcode::DMUL_RR: case Sm86::Opcode::DMUL_CR:
+    case Sm86::Opcode::DADD_RR: case Sm86::Opcode::DADD_RC:
+    case Sm86::Opcode::DFMA_RR: case Sm86::Opcode::DFMA_RC: case Sm86::Opcode::DFMA_CR:
+    case Sm86::Opcode::F2FP_RR: case Sm86::Opcode::F2FP_CR: case Sm86::Opcode::F2FP_UR:
+    case Sm86::Opcode::HMUL2_RR: case Sm86::Opcode::HMUL2_IR: case Sm86::Opcode::HMUL2_CR:
+    case Sm86::Opcode::HADD2_RR: case Sm86::Opcode::HADD2_RI: case Sm86::Opcode::HADD2_RC:
+    case Sm86::Opcode::HFMA2_RR: case Sm86::Opcode::HFMA2_RI: case Sm86::Opcode::HFMA2_RC:
+    case Sm86::Opcode::HFMA2_IR: case Sm86::Opcode::HFMA2_CR:
+    case Sm86::Opcode::HSET2_RR: case Sm86::Opcode::HSET2_RI: case Sm86::Opcode::HSET2_RC:
+    case Sm86::Opcode::HSETP2_RR: case Sm86::Opcode::HSETP2_RI: case Sm86::Opcode::HSETP2_RC:
+    case Sm86::Opcode::HMNMX2_RR: case Sm86::Opcode::HMNMX2_IR:
+    case Sm86::Opcode::FSWZADD:
+    case Sm86::Opcode::F2I64_RR:
+    case Sm86::Opcode::I2F64_RR:
+    case Sm86::Opcode::F2IP:
+    case Sm86::Opcode::F2I_RR: case Sm86::Opcode::F2I_CR: case Sm86::Opcode::F2I_UR:
+    case Sm86::Opcode::FRND_RR: case Sm86::Opcode::FRND_CR:
+    case Sm86::Opcode::I2F_RR: case Sm86::Opcode::I2F_UR: case Sm86::Opcode::I2F_IR:
+    case Sm86::Opcode::I2FP_RR: case Sm86::Opcode::I2FP_IR:
+    case Sm86::Opcode::I2FP_CR: case Sm86::Opcode::I2FP_UR:
+    case Sm86::Opcode::LDG_NOU: case Sm86::Opcode::LDG:
+    case Sm86::Opcode::STG_NOU: case Sm86::Opcode::STG:
+    case Sm86::Opcode::ATOMG_NOU: case Sm86::Opcode::ATOMG:
+    case Sm86::Opcode::RED:
+    case Sm86::Opcode::STS_NOU: case Sm86::Opcode::LDS: case Sm86::Opcode::STS:
+    case Sm86::Opcode::ATOMS_NOU: case Sm86::Opcode::ATOMS_POPC_INC:
+    case Sm86::Opcode::LDGSTS:
+    case Sm86::Opcode::STL_NOU: case Sm86::Opcode::LDL: case Sm86::Opcode::STL:
+    case Sm86::Opcode::DEPBAR: case Sm86::Opcode::MEMBAR: case Sm86::Opcode::ERRBAR:
+    case Sm86::Opcode::LDGDEPBAR: case Sm86::Opcode::BAR:
+    case Sm86::Opcode::AL2P: case Sm86::Opcode::ALD: case Sm86::Opcode::AST:
+    case Sm86::Opcode::OUT_RR: case Sm86::Opcode::OUT_IR:
+    case Sm86::Opcode::ISBERD: case Sm86::Opcode::ISBEWR:
+    case Sm86::Opcode::TEX: case Sm86::Opcode::TEX_U: case Sm86::Opcode::TEX_B:
+    case Sm86::Opcode::TLD4_B: case Sm86::Opcode::TLD4: case Sm86::Opcode::TLD4_U:
+    case Sm86::Opcode::TLD: case Sm86::Opcode::TLD_U: case Sm86::Opcode::TLD_B:
+    case Sm86::Opcode::TMML: case Sm86::Opcode::TMML_U: case Sm86::Opcode::TMML_B:
+    case Sm86::Opcode::TXD: case Sm86::Opcode::TXD_U: case Sm86::Opcode::TXD_R:
+    case Sm86::Opcode::TXQ: case Sm86::Opcode::TXQ_B: case Sm86::Opcode::TXQ_U:
+    case Sm86::Opcode::SULD_P: case Sm86::Opcode::SULD_R: case Sm86::Opcode::SULD_U:
+    case Sm86::Opcode::SUST_B: case Sm86::Opcode::SUST_P: case Sm86::Opcode::SUST_U:
+    case Sm86::Opcode::SUST_D:
+    case Sm86::Opcode::SUATOM_B: case Sm86::Opcode::SUATOM:
+    case Sm86::Opcode::SURED: case Sm86::Opcode::SURED_R: case Sm86::Opcode::SURED_U:
+    case Sm86::Opcode::SHFL_RI: case Sm86::Opcode::SHFL_IR: case Sm86::Opcode::SHFL_II:
+    case Sm86::Opcode::MATCH:
+    case Sm86::Opcode::MOVM: case Sm86::Opcode::HMMA: case Sm86::Opcode::LDSM:
         return true;
     default:
         return false;
@@ -2397,70 +2456,70 @@ bool IsDirectTier2Opcode(u32 opcode) noexcept {
 }
 
 bool CanIfConvertPredicated(const Instruction& insn) noexcept {
-    const u32 opcode = insn.Bits(0, 12);
-    switch (opcode) {
-    case 0x202: case 0x802: case 0xa02: case 0xc02:
-    case 0x882: case 0xc82:
-    case 0xab9:
-    case 0x919: case 0x9c3: case 0x805:
-        return true;
-    case 0xb82:
-        return insn.Bits(24, 8) == 255U && insn.Bits(78, 2) == 0U;
-    case 0xabb:
-        return insn.Bits(24, 8) == 63U;
-    case 0x210: case 0x810: case 0xa10: case 0xc10: case 0x290: case 0x890:
-    case 0x211: case 0x811: case 0xa11: case 0xc11: case 0x291: case 0x891:
-    case 0x213: case 0xa13: case 0xc13:
-    case 0x217: case 0x817: case 0xa17: case 0xc17:
-    case 0x224: case 0x424: case 0x624: case 0x824: case 0xa24: case 0xc24: case 0xe24:
-    case 0x2a4: case 0x4a4: case 0x8a4:
-    case 0x225: case 0x227: case 0x625: case 0x825: case 0x827: case 0xa27:
-    case 0x2a5: case 0x8a5:
-    case 0x226:
-    case 0x212: case 0x812: case 0xa12: case 0xc12: case 0x292: case 0x892:
-    case 0x219: case 0x419: case 0x819: case 0xa19: case 0xc19:
-    case 0x299: case 0x499: case 0x899:
-    case 0x21a: case 0x81a: case 0x21b:
-    case 0x816: case 0x896:
-    case 0x300: case 0xd00: case 0x2bd:
-    case 0x309: case 0xd09: case 0x2bf:
-    case 0x301: case 0x2be:
-    case 0x20c: case 0x80c: case 0xa0c: case 0xc0c: case 0x28c: case 0x88c:
-    case 0x207: case 0x807: case 0xa07: case 0xc07: case 0x287: case 0x887:
-    case 0x81c: case 0x89c:
-    case 0x803: case 0x804: case 0x883:
-    case 0x80d:
-    case 0x223: case 0x423: case 0x623: case 0x823: case 0xa23: case 0xc23: case 0xe23:
-    case 0x220: case 0x820: case 0xa20: case 0xc20:
-    case 0x221: case 0x421: case 0x621: case 0x821: case 0xa21: case 0xe21:
-    case 0x209: case 0x809: case 0xa09: case 0xc09:
-    case 0x308: case 0xb08: case 0xd08:
-    case 0x208: case 0x808: case 0xa08: case 0xc08:
-    case 0x20a: case 0x80a: case 0xa0a: case 0xc0a:
-    case 0x20b: case 0x80b: case 0xa0b: case 0xc0b:
-    case 0x304: case 0x310:
-    case 0x228: case 0xa28: case 0x229: case 0x629:
-    case 0x22b: case 0x62b: case 0xa2b:
-    case 0x23e:
-    case 0xa3e:
-    case 0xc3e:
-    case 0x232: case 0x832: case 0xa32:
-    case 0x230: case 0x430: case 0x630:
-    case 0x231: case 0x431: case 0x631: case 0x831: case 0xa31:
-    case 0x233: case 0x433: case 0x633:
-    case 0x234: case 0x434: case 0x634:
-    case 0x240: case 0x840:
-    case 0x311:
-    case 0x312:
-    case 0x243:
-    case 0x305: case 0xb05: case 0xd05:
-    case 0x307: case 0xb07:
-    case 0x306: case 0xd06: case 0x906:
-    case 0x245: case 0x845: case 0xa45: case 0xc45:
-        return true;
-    default:
-        return false;
+    const u32 opcode = Sm86::OpcodeBits(insn);
+    const auto& info = Sm86::InfoOf(opcode);
+    if (IsDirectTier1Opcode(opcode)) {
+        switch (info.opcode) {
+        case Sm86::Opcode::LDC:
+            return Sm86::Ra(insn) == 255U && insn.Bits(78, 2) == 0U;
+        case Sm86::Opcode::ULDC_IDX:
+            return Sm86::Ra(insn) == 63U;
+        default:
+            break;
+        }
+        switch (info.family) {
+        case Sm86::Family::WARPSYNC:
+        case Sm86::Family::LEPC:
+        case Sm86::Family::STUB_SET:
+        case Sm86::Family::STUB_END:
+        case Sm86::Family::R2UR:
+        case Sm86::Family::REDUX:
+        case Sm86::Family::VOTE:
+        case Sm86::Family::NOP:
+        case Sm86::Family::BSYNC:
+        case Sm86::Family::BREAK:
+        case Sm86::Family::BSSY:
+        case Sm86::Family::BMOV:
+            return false;
+        default:
+            return true;
+        }
     }
+    if (IsDirectTier2Opcode(opcode)) {
+        switch (info.family) {
+        case Sm86::Family::DADD:
+        case Sm86::Family::DFMA:
+        case Sm86::Family::DMUL:
+        case Sm86::Family::F2F:
+        case Sm86::Family::F2FP:
+        case Sm86::Family::F2F_64:
+        case Sm86::Family::F2I:
+        case Sm86::Family::F2IP:
+        case Sm86::Family::F2I_64:
+        case Sm86::Family::FADD:
+        case Sm86::Family::FFMA:
+        case Sm86::Family::FMNMX:
+        case Sm86::Family::FMUL:
+        case Sm86::Family::FRND:
+        case Sm86::Family::FSEL:
+        case Sm86::Family::FSET:
+        case Sm86::Family::FSETP:
+        case Sm86::Family::HADD2:
+        case Sm86::Family::HFMA2:
+        case Sm86::Family::HMNMX2:
+        case Sm86::Family::HMUL2:
+        case Sm86::Family::HSET2:
+        case Sm86::Family::HSETP2:
+        case Sm86::Family::I2F:
+        case Sm86::Family::I2FP:
+        case Sm86::Family::I2F_64:
+        case Sm86::Family::MUFU:
+            return true;
+        default:
+            return false;
+        }
+    }
+    return false;
 }
 
 ProgramAnalysis AnalyzeProgram(std::span<const Instruction> code, const LoweringOptions& options) {
@@ -2473,7 +2532,7 @@ ProgramAnalysis AnalyzeProgram(std::span<const Instruction> code, const Lowering
     const bool lower_extended = LowerExtended();
     const bool tensor_enabled = ResolveTensorMode(options).has_value();
     analysis.uses_async_copy = std::any_of(code.begin(), code.end(), [](const Instruction& insn) {
-        return insn.Bits(0, 12) == 0xfae;
+        return Sm86::OpcodeOf(insn) == Sm86::Opcode::LDGSTS;
     });
     analysis.branch_targets.assign(code.size(), 0);
 
@@ -2506,8 +2565,9 @@ ProgramAnalysis AnalyzeProgram(std::span<const Instruction> code, const Lowering
 
     for (u32 index = 0; index < code.size(); ++index) {
         const Instruction& insn = code[index];
-        const u32 opcode = insn.Bits(0, 12);
-        const u32 native_predicate = insn.Bits(12, 4);
+        const u32 opcode = Sm86::OpcodeBits(insn);
+        const Sm86::Opcode op = Sm86::OpcodeOf(insn);
+        const u32 native_predicate = Sm86::GuardPred(insn);
         if (native_predicate == 15) {
             continue;
         }
@@ -2521,32 +2581,35 @@ ProgramAnalysis AnalyzeProgram(std::span<const Instruction> code, const Lowering
                     active_link = call_links[call];
                 }
             }
-            const bool no_destination = opcode == 0x950 || opcode == 0x947 || opcode == 0x918 ||
-                                        opcode == 0x95b || opcode == 0x95c ||
+            const bool no_destination = op == Sm86::Opcode::RET || op == Sm86::Opcode::BRA ||
+                                        op == Sm86::Opcode::NOP || op == Sm86::Opcode::KILL ||
+                                        op == Sm86::Opcode::TRAP ||
                                         (opcode & 0x1ff) == 0x00c || (opcode & 0x1ff) == 0x00b;
-            const bool pair = opcode == 0x225 || opcode == 0x625 || opcode == 0x825 ||
-                              WritesDouble(insn);
+            const bool pair = op == Sm86::Opcode::IMAD_WIDE_RR ||
+                              op == Sm86::Opcode::IMAD_WIDE_RC ||
+                              op == Sm86::Opcode::IMAD_WIDE_IR || WritesDouble(insn);
             if (active_link && !no_destination &&
-                (insn.Bits(16, 8) == *active_link ||
-                 (pair && insn.Bits(16, 8) + 1 == *active_link))) {
+                (Sm86::Rd(insn) == *active_link ||
+                 (pair && Sm86::Rd(insn) + 1 == *active_link))) {
                 return fail(index, "native callee overwrites link register");
             }
         }
 
-        switch (opcode) {
-        case 0x949: case 0x958: {
-            if ((insn.words[2] & ~0x3ffffU) != (opcode == 0x958 ? 0x0b800000U : 0x03800000U)) {
+        switch (op) {
+        case Sm86::Opcode::BRX: case Sm86::Opcode::BRXU: {
+            if ((insn.words[2] & ~0x3ffffU) !=
+                (op == Sm86::Opcode::BRXU ? 0x0b800000U : 0x03800000U)) {
                 return fail(index, "native computed branch mode");
             }
-            if (opcode == 0x958 && insn.Bits(24, 8) >= 63) {
+            if (op == Sm86::Opcode::BRXU && Sm86::Ra(insn) >= 63) {
                 return fail(index, "native uniform computed branch source");
             }
             computed_branch = true;
             break;
         }
-        case 0x944: {
+        case Sm86::Opcode::CALL_REL: {
             if (native_predicate != 7 && insn.words[1] == 16 && insn.words[2] == 0x03c00000 &&
-                index + 2 < code.size() && code[index + 1].Bits(0, 12) == 0x947) {
+                index + 2 < code.size() && Sm86::OpcodeOf(code[index + 1]) == Sm86::Opcode::BRA) {
                 relocations.push_back({static_cast<s64>(index + 2), false});
                 break;
             }
@@ -2572,8 +2635,8 @@ ProgramAnalysis AnalyzeProgram(std::span<const Instruction> code, const Lowering
             relocations.push_back({static_cast<s64>(target_idx), true});
             break;
         }
-        case 0x950: {
-            const u32 return_reg = insn.Bits(24, 8);
+        case Sm86::Opcode::RET: {
+            const u32 return_reg = Sm86::Ra(insn);
             u32 active_entry = 0;
             if (main_exited) {
                 for (size_t call = 0; call < call_targets.size(); ++call) {
@@ -2605,7 +2668,7 @@ ProgramAnalysis AnalyzeProgram(std::span<const Instruction> code, const Lowering
             }
             break;
         }
-        case 0x947: {
+        case Sm86::Opcode::BRA: {
             const u32 mode = insn.Bits(32, 2);
             if (mode == 0 && insn.Bits(91, 1)) {
                 return fail(index, "native branch convergence mode");
@@ -2622,25 +2685,26 @@ ProgramAnalysis AnalyzeProgram(std::span<const Instruction> code, const Lowering
             const s64 target_idx = target / 16;
             relocations.push_back({target_idx, false});
             const auto unconditional_jump = [&](const Instruction& before) {
-                const u32 op = before.Bits(0, 12);
-                return before.Bits(12, 4) == 7 &&
-                       ((op == 0x947 && before.Bits(87, 4) == 7) || op == 0x94d);
+                const Sm86::Opcode before_op = Sm86::OpcodeOf(before);
+                return Sm86::GuardPred(before) == 7 &&
+                       ((before_op == Sm86::Opcode::BRA && Sm86::FlowCondPred(before) == 7) ||
+                        before_op == Sm86::Opcode::EXIT);
             };
             const bool after_jump =
                 index > 0 && call_targets.empty() && unconditional_jump(code[index - 1]);
             const u32 effective_pred =
-                insn.Bits(87, 4) != 7 ? insn.Bits(87, 4) : native_predicate;
+                Sm86::FlowCondPred(insn) != 7 ? Sm86::FlowCondPred(insn) : native_predicate;
             if ((computed_branch || after_jump) && target == s64{index} * 16 &&
                 effective_pred == 7) {
                 return finish(index);
             }
             break;
         }
-        case 0x94d: {
+        case Sm86::Opcode::EXIT: {
             if (insn.Bits(84, 2)) {
                 return fail(index, "native conditional/special EXIT");
             }
-            if (insn.Bits(87, 4) != 7) {
+            if (Sm86::FlowCondPred(insn) != 7) {
                 if (native_predicate != 7) {
                     relocations.push_back({static_cast<s64>(index + 1), false});
                 }
@@ -2689,12 +2753,12 @@ ProgramAnalysis AnalyzeProgram(std::span<const Instruction> code, const Lowering
             }
             break;
         }
-        case 0x95b:
+        case Sm86::Opcode::KILL:
             if (insn.words[1] || insn.words[2] != 0x03800000U) {
                 return fail(index, "native fragment discard mode");
             }
             break;
-        case 0x95c:
+        case Sm86::Opcode::TRAP:
             if ((insn.words[0] & ~0xf000U) != 0x095cU || insn.words[1] != 4U ||
                 insn.words[2] != 0x00300000U) {
                 return fail(index, "native trap mode");
@@ -2716,9 +2780,10 @@ ProgramAnalysis AnalyzeProgram(std::span<const Instruction> code, const Lowering
                                               analysis.branch_targets, tier2_error)) {
                     return fail(index, tier2_error);
                 }
-                if (opcode == 0x321U && insn.Bits(77, 1)) {
+                if (op == Sm86::Opcode::ALD && insn.Bits(77, 1)) {
                     analysis.indexed_attributes_read = true;
-                } else if (opcode == 0x321U && !insn.Bits(76, 1) && insn.Bits(16, 8) != 255U) {
+                } else if (op == Sm86::Opcode::ALD && !insn.Bits(76, 1) &&
+                           Sm86::Rd(insn) != 255U) {
                     const u32 address = insn.Bits(40, 10);
                     const u32 components = insn.Bits(74, 2) + 1U;
                     const u32 base_attr = address / 4U;
@@ -2867,31 +2932,32 @@ CFG::AnalysisState CFG::AnalyzeInst(Block* block, FunctionId function_id, Maxwel
         throw RuntimeError("Ampere control flow walked out of bounds at instruction {}", index);
     }
     const Instruction& insn = code[index];
-    const u32 opcode = insn.Bits(0, 12);
-    const u32 pred_bits = insn.Bits(12, 4);
+    const u32 opcode = Sm86::OpcodeBits(insn);
+    const Sm86::Opcode op = Sm86::OpcodeOf(insn);
+    const u32 pred_bits = Sm86::GuardPred(insn);
     if (pred_bits == 15) {
         return AnalysisState::Continue;
     }
 
-    switch (opcode) {
-    case 0x947:
+    switch (op) {
+    case Sm86::Opcode::BRA:
         return AnalyzeBRA(block, function_id, pc, index, insn);
-    case 0x94d:
+    case Sm86::Opcode::EXIT:
         return AnalyzeEXIT(block, function_id, pc, index, insn);
-    case 0x95b:
+    case Sm86::Opcode::KILL:
         return AnalyzeKILL(block, function_id, pc, insn);
-    case 0x95c:
+    case Sm86::Opcode::TRAP:
         return AnalyzeTRAP(block, function_id, pc, insn);
-    case 0x944:
+    case Sm86::Opcode::CALL_REL:
         return AnalyzeCALL(block, function_id, pc, index, insn);
-    case 0x950:
+    case Sm86::Opcode::RET:
         return AnalyzeRET(block, function_id, pc, index, insn);
-    case 0x949:
-    case 0x958:
+    case Sm86::Opcode::BRX:
+    case Sm86::Opcode::BRXU:
         return AnalyzeBRX(block, function_id, pc, index, insn);
-    case 0x3c2:
+    case Sm86::Opcode::R2UR:
         return AnalysisState::Continue;
-    case 0x381: {
+    case Sm86::Opcode::LDG_NOU: {
         const u32 load_pred = insn.Bits(64, 4);
         if ((load_pred & 7U) == 0U && !(load_pred & 8U))
             break;
@@ -2939,7 +3005,7 @@ CFG::AnalysisState CFG::AnalyzeInst(Block* block, FunctionId function_id, Maxwel
         functions[function_id].blocks.insert(*false_block);
         return AnalysisState::Branch;
     }
-    case 0xfae: {
+    case Sm86::Opcode::LDGSTS: {
         const u32 enable = insn.Bits(87, 3) |
                            (insn.Bits(((insn.words[2] & ~(0x07800000U | 0x17fU)) == 0x08101c00U &&
                                        !((insn.words[2] & ~(0x03800000U | 0x7fU)) == 0x0c101c00U &&
@@ -2983,7 +3049,7 @@ CFG::AnalysisState CFG::AnalyzeInst(Block* block, FunctionId function_id, Maxwel
         block->begin = pc.Virtual();
         block->end = pc.Virtual();
         block->end_class = EndClass::Branch;
-        block->cond = GuardCondition(0xfae, enable);
+        block->cond = GuardCondition(opcode, enable);
         block->branch_true = true_block;
         block->branch_false = false_block;
 
@@ -3004,6 +3070,7 @@ CFG::AnalysisState CFG::AnalyzeInst(Block* block, FunctionId function_id, Maxwel
 
 CFG::AnalysisState CFG::AnalyzeBRA(Block* block, FunctionId function_id, Maxwell::Location pc,
                                    u32 index, const Instruction& insn) {
+    const u32 opcode = Sm86::OpcodeBits(insn);
     const u32 mode = insn.Bits(32, 2);
     if (mode == 0 && insn.Bits(91, 1)) {
         throw RuntimeError("Unsupported native branch convergence mode");
@@ -3011,8 +3078,8 @@ CFG::AnalysisState CFG::AnalyzeBRA(Block* block, FunctionId function_id, Maxwell
     if (mode == 2) {
         return AnalysisState::Continue;
     }
-    const u32 pg = insn.Bits(12, 4);
-    const u32 pcond = insn.Bits(87, 4);
+    const u32 pg = Sm86::GuardPred(insn);
+    const u32 pcond = Sm86::FlowCondPred(insn);
     if (pg == 15 || pcond == 15) {
         return AnalysisState::Continue;
     }
@@ -3037,7 +3104,7 @@ CFG::AnalysisState CFG::AnalyzeBRA(Block* block, FunctionId function_id, Maxwell
         inner->end = pc;
         inner->end_class = EndClass::Branch;
         inner->stack = block->stack;
-        inner->cond = GuardCondition(0x947, pcond);
+        inner->cond = GuardCondition(opcode, pcond);
         functions[function_id].blocks.insert(*inner);
 
         Block virtual_block{};
@@ -3045,7 +3112,7 @@ CFG::AnalysisState CFG::AnalyzeBRA(Block* block, FunctionId function_id, Maxwell
         virtual_block.end = pc.Virtual();
         virtual_block.end_class = EndClass::Branch;
         virtual_block.stack = block->stack;
-        virtual_block.cond = GuardCondition(0x947, pg);
+        virtual_block.cond = GuardCondition(opcode, pg);
         virtual_block.branch_true = inner;
 
         Block* const endif_block =
@@ -3060,7 +3127,7 @@ CFG::AnalysisState CFG::AnalyzeBRA(Block* block, FunctionId function_id, Maxwell
     }
 
     const u32 effective_pred = pcond != 7 ? pcond : pg;
-    const IR::Condition cond = GuardCondition(0x947, effective_pred);
+    const IR::Condition cond = GuardCondition(opcode, effective_pred);
     block->end = NextLocation(pc);
     block->end_class = EndClass::Branch;
     block->cond = cond;
@@ -3076,8 +3143,9 @@ CFG::AnalysisState CFG::AnalyzeEXIT(Block* block, FunctionId function_id, Maxwel
     if (insn.Bits(84, 2)) {
         throw RuntimeError("Unsupported native conditional/special EXIT");
     }
-    const u32 pg = insn.Bits(12, 4);
-    const u32 pcond = insn.Bits(87, 4);
+    const u32 opcode = Sm86::OpcodeBits(insn);
+    const u32 pg = Sm86::GuardPred(insn);
+    const u32 pcond = Sm86::FlowCondPred(insn);
     if (pg == 15 || pcond == 15) {
         return AnalysisState::Continue;
     }
@@ -3097,7 +3165,7 @@ CFG::AnalysisState CFG::AnalyzeEXIT(Block* block, FunctionId function_id, Maxwel
         inner->end = pc;
         inner->end_class = EndClass::Branch;
         inner->stack = block->stack;
-        inner->cond = GuardCondition(0x94d, pcond);
+        inner->cond = GuardCondition(opcode, pcond);
         functions[function_id].blocks.insert(*inner);
 
         Block* exit_dest = dispatch_block;
@@ -3116,7 +3184,7 @@ CFG::AnalysisState CFG::AnalyzeEXIT(Block* block, FunctionId function_id, Maxwel
         virtual_block.end = pc.Virtual();
         virtual_block.end_class = EndClass::Branch;
         virtual_block.stack = block->stack;
-        virtual_block.cond = GuardCondition(0x94d, pg);
+        virtual_block.cond = GuardCondition(opcode, pg);
         virtual_block.branch_true = inner;
 
         Block* const endif_block =
@@ -3129,7 +3197,7 @@ CFG::AnalysisState CFG::AnalyzeEXIT(Block* block, FunctionId function_id, Maxwel
     }
 
     const u32 effective_pred = pcond != 7 ? pcond : pg;
-    const IR::Condition cond = GuardCondition(0x94d, effective_pred);
+    const IR::Condition cond = GuardCondition(opcode, effective_pred);
     if (cond != IR::Condition{true}) {
         if (exits_to_dispatcher) {
             block->end = NextLocation(pc);
@@ -3160,7 +3228,7 @@ CFG::AnalysisState CFG::AnalyzeKILL(Block* block, FunctionId function_id, Maxwel
     if (insn.words[1] || insn.words[2] != 0x03800000U) {
         throw RuntimeError("Invalid native KILL encoding");
     }
-    const IR::Condition cond = GuardCondition(0x95b, insn.Bits(12, 4));
+    const IR::Condition cond = GuardCondition(Sm86::OpcodeBits(insn), Sm86::GuardPred(insn));
     AnalyzeCondInst(block, function_id, pc, EndClass::Kill, cond);
     return AnalysisState::Branch;
 }
@@ -3171,9 +3239,10 @@ CFG::AnalysisState CFG::AnalyzeTRAP(Block* block, FunctionId function_id, Maxwel
         insn.words[2] != 0x00300000) {
         throw RuntimeError("Invalid native TRAP encoding");
     }
-    const u32 pred_bits = insn.Bits(12, 4);
+    const u32 pred_bits = Sm86::GuardPred(insn);
     if (pred_bits != 7) {
-        AnalyzeCondInst(block, function_id, pc, EndClass::Exit, GuardCondition(0x95c, pred_bits));
+        AnalyzeCondInst(block, function_id, pc, EndClass::Exit,
+                        GuardCondition(Sm86::OpcodeBits(insn), pred_bits));
         return AnalysisState::Branch;
     }
     if (exits_to_dispatcher && function_id == 0) {
@@ -3191,10 +3260,11 @@ CFG::AnalysisState CFG::AnalyzeTRAP(Block* block, FunctionId function_id, Maxwel
 
 CFG::AnalysisState CFG::AnalyzeCALL(Block* block, FunctionId function_id, Maxwell::Location pc,
                                     u32 index, const Instruction& insn) {
-    const u32 pg = insn.Bits(12, 4);
+    const u32 opcode = Sm86::OpcodeBits(insn);
+    const u32 pg = Sm86::GuardPred(insn);
     if (pg != 7 && insn.words[1] == 16 && insn.words[2] == 0x03c00000 &&
-        index + 2 < code.size() && code[index + 1].Bits(0, 12) == 0x947) {
-        const IR::Condition cond = GuardCondition(0x944, pg);
+        index + 2 < code.size() && Sm86::OpcodeOf(code[index + 1]) == Sm86::Opcode::BRA) {
+        const IR::Condition cond = GuardCondition(opcode, pg);
         block->end = NextLocation(pc);
         block->end_class = EndClass::Branch;
         block->cond = cond;
@@ -3217,7 +3287,7 @@ CFG::AnalysisState CFG::AnalyzeCALL(Block* block, FunctionId function_id, Maxwel
     Block* return_block{};
     if (pg != 7) {
         const bool starts_at_call = block->begin == pc;
-        AnalyzeCondInst(block, function_id, pc, EndClass::Call, GuardCondition(0x944, pg));
+        AnalyzeCondInst(block, function_id, pc, EndClass::Call, GuardCondition(opcode, pg));
         if (!starts_at_call) {
             return AnalysisState::Branch;
         }
@@ -3245,7 +3315,7 @@ CFG::AnalysisState CFG::AnalyzeCALL(Block* block, FunctionId function_id, Maxwel
 
 CFG::AnalysisState CFG::AnalyzeRET(Block* block, FunctionId function_id, Maxwell::Location pc,
                                    u32 index, const Instruction& insn) {
-    if ((insn.words[0] & 0x00ff0fffU) != 0x950 || insn.Bits(24, 8) >= 249 ||
+    if ((insn.words[0] & 0x00ff0fffU) != 0x950 || Sm86::Ra(insn) >= 249 ||
         (insn.words[2] & ~0x3ffffU) != 0x03c00000) {
         throw RuntimeError("Invalid native RET mode at instruction {}", index);
     }
@@ -3253,7 +3323,7 @@ CFG::AnalysisState CFG::AnalyzeRET(Block* block, FunctionId function_id, Maxwell
     if (s64{index} * 16 + 16 + SignExtend50(raw) != 0) {
         throw RuntimeError("Invalid native RET relative base at instruction {}", index);
     }
-    const IR::Condition guard = GuardCondition(0x950, insn.Bits(12, 4));
+    const IR::Condition guard = GuardCondition(Sm86::OpcodeBits(insn), Sm86::GuardPred(insn));
     if (guard != IR::Condition{true}) {
         AnalyzeCondInst(block, function_id, pc, EndClass::Return, guard);
         return AnalysisState::Branch;
@@ -3266,11 +3336,12 @@ CFG::AnalysisState CFG::AnalyzeRET(Block* block, FunctionId function_id, Maxwell
 
 CFG::AnalysisState CFG::AnalyzeBRX(Block* block, FunctionId function_id, Maxwell::Location pc,
                                    u32 index, const Instruction& insn) {
-    const u32 opcode = insn.Bits(0, 12);
-    if ((insn.words[2] & ~0x3ffffU) != (opcode == 0x958 ? 0x0b800000U : 0x03800000U)) {
+    const u32 opcode = Sm86::OpcodeBits(insn);
+    if ((insn.words[2] & ~0x3ffffU) !=
+        (Sm86::OpcodeOf(insn) == Sm86::Opcode::BRXU ? 0x0b800000U : 0x03800000U)) {
         throw RuntimeError("Invalid native BRX mode at instruction {}", index);
     }
-    const IR::Condition guard = GuardCondition(opcode, insn.Bits(12, 4));
+    const IR::Condition guard = GuardCondition(opcode, Sm86::GuardPred(insn));
     const bool predicated = guard != IR::Condition{true};
     if (predicated && block->begin != pc) {
         block->end = pc;
@@ -3284,7 +3355,7 @@ CFG::AnalysisState CFG::AnalyzeBRX(Block* block, FunctionId function_id, Maxwell
     const s64 base = s64{index} * 16 + 16 + SignExtend50(raw);
     const auto table = TrackAmpereIndirectBranchTable(code, index);
     if (!table) {
-        const u32 lo = index > 20 ? index - 20 : 0;
+        const u32 lo = index > 64 ? index - 64 : 0;
         for (u32 k = lo; k <= index; ++k) {
             const Instruction& p = code[k];
             LOG_WARNING(Shader,

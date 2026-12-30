@@ -12,6 +12,7 @@
 
 #include "common/savestate/archive.h"
 #include "common/settings.h"
+#include "common/switches.h"
 #include "core/core.h"
 #include "core/savestate/enabled.h"
 #include "core/savestate/savestate.h"
@@ -42,7 +43,7 @@ private:
 bool AnySaveStateSwitchSet() {
     for (const char* name : {"EDEN_NX2_SAVESTATE_LOAD", "EDEN_NX2_SAVESTATE_REWIND",
                              "EDEN_NX2_SAVESTATE_TEST", "EDEN_NX2_SAVESTATE_RETRY"}) {
-        if (const char* value = std::getenv(name); value != nullptr && value[0] != '\0') {
+        if (const char* value = Common::Switch::Find(name); value != nullptr && value[0] != '\0') {
             return true;
         }
     }

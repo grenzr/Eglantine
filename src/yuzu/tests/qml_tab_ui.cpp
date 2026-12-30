@@ -9,6 +9,7 @@
 #include <QApplication>
 #include <QEvent>
 #include <QQuickItem>
+#include <QQuickItem>
 #include <QQuickWidget>
 #include <QTemporaryDir>
 #include <QTest>
@@ -64,6 +65,24 @@ void QmlTabUiTest::loadsBeforeQuickWidgetShowEvent() {
     QVERIFY(tab->loaded_before_show_event);
     QCOMPARE(view->status(), QQuickWidget::Ready);
     QVERIFY(view->rootObject() != nullptr);
+}
+
+void QmlTabUiTest::opensDuringPreparation() {
+    DeferredTab tab;
+    auto* view = tab.QuickView();
+    ConfigurationShared::QmlTab::PreparePage(&tab);
+    QCOMPARE(view->status(), QQuickWidget::Null);
+    tab.show();
+    QVERIFY(tab.loaded_before_show_event);
+    auto* root = view->rootObject();
+    QVERIFY(root != nullptr);
+    QVERIFY(root->opacity() < 1.0);
+    QTRY_COMPARE(root->opacity(), 1.0);
+    tab.hide();
+    tab.show();
+    QCOMPARE(view->rootObject(), root);
+    QVERIFY(root->opacity() < 1.0);
+    QTRY_COMPARE(root->opacity(), 1.0);
 }
 
 int main(int argc, char** argv) {

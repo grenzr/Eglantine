@@ -7,6 +7,7 @@
 
 #include "common/logging.h"
 #include "common/settings.h"
+#include "common/switches.h"
 #include "core/savestate/enabled.h"
 
 namespace Core::SaveState {
@@ -22,7 +23,7 @@ void LatchEnabled() {
             "EDEN_NX2_SAVESTATE_RETRY",
         };
         for (const char* name : switches) {
-            if (const char* value = std::getenv(name); value != nullptr && value[0] != '\0') {
+            if (const char* value = Common::Switch::Find(name); value != nullptr && value[0] != '\0') {
                 enabled = true;
                 forced_by = name;
                 break;

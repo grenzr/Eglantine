@@ -21,10 +21,14 @@
 
 namespace {
 
-std::array<u32, 6> DependentSettings() {
-    return {Settings::values.frame_gen_type.Id(),        Settings::values.frame_gen_multiplier.Id(),
-            Settings::values.frame_gen_target_rate.Id(), Settings::values.frame_gen_flow_scale_auto.Id(),
-            Settings::values.frame_gen_flow_scale.Id(),  Settings::values.frame_gen_queue_target.Id()};
+std::array<u32, 7> DependentSettings() {
+    return {Settings::values.frame_gen_type.Id(),
+            Settings::values.frame_gen_multiplier.Id(),
+            Settings::values.frame_gen_target_rate.Id(),
+            Settings::values.frame_gen_flow_scale_auto.Id(),
+            Settings::values.frame_gen_flow_scale.Id(),
+            Settings::values.frame_gen_queue_target.Id(),
+            Settings::values.frame_gen_dump_flow.Id()};
 }
 
 }
@@ -56,24 +60,38 @@ ConfigureFrameGeneration::ConfigureFrameGeneration(
               });
 
     ConfigurationShared::SettingRow* enabled = nullptr;
+    ConfigurationShared::SettingRow* auto_flow = nullptr;
+    ConfigurationShared::SettingRow* flow_scale = nullptr;
     for (auto* row : row_list) {
-        if (row->Setting()->Id() == Settings::values.frame_gen.Id()) {
+        const u32 id = row->Setting()->Id();
+        if (id == Settings::values.frame_gen.Id()) {
             enabled = row;
-            break;
+        } else if (id == Settings::values.frame_gen_flow_scale_auto.Id()) {
+            auto_flow = row;
+        } else if (id == Settings::values.frame_gen_flow_scale.Id()) {
+            flow_scale = row;
         }
     }
-    if (enabled != nullptr) {
-        const auto update_dependents = [this, enabled]() {
-            for (u32 id : DependentSettings()) {
-                for (auto* row : row_list) {
-                    if (row->Setting()->Id() == id) {
-                        row->setVisible(enabled->checked());
-                    }
+    const auto update_dependents = [this, enabled, auto_flow, flow_scale]() {
+        const bool active = enabled != nullptr && enabled->checked();
+        for (u32 id : DependentSettings()) {
+            for (auto* row : row_list) {
+                if (row->Setting()->Id() == id) {
+                    row->setVisible(active);
                 }
             }
-        };
+        }
+        if (flow_scale != nullptr && auto_flow != nullptr) {
+            flow_scale->setControlEnabled(active && !auto_flow->checked());
+        }
+    };
+    if (enabled != nullptr) {
         update_dependents();
         connect(enabled, &ConfigurationShared::SettingRow::checkedChanged, this,
+                update_dependents);
+    }
+    if (auto_flow != nullptr) {
+        connect(auto_flow, &ConfigurationShared::SettingRow::checkedChanged, this,
                 update_dependents);
     }
 
@@ -84,7 +102,7 @@ ConfigureFrameGeneration::ConfigureFrameGeneration(
 ConfigureFrameGeneration::~ConfigureFrameGeneration() = default;
 
 bool ConfigureFrameGeneration::IsFrameGenerationSetting(u32 id) {
-    if (id == Settings::values.frame_gen.Id() || id == Settings::values.frame_gen_dump_flow.Id()) {
+    if (id == Settings::values.frame_gen.Id()) {
         return true;
     }
     for (const u32 dependent : DependentSettings()) {
@@ -105,10 +123,5 @@ void ConfigureFrameGeneration::ApplyConfiguration() {
 void ConfigureFrameGeneration::SetConfiguration() {}
 
 QVariantList ConfigureFrameGeneration::rows() const {
-    QVariantList list;
-    list.reserve(static_cast<qsizetype>(row_list.size()));
-    for (auto* row : row_list) {
-        list.push_back(QVariant::fromValue(static_cast<QObject*>(row)));
-    }
-    return list;
+    return ConfigurationShared::ToVariantList(row_list);
 }

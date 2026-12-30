@@ -51,22 +51,38 @@ consequences. Keep the record about the decision, not the history of the patch.
 | [0021](./0021-mkw-sparse-terrain) | Keep Mario Kart World sparse terrain coherent |
 | [0022](./0022-mkw-grass-dispatch) | Order Mario Kart World grass counter resets |
 | [0023](./0023-save-states) | Save-state file format, two-phase loading, replay, and subsystem constraints |
-| [0024](./0024-vr-race-camera) | Require a stable driving camera before entering stereo |
-| [0024](./0024-prove-fixes-with-project-tools) | Prove fixes by comparison, using only the project's own languages |
-| [0025](./0025-separate-texture-array-descriptor-set) | Large graphics texture arrays use retained descriptor set 2 |
-| [0026](./0026-clang-only-baseline) | Clang is the only compiler family |
-| [0027](./0027-cxx26-module-policy) | C++26 is the language baseline and modules stay opt-in |
-| [0028](./0028-platform-scope-and-windows-clang-cl) | Supported platforms keep working with Clang; Windows uses clang-cl only |
-| [0029](./0029-deferred-a32-guest-support) | A32/32-bit guest support decision is deferred |
-| [0030](./0030-dynarmic-removal-after-scarletnx-stability) | Dynarmic is removed only after the ScarletNX stability gate |
-| [0031](./0031-nvn-spirv-and-legacy-gpu-gate) | NVN/SPIR-V is primary and legacy emulated GPU has a stability gate |
-| [0032](./0032-frontend-core-ipc-and-svc-table) | Frontends consume a versioned core IPC/service boundary |
-| [0033](./0033-data-oriented-design-migration) | Hot emulator paths move to data-oriented design |
-| [0034](./0034-build-time-budget) | Build time is a measured and tracked budget |
-| [0035](./0035-opt-in-crash-reports) | Crash reports are opt-in and built from fixed fields |
-| [0036](./0036-optional-redacted-crash-logs) | Crash reports can include an optional redacted log tail |
-| [0037](./0037-manual-bug-reports-and-attachments) | Manual bug reports can include a description, log and frame images |
-| [0038](./0038-private-report-browser-with-github-org-auth) | Report browsing and agent API require GitHub organization membership |
-| [0039](./0039-async-shared-memory-log-ring) | Logging uses an asynchronous shared-memory ring |
-| [0040](./0040-crash-report-diagnostics-and-private-symbols) | Crash reports carry bounded diagnostics and private symbolization |
-| [0041](./0041-provisional-hardware-target-warning) | Launch warns when hardware is below the provisional memory and GPU target |
+| [0024](./0024-settings-are-declared-in-lisp) | Settings are declared in Lisp and generated while CMake configures |
+| [0025](./0025-ipc-declarations-come-from-xspe) | HLE IPC command tables are generated from xspe declarations |
+| [0026](./0026-scarletnx-and-nce-are-the-cpu-backends) | Dynarmic removal is deferred to 1.4; ScarletNX and NCE are the target CPU backends |
+| [0027](./0027-texture-block-decoders-come-from-xspe) | CPU ASTC and BCn decoders and the H.264 and VP8 headers are compiled from xspe |
+| [0028](./0028-vulkan-is-the-only-renderer) | Vulkan is the only renderer backend; Null is Vulkan without a swapchain |
+| [0029](./0029-shared-fonts-are-generated-from-xspe-pins) | Shared font stand-ins are generated from the files xspe pins |
+| [0030](./0030-audio-kernels-come-from-xspe) | The audio resampler and DSP-ADPCM decoder are compiled from xspe; the rest of the renderer stays |
+| [0031](./0031-hid-stays-in-eglantine) | HID stays in Eglantine; xspe's HID is not compiled in |
+| [0032](./0032-loader-formats-come-from-xspe) | NSO ZBIC and LZ4 decoding and PFS0 and HFS0 parsing are compiled from xspe |
+| [0033](./0033-crypto-comes-from-xspe) | AES, SHA and CMAC come from xspe; TLS, RSA, HMAC-SHA256 and key derivation stay |
+| [0034](./0034-qt-quick-frontend-and-lisp-ui-tables) | The Qt frontend moves to Qt Quick one screen at a time; its tables are declared in Lisp |
+| [0035](./0035-environment-variables-are-declared-switches) | Environment variables that configured the emulator are declared switches set with `--set` |
+| [0036](./0036-emulation-is-always-multicore) | Emulation is always multicore; single-core and deterministic mode are removed |
+| [0037](./0037-prove-fixes-with-project-tools) | Prove fixes by comparison, using only the project's own languages |
+| [0038](./0038-separate-texture-array-descriptor-set) | Large graphics texture arrays use retained descriptor set 2 |
+| [0039](./0039-clang-only-baseline) | Clang is the only compiler family |
+| [0040](./0040-cxx26-module-policy) | C++26 is the language baseline and modules stay opt-in |
+| [0041](./0041-platform-scope-and-windows-clang-cl) | Supported platforms keep working with Clang; Windows uses clang-cl only |
+| [0042](./0042-deferred-a32-guest-support) | A32/32-bit guest support decision is deferred |
+| [0043](./0043-dynarmic-removal-after-scarletnx-stability) | Dynarmic is removed only after the ScarletNX stability gate |
+| [0044](./0044-nvn-spirv-and-legacy-gpu-gate) | NVN/SPIR-V is primary and legacy emulated GPU has a stability gate |
+| [0045](./0045-frontend-core-ipc-and-svc-table) | Frontends consume a versioned core IPC/service boundary |
+| [0046](./0046-data-oriented-design-migration) | Hot emulator paths move to data-oriented design |
+| [0047](./0047-build-time-budget) | Build time is a measured and tracked budget |
+| [0048](./0048-shader-isa-definitions-come-from-xspe) | Maxwell and Ampere shader ISA definitions are generated from xspe |
+| [0049](./0049-declarative-shader-ir-emission) | Maxwell and Ampere shader IR emission is declared in Lisp |
+| [0050](./0050-pipeline-retention-under-memory-pressure) | Release cold preloaded graphics pipelines under host memory pressure |
+| [0051](./0051-opt-in-crash-reports) | Crash reports are opt-in and built from fixed fields |
+| [0052](./0052-optional-redacted-crash-logs) | Crash reports can include an optional redacted log tail |
+| [0053](./0053-manual-bug-reports-and-attachments) | Manual bug reports can include a description, log and frame images |
+| [0054](./0054-private-report-browser-with-github-org-auth) | Report browsing and agent API require GitHub organization membership |
+| [0055](./0055-async-shared-memory-log-ring) | Logging uses an asynchronous shared-memory ring |
+| [0056](./0056-crash-report-diagnostics-and-private-symbols) | Crash reports carry bounded diagnostics and private symbolization |
+| [0057](./0057-provisional-hardware-target-warning) | Launch warns when hardware is below the provisional memory and GPU target |
+| [0058](./0058-vr-race-camera) | Require a stable driving camera before entering stereo |

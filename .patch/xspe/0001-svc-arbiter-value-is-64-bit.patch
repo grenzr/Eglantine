@@ -1,0 +1,22 @@
+diff --git a/src/os/horizon/gen/svc.lisp b/src/os/horizon/gen/svc.lisp
+index 9317ccd..95e91e1 100644
+--- a/src/os/horizon/gen/svc.lisp
++++ b/src/os/horizon/gen/svc.lisp
+@@ -11,7 +11,7 @@
+ 
+ (in-package :os.horizon)
+ 
+-(defsvc-types ("void" 0 0) ("bool" 1 1) ("int32_t" 4 4) ("int64_t" 8 8) ("uint32_t" 4 4) ("uint64_t" 8 8) ("Result" 4 4) ("Handle" 4 4) ("Address" 4 8) ("Size" 4 8) ("ThreadFunc" 4 8) ("PhysicalAddress" 8 8) ("ArbitrationType" 4 4) ("BreakReason" 4 4) ("CodeMemoryOperation" 4 4) ("DebugThreadParam" 4 4) ("DeviceName" 4 4) ("HardwareBreakPointRegisterName" 4 4) ("InfoType" 4 4) ("InterruptType" 4 4) ("IoPoolType" 4 4) ("KernelDebugType" 4 4) ("KernelTraceState" 4 4) ("LimitableResource" 4 4) ("MemoryMapping" 4 4) ("MemoryPermission" 4 4) ("PageInfo" 4 4) ("ProcessActivity" 4 4) ("ProcessInfoType" 4 4) ("SignalType" 4 4) ("SystemInfoType" 4 4) ("ThreadActivity" 4 4) ("LastThreadContext" 16 32) ("PhysicalMemoryInfo" 16 24) ("SecureMonitorArguments" 32 64))
++(defsvc-types ("void" 0 0) ("bool" 1 1) ("int32_t" 4 4) ("int64_t" 8 8) ("uint32_t" 4 4) ("uint64_t" 8 8) ("Result" 4 4) ("Handle" 4 4) ("Address" 4 8) ("Size" 4 8) ("ThreadFunc" 4 8) ("AddressArbiterValue" 4 8) ("PhysicalAddress" 8 8) ("ArbitrationType" 4 4) ("BreakReason" 4 4) ("CodeMemoryOperation" 4 4) ("DebugThreadParam" 4 4) ("DeviceName" 4 4) ("HardwareBreakPointRegisterName" 4 4) ("InfoType" 4 4) ("InterruptType" 4 4) ("IoPoolType" 4 4) ("KernelDebugType" 4 4) ("KernelTraceState" 4 4) ("LimitableResource" 4 4) ("MemoryMapping" 4 4) ("MemoryPermission" 4 4) ("PageInfo" 4 4) ("ProcessActivity" 4 4) ("ProcessInfoType" 4 4) ("SignalType" 4 4) ("SystemInfoType" 4 4) ("ThreadActivity" 4 4) ("LastThreadContext" 16 32) ("PhysicalMemoryInfo" 16 24) ("SecureMonitorArguments" 32 64))
+ 
+ (defsvc-decl #x01 set-heap-size "SetHeapSize" :flags () :ret "Result" :ret64 (0) :ret32 (0)
+   :args ((out-address "Address" :out (1) (1))
+@@ -186,7 +186,7 @@
+ (defsvc-decl #x34 wait-for-address "WaitForAddress" :flags () :ret "Result" :ret64 (0) :ret32 (0)
+   :args ((address "Address" :in (0) (0))
+           (arb-type "ArbitrationType" :in (1) (1))
+-          (value "int32_t" :in (2) (2))
++          (value "AddressArbiterValue" :in (2) (2))
+           (timeout-ns "int64_t" :out-address (3) (3 4))))
+ (defsvc-decl #x35 signal-to-address "SignalToAddress" :flags () :ret "Result" :ret64 (0) :ret32 (0)
+   :args ((address "Address" :in (0) (0))

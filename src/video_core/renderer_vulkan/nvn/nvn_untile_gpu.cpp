@@ -9,6 +9,7 @@
 #include <cstring>
 
 #include "common/common_types.h"
+#include "common/switches.h"
 #include "video_core/host_shaders/block_linear_unswizzle_3d_bcn_comp_spv.h"
 #include "video_core/renderer_vulkan/nvn/nvn_untile_gpu.h"
 #include "video_core/textures/decoders.h"
@@ -61,7 +62,7 @@ u64 Align(u64 value, u64 alignment) {
 
 bool UntileGpu::Supported(const Device& device) {
     static const bool disabled = [] {
-        const char* value = std::getenv("EDEN_NX2_NVN_NO_UNTILE_GPU");
+        const char* value = Common::Switch::Get("EDEN_NX2_NVN_NO_UNTILE_GPU");
         return value != nullptr && *value != '\0' && std::strcmp(value, "0") != 0;
     }();
     return !disabled && device.IsKhrPushDescriptorSupported() && device.MaxPushDescriptors() >= 2 &&

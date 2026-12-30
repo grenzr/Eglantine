@@ -370,6 +370,7 @@ Plan Analyze(std::span<const u32> code, u32 start, std::span<const u32> paramete
                 bool t{};
                 const u32 value = output(d.out_emit[lane], t);
                 if (method >= macro_registers_start) { fail("macro method write"); break; }
+                if (method >= 0x159 && method <= 0x15c) { fail("MME DMA write"); break; }
                 if (plan.num_writes == MaxWrites) { fail("too many writes"); break; }
                 if (t) {
                     if (!forwardable(method)) { fail("DMA words written to a method that can't wait"); break; }

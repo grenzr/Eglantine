@@ -28,6 +28,7 @@ if [[ ! -x "$binary" ]]; then
 fi
 
 export QT_QPA_PLATFORM=${QT_QPA_PLATFORM:-offscreen}
+export QT_QUICK_BACKEND=${QT_QUICK_BACKEND:-software}
 export EGLANTINE_UI_EVIDENCE_DIR="$run_dir/evidence"
 export TMPDIR="$run_dir/scratch/tmp"
 

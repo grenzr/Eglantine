@@ -1,11 +1,16 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: Copyright 2021 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
 
+#include <type_traits>
+
 #include "common/bit_field.h"
 #include "common/common_types.h"
 #include "shader_recompiler/frontend/ir/flow_test.h"
+#include "shader_recompiler/frontend/maxwell/sm53_fields.h"
 
 namespace Shader::Maxwell {
 
@@ -33,28 +38,25 @@ union Instruction {
     u64 raw;
 
     union {
-        BitField<5, 1, u64> is_cbuf;
-        BitField<0, 5, IR::FlowTest> flow_test;
+        BitField<Sm53::FieldBranchCbufForm.offset, Sm53::FieldBranchCbufForm.width, u64> is_cbuf;
+        BitField<Sm53::FieldBranchCcTest.offset, Sm53::FieldBranchCcTest.width, IR::FlowTest>
+            flow_test;
 
         [[nodiscard]] u32 Absolute() const noexcept {
-            return static_cast<u32>(absolute);
+            return Sm53::BranchAddr(raw_branch);
         }
 
         [[nodiscard]] s32 Offset() const noexcept {
-            return static_cast<s32>(offset);
+            return Sm53::BranchTarget(raw_branch);
         }
 
     private:
-        BitField<20, 24, s64> offset;
-        BitField<20, 32, u64> absolute;
+        u64 raw_branch;
     } branch;
 
     [[nodiscard]] Predicate Pred() const noexcept {
-        return Predicate{pred};
+        return Predicate{Sm53::Pred4(raw)};
     }
-
-private:
-    BitField<16, 4, u64> pred;
 };
 static_assert(std::is_trivially_copyable_v<Instruction>);
 

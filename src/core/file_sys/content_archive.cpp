@@ -149,6 +149,10 @@ VirtualDir NCA::GetParentDirectory() const {
     return file->GetContainingDirectory();
 }
 
+bool NCA::HasParsedHeader() const {
+    return reader && reader->IsInitialized();
+}
+
 NCAContentType NCA::GetType() const {
     return static_cast<NCAContentType>(reader->GetContentType());
 }

@@ -21,17 +21,8 @@
 
 #include <QApplication>
 #include <QDesktopServices>
-#include <QDialog>
-#include <QDialogButtonBox>
-#include <QHBoxLayout>
-#include <QLabel>
-#include <QMessageBox>
-#include <QPlainTextEdit>
-#include <QProgressDialog>
-#include <QPushButton>
 #include <QStringList>
 #include <QUrl>
-#include <QVBoxLayout>
 #include <fmt/format.h>
 #include <zlib.h>
 
@@ -40,6 +31,8 @@
 #include "common/logging.h"
 #include "video_core/vulkan_common/streamline.h"
 #include "yuzu/configuration/nvidia_dlss_panel.h"
+#include "yuzu/util/qml_message_box.h"
+#include "yuzu/util/qml_progress_dialog.h"
 
 #include "common/net/ca_store.h"
 
@@ -367,23 +360,21 @@ void NvidiaDlssPanel::download() {
     const std::filesystem::path folder = Streamline::UserFolder();
     const auto fail = [this](const std::string& error) {
         LOG_ERROR(Frontend, "NVIDIA DLSS download failed: {}", error);
-        QMessageBox::warning(owner_, Tr("NVIDIA DLSS"),
-                             Tr("Could not download NVIDIA's files: %1")
-                                 .arg(QString::fromStdString(error)));
+        QmlMessageBox::Warning(owner_, Tr("NVIDIA DLSS"),
+                               Tr("Could not download NVIDIA's files: %1")
+                                   .arg(QString::fromStdString(error)));
         Refresh();
     };
 
     RemoteZip zip;
     std::string licences;
     {
-        QProgressDialog busy(Tr("Contacting NVIDIA's download..."), QString{}, 0, 0, owner_);
-        busy.setWindowTitle(Tr("NVIDIA DLSS"));
-        busy.setWindowModality(Qt::WindowModal);
-        busy.setMinimumDuration(0);
+        QmlProgressDialog busy(owner_, Tr("NVIDIA DLSS"), Tr("Contacting NVIDIA's download..."),
+                               QString{}, 0, 0);
         busy.show();
         QApplication::processEvents();
         if (!zip.Open()) {
-            busy.close();
+            busy.Finish();
             fail(zip.error);
             return;
         }
@@ -405,28 +396,19 @@ void NvidiaDlssPanel::download() {
         names << QString::fromStdString(
             Common::FS::PathToUTF8String(std::filesystem::path{entry}.filename()));
     }
-    QDialog dialog(owner_);
-    dialog.setWindowTitle(Tr("Download NVIDIA DLSS"));
-    QVBoxLayout* layout = new QVBoxLayout(&dialog);
-    QLabel* intro = new QLabel(
+    QmlMessageBox dialog(
+        owner_, QmlMessageBox::Icon::None, Tr("Download NVIDIA DLSS"),
         Tr("Eglantine will download %1 from NVIDIA's Streamline %2 release on GitHub into %3.<br>"
            "These files are NVIDIA's, under NVIDIA's licence terms below.")
             .arg(names.join(QStringLiteral(" and ")), QString::fromLatin1(RELEASE_VERSION),
-                 PathText(folder)),
-        &dialog);
-    intro->setWordWrap(true);
-    QPlainTextEdit* licence_text = new QPlainTextEdit(QString::fromStdString(licences), &dialog);
-    licence_text->setReadOnly(true);
-    licence_text->setMinimumSize(640, 380);
-    QDialogButtonBox* buttons = new QDialogButtonBox(&dialog);
-    buttons->addButton(Tr("Accept and Download"), QDialogButtonBox::AcceptRole);
-    buttons->addButton(QDialogButtonBox::Cancel);
-    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    layout->addWidget(intro);
-    layout->addWidget(licence_text, 1);
-    layout->addWidget(buttons);
-    if (dialog.exec() != QDialog::Accepted) {
+                 PathText(folder)));
+    dialog.SetRichText(true);
+    dialog.SetDetailedText(QString::fromStdString(licences));
+    const int accept = dialog.AddButton(Tr("Accept and Download"), QmlMessageBox::Role::Accept,
+                                        QStringLiteral("acceptDownloadButton"));
+    dialog.AddButton(Tr("Cancel"), QmlMessageBox::Role::Reject, QStringLiteral("cancelButton"));
+    dialog.SetDefaultButton(accept);
+    if (dialog.Exec() != accept) {
         return;
     }
 
@@ -441,15 +423,12 @@ void NvidiaDlssPanel::download() {
         entries.push_back(entry);
         total += entry->compressed;
     }
-    QProgressDialog progress(Tr("Downloading NVIDIA's DLSS files..."), Tr("Cancel"), 0, 1000,
-                             owner_);
-    progress.setWindowTitle(Tr("NVIDIA DLSS"));
-    progress.setWindowModality(Qt::WindowModal);
-    progress.setMinimumDuration(0);
-    progress.setValue(0);
+    QmlProgressDialog progress(owner_, Tr("NVIDIA DLSS"), Tr("Downloading NVIDIA's DLSS files..."),
+                               Tr("Cancel"), 0, 1000);
+    progress.show();
     QApplication::processEvents();
     if (!zip.Resolve()) {
-        progress.close();
+        progress.Finish();
         fail(zip.error);
         return;
     }
@@ -458,12 +437,12 @@ void NvidiaDlssPanel::download() {
     u64 done = 0;
     for (size_t i = 0; i < wanted.size(); ++i) {
         const std::optional<std::string> contents = zip.Read(*entries[i], [&](u64 received) {
-            progress.setValue(static_cast<int>((done + received) * 1000 / std::max<u64>(total, 1)));
+            progress.SetValue(static_cast<int>((done + received) * 1000 / std::max<u64>(total, 1)));
             QApplication::processEvents();
-            return !progress.wasCanceled();
+            return !progress.WasCanceled();
         });
         if (!contents) {
-            progress.close();
+            progress.Finish();
             if (!zip.canceled) {
                 fail(zip.error);
             }
@@ -477,7 +456,7 @@ void NvidiaDlssPanel::download() {
             std::ofstream file(partial, std::ios::binary | std::ios::trunc);
             file.write(contents->data(), static_cast<std::streamsize>(contents->size()));
             if (!file) {
-                progress.close();
+                progress.Finish();
                 fail("could not write " + Common::FS::PathToUTF8String(partial));
                 return;
             }
@@ -486,25 +465,25 @@ void NvidiaDlssPanel::download() {
                                                              : Streamline::IsSignedByNvidia(partial);
         if (!signed_ok) {
             std::filesystem::remove(partial, ec);
-            progress.close();
+            progress.Finish();
             fail(Common::FS::PathToUTF8String(target.filename()) + " is not signed by NVIDIA");
             return;
         }
         std::filesystem::rename(partial, target, ec);
         if (ec) {
             std::filesystem::remove(partial, ec);
-            progress.close();
+            progress.Finish();
             fail("could not save " + Common::FS::PathToUTF8String(target));
             return;
         }
         LOG_INFO(Frontend, "Downloaded {} from NVIDIA's Streamline {} release",
                  Common::FS::PathToUTF8String(target), RELEASE_VERSION);
     }
-    progress.setValue(1000);
-    progress.close();
+    progress.SetValue(1000);
+    progress.Finish();
     Refresh();
-    QMessageBox::information(owner_, Tr("NVIDIA DLSS"),
-                             Tr("NVIDIA DLSS is ready. It is used the next time a game starts."));
+    QmlMessageBox::Information(owner_, Tr("NVIDIA DLSS"),
+                               Tr("NVIDIA DLSS is ready. It is used the next time a game starts."));
 }
 
 #endif

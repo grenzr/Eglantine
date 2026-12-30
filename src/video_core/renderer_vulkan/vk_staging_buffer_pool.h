@@ -44,6 +44,12 @@ public:
         return stream_buffer ? *stream_buffer : VK_NULL_HANDLE;
     }
 
+    [[nodiscard]] std::pair<u64, u64> StreamRangeEpochs(size_t offset,
+                                                        size_t bytes) const noexcept;
+    [[nodiscard]] bool IsStreamRangeReusable(size_t offset, size_t bytes, u64 epoch0,
+                                             u64 epoch1) const noexcept;
+    void TouchStreamRange(size_t offset, size_t bytes) noexcept;
+
     void TickFrame();
 
 private:
@@ -53,6 +59,7 @@ private:
     };
 
     void EnsureStreamBuffer();
+    void BumpStreamEpochs(size_t offset, size_t bytes) noexcept;
 
     struct StagingBuffer {
         vk::Buffer buffer;
@@ -123,6 +130,8 @@ private:
     size_t used_iterator = 0;
     size_t free_iterator = 0;
     std::array<u64, NUM_SYNCS> sync_ticks{};
+    std::array<u64, NUM_SYNCS> region_epochs{};
+    std::array<bool, NUM_SYNCS> region_fresh{};
     u64 cached_gpu_tick{~u64{0}};
     u32 active_regions{};
 

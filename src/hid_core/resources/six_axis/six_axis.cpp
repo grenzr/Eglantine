@@ -5,6 +5,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "common/common_types.h"
+#include "common/galaxy_mouse.h"
+#include "common/joycon2_mouse.h"
 #include "core/core_timing.h"
 #include "hid_core/frontend/emulated_controller.h"
 #include "hid_core/hid_core.h"
@@ -117,25 +119,102 @@ void SixAxis::OnUpdate(const Core::Timing::CoreTiming& core_timing) {
                 state.orientation = hid_state.orientation;
             };
 
+            const auto& mouse_hub = Common::Input::JoyCon2MouseHub::Instance();
+            auto& galaxy = Common::Input::GalaxyMouseModule::Instance();
+            const auto npad_id = IndexToNpadIdType(i);
+            const bool galaxy_p1_active =
+                (npad_id == Core::HID::NpadIdType::Player1 ||
+                 npad_id == Core::HID::NpadIdType::Handheld) &&
+                galaxy.IsActiveForCurrentTitle();
+            const bool suppress_l_spoof = galaxy.ShouldSuppressGlobalRailSpoof(i, 0);
+            const bool suppress_r_spoof = galaxy.ShouldSuppressGlobalRailSpoof(i, 1);
+            const bool spoof_left =
+                i < Common::Input::JoyCon2MouseHub::ConfigurablePlayers && !suppress_l_spoof &&
+                mouse_hub.ShouldSpoofRailImu(i, 0);
+            const bool spoof_right =
+                i < Common::Input::JoyCon2MouseHub::ConfigurablePlayers && !suppress_r_spoof &&
+                mouse_hub.ShouldSpoofRailImu(i, 1);
+            const auto apply_rail_spoof = [](Core::HID::SixAxisSensorState& state, int side) {
+                state.attribute.is_connected.Assign(1);
+                Common::Input::JoyCon2MouseHub::SynthesizeRailDownImu(side, state.accel,
+                                                                      state.orientation);
+            };
+            const auto apply_galaxy_p1_sixaxis = [&](Core::HID::SixAxisSensorState& state,
+                                                     bool phys_present, bool left_fallback) {
+                if (!galaxy_p1_active) {
+                    return;
+                }
+                const auto g = galaxy.StepP1SixAxis(0, state.accel, state.gyro, state.orientation,
+                                                    phys_present, left_fallback);
+                if (g.active) {
+                    state.attribute.is_connected.Assign(1);
+                    state.delta_time = std::chrono::nanoseconds(5'000'000).count();
+                    state.accel = g.accel;
+                    state.gyro = g.gyro;
+                    state.rotation = g.rotation;
+                    state.orientation = g.orientation;
+                }
+            };
+
             switch (controller_type) {
             case Core::HID::NpadStyleIndex::None:
                 ASSERT(false);
                 break;
             case Core::HID::NpadStyleIndex::Fullkey:
                 set_motion_state(sixaxis_fullkey_state, motion_state[0]);
+                if (spoof_right) {
+                    apply_rail_spoof(sixaxis_fullkey_state, 1);
+                } else if (spoof_left) {
+                    apply_rail_spoof(sixaxis_fullkey_state, 0);
+                }
+                apply_galaxy_p1_sixaxis(sixaxis_fullkey_state, true, false);
                 break;
             case Core::HID::NpadStyleIndex::Handheld:
                 set_motion_state(sixaxis_handheld_state, motion_state[0]);
+                apply_galaxy_p1_sixaxis(sixaxis_handheld_state, true, false);
                 break;
             case Core::HID::NpadStyleIndex::JoyconDual:
                 set_motion_state(sixaxis_dual_left_state, motion_state[0]);
                 set_motion_state(sixaxis_dual_right_state, motion_state[1]);
+                if (spoof_left) {
+                    apply_rail_spoof(sixaxis_dual_left_state, 0);
+                }
+                if (spoof_right) {
+                    apply_rail_spoof(sixaxis_dual_right_state, 1);
+                }
+                if (galaxy_p1_active) {
+                    const bool right_connected =
+                        controller.device->GetMotions()[1].accel.Length() > 0.25f;
+                    const bool use_left_fallback =
+                        galaxy.ShouldUseLeftJcImuFallback(right_connected);
+                    if (use_left_fallback) {
+                        set_motion_state(sixaxis_dual_right_state, motion_state[0]);
+                        apply_galaxy_p1_sixaxis(sixaxis_dual_right_state, true, true);
+                    } else {
+                        apply_galaxy_p1_sixaxis(sixaxis_dual_right_state, right_connected, false);
+                    }
+                    if (galaxy.GetP1Mode() == Common::Input::GalaxyControllerMode::MouseMode) {
+                        sixaxis_dual_left_state.accel = sixaxis_dual_right_state.accel;
+                        sixaxis_dual_left_state.gyro = sixaxis_dual_right_state.gyro;
+                        sixaxis_dual_left_state.rotation = sixaxis_dual_right_state.rotation;
+                        sixaxis_dual_left_state.orientation = sixaxis_dual_right_state.orientation;
+                    }
+                }
                 break;
             case Core::HID::NpadStyleIndex::JoyconLeft:
                 set_motion_state(sixaxis_left_lifo_state, motion_state[0]);
+                if (spoof_left) {
+                    apply_rail_spoof(sixaxis_left_lifo_state, 0);
+                }
+                apply_galaxy_p1_sixaxis(sixaxis_left_lifo_state, true,
+                                        galaxy.ShouldUseLeftJcImuFallback(false));
                 break;
             case Core::HID::NpadStyleIndex::JoyconRight:
                 set_motion_state(sixaxis_right_lifo_state, motion_state[1]);
+                if (spoof_right) {
+                    apply_rail_spoof(sixaxis_right_lifo_state, 1);
+                }
+                apply_galaxy_p1_sixaxis(sixaxis_right_lifo_state, true, false);
                 break;
             case Core::HID::NpadStyleIndex::Pokeball:
                 using namespace std::literals::chrono_literals;

@@ -156,6 +156,10 @@ public:
 
     void UpdatePagesCachedCount(DAddr addr, size_t size, s32 delta);
 
+    [[nodiscard]] u64 TranslationGeneration() const noexcept {
+        return translation_generation.load(std::memory_order_acquire);
+    }
+
     [[nodiscard]] bool IsAnyPageCached(DAddr addr, size_t size) const {
         const size_t page_end = (addr + size + page_size - 1) >> page_bits;
         for (size_t page = addr >> page_bits; page < page_end; ++page) {
@@ -169,6 +173,13 @@ public:
 
     void UpdatePagesCachedBatch(std::span<const std::pair<DAddr, size_t>> ranges, s32 delta);
 
+    void BeginDeferredCachedUpdates() {
+        deferred_cached_updates.fetch_add(1, std::memory_order_relaxed);
+    }
+    void EndDeferredCachedUpdates() {
+        deferred_cached_updates.fetch_sub(1, std::memory_order_release);
+    }
+
     void ArmReadTraps(DAddr addr, size_t size);
 
 private:
@@ -180,7 +191,7 @@ private:
     struct TranslationCache {
         const void* owner{};
         u64 generation{};
-        std::array<TranslationEntry, 4> slots{};
+        std::array<TranslationEntry, 4> entries{};
         u32 cursor{};
     };
     static inline thread_local TranslationCache t_cache{};
@@ -297,6 +308,7 @@ private:
     std::unique_ptr<CachedPages> cached_pages;
     Common::RangeMutex counter_guard;
     std::shared_mutex mapping_guard;
+    std::atomic<u32> deferred_cached_updates{};
 
 };
 

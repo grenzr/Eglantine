@@ -5,11 +5,14 @@
 #include <numbers>
 
 #include <QApplication>
+#include <QLinearGradient>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPalette>
 #include <QPixmap>
 #include <QPolygonF>
+#include <QUrl>
+#include <QUrlQuery>
 
 #include "yuzu/game/menu_icons.h"
 
@@ -56,6 +59,14 @@ void DrawGlyph(QPainter& p, Glyph glyph, const QColor& color) {
     };
 
     switch (glyph) {
+    case Glyph::None:
+        break;
+    case Glyph::More:
+        filled();
+        for (int i = 0; i < 3; ++i) {
+            p.drawEllipse(QPointF(4 + i * 6, 10), 1.8, 1.8);
+        }
+        break;
     case Glyph::StarOutline:
         outline();
         p.drawPolygon(Star());
@@ -232,7 +243,7 @@ void DrawGlyph(QPainter& p, Glyph glyph, const QColor& color) {
     }
 }
 
-QPixmap Render(Glyph glyph, const QColor& color, qreal dpr) {
+QPixmap RenderPixmap(Glyph glyph, const QColor& color, qreal dpr) {
     QPixmap pixmap(QSize(IconSize, IconSize) * dpr);
     pixmap.setDevicePixelRatio(dpr);
     pixmap.fill(Qt::transparent);
@@ -242,17 +253,168 @@ QPixmap Render(Glyph glyph, const QColor& color, qreal dpr) {
     return pixmap;
 }
 
+QImage BlankImage(int size, qreal dpr) {
+    QImage image(QSize(size, size) * dpr, QImage::Format_ARGB32_Premultiplied);
+    image.setDevicePixelRatio(dpr);
+    image.fill(Qt::transparent);
+    return image;
+}
+
+}
+
+QImage Render(Glyph glyph, const QColor& color, int size, qreal dpr) {
+    QImage image = BlankImage(size, dpr);
+    QPainter p(&image);
+    p.scale(size / qreal{IconSize}, size / qreal{IconSize});
+    DrawGlyph(p, glyph, color);
+    return image;
+}
+
+QImage RenderMode(int mode, const QColor& color, int size, qreal dpr) {
+    QImage image = BlankImage(size, dpr);
+    QPainter p(&image);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.scale(size / 40.0, size / 40.0);
+    p.setPen(Qt::NoPen);
+    p.setBrush(color);
+    switch (mode) {
+    case 0:
+        for (int row = 0; row < 4; ++row) {
+            const qreal y = 5 + row * 8.5;
+            p.drawRoundedRect(QRectF(4, y, 6, 6), 1.5, 1.5);
+            p.drawRoundedRect(QRectF(14, y + 1.5, row % 2 ? 16 : 22, 3), 1.5, 1.5);
+        }
+        break;
+    case 1:
+        for (int row = 0; row < 3; ++row) {
+            for (int col = 0; col < 3; ++col) {
+                p.drawRoundedRect(QRectF(4 + col * 11.5, 4 + row * 11.5, 9, 9), 2, 2);
+            }
+        }
+        break;
+    default: {
+        QColor side = color;
+        side.setAlphaF(color.alphaF() * 0.5);
+        p.setBrush(side);
+        p.drawRoundedRect(QRectF(1, 11, 8, 18), 2, 2);
+        p.drawRoundedRect(QRectF(31, 11, 8, 18), 2, 2);
+        p.setBrush(color);
+        p.drawRoundedRect(QRectF(11, 6, 18, 28), 3, 3);
+        break;
+    }
+    }
+    return image;
+}
+
+QImage RenderBackgroundKind(int kind, const QColor& color, int size, qreal dpr) {
+    QImage image = BlankImage(size, dpr);
+    QPainter p(&image);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.scale(size / 40.0, size / 40.0);
+    p.setPen(Qt::NoPen);
+    switch (kind) {
+    case 0: {
+        QColor frame = color;
+        frame.setAlphaF(color.alphaF() * 0.35);
+        p.setBrush(frame);
+        p.drawRoundedRect(QRectF(4, 4, 32, 32), 3, 3);
+        p.setBrush(color);
+        p.drawEllipse(QRectF(10, 10, 7, 7));
+        p.drawPolygon(QPolygonF{QPointF(8, 31), QPointF(18, 19), QPointF(28, 31)});
+        break;
+    }
+    case 1:
+        p.setBrush(color);
+        p.drawRoundedRect(QRectF(4, 4, 32, 32), 3, 3);
+        break;
+    default: {
+        QLinearGradient blend(QPointF(4, 4), QPointF(36, 36));
+        blend.setColorAt(0.0, color);
+        QColor end = color;
+        end.setAlphaF(color.alphaF() * 0.25);
+        blend.setColorAt(1.0, end);
+        p.setBrush(blend);
+        p.drawRoundedRect(QRectF(4, 4, 32, 32), 3, 3);
+        break;
+    }
+    }
+    return image;
+}
+
+QImage RenderAction(const QString& name, const QColor& color, int size, qreal dpr) {
+    QImage image = BlankImage(size, dpr);
+    QPainter p(&image);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.scale(size / 20.0, size / 20.0);
+    p.setPen(Qt::NoPen);
+    p.setBrush(color);
+    QPolygonF star;
+    for (int i = 0; i < 10; ++i) {
+        const qreal radius = i % 2 == 0 ? 8.5 : 3.6;
+        const qreal angle = -std::numbers::pi / 2 + i * std::numbers::pi / 5;
+        star << QPointF(10 + radius * std::cos(angle), 10.6 + radius * std::sin(angle));
+    }
+    if (name == QStringLiteral("play")) {
+        p.drawPolygon(QPolygonF{QPointF(6, 3.5), QPointF(6, 16.5), QPointF(16.5, 10)});
+    } else if (name == QStringLiteral("configure")) {
+        for (int i = 0; i < 3; ++i) {
+            const qreal y = 4.5 + i * 5.5;
+            const qreal knob = i == 1 ? 13 : (i == 0 ? 6.5 : 9);
+            p.drawRoundedRect(QRectF(2.5, y - 0.9, 15, 1.8), 0.9, 0.9);
+            p.drawEllipse(QPointF(knob, y), 2.4, 2.4);
+        }
+    } else if (name == QStringLiteral("star-filled")) {
+        p.drawPolygon(star);
+    } else if (name == QStringLiteral("star")) {
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(color, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.drawPolygon(star);
+    } else if (name == QStringLiteral("more")) {
+        for (int i = 0; i < 3; ++i) {
+            p.drawEllipse(QPointF(4 + i * 6, 10), 1.8, 1.8);
+        }
+    }
+    return image;
+}
+
+GlyphProvider::GlyphProvider() : QQuickImageProvider{QQuickImageProvider::Image} {}
+
+QImage GlyphProvider::requestImage(const QString& id, QSize* size, const QSize& requested) {
+    const QString path = id.section(QLatin1Char('?'), 0, 0);
+    const QUrlQuery query{id.section(QLatin1Char('?'), 1)};
+    QColor color{query.queryItemValue(QStringLiteral("color"), QUrl::FullyDecoded)};
+    if (!color.isValid()) {
+        color = QApplication::palette().color(QPalette::WindowText);
+    }
+    const int pixels = requested.isValid() && requested.width() > 0 ? requested.width() : 20;
+    const QString group = path.section(QLatin1Char('/'), 0, 0);
+    const QString name = path.section(QLatin1Char('/'), 1);
+    QImage image;
+    if (group == QStringLiteral("mode")) {
+        image = RenderMode(name.toInt(), color, pixels, 1.0);
+    } else if (group == QStringLiteral("kind")) {
+        image = RenderBackgroundKind(name.toInt(), color, pixels, 1.0);
+    } else {
+        image = RenderAction(name, color, pixels, 1.0);
+    }
+    if (size != nullptr) {
+        *size = image.size();
+    }
+    return image;
 }
 
 QIcon Make(Glyph glyph) {
+    if (glyph == Glyph::None) {
+        return {};
+    }
     const QPalette palette = QApplication::palette();
     const QColor ink = palette.color(QPalette::WindowText);
     const QColor selected_ink = palette.color(QPalette::HighlightedText);
 
     QIcon icon;
     for (const qreal dpr : {1.0, 2.0, 3.0}) {
-        const QPixmap normal = Render(glyph, ink, dpr);
-        const QPixmap selected = Render(glyph, selected_ink, dpr);
+        const QPixmap normal = RenderPixmap(glyph, ink, dpr);
+        const QPixmap selected = RenderPixmap(glyph, selected_ink, dpr);
         for (const auto state : {QIcon::Off, QIcon::On}) {
             icon.addPixmap(normal, QIcon::Normal, state);
             icon.addPixmap(normal, QIcon::Active, state);

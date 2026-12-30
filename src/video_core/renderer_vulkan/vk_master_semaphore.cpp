@@ -10,6 +10,7 @@
 #include <array>
 #include <utility>
 
+#include "common/crash_diagnostics.h"
 #include "common/logging.h"
 #include "video_core/renderer_vulkan/vk_master_semaphore.h"
 #include "video_core/vulkan_common/vk_enum_string_helper.h"
@@ -31,6 +32,10 @@ VkResult MasterSemaphore::TryRefresh() {
         this_tick = gpu_tick.load(std::memory_order_acquire);
         const VkResult result = semaphore.TryGetCounter(counter);
         if (result != VK_SUCCESS) {
+            Common::CrashDiagnostics::RecordGpuFence("vkGetSemaphoreCounterValue", this_tick,
+                                                     string_VkResult(result));
+            Common::CrashDiagnostics::RecordApiFailure("vkGetSemaphoreCounterValue",
+                                                       string_VkResult(result), 0);
             LOG_CRITICAL(Render_Vulkan, "Reading GPU timeline at completed tick {} failed: {}",
                          this_tick, string_VkResult(result));
             return result;
@@ -66,6 +71,10 @@ VkResult MasterSemaphore::TryWait(u64 tick) {
             result = semaphore.WaitResult(value);
         } while (result == VK_TIMEOUT);
         if (result != VK_SUCCESS) {
+            Common::CrashDiagnostics::RecordGpuFence("vkWaitSemaphores", value,
+                                                     string_VkResult(result));
+            Common::CrashDiagnostics::RecordApiFailure("vkWaitSemaphores",
+                                                       string_VkResult(result), 0);
             LOG_CRITICAL(Render_Vulkan, "Waiting for GPU tick {} failed: {}", value,
                          string_VkResult(result));
             return result;
@@ -344,11 +353,15 @@ void MasterSemaphore::WaitThread(std::stop_token token) {
 
         VkResult result = fence.Wait();
         const char* operation = "Waiting on";
+        const char* api = "vkWaitForFences";
         if (result == VK_SUCCESS) {
             result = fence.TryReset();
             operation = "Resetting";
+            api = "vkResetFences";
         }
+        Common::CrashDiagnostics::RecordGpuFence(api, host_tick, string_VkResult(result));
         if (result != VK_SUCCESS) {
+            Common::CrashDiagnostics::RecordApiFailure(api, string_VkResult(result), 0);
             LOG_CRITICAL(Render_Vulkan, "{} fence for GPU tick {} failed: {}", operation,
                          host_tick, string_VkResult(result));
             {
@@ -391,6 +404,8 @@ VkResult MasterSemaphore::GetFreeFence(vk::Fence& fence) {
         .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, .pNext = nullptr, .flags = 0};
     const VkResult result = device.GetLogical().CreateFence(fence_ci, fence);
     if (result != VK_SUCCESS) {
+        Common::CrashDiagnostics::RecordGpuFence("vkCreateFence", 0, string_VkResult(result));
+        Common::CrashDiagnostics::RecordApiFailure("vkCreateFence", string_VkResult(result), 0);
         LOG_ERROR(Render_Vulkan, "Allocating a GPU submission fence failed: {}",
                   string_VkResult(result));
     }

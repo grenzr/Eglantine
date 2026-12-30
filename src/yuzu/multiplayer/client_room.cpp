@@ -1,113 +1,115 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: Copyright 2017 Citra Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include <future>
-#include <QColor>
-#include <QImage>
-#include <QList>
-#include <QLocale>
-#include <QMetaType>
-#include <QTime>
-#include <QtConcurrentRun>
-#include "common/logging.h"
-#include "network/announce_multiplayer_session.h"
-#include "ui_client_room.h"
-#include "qt_common/game_list/game_list_p.h"
+#include <QQmlEngine>
+#include <QQuickWidget>
+#include <QUrl>
 #include "yuzu/multiplayer/client_room.h"
-#include "yuzu/multiplayer/message.h"
 #include "yuzu/multiplayer/moderation_dialog.h"
+#include "yuzu/multiplayer/multiplayer_common.h"
 #include "yuzu/multiplayer/state.h"
 
-ClientRoomWindow::ClientRoomWindow(QWidget* parent)
-    : QDialog(parent, Qt::WindowTitleHint | Qt::WindowCloseButtonHint | Qt::WindowSystemMenuHint),
-      ui(std::make_unique<Ui::ClientRoom>()) {
-    ui->setupUi(this);
-    ui->chat->Initialize();
+ClientRoomWindow::ClientRoomWindow(QWidget* parent, MultiplayerState& state_)
+    : QmlDialog(parent), state{state_}, chat_room{new ChatRoom(this)} {
+    setObjectName(QStringLiteral("ClientRoom"));
+    setWindowFlags(Qt::Dialog | Qt::WindowTitleHint | Qt::WindowCloseButtonHint |
+                   Qt::WindowSystemMenuHint);
+    setWindowTitle(tr("Room Window"));
+    chat_room->Initialize();
 
     if (auto member = Network::GetRoomMember().lock()) {
         member->BindOnRoomInformationChanged(
             [this](const Network::RoomInformation& info) { emit RoomInformationChanged(info); });
         member->BindOnStateChanged(
-            [this](const Network::RoomMember::State& state) { emit StateChanged(state); });
+            [this](const Network::RoomMember::State& member_state) {
+                emit StateChanged(member_state);
+            });
 
         connect(this, &ClientRoomWindow::RoomInformationChanged, this,
                 &ClientRoomWindow::OnRoomUpdate);
-        connect(this, &ClientRoomWindow::StateChanged, this, &::ClientRoomWindow::OnStateChange);
+        connect(this, &ClientRoomWindow::StateChanged, this, &ClientRoomWindow::OnStateChange);
         OnStateChange(member->GetState());
-    } else {
     }
 
-    connect(ui->disconnect, &QPushButton::clicked, this, &ClientRoomWindow::Disconnect);
-    ui->disconnect->setDefault(false);
-    ui->disconnect->setAutoDefault(false);
-    connect(ui->moderation, &QPushButton::clicked, [this] {
-        ModerationDialog dialog(this);
-        dialog.exec();
-    });
-    ui->moderation->setDefault(false);
-    ui->moderation->setAutoDefault(false);
-    connect(ui->chat, &ChatRoom::UserPinged, this, &ClientRoomWindow::ShowNotification);
+    connect(chat_room, &ChatRoom::UserPinged, this, &ClientRoomWindow::ShowNotification);
+
+    MultiplayerImages::Install(View()->engine());
+    Expose(QStringLiteral("clientRoom"), this);
+    LoadQml(QUrl{QStringLiteral("qrc:/qml/ClientRoom.qml")});
     UpdateView();
 }
 
 ClientRoomWindow::~ClientRoomWindow() = default;
 
 void ClientRoomWindow::SetModPerms(bool is_mod) {
-    ui->chat->SetModPerms(is_mod);
-    ui->moderation->setVisible(is_mod);
-    ui->moderation->setDefault(false);
-    ui->moderation->setAutoDefault(false);
+    chat_room->SetModPerms(is_mod);
+    if (moderator_ != is_mod) {
+        moderator_ = is_mod;
+        emit viewChanged();
+    }
 }
 
 void ClientRoomWindow::RetranslateUi() {
-    ui->retranslateUi(this);
-    ui->chat->RetranslateUi();
-}
-
-void ClientRoomWindow::OnRoomUpdate(const Network::RoomInformation& info) {
+    View()->engine()->retranslate();
     UpdateView();
 }
 
-void ClientRoomWindow::OnStateChange(const Network::RoomMember::State& state) {
-    if (state == Network::RoomMember::State::Joined ||
-        state == Network::RoomMember::State::Moderator) {
-        ui->chat->Clear();
-        ui->chat->AppendStatusMessage(tr("Connected"));
-        SetModPerms(state == Network::RoomMember::State::Moderator);
+void ClientRoomWindow::OnRoomUpdate(const Network::RoomInformation&) {
+    UpdateView();
+}
+
+void ClientRoomWindow::OnStateChange(const Network::RoomMember::State& member_state) {
+    if (member_state == Network::RoomMember::State::Joined ||
+        member_state == Network::RoomMember::State::Moderator) {
+        chat_room->Clear();
+        chat_room->AppendStatusMessage(tr("Connected"));
+        SetModPerms(member_state == Network::RoomMember::State::Moderator);
     }
     UpdateView();
 }
 
-void ClientRoomWindow::Disconnect() {
-    auto parent = static_cast<MultiplayerState*>(parentWidget());
-    if (parent->OnCloseRoom()) {
-        ui->chat->AppendStatusMessage(tr("Disconnected"));
+void ClientRoomWindow::disconnectFromRoom() {
+    if (state.OnCloseRoom()) {
+        chat_room->AppendStatusMessage(tr("Disconnected"));
         close();
     }
+}
+
+void ClientRoomWindow::openModeration() {
+    ModerationDialog dialog(this);
+    dialog.exec();
 }
 
 void ClientRoomWindow::UpdateView() {
     if (auto member = Network::GetRoomMember().lock()) {
         if (member->IsConnected()) {
-            ui->chat->Enable();
-            ui->disconnect->setEnabled(true);
+            chat_room->Enable();
             auto memberlist = member->GetMemberInformation();
-            ui->chat->SetPlayerList(memberlist);
+            chat_room->SetPlayerList(memberlist);
             const auto information = member->GetRoomInformation();
             setWindowTitle(QString(tr("%1 - %2 (%3/%4 members) - connected"))
                                .arg(QString::fromStdString(information.name))
                                .arg(QString::fromStdString(information.preferred_game.name))
                                .arg(memberlist.size())
                                .arg(information.member_slots));
-            ui->description->setText(QString::fromStdString(information.description));
+            description_ = QString::fromStdString(information.description);
+            connected_ = true;
+            emit viewChanged();
             return;
         }
+    }
+    if (connected_) {
+        connected_ = false;
+        emit viewChanged();
     }
     close();
 }
 
 void ClientRoomWindow::UpdateIconDisplay() {
-    ui->chat->UpdateIconDisplay();
+    chat_room->UpdateIconDisplay();
 }

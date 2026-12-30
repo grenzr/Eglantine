@@ -57,7 +57,7 @@ private:
 
 [[nodiscard]] nlohmann::json ApplyNvnDrawSkip(const nlohmann::json& params);
 
-enum class AstcFusionOutcome { NotVulkan, VtxHle, Queued, Done };
+enum class AstcFusionOutcome { VtxHle, Queued, Done };
 
 struct AstcFusionState {
     bool supported{};

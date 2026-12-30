@@ -29,7 +29,6 @@
 #include "core/core_timing.h"
 #include "core/debugger/det_log.h"
 #include "core/debugger/trace_hooks.h"
-#include "core/det_mode.h"
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/kernel/k_thread.h"
 #include "core/hle/kernel/svc.h"
@@ -308,14 +307,10 @@ bool ArmDynarmic64::TryScalarSvc(u32 svc) {
 }
 #endif
 
-void DynarmicCallbacks64::AddTicks(u64 ticks) {
-    ASSERT(!m_parent.m_uses_wall_clock && "Dynarmic ticking disabled");
-    m_parent.m_system.CoreTiming().AddExecutedCycles(ticks);
-}
+void DynarmicCallbacks64::AddTicks(u64) {}
 
 u64 DynarmicCallbacks64::GetTicksRemaining() {
-    ASSERT(!m_parent.m_uses_wall_clock && "Dynarmic ticking disabled");
-    return std::max<s64>(m_parent.m_system.CoreTiming().downcount, 0);
+    return ~u64{0};
 }
 
 u64 DynarmicCallbacks64::GetCNTPCT() {
@@ -547,8 +542,7 @@ bool ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_s
     default:
         break;
     }
-    const bool deterministic = Core::Det::ModeEligible();
-    if (!Settings::IsFastmemEnabled() || deterministic) {
+    if (!Settings::IsFastmemEnabled()) {
         config.fastmem_pointer = std::nullopt;
         config.fastmem_exclusive_access = false;
     }

@@ -4,6 +4,7 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
 #include <csetjmp>
 #include <cstddef>
 #include <memory>
@@ -23,6 +24,8 @@
 struct CPU;
 struct snx_recompiler;
 struct snx_recompiled;
+struct SnxArmCPU;
+struct SnxArmExec;
 
 namespace Kernel {
 class KProcess;
@@ -63,7 +66,10 @@ public:
 
     Function FindFunction(u64 pc, u64* generation = nullptr);
     void Resolve(u64 pc);
+    void PrepareCode(u64 address, std::size_t size);
+    void (*FindBlock32(u32 pc, bool thumb))(SnxArmCPU*);
 
+    const ScarletNxSharedDispatch* SharedDispatch() const;
     void InvalidateCacheRange(u64 addr, u64 size);
     void ClearInstructionCache();
 
@@ -73,6 +79,7 @@ public:
 
 private:
     friend class ArmScarletNx64;
+    friend class ArmScarletNx32;
 
     struct CodeRange {
         u64 addr;
@@ -85,15 +92,40 @@ private:
         u64 lo;
         u64 hi;
         snx_recompiled* mod;
+        std::size_t functions{};
+        std::size_t retired{};
+    };
+
+    class RecompilerLease {
+    public:
+        explicit RecompilerLease(ScarletNxProcess& process);
+        ~RecompilerLease();
+        RecompilerLease(const RecompilerLease&) = delete;
+        RecompilerLease& operator=(const RecompilerLease&) = delete;
+        snx_recompiler* operator->() const {
+            return m_recompiler;
+        }
+        snx_recompiler* Get() const {
+            return m_recompiler;
+        }
+
+    private:
+        ScarletNxProcess& m_process;
+        snx_recompiler* m_recompiler;
     };
 
     std::optional<CodeRange> GetCodeRange(u64 pc) const;
     Function FindFunctionLocked(u64 pc) const;
     void CountDispatchMiss(const Function& function);
+    std::shared_ptr<std::mutex> WindowCompileLock(u64 pc);
+    snx_recompiler* BorrowRecompiler();
+    void ReturnRecompiler(snx_recompiler* recompiler);
 
+    const ScarletNxSharedDispatch* EnableSharedDispatch(u64 begin, u64 end);
     const ScarletNxSharedDispatch* EnableNvnDispatch();
-    ScarletNxSharedDispatch m_nvn_dispatch;
+    ScarletNxSharedDispatch m_shared_dispatch;
     std::unordered_map<u64, std::vector<Module>> m_windows;
+    std::unordered_map<u64, std::shared_ptr<std::mutex>> m_window_locks;
     std::vector<snx_recompiled*> m_retired_modules;
     std::unordered_set<u64> m_failed_entries;
     std::atomic<u64> m_code_generation{};
@@ -102,10 +134,14 @@ private:
     Kernel::KProcess& m_process;
     u8* m_arena{};
     const std::size_t m_compile_instruction_budget;
-    snx_recompiler* m_recompiler{};
+    std::vector<snx_recompiler*> m_recompilers;
+    std::vector<snx_recompiler*> m_free_recompilers;
+    SnxArmExec* m_exec32{};
     std::unique_ptr<ScarletNxProfile> m_profile;
     std::unique_ptr<ScarletNxAotProfile> m_aot_profile;
 
+    std::mutex m_recompiler_mutex;
+    std::condition_variable m_recompiler_cv;
     std::mutex m_compile_mutex;
     std::mutex m_mutex;
 };
@@ -165,6 +201,8 @@ struct ScarletNxFaultScope {
     ScarletNxFault last_attempt{};
     ScarletNxFaultAction action{};
     bool last_attempt_returned{};
+    u32 protection_retries{};
+    u64 last_protection_retry_ns{};
 };
 
 void InstallScarletNxFaultHandler();

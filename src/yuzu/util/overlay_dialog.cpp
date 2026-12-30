@@ -3,14 +3,16 @@
 // SPDX-FileCopyrightText: Copyright 2021 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <QEvent>
 #include <QKeyEvent>
+#include <QMetaObject>
+#include <QQuickWidget>
 #include <QScreen>
-#include <QWindow>
+#include <QUrl>
 
 #include "core/core.h"
 #include "hid_core/frontend/input_interpreter.h"
 #include "hid_core/hid_types.h"
-#include "ui_overlay_dialog.h"
 #include "yuzu/util/overlay_dialog.h"
 
 namespace {
@@ -26,27 +28,24 @@ OverlayDialog::OverlayDialog(QWidget* parent, Core::System& system, const QStrin
                              const QString& body_text, const QString& left_button_text,
                              const QString& right_button_text, Qt::Alignment alignment,
                              bool use_rich_text_)
-    : QDialog(parent), ui{std::make_unique<Ui::OverlayDialog>()}, use_rich_text{use_rich_text_} {
-    ui->setupUi(this);
-
+    : QmlDialog(parent), title{title_text}, body{body_text}, left_text{left_button_text},
+      right_text{right_button_text}, text_alignment{alignment}, use_rich_text{use_rich_text_} {
+    setObjectName(QStringLiteral("OverlayDialog"));
     setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint | Qt::WindowTitleHint |
                    Qt::WindowSystemMenuHint | Qt::CustomizeWindowHint);
     setWindowModality(Qt::WindowModal);
     setAttribute(Qt::WA_TranslucentBackground);
-
-    if (use_rich_text) {
-        InitializeRichTextDialog(title_text, body_text, left_button_text, right_button_text,
-                                 alignment);
-    } else {
-        InitializeRegularTextDialog(title_text, body_text, left_button_text, right_button_text,
-                                    alignment);
-    }
+    View()->setAttribute(Qt::WA_AlwaysStackOnTop);
+    View()->setAttribute(Qt::WA_TranslucentBackground);
+    View()->setClearColor(Qt::transparent);
 
     MoveAndResizeWindow();
+    const QSize geometry = size();
+    LoadQml(QUrl{QStringLiteral("qrc:/qml/OverlayDialog.qml")});
+    resize(geometry);
 
-    if (system.IsPoweredOn() && !ui->buttonsDialog->isHidden()) {
+    if (system.IsPoweredOn() && hasButtons()) {
         input_interpreter = std::make_unique<InputInterpreter>(system);
-
         StartInputThread();
     }
 }
@@ -55,145 +54,57 @@ OverlayDialog::~OverlayDialog() {
     StopInputThread();
 }
 
-void OverlayDialog::InitializeRegularTextDialog(const QString& title_text, const QString& body_text,
-                                                const QString& left_button_text,
-                                                const QString& right_button_text,
-                                                Qt::Alignment alignment) {
-    ui->stackedDialog->setCurrentIndex(0);
-
-    ui->label_title->setText(title_text);
-    ui->label_dialog->setText(body_text);
-    ui->button_cancel->setText(left_button_text);
-    ui->button_ok_label->setText(right_button_text);
-
-    ui->label_dialog->setAlignment(alignment);
-
-    if (title_text.isEmpty()) {
-        ui->label_title->hide();
-        ui->verticalLayout_2->setStretch(0, 0);
-        ui->verticalLayout_2->setStretch(1, 219);
-        ui->verticalLayout_2->setStretch(2, 82);
-    }
-
-    if (left_button_text.isEmpty()) {
-        ui->button_cancel->hide();
-        ui->button_cancel->setEnabled(false);
-    }
-
-    if (right_button_text.isEmpty()) {
-        ui->button_ok_label->hide();
-        ui->button_ok_label->setEnabled(false);
-    }
-
-    if (ui->button_cancel->isHidden() && ui->button_ok_label->isHidden()) {
-        ui->buttonsDialog->hide();
+void OverlayDialog::pressLeft() {
+    if (left_text.isEmpty()) {
         return;
     }
-
-    connect(
-        ui->button_cancel, &QPushButton::clicked, this,
-        [this](bool) {
-            StopInputThread();
-            QDialog::reject();
-        },
-        Qt::QueuedConnection);
-    connect(
-        ui->button_ok_label, &QPushButton::clicked, this,
-        [this](bool) {
-            StopInputThread();
-            QDialog::accept();
-        },
-        Qt::QueuedConnection);
+    StopInputThread();
+    QMetaObject::invokeMethod(this, &QDialog::reject, Qt::QueuedConnection);
 }
 
-void OverlayDialog::InitializeRichTextDialog(const QString& title_text, const QString& body_text,
-                                             const QString& left_button_text,
-                                             const QString& right_button_text,
-                                             Qt::Alignment alignment) {
-    ui->stackedDialog->setCurrentIndex(1);
-
-    ui->label_title_rich->setText(title_text);
-    ui->text_browser_dialog->setText(body_text);
-    ui->button_cancel_rich->setText(left_button_text);
-    ui->button_ok_rich->setText(right_button_text);
-
-    ui->text_browser_dialog->setAlignment(alignment);
-
-    if (title_text.isEmpty()) {
-        ui->label_title_rich->hide();
-        ui->verticalLayout_3->setStretch(0, 0);
-        ui->verticalLayout_3->setStretch(1, 438);
-        ui->verticalLayout_3->setStretch(2, 82);
-    }
-
-    if (left_button_text.isEmpty()) {
-        ui->button_cancel_rich->hide();
-        ui->button_cancel_rich->setEnabled(false);
-    }
-
-    if (right_button_text.isEmpty()) {
-        ui->button_ok_rich->hide();
-        ui->button_ok_rich->setEnabled(false);
-    }
-
-    if (ui->button_cancel_rich->isHidden() && ui->button_ok_rich->isHidden()) {
-        ui->buttonsRichDialog->hide();
+void OverlayDialog::pressRight() {
+    if (right_text.isEmpty()) {
         return;
     }
+    StopInputThread();
+    QMetaObject::invokeMethod(this, &QDialog::accept, Qt::QueuedConnection);
+}
 
-    connect(
-        ui->button_cancel_rich, &QPushButton::clicked, this,
-        [this](bool) {
-            StopInputThread();
-            QDialog::reject();
-        },
-        Qt::QueuedConnection);
-    connect(
-        ui->button_ok_rich, &QPushButton::clicked, this,
-        [this](bool) {
-            StopInputThread();
-            QDialog::accept();
-        },
-        Qt::QueuedConnection);
+void OverlayDialog::changeEvent(QEvent* event) {
+    QmlDialog::changeEvent(event);
+    if (event->type() == QEvent::PaletteChange ||
+        event->type() == QEvent::ApplicationPaletteChange) {
+        View()->setClearColor(Qt::transparent);
+    }
 }
 
 void OverlayDialog::MoveAndResizeWindow() {
-    const auto pos = parentWidget()->mapToGlobal(parentWidget()->rect().topLeft());
-    const auto width = static_cast<float>(parentWidget()->width());
-    const auto height = static_cast<float>(parentWidget()->height());
+    QWidget* parent = parentWidget();
+    if (parent == nullptr) {
+        return;
+    }
+    const auto pos = parent->mapToGlobal(parent->rect().topLeft());
+    const auto width = static_cast<float>(parent->width());
+    const auto height = static_cast<float>(parent->height());
 
     const float dpi_scale = screen()->logicalDotsPerInch() / 96.0f;
 
-    const auto title_text_font_size = BASE_TITLE_FONT_SIZE * (height / BASE_HEIGHT) / dpi_scale;
-    const auto body_text_font_size =
+    title_font_size = BASE_TITLE_FONT_SIZE * (height / BASE_HEIGHT) / dpi_scale;
+    body_font_size =
         BASE_FONT_SIZE * (((width / BASE_WIDTH) + (height / BASE_HEIGHT)) / 2.0f) / dpi_scale;
-    const auto button_text_font_size = BASE_FONT_SIZE * (height / BASE_HEIGHT) / dpi_scale;
-
-    QFont title_text_font(QStringLiteral("MS Shell Dlg 2"), title_text_font_size, QFont::Normal);
-    QFont body_text_font(QStringLiteral("MS Shell Dlg 2"), body_text_font_size, QFont::Normal);
-    QFont button_text_font(QStringLiteral("MS Shell Dlg 2"), button_text_font_size, QFont::Normal);
-
-    if (use_rich_text) {
-        ui->label_title_rich->setFont(title_text_font);
-        ui->text_browser_dialog->setFont(body_text_font);
-        ui->button_cancel_rich->setFont(button_text_font);
-        ui->button_ok_rich->setFont(button_text_font);
-    } else {
-        ui->label_title->setFont(title_text_font);
-        ui->label_dialog->setFont(body_text_font);
-        ui->button_cancel->setFont(button_text_font);
-        ui->button_ok_label->setFont(button_text_font);
-    }
+    button_font_size = BASE_FONT_SIZE * (height / BASE_HEIGHT) / dpi_scale;
+    emit fontsChanged();
 
     QDialog::move(pos);
-    QDialog::resize(width, height);
+    QDialog::resize(static_cast<int>(width), static_cast<int>(height));
 }
 
 template <Core::HID::NpadButton... T>
 void OverlayDialog::HandleButtonPressedOnce() {
     const auto f = [this](Core::HID::NpadButton button) {
         if (input_interpreter->IsButtonPressedOnce(button)) {
-            TranslateButtonPress(button);
+            QMetaObject::invokeMethod(
+                this, [this, button] { TranslateButtonPress(button); }, Qt::QueuedConnection);
         }
     };
 
@@ -201,26 +112,18 @@ void OverlayDialog::HandleButtonPressedOnce() {
 }
 
 void OverlayDialog::TranslateButtonPress(Core::HID::NpadButton button) {
-    QPushButton* left_button = use_rich_text ? ui->button_cancel_rich : ui->button_cancel;
-    QPushButton* right_button = use_rich_text ? ui->button_ok_rich : ui->button_ok_label;
-
-
     switch (button) {
     case Core::HID::NpadButton::A:
     case Core::HID::NpadButton::B:
-        if (left_button->hasFocus()) {
-            left_button->click();
-        } else if (right_button->hasFocus()) {
-            right_button->click();
-        }
+        emit activateRequested();
         break;
     case Core::HID::NpadButton::Left:
     case Core::HID::NpadButton::StickLLeft:
-        focusPreviousChild();
+        emit navigateRequested(false);
         break;
     case Core::HID::NpadButton::Right:
     case Core::HID::NpadButton::StickLRight:
-        focusNextChild();
+        emit navigateRequested(true);
         break;
     default:
         break;
@@ -228,7 +131,7 @@ void OverlayDialog::TranslateButtonPress(Core::HID::NpadButton button) {
 }
 
 void OverlayDialog::StartInputThread() {
-    input_thread = std::jthread([&](std::stop_token stoken) {
+    input_thread = std::jthread([this](std::stop_token stoken) {
         while (!stoken.stop_requested()) {
             input_interpreter->PollInput();
             HandleButtonPressedOnce<Core::HID::NpadButton::A, Core::HID::NpadButton::B,
@@ -245,7 +148,7 @@ void OverlayDialog::StopInputThread() {
 }
 
 void OverlayDialog::keyPressEvent(QKeyEvent* e) {
-    if (!ui->buttonsDialog->isHidden() || e->key() != Qt::Key_Escape) {
+    if (hasButtons() || e->key() != Qt::Key_Escape) {
         QDialog::keyPressEvent(e);
     }
 }

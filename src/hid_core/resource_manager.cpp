@@ -8,38 +8,32 @@
 #include "core/core.h"
 #include "core/core_timing.h"
 #include "core/hle/service/ipc_helpers.h"
-#include "core/hle/service/set/system_settings_server.h"
-#include "core/hle/service/sm/sm.h"
+#include "core/hle/service/set.h"
+#include "core/hle/service/sm.h"
 #include "hid_core/hid_core.h"
 #include "hid_core/hid_util.h"
 #include "hid_core/resource_manager.h"
 
 #include "hid_core/resources/applet_resource.h"
-#include "hid_core/resources/debug_pad/debug_pad.h"
-#include "hid_core/resources/digitizer/digitizer.h"
+#include "hid_core/resources/debug_pad.h"
+#include "hid_core/resources/digitizer.h"
 #include "hid_core/resources/hid_firmware_settings.h"
-#include "hid_core/resources/keyboard/keyboard.h"
-#include "hid_core/resources/mouse/debug_mouse.h"
-#include "hid_core/resources/mouse/mouse.h"
-#include "hid_core/resources/mouse/nmouse.h"
+#include "hid_core/resources/keyboard.h"
+#include "hid_core/resources/mouse.h"
+#include "hid_core/resources/nmouse.h"
 #include "hid_core/resources/npad/npad.h"
-#include "hid_core/resources/palma/palma.h"
+#include "hid_core/resources/palma.h"
 #include "hid_core/resources/shared_memory_format.h"
 #include "hid_core/resources/six_axis/console_six_axis.h"
 #include "hid_core/resources/six_axis/seven_six_axis.h"
 #include "hid_core/resources/six_axis/six_axis.h"
-#include "hid_core/resources/system_buttons/capture_button.h"
-#include "hid_core/resources/system_buttons/home_button.h"
-#include "hid_core/resources/system_buttons/sleep_button.h"
+#include "hid_core/resources/system_buttons.h"
 #include "hid_core/resources/touch_screen/gesture.h"
 #include "hid_core/resources/touch_screen/touch_screen.h"
 #include "hid_core/resources/touch_screen/touch_screen_driver.h"
 #include "hid_core/resources/touch_screen/touch_screen_resource.h"
-#include "hid_core/resources/unique_pad/unique_pad.h"
-#include "hid_core/resources/vibration/gc_vibration_device.h"
-#include "hid_core/resources/vibration/n64_vibration_device.h"
-#include "hid_core/resources/vibration/vibration_base.h"
-#include "hid_core/resources/vibration/vibration_device.h"
+#include "hid_core/resources/unique_pad.h"
+#include "hid_core/resources/vibration.h"
 
 namespace Service::HID {
 
@@ -380,13 +374,7 @@ NpadGcVibrationDevice* ResourceManager::GetGcVibrationDevice(
 
 Result ResourceManager::SetAruidValidForVibration(u64 aruid, bool is_enabled) {
     std::scoped_lock lock{shared_mutex};
-    const bool has_changed = applet_resource->SetAruidValidForVibration(aruid, is_enabled);
-
-    if (has_changed) {
-        auto devices = npad->GetAllVibrationDevices();
-        for ([[maybe_unused]] auto* device : devices) {
-        }
-    }
+    applet_resource->SetAruidValidForVibration(aruid, is_enabled);
 
     auto* vibration_handler = npad->GetVibrationHandler();
     if (aruid != vibration_handler->GetSessionAruid()) {

@@ -11,6 +11,7 @@
 #include "core/arm/arm_interface.h"
 #include "core/arm/scarletnx/scarletnx_api.h"
 #include "core/arm/scarletnx/scarletnx_process.h"
+#include "core/arm/scarletnx/scarletnx_stack.h"
 
 namespace Core {
 
@@ -26,6 +27,7 @@ public:
     HaltReason RunThread(Kernel::KThread* thread) override;
     HaltReason StepThread(Kernel::KThread* thread) override;
     void ResolveCodeCacheMiss() override;
+    void PrepareCode(u64 address, std::size_t size) override;
     void ReportMemoryFault() override;
 
     void GetContext(Kernel::Svc::ThreadContext& ctx) const override;
@@ -71,7 +73,7 @@ private:
 
     std::shared_ptr<ScarletNxProcess> m_process;
     std::unique_ptr<ScarletNxDispatchCache> m_dispatch_cache;
-    const ScarletNxSharedDispatch* m_nvn_dispatch{};
+    const ScarletNxSharedDispatch* m_shared_dispatch{};
 
     Kernel::Svc::ThreadContext m_ctx{};
     u64 m_tpidrro{};
@@ -84,7 +86,7 @@ private:
 
     boost::context::detail::fcontext_t m_guest{};
     boost::context::detail::fcontext_t m_host{};
-    u8* m_stack{};
+    ScarletNxStack m_stack;
     bool m_resumable{};
     bool m_suspended_in_svc{};
     u64 m_suspended_thread_id{};

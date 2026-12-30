@@ -26,5 +26,10 @@ address-key helper.
 `KThread::SetUserAddressKey` intentionally deviates from the official kernel
 implementation as part of the emulator's address-key handling.
 
-The `KSharedMemory` continuous sysmodule-pool mapping shortcut is tracked in
-issue #1064.
+`KSharedMemory` always allocates one contiguous physical range from the secure
+(sysmodule) pool. The official kernel can build it from separate blocks. Our HID,
+IRS, time, font and hidbus services write the whole object through the single host
+pointer from `KSharedMemory::GetPointer`, and guest physical memory is linear in host
+memory, so only a contiguous range is contiguous for them too. Guest processes still
+map it page by page like any other page group. A non-contiguous allocation would first
+need every `GetPointer` user to work block by block.

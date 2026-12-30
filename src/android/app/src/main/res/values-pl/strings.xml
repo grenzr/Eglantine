@@ -88,8 +88,6 @@
 
     <string name="use_sync_core">Synchronizuj prędkość rdzenia</string>
     <string name="use_sync_core_description">Synchronizuje prędkość rdzenia z maksymalnym procentem prędkości, aby poprawić wydajność bez zmiany rzeczywistej prędkości gry.</string>
-    <string name="cpuopt_unsafe_host_mmu">Włącz emulację MMU hosta</string>
-    <string name="cpuopt_unsafe_host_mmu_description">Ta optymalizacja przyspiesza dostęp do pamięci przez program gościa. Włączenie powoduje, że odczyty/zapisy pamięci gościa są wykonywane bezpośrednio w pamięci i wykorzystują MMU hosta. Wyłączenie wymusza użycie programowej emulacji MMU dla wszystkich dostępów do pamięci.</string>
     <string name="debug_knobs">Przełączniki debugowania</string>
     <string name="debug_knobs_description">Wyłącznie do użytku deweloperskiego.</string>
     <string name="debug_knobs_hint">0 do 65535</string>
@@ -400,7 +398,6 @@
     <string name="frame_limit_slider">Procentowy limit szybkości emulacji</string>
     <string name="frame_limit_slider_description">Określa limit szybkości emulacji gier. Domyślna wartość 100% oznacza normalną szybkość z jaką działa gra. Wartości niższe lub wyższe zmniejszą lub zwiększą limit szybkości.</string>
     <string name="cpu_backend">Backend CPU</string>
-    <string name="cpu_accuracy">Dokładność procesora CPU</string>
     <string name="value_with_units">%1$s%2$s</string>
 
     <!-- System settings strings -->
@@ -415,9 +412,6 @@
     <string name="use_custom_rtc_description">Ta opcja pozwala na wybranie własnych ustawień czasu używanych w czasie emulacji, innych niż czas systemu Android.</string>
     <string name="set_custom_rtc">Ustaw niestandardowy czas RTC</string>
 
-    <string name="custom_cpu_ticks">Niestandardowe takty CPU</string>
-    <string name="custom_cpu_ticks_description">Ustaw niestandardową wartość taktów CPU. Wyższe wartości mogą zwiększyć wydajność, ale mogą też powodować zawieszanie się gry. Zalecany zakres to 77–21000.</string>
-    <string name="cpu_ticks">Takty</string>
     <string name="memory_layout">Układ pamięci</string>
     <string name="memory_layout_description">(EKSPERYMENTALNY) Zmienia emulowany układ pamięci. To ustawienie nie zwiększa wydajności, ale może pomóc w grach wykorzystujących wysokie rozdzielczości poprzez mody. Nie używaj na telefonach z 8GB RAM lub mniej.</string>
 
@@ -493,7 +487,6 @@
     <string name="renderer_debug_description">Kiedy włączone, interfejs graficzny korzysta z wolnego trybu debugowania błędów.</string>
     <string name="patch_old_qcom_drivers">Łatanie tekstur BCn</string>
     <string name="patch_old_qcom_drivers_description">Nadpisuje automatyczne wykrywanie formatu tekstur BCn na GPU Adreno. Domyślnie jest ono wykrywane automatycznie na podstawie wersji Androida (włączone na API 28+).</string>
-    <string name="fastmem">Fastmem</string>
 
     <string name="log">Rejestrowanie</string>
     <string name="flush_by_line">Opróżniaj dzienniki debugowania linia po linii</string>
@@ -903,10 +896,6 @@
     <string name="ratio_stretch">Rozciągnij do okna</string>
 
     <!-- CPU Accuracy -->
-    <string name="cpu_accuracy_accurate">Dokładny</string>
-    <string name="cpu_accuracy_unsafe">Niebezpieczny</string>
-    <string name="cpu_accuracy_paranoid">Paranoid (Wolny)</string>
-    <string name="cpu_accuracy_debugging">Debugowanie</string>
 
     <!-- Gamepad Buttons -->
     <string name="gamepad_d_pad">D-pad</string>

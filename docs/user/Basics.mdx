@@ -16,7 +16,7 @@ The emulator is very demanding on hardware and requires a decent mid-range compu
 
 See [the requirements page](https://archive.is/sv83h) for recommended and minimum specs.
 
-The GPU needs to support OpenGL 4.6 ([compatibility list](https://opengl.gpuinfo.org/)) or Vulkan 1.1 ([compatibility list](https://vulkan.gpuinfo.org/)). The CPU must support FMA for an optimal gameplay experience.
+The GPU needs to support Vulkan 1.1 ([compatibility list](https://vulkan.gpuinfo.org/)). The CPU must support FMA for an optimal gameplay experience.
 
 Eglantine targets the Nintendo Switch 2, which uses a custom Nvidia T239 with an 8-core ARM Cortex-A78C CPU (6 cores available to games), an Ampere GPU with 1,536 CUDA cores (about 3.07 TFLOPS docked and 1.71 TFLOPS handheld), and 12 GB of LPDDR5X memory (9 GB available to games and 3 GB reserved for the OS, at 102 GB/s docked and 68 GB/s handheld). Eglantine's provisional recommendation for running games is 16 GB of system RAM and 8 GB of VRAM on a dedicated GPU.
 
@@ -51,7 +51,7 @@ On Windows, a `user` directory next to the executable takes priority over the gl
 
 ### Environment variables
 
-Throughout this guide, environment variables are mentioned. They may be set globally or locally (for example, in a script). Prefer local settings so they are easy to undo if they cause regressions. Variables that override a setting you can change in the emulator's configuration window are listed in [Environment Variables](./EnvironmentVariables.mdx).
+Throughout this guide, environment variables are mentioned. They may be set globally or locally (for example, in a script). Prefer local settings so they are easy to undo if they cause regressions. The emulator's own `EDEN_*` and `EGLANTINE_*` options are not environment variables: pass them with `--set`, as described in [Launch Switches](./EnvironmentVariables.mdx).
 
 On Windows, create a `.bat` file alongside the emulator executable:
 

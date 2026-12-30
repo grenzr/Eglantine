@@ -39,6 +39,9 @@ private:
     TouchScreenState touch_status{};
     Core::HID::TouchFingerState fingers{};
     Core::HID::TouchScreenModeForNx touch_mode{};
+    bool galaxy_touch_was_pressed{false};
+    u16 galaxy_touch_last_x{0};
+    u16 galaxy_touch_last_y{0};
 
     Core::HID::EmulatedConsole* console = nullptr;
 };

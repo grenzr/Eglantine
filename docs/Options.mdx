@@ -6,6 +6,8 @@ sidebar_label: CMake Options
 
 Set an option with `-DOPTION_NAME=VALUE` when configuring CMake. Boolean values are `ON` or `OFF`. In Qt Creator, use **Project → Current Configuration**.
 
+On native Windows builds, CMake uses Clang and Ninja to build the ctil host tool during configuration. Install Clang with its compiler-rt builtins for the target architecture. The MSVC-compatible linker uses an 8 MiB stack for ctil.
+
 :::note[Platform-dependent defaults]
 Defaults shown as “platform-dependent” vary according to the conditions in CMake. Some options are also disabled or unavailable when their prerequisites are off.
 :::
@@ -23,6 +25,7 @@ Defaults shown as “platform-dependent” vary according to the conditions in C
 | `YUZU_DOWNLOAD_ANDROID_VVL` | `ON` | Download the Vulkan validation layer binary for Android. |
 | `YUZU_DOWNLOAD_TIME_ZONE_DATA` | `ON` | Download time-zone data. |
 | `YUZU_TZDB_PATH` | Empty | Path to a pre-downloaded time-zone database. |
+| `EGLANTINE_PL_FONT_DIR` | Empty | Folder with the [shared font files](./developer/shared-fonts); empty downloads them. |
 | `CPMUTIL_FORCE_BUNDLED` | `ON` on Windows, Android, and iOS; otherwise `OFF` | Prefer bundled packages for all CPMUtil dependencies. |
 | `CPMUTIL_FORCE_SYSTEM` | `OFF` | Prefer system packages for all CPMUtil dependencies. |
 | `CPM_DONT_UPDATE_MODULE_PATH` | `$ENV{CPM_DONT_UPDATE_MODULE_PATH}` | Do not update the CPM module path, allowing `find_package` use. |
@@ -41,18 +44,18 @@ Defaults shown as “platform-dependent” vary according to the conditions in C
 | `ENABLE_CUBEB` | `ON` | Enable the cubeb audio backend. |
 | `YUZU_TESTS` | `OFF` | Compile tests. |
 | `YUZU_QT_UI_TESTS` | `OFF` | Compile the `qt-ui-tests` offscreen Qt Widgets test target; requires `ENABLE_QT` and `YUZU_TESTS`. |
-| `ENABLE_DEBUG_TOOLS` | `OFF` | Build debugging tools such as the Maxwell disassembler and SPIR-V translator. |
 | `ENABLE_WERROR` | `ON` | Treat compiler warnings as errors, with selected warning exceptions. |
 | `ENABLE_LTO` | `OFF` | Enable link-time optimization. See [PGO and LTO builds](./developer/pgo-lto). |
 | `USE_CCACHE` | `OFF`; `ON` with the presets and `tools/configure.py` | Run the compiler through ccache, with cross-worktree cache sharing. |
 | `CCACHE_PATH` | `ccache` | ccache executable to use when `USE_CCACHE` is on. |
+| `SCARLETNX_ARCHIVE` | Empty (download the pinned archive) | Local path to the pinned ScarletNX tarball. CMake verifies it against the pinned SHA-512 digest. Nix supplies a prefetched archive. |
+| `SCARLETNX_RTLIB_ELF_CC` | Empty (use ScarletNX compiler) | Darwin-only override for the embedded ELF and Mach-O runtime objects; Nix uses an unwrapped Clang. |
 | `USE_FASTER_LINKER` | `OFF`; `ON` with the release presets | Use lld or mold when one is installed. |
 | `ENABLE_LSFG` | `ON` | Enable LSFG and FSR 3 Fluid Motion frame generation. |
 | `ENABLE_RESHADE` | `ON` | Enable ReShade FX post-processing effects. |
 | `ENABLE_RENHDRUM` | `ON` | Enable RenHDrum controller vibration support when `renhdrum.dll` is present. |
 | `RENHDRUM_SDL_PATCHES` | `OFF` | Build SDL3 from source with RenHDrum HD Rumble transport patches; requires `ENABLE_RENHDRUM`. |
 | `ENABLE_LIBUSB` | `ON` on Windows, Linux, FreeBSD, and Apple platforms; otherwise `OFF` | Enable the libusb input backend. |
-| `ENABLE_OPENGL` | `ON` except Windows ARM64, Apple platforms, and Android; otherwise `OFF` | Enable the OpenGL graphics backend. |
 | `YUZU_INSTALL_UDEV_RULES` | `OFF` | Install Linux udev rules for gyro access. |
 | `YUZU_CRASH_DUMPS` | `OFF` | Compile Minidump crash-dump support; available on Windows and Linux. |
 | `YUZU_DISABLE_LLVM` | `OFF` | Disable LLVM integration (primarily useful for CI). |
@@ -69,7 +72,7 @@ Defaults shown as “platform-dependent” vary according to the conditions in C
 | `YUZU_STATIC_BUILD` | `OFF` | Use static libraries and executables where available. |
 | `YUZU_LEGACY` | `OFF` | Apply compatibility patches for some older GPUs at a performance cost. |
 | `NIGHTLY_BUILD` | `OFF` | Add Nightly qualifiers to the update checker and build metadata. |
-| `ENABLE_UPDATE_CHECKER` | `OFF` | Enable update checking for Qt and Android. |
+| `ENABLE_UPDATE_CHECKER` | `ON` when `ENABLE_QT` or Android is enabled; otherwise `OFF` | Enable update checking, update settings, and Version Manager for Qt and Android. |
 | `EGLANTINE_UPDATE_REPO` | `Eglantine-Community/Eglantine` | GitHub owner/repository read by the update checker. |
 | `EGLANTINE_RELEASE_PLATFORM` | Empty | Release asset platform identifier for the build. |
 | `EGLANTINE_FOLLOW_BRANCH` | Empty | Update repository branch followed by tester builds. |
@@ -88,7 +91,7 @@ Defaults shown as “platform-dependent” vary according to the conditions in C
 | `YUZU_USE_BUNDLED_QT` | `ON` on Windows when Qt is enabled; otherwise `OFF` | Download bundled Qt binaries. |
 | `YUZU_QT_MIRROR` | Empty | Mirror used to download bundled Qt libraries. |
 | `YUZU_USE_QT_MULTIMEDIA` | `OFF` | Use QtMultimedia for camera support; only applies when bundled Qt is not used. |
-| `YUZU_USE_QT_WEB_ENGINE` | `OFF` | Use QtWebEngine for web applets; only applies when bundled Qt is not used. |
+| `YUZU_USE_QT_WEB_ENGINE` | `OFF` | Use QtWebEngine for web applets (the `WebEngineCore` and `WebEngineQuick` modules; the applet is a QML `WebEngineView`); only applies when bundled Qt is not used. |
 | `USE_DISCORD_PRESENCE` | `OFF` | Enable Discord Rich Presence; requires Qt. |
 
 ## Dynarmic

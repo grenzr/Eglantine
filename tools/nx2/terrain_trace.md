@@ -12,9 +12,9 @@ python3 -I tools/mcp/scripts/mcp.py debug_knobs '{"set":[13]}'
 
 The default directory is the emulator's log directory plus `terrain-trace`
 (normally `~/.local/share/eglantine/log/terrain-trace`). Alternatively launch the
-emulator with `EDEN_NX2_TERRAIN_TRACE=/absolute/output/directory` to record from
-boot. The environment enables recording independently of knob13; clearing the
-knob only disables recording when that environment variable is absent.
+emulator with `--set EDEN_NX2_TERRAIN_TRACE=/absolute/output/directory` to record from
+boot. `--set EDEN_NX2_TERRAIN_TRACE=1` enables recording independently of knob13; clearing the
+knob only disables recording when that switch is unset.
 
 At the location to compare, save a clean checkpoint:
 

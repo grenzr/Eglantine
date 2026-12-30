@@ -95,10 +95,10 @@ template<>
         code.mov(page, qword[r14 + tmp.cvt64() * int(1 << ctx.conf.page_table_log2_stride)]);
     }
 
-	if (ctx.conf.page_table_marked_bit) {
+        if (ctx.conf.page_table_marked_bit) {
         code.bt(page, *ctx.conf.page_table_marked_bit);
         code.jc(abort, code.T_NEAR);
-	}
+        }
     if (ctx.conf.page_table_pointer_mask == 0) {
         code.test(page, page);
     } else if (std::in_range<s32>(ctx.conf.page_table_pointer_mask)) {

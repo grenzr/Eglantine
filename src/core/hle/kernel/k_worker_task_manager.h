@@ -3,9 +3,6 @@
 
 #pragma once
 
-#include <mutex>
-#include <vector>
-
 #include "common/common_types.h"
 #include "common/thread_worker.h"
 
@@ -25,16 +22,11 @@ public:
 
     static void AddTask(KernelCore& kernel, WorkerType type, KWorkerTask* task);
 
-    void RunDeterministicTasks(KernelCore& kernel);
-    void ReleaseDeterministicTasks(KernelCore& kernel);
-
 private:
     void AddTask(KernelCore& kernel, KWorkerTask* task);
 
 private:
     Common::ThreadWorker m_waiting_thread;
-    std::mutex m_det_mutex;
-    std::vector<KWorkerTask*> m_det_tasks;
 };
 
 }

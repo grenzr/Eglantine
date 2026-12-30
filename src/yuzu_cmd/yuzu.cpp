@@ -49,17 +49,17 @@
 #include "common/scm_rev.h"
 #include "common/settings.h"
 #include "common/string_util.h"
+#include "common/switches.h"
 #include "core/core.h"
 #include "core/core_timing.h"
 #include "core/cpu_manager.h"
-#include "core/det_mode.h"
 #include "core/crypto/key_manager.h"
 #include "core/file_sys/common_funcs.h"
 #include "core/file_sys/nup_writer.h"
 #include "core/file_sys/registered_cache.h"
 #include "core/file_sys/vfs/vfs_real.h"
-#include "core/hle/service/am/applet_manager.h"
-#include "core/hle/service/filesystem/filesystem.h"
+#include "core/hle/service/am.h"
+#include "core/hle/service/filesystem_types.h"
 #include "core/loader/loader.h"
 #include "core/savestate/kernel_state.h"
 #include "core/savestate/savestate.h"
@@ -75,9 +75,6 @@
 #include "video_core/renderer_base.h"
 #include "video_core/shader_warm/shader_warm_builder.h"
 #include "yuzu_cmd/emu_window/emu_window_sdl3.h"
-#ifdef HAS_OPENGL
-#include "yuzu_cmd/emu_window/emu_window_sdl3_gl.h"
-#endif
 #include "yuzu_cmd/emu_window/emu_window_sdl3_null.h"
 #include "yuzu_cmd/emu_window/emu_window_sdl3_vk.h"
 #ifdef YUZU_ENABLE_MCP
@@ -117,7 +114,7 @@ static void PrintCodeAddress(const char* label, const void* address) {
 
 static LONG WINAPI WriteCrashDump(EXCEPTION_POINTERS* exception) {
     static std::atomic<bool> written{};
-    const char* directory = std::getenv("EDEN_NX2_CRASH_DUMP");
+    const char* directory = Common::Switch::Get("EDEN_NX2_CRASH_DUMP");
     if (directory == nullptr || written.exchange(true)) {
         return EXCEPTION_CONTINUE_SEARCH;
     }
@@ -607,9 +604,10 @@ extern "C" SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
 #ifdef _WIN32
     SetUnhandledExceptionFilter(WriteCrashDump);
 #endif
-    Nx2Sampler::StartFromEnvironment();
-    SDL_SetHint(SDL_HINT_MAIN_CALLBACK_RATE, "1000");
-    SdlState* state = new SdlState();
+    if (!Common::Switch::ApplyArguments(argc, argv)) {
+        return SDL_APP_FAILURE;
+    }
+    SDL_SetHint(SDL_HINT_MAIN_CALLBACK_RATE, "1000");    SdlState* state = new SdlState();
     *appstate = state;
 
 #ifdef _WIN32
@@ -650,6 +648,7 @@ extern "C" SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
 #endif
     SdlConfig config{lp.config_path};
     FollowMovedLegacyPaths(config);
+    Nx2Sampler::StartFromSwitches();
     Common::ConfigureDriverShaderCache(Settings::values.private_driver_shader_cache.GetValue(),
                                        Settings::values.driver_shader_cache_size.GetValue());
     Common::CreateDriverShaderCacheFolder();
@@ -689,13 +688,6 @@ extern "C" SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
     state->system.ApplySettings();
 
     switch (Settings::values.renderer_backend.GetValue()) {
-#ifdef HAS_OPENGL
-    case Settings::RendererBackend::OpenGL_GLSL:
-    case Settings::RendererBackend::OpenGL_GLASM:
-    case Settings::RendererBackend::OpenGL_SPIRV:
-        state->emu_window = std::make_unique<EmuWindow_SDL3_GL>(&state->input_subsystem, state->system, lp.fullscreen);
-        break;
-#endif
     case Settings::RendererBackend::Vulkan:
         state->emu_window = std::make_unique<EmuWindow_SDL3_VK>(&state->input_subsystem, state->system, lp.fullscreen);
         break;
@@ -737,7 +729,7 @@ extern "C" SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
         LOG_INFO(Frontend, "Restarted by the game: program index {}, {} user channel entries",
                  handoff->program_index, state->system.GetUserChannel().size());
     }
-    if (const char* load_state = std::getenv("EDEN_NX2_SAVESTATE_LOAD"); restarted &&
+    if (const char* load_state = Common::Switch::Get("EDEN_NX2_SAVESTATE_LOAD"); restarted &&
         load_state != nullptr && load_state[0] != '\0') {
         LOG_INFO(Frontend, "Restarted by the game: EDEN_NX2_SAVESTATE_LOAD applied to the first "
                            "launch only and is ignored");
@@ -849,13 +841,10 @@ extern "C" SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
 
         state->system.Pause();
         state->system.GPU().WaitForIdle();
-        state->system.GPU().ObtainContext();
-
         state->system.Renderer().ReadRasterizer()->LoadDiskResources(
             changed_program_id, std::stop_token{},
             [](VideoCore::LoadCallbackStage, size_t, size_t) {});
 
-        state->system.GPU().ReleaseContext();
         state->system.Run();
     });
 
@@ -887,7 +876,7 @@ double Nx2KeyClockSeconds();
 
 static void RunLiveKeys(InputCommon::InputSubsystem& input_subsystem, Core::System& system) {
     static const std::filesystem::path file = [] {
-        const char* dir = std::getenv("EDEN_NX2_DIAG_DIR");
+        const char* dir = Common::Switch::Get("EDEN_NX2_DIAG_DIR");
         return dir && *dir ? std::filesystem::path{dir} / "keys.txt" : std::filesystem::path{};
     }();
     if (file.empty()) {
@@ -1112,7 +1101,7 @@ static const std::vector<KeyEvent>& KeyScript() {
             }
             return event;
         };
-        if (const char* text = std::getenv("EDEN_NX2_KEY_SCRIPT")) {
+        if (const char* text = Common::Switch::Get("EDEN_NX2_KEY_SCRIPT")) {
             std::string list{text};
             if (!list.empty() && list[0] == '@') {
                 std::ifstream file{list.substr(1)};
@@ -1141,9 +1130,8 @@ static const std::vector<KeyEvent>& KeyScript() {
 
 static bool KeySyncEnabled() {
     static const bool sync = [] {
-        const char* value = std::getenv("EDEN_NX2_KEY_SYNC");
-        return Core::Det::g_mode_requested ||
-               (value != nullptr && *value != '\0' && std::string_view{value} != "0");
+        const char* value = Common::Switch::Get("EDEN_NX2_KEY_SYNC");
+        return value != nullptr && *value != '\0' && std::string_view{value} != "0";
     }();
     return sync;
 }
@@ -1197,7 +1185,7 @@ struct SaveStateRewindPlan {
 
 static const std::optional<SaveStateRewindPlan>& GetSaveStateRewindPlan() {
     static const auto plan = []() -> std::optional<SaveStateRewindPlan> {
-        const char* value = std::getenv("EDEN_NX2_SAVESTATE_REWIND");
+        const char* value = Common::Switch::Get("EDEN_NX2_SAVESTATE_REWIND");
         if (value == nullptr || value[0] == '\0') {
             return std::nullopt;
         }
@@ -1222,7 +1210,7 @@ static const std::optional<SaveStateRewindPlan>& GetSaveStateRewindPlan() {
 
 static u64 GetSaveStateRetryEvery() {
     static const u64 retry_every = []() -> u64 {
-        const char* value = std::getenv("EDEN_NX2_SAVESTATE_RETRY");
+        const char* value = Common::Switch::Get("EDEN_NX2_SAVESTATE_RETRY");
         if (value == nullptr || value[0] == '\0') {
             return 0;
         }
@@ -1299,7 +1287,7 @@ static void RunThreadDump(Core::System& system) {
     static const auto start = std::chrono::steady_clock::now();
     static std::vector<double> times = [] {
         std::vector<double> out;
-        if (const char* value = std::getenv("EDEN_NX2_SS_THREAD_DUMP")) {
+        if (const char* value = Common::Switch::Get("EDEN_NX2_SS_THREAD_DUMP")) {
             std::string text{value};
             size_t pos = 0;
             while (pos < text.size()) {
@@ -1361,7 +1349,7 @@ static void RunSaveStateTest(Core::System& system) {
     }
     static bool done = false;
     static const auto request = []() -> std::optional<std::pair<u64, std::string>> {
-        const char* value = std::getenv("EDEN_NX2_SAVESTATE_TEST");
+        const char* value = Common::Switch::Get("EDEN_NX2_SAVESTATE_TEST");
         if (value == nullptr || value[0] == '\0') {
             return std::nullopt;
         }

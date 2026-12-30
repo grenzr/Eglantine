@@ -1,0 +1,45 @@
+---
+title: "ADR 0044: NVN/SPIR-V is primary and legacy GPU has a stability gate"
+sidebar_label: "0031 NVN and legacy GPU gate"
+---
+
+# ADR 0044: NVN/SPIR-V is primary and legacy GPU has a stability gate
+
+- Status: Accepted
+- Date: 2026-12-24
+
+## Context
+
+The renderer still contains an OpenGL/GLSL/GLASM path and a legacy emulated-GPU
+path beside NVN/NVN-HLE. Vulkan is the target graphics API and direct SPIR-V
+is the target shader emission path, but NVN is not yet stable enough for the
+legacy emulated-GPU path to be removed safely.
+
+## Decision
+
+- Vulkan is the only target graphics API on supported platforms. OpenGL,
+  GLAD, GLSL/GLASM shader backends and GL presentation are removed in Phase 3
+  after toolchain and naming cleanup; the null renderer stays only if headless
+  CI needs it.
+- NVN/NVN-HLE is the primary graphics path. Shader work targets direct SPIR-V
+  emission and direct SPIR-V pipeline creation.
+- Keep the legacy emulated-GPU path until NVN is actually stable and a recorded
+  stability/parity gate with Amberlith graphics and NVN coverage passes. Do not
+  delete legacy lowering while NVN still depends on it as a fallback.
+- Use the ScarletNX driver-bug and extension-ban list as the reference for
+  Vulkan feature gating, workarounds and retest cases. Extensions and bans
+  must name their driver/version range, retest case and override setting where
+  one exists.
+- Run every generated or changed SPIR-V shader through ucas
+  (`simplify`/`spirv_simplify`) before calling it validated, and report the
+  exact statement and proof kind. A sampled result is evidence, not proof.
+- Direct-GPU work remains a separate later track behind a documented boundary.
+
+## Consequences
+
+- OpenGL removal is a normal Phase 3 deletion and a build-time win; NVN and
+  legacy GPU deletion wait for measured evidence.
+- Graphics changes need Amberlith coverage, and shader changes need ucas output
+  in addition to unit tests.
+- Ad-hoc driver bans or blanket extension removals without a recorded range and
+  retest are not accepted.

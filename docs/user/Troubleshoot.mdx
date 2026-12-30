@@ -29,11 +29,15 @@ Use **Tools > Install Decryption Keys** and select your key file. To install fir
 The expected key directory is the emulator's data directory `keys`. Key loading recognizes `prod.keys` (or `dev.keys` when development keys are enabled) and `title.keys`; generated variants are also read. Installing through the UI is recommended.
 :::
 
+## Windows reports a backing memory allocation failure
+
+Error 1455 means Windows could not commit the requested amount of memory. Close other memory-heavy applications and check the system commit limit and paging-file settings before retrying. If fastmem setup fails but a fallback allocation succeeds, stopping the game releases that fallback allocation; it is not kept for the next launch.
+
 ## Vulkan initialization error
 
 ### Cause
 
-The installed graphics driver may be outdated or Vulkan may not work correctly with the selected GPU or API.
+The installed graphics driver may be outdated or Vulkan may not work correctly with the selected GPU or API. The instance-extension query retries incomplete enumeration and reports the original Vulkan error if it cannot finish; an enumeration failure does not necessarily mean an extension is missing.
 
 ### Fix
 

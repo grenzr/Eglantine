@@ -105,7 +105,6 @@ protected:
         ChangePermissions = 4,
         ChangePermissionsAndRefresh = 5,
         ChangePermissionsAndRefreshAndFlush = 6,
-        Separate = 7,
 
         MapFirstGroupPhysical = 65000,
         UnmapPhysical = 65001,

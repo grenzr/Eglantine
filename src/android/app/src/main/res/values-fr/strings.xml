@@ -95,8 +95,6 @@
 
     <string name="use_sync_core">Synchroniser la vitesse du cœur</string>
     <string name="use_sync_core_description">Synchronise la vitesse du cœur avec le pourcentage de vitesse maximal pour améliorer les performances sans modifier la vitesse réelle du jeu.</string>
-    <string name="cpuopt_unsafe_host_mmu">Activer l\'émulation de la MMU hôte</string>
-    <string name="cpuopt_unsafe_host_mmu_description">Cette optimisation accélère les accès mémoire par le programme invité. L\'activer entraîne que les lectures/écritures mémoire de l\'invité sont effectuées directement en mémoire et utilisent la MMU de l\'hôte. Désactiver cela force tous les accès mémoire à utiliser l\'émulation logicielle de la MMU.</string>
     <string name="debug_knobs">Boutons de débogage</string>
     <string name="debug_knobs_description">À usage de développement uniquement.</string>
     <string name="debug_knobs_hint">0 à 65535</string>
@@ -415,7 +413,6 @@
     <string name="slow_speed_limit">Vitesse lente</string>
     <string name="slow_speed_limit_description">Lorsque le mode Lent est activé, l\'émulation s\'exécute à cette vitesse.</string>
     <string name="cpu_backend">Backend du CPU</string>
-    <string name="cpu_accuracy">Précision du CPU</string>
     <string name="value_with_units">%1$s%2$s</string>
 
     <!-- System settings strings -->
@@ -430,9 +427,6 @@
     <string name="use_custom_rtc_description">Vous permet de définir une horloge en temps réel personnalisée distincte de l\'heure actuelle de votre système.</string>
     <string name="set_custom_rtc">Définir l\'horloge RTC personnalisée</string>
 
-    <string name="custom_cpu_ticks">Ticks CPU personnalisés</string>
-    <string name="custom_cpu_ticks_description">Définissez une valeur personnalisée de ticks CPU. Des valeurs plus élevées peuvent améliorer les performances, mais peuvent aussi provoquer des gels du jeu. Une plage de 77 à 21000 est recommandée.</string>
-    <string name="cpu_ticks">Ticks</string>
     <string name="memory_layout">Disposition de la mémoire</string>
     <string name="memory_layout_description">(EXPÉRIMENTAL) Modifie la disposition de la mémoire émulée.\nCe paramètre n’améliore pas les performances, mais peut aider pour les jeux utilisant des résolutions élevées via des mods. Ne pas utiliser sur les téléphones avec 8 Go de RAM ou moins. Fonctionne uniquement avec le backend Dynarmic (JIT).</string>
 
@@ -511,7 +505,6 @@
     <string name="renderer_api">API</string>
     <string name="renderer_debug">Débogage des graphismes</string>
     <string name="renderer_debug_description">Définit l\'API graphique en mode de débogage lent.</string>
-    <string name="fastmem">Fastmem</string>
 
     <string name="log">Journalisation</string>
     <string name="flush_by_line">Vider les journaux de débogage ligne par ligne</string>
@@ -951,10 +944,6 @@
     <string name="ratio_stretch">Étirer à la fenêtre</string>
 
     <!-- CPU Accuracy -->
-    <string name="cpu_accuracy_accurate">Précis</string>
-    <string name="cpu_accuracy_unsafe">Risqué</string>
-    <string name="cpu_accuracy_paranoid">Paranoïaque</string>
-    <string name="cpu_accuracy_debugging">Débogage</string>
 
     <!-- Freedreno Settings -->
     <string name="freedreno_settings_title">Paramètres de Freedreno</string>

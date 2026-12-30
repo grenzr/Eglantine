@@ -6,19 +6,21 @@
 
 #pragma once
 
+#include <memory>
+
 #include <QVariantList>
 
-#include <QDialog>
 #include <QString>
 
 #include "common/uuid.h"
 #include "yuzu/configuration/qml_tab.h"
+#include "yuzu/util/qml_dialog.h"
 
 class ProfileAvatarProvider;
+class ProfileAvatarStore;
+class ProfileSidebarSource;
+class QQmlEngine;
 class ConfigureProfileManagerDeleteDialog;
-class QDialogButtonBox;
-class QGraphicsScene;
-class QLabel;
 namespace Core {
 class System;
 }
@@ -27,21 +29,38 @@ namespace Service::Account {
 class ProfileManager;
 }
 
-class ConfigureProfileManagerDeleteDialog : public QDialog {
+class ConfigureProfileManagerDeleteDialog : public QmlDialog {
     Q_OBJECT
+
+    Q_PROPERTY(QString message READ message CONSTANT)
+    Q_PROPERTY(QString info READ info NOTIFY infoChanged)
+    Q_PROPERTY(QString avatar READ avatar NOTIFY infoChanged)
+
 public:
     explicit ConfigureProfileManagerDeleteDialog(QWidget* parent);
-    ~ConfigureProfileManagerDeleteDialog();
+    ~ConfigureProfileManagerDeleteDialog() override;
 
     void SetInfo(const QString& username, const Common::UUID& uuid, int index);
 
+    [[nodiscard]] QString message() const;
+    [[nodiscard]] QString info() const {
+        return info_text;
+    }
+    [[nodiscard]] QString avatar() const {
+        return avatar_url;
+    }
+
+    Q_INVOKABLE void confirm();
+
 signals:
     void deleteUser(int index);
+    void infoChanged();
 
 private:
-    QDialogButtonBox* dialog_button_box;
-    QGraphicsScene* icon_scene;
-    QLabel* label_info;
+    ProfileAvatarProvider* avatars;
+    QString info_text;
+    QString avatar_url;
+    int revision = 0;
     int m_index = 0;
 };
 
@@ -80,6 +99,10 @@ public:
     Q_INVOKABLE void selectProfile(int index);
     Q_INVOKABLE void showProfileMenu(int index, int global_x, int global_y);
     Q_INVOKABLE void addUser();
+    void AttachQmlEngine(QQmlEngine* engine) const;
+    [[nodiscard]] ProfileSidebarSource* SidebarSource() const {
+        return sidebar_source_;
+    }
 
 signals:
     void profilesChanged();
@@ -95,7 +118,8 @@ private:
     void DeleteUser(int index);
     void saveImage(QPixmap pixmap, Common::UUID uuid);
 
-    ProfileAvatarProvider* avatar_provider_{};
+    std::shared_ptr<ProfileAvatarStore> avatar_store_;
+    ProfileSidebarSource* sidebar_source_{};
     ConfigureProfileManagerDeleteDialog* confirm_dialog_{};
     Service::Account::ProfileManager& profile_manager;
     const Core::System& system;

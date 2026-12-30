@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include <QPointer>
 #include <QVariantList>
 #include <QVariantMap>
 #include <QWidget>
@@ -56,8 +57,10 @@ class ConfigureInputPlayer : public ConfigurationShared::QmlTab {
     Q_PROPERTY(QVariantList profileOptions READ profileOptions NOTIFY selectionChanged)
     Q_PROPERTY(int profileIndex READ profileIndex NOTIFY selectionChanged)
     Q_PROPERTY(QVariantList buttonTexts READ buttonTexts NOTIFY bindingsChanged)
+    Q_PROPERTY(QVariantList buttonConflicts READ buttonConflicts NOTIFY bindingsChanged)
     Q_PROPERTY(QVariantList buttonEnabled READ buttonEnabled NOTIFY layoutChanged)
     Q_PROPERTY(QVariantList buttonVisible READ buttonVisible NOTIFY layoutChanged)
+    Q_PROPERTY(QVariantList buttonLabels READ buttonLabels NOTIFY layoutChanged)
     Q_PROPERTY(QVariantList analogData READ analogData NOTIFY bindingsChanged)
     Q_PROPERTY(QVariantList motionTexts READ motionTexts NOTIFY bindingsChanged)
     Q_PROPERTY(int zlThreshold READ zlThreshold NOTIFY bindingsChanged)
@@ -72,9 +75,18 @@ class ConfigureInputPlayer : public ConfigurationShared::QmlTab {
     Q_PROPERTY(bool showMotionLeft READ showMotionLeft NOTIFY layoutChanged)
     Q_PROPERTY(bool showMotionRight READ showMotionRight NOTIFY layoutChanged)
     Q_PROPERTY(bool showMousePanning READ showMousePanning NOTIFY layoutChanged)
+    Q_PROPERTY(int dialogButtons READ dialogButtons NOTIFY dialogButtonsChanged)
     Q_PROPERTY(int previewRevision READ previewRevision NOTIFY previewChanged)
+    Q_PROPERTY(QVariantList models READ models NOTIFY modelsChanged)
+    Q_PROPERTY(QString modelId READ modelId NOTIFY selectionChanged)
+    Q_PROPERTY(int modelIndex READ modelIndex NOTIFY selectionChanged)
+    Q_PROPERTY(QVariantMap liveState READ liveState NOTIFY previewChanged)
+    Q_PROPERTY(QString connectionMeta READ connectionMeta NOTIFY selectionChanged)
+    Q_PROPERTY(bool vibrationEnabled READ vibrationEnabled WRITE setVibrationEnabled NOTIFY playerSettingsChanged)
 
 public:
+    enum class DialogButtons { None, Ok, OkCancel };
+
     explicit ConfigureInputPlayer(QWidget* parent, std::size_t player_index, QWidget* bottom_row,
                                   InputCommon::InputSubsystem* input_subsystem_,
                                   InputProfiles* profiles_, Core::HID::HIDCore& hid_core_,
@@ -86,6 +98,13 @@ public:
 
     Q_INVOKABLE void RestoreDefaults();
     Q_INVOKABLE void ClearAll();
+
+    void SetDialogButtons(DialogButtons buttons);
+    [[nodiscard]] int dialogButtons() const {
+        return static_cast<int>(dialog_buttons_);
+    }
+    Q_INVOKABLE void acceptDialog();
+    Q_INVOKABLE void rejectDialog();
 
     void UpdateInputDeviceCombobox();
     void UpdateInputProfiles();
@@ -115,12 +134,19 @@ public:
     [[nodiscard]] QVariantList buttonTexts() const {
         return button_texts_;
     }
+    [[nodiscard]] QVariantList buttonConflicts() const {
+        return button_conflicts_;
+    }
     [[nodiscard]] QVariantList buttonEnabled() const {
         return button_enabled_;
     }
     [[nodiscard]] QVariantList buttonVisible() const {
         return button_visible_;
     }
+    [[nodiscard]] QVariantList buttonLabels() const {
+        return button_labels_;
+    }
+    Q_INVOKABLE QVariantList buttonGroup(const QString& group) const;
     [[nodiscard]] QVariantList analogData() const {
         return analog_data_;
     }
@@ -166,8 +192,37 @@ public:
     [[nodiscard]] int previewRevision() const {
         return preview_revision_;
     }
+    [[nodiscard]] QVariantList models() const;
+    [[nodiscard]] QString modelId() const {
+        return model_id_;
+    }
+    [[nodiscard]] int modelIndex() const;
+    [[nodiscard]] QVariantMap liveState() const;
+    Q_INVOKABLE bool cButtonPressed() const;
+    [[nodiscard]] QString connectionMeta() const;
+    [[nodiscard]] bool vibrationEnabled() const {
+        return vibration_enabled_;
+    }
+    void setVibrationEnabled(bool enabled);
 
     Q_INVOKABLE void setConnected(bool connected);
+    Q_INVOKABLE void setModel(int index);
+    Q_INVOKABLE void CancelPolling();
+    Q_INVOKABLE void resetButtonDefault(int button_id);
+    Q_INVOKABLE void resetAnalogDefault(int analog_id);
+    Q_INVOKABLE void resetAnalogModifierDefault(int analog_id);
+    Q_INVOKABLE void resetMotionDefault(int motion_id);
+    Q_INVOKABLE bool isDefaultButton(int button_id) const;
+    Q_INVOKABLE bool isDefaultAnalogDirection(int analog_id, int direction) const;
+    Q_INVOKABLE bool isDefaultAnalogModifier(int analog_id) const;
+    Q_INVOKABLE bool isDefaultMotion(int motion_id) const;
+    Q_INVOKABLE bool beginSetupPreview(int model_index, int device_index);
+    Q_INVOKABLE void finishSetupPreview(bool accept);
+    Q_INVOKABLE void ReloadPlayerSettings();
+    void SetEnableAllControllers(bool enabled);
+    void SetInputHost(QWidget* host);
+    [[nodiscard]] bool IsPollingInput() const;
+    bool HandleHostEvent(QEvent* event);
     Q_INVOKABLE void ConnectPlayer(bool connected);
     Q_INVOKABLE void setControllerType(int index);
     Q_INVOKABLE void activateDevice(int index);
@@ -190,6 +245,7 @@ public:
     Q_INVOKABLE void setAnalogDeadzone(int analog_id, int value);
     Q_INVOKABLE void setAnalogModifierRange(int analog_id, int value);
     Q_INVOKABLE void setAnalogRange(int analog_id, int value);
+    Q_INVOKABLE void attachPreview(QObject* item);
 
 signals:
     void Connected(bool connected);
@@ -202,7 +258,13 @@ signals:
     void selectionChanged();
     void bindingsChanged();
     void layoutChanged();
+    void dialogButtonsChanged();
+    void dialogAccepted();
+    void dialogRejected();
     void previewChanged();
+    void modelsChanged();
+    void playerSettingsChanged();
+    void toast(const QString& message, bool error);
 
 protected:
     void changeEvent(QEvent* event) override;
@@ -210,8 +272,6 @@ protected:
 private:
     void RetranslateUI();
 
-    QString ButtonToText(const Common::ParamPackage& param) const;
-    QString AnalogToText(const Common::ParamPackage& param, const std::string& dir) const;
 
     void LoadConfiguration();
     void StartPolling(int button_id, std::function<void(const Common::ParamPackage&)> new_input_setter,
@@ -221,6 +281,7 @@ private:
 
     void UpdateUI();
     void UpdateBindingTexts();
+    void UpdateBindingConflicts();
     void UpdateAnalogData();
     void UpdateLayoutFlags();
     void SetConnectableControllers();
@@ -236,6 +297,34 @@ private:
     void LoadProfile();
     void SaveProfile();
     [[nodiscard]] QString CurrentProfileName() const;
+    [[nodiscard]] QString ResolveProfileName(int index) const;
+    [[nodiscard]] bool Sw2Available() const;
+    [[nodiscard]] Core::HID::NpadStyleIndex ModelTypeForId(const QString& id) const;
+    [[nodiscard]] QString ModelIdForType(Core::HID::NpadStyleIndex type) const;
+    [[nodiscard]] QString InferModelId() const;
+    void SyncModelFromType();
+    [[nodiscard]] Core::HID::NpadStyleIndex DefaultControllerType() const;
+    [[nodiscard]] Common::ParamPackage DefaultButtonParam(int button_id) const;
+    [[nodiscard]] Common::ParamPackage DefaultAnalogParam(int analog_id) const;
+    [[nodiscard]] Common::ParamPackage DefaultMotionParam(int motion_id) const;
+
+    struct SetupControllerSnapshot {
+        Core::HID::EmulatedController* controller{};
+        Core::HID::NpadStyleIndex type{};
+        bool connected{};
+        std::array<Common::ParamPackage, Settings::NativeButton::NumButtons> buttons;
+        std::array<Common::ParamPackage, Settings::NativeAnalog::NumAnalogs> sticks;
+        std::array<Common::ParamPackage, Settings::NativeMotion::NumMotions> motions;
+    };
+
+    struct SetupSnapshot {
+        std::vector<SetupControllerSnapshot> controllers;
+        Core::HID::EmulatedController* active_controller{};
+        int type_index{};
+        int device_index{};
+        QString model_id;
+        bool console_docked{};
+    };
 
     void mousePressEvent(QMouseEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
@@ -243,13 +332,16 @@ private:
     bool eventFilter(QObject* object, QEvent* event) override;
 
     QObject* console_input_{};
+    QWidget* host_widget_{};
     std::size_t player_index;
     bool debug;
     bool is_powered_on;
 
     InputCommon::InputSubsystem* input_subsystem;
     InputProfiles* profiles;
-    PlayerControlPreview* preview_{};
+    QPointer<PlayerControlPreview> preview_;
+    bool preview_owned_{};
+    DialogButtons dialog_buttons_{DialogButtons::None};
 
     std::unique_ptr<QTimer> timeout_timer;
     std::unique_ptr<QTimer> poll_timer;
@@ -276,14 +368,20 @@ private:
     bool connected_{};
 
     QVariantList button_texts_;
+    QVariantList button_conflicts_;
     QVariantList button_enabled_;
     QVariantList button_visible_;
+    QVariantList button_labels_;
     QVariantList analog_data_;
     QVariantList motion_texts_;
 
     int zl_threshold_{};
     int zr_threshold_{};
     int preview_revision_{};
+    QString model_id_;
+    bool vibration_enabled_{true};
+    bool enable_all_controllers_{false};
+    std::optional<SetupSnapshot> setup_snapshot_;
 
     bool game_cube_layout_{};
     bool show_left_stick_{true};

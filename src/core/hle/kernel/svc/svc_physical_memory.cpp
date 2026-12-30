@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstdlib>
 
+#include "common/switches.h"
 #include "core/core.h"
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/kernel/k_system_control.h"
@@ -146,7 +147,7 @@ Result SetUnsafeLimit(Core::System& system, uint64_t limit) {
 }
 
 static bool MemTrace() {
-    static const bool trace = std::getenv("EDEN_NX2_MEM_TRACE") != nullptr;
+    static const bool trace = Common::Switch::Get("EDEN_NX2_MEM_TRACE") != nullptr;
     return trace;
 }
 

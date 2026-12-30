@@ -87,9 +87,11 @@ public:
     mutable u64 trace_identity{};
     DAddr cpu_addr_cached = 0;
 
-    u64 upload_clean_epoch{};
+    u64 upload_clean_ext_serial{~u64{0}};
+    u64 upload_clean_tracked_serial{};
     DAddr upload_clean_begin{};
     DAddr upload_clean_end{};
+    u64 creation_id{};
 
     [[nodiscard]] u32 Offset(VAddr other_cpu_addr) const noexcept {
         return static_cast<u32>(other_cpu_addr - cpu_addr);
@@ -115,6 +117,22 @@ public:
         write_tick = write_tick_;
     }
 
+    [[nodiscard]] u64 getLruTick() const noexcept {
+        return lru_tick;
+    }
+
+    void setLruTick(u64 lru_tick_) noexcept {
+        lru_tick = lru_tick_;
+    }
+
+    [[nodiscard]] u64 getCreationId() const noexcept {
+        return creation_id;
+    }
+
+    void setCreationId(u64 id) noexcept {
+        creation_id = id;
+    }
+
 private:
     VAddr cpu_addr = 0;
     BufferFlagBits flags{};
@@ -122,6 +140,7 @@ private:
     size_t lru_id = SIZE_MAX;
     size_t size_bytes = 0;
     u64 write_tick = 0;
+    u64 lru_tick = ~u64{0};
 };
 
 }

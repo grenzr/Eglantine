@@ -1574,9 +1574,9 @@ struct WinBleTransport::Impl {
                     if (SUCCEEDED(dev_info2->get_Pairing(&pairing)) && pairing &&
                         SUCCEEDED(pairing->get_IsPaired(&is_os_paired)) && is_os_paired) {
                         stale_os_pairing_detected.store(true, std::memory_order_release);
-                        std::fprintf(stderr,
+                        sw2_bridge_log(SW2_LOG_LEVEL_WARNING,
                                      "[Switch2Native] WARNING: '%s' is paired in Windows Bluetooth "
-                                     "Settings; remove it there if BLE reconnects fight.\n",
+                                     "Settings; remove it there if BLE reconnects fight.",
                                      NameForKind(session->kind));
                     } else {
                         stale_os_pairing_detected.store(false, std::memory_order_release);
@@ -1953,9 +1953,9 @@ struct WinBleTransport::Impl {
                 }
                 const uint32_t reason = sw2_get_scan_reason();
                 if (reason == SW2_SCAN_REASON_RECOVERY) {
-                    std::fprintf(stderr, "[SW2 BLE] Scanner reopened (peer dropped)\n");
+                    sw2_bridge_log(SW2_LOG_LEVEL_INFO, "[SW2 BLE] Scanner reopened (peer dropped)");
                 } else {
-                    std::fprintf(stderr, "[SW2 BLE] Scanner started (%s)\n",
+                    sw2_bridge_log(SW2_LOG_LEVEL_INFO, "[SW2 BLE] Scanner started (%s)",
                                  ScanReasonText(reason));
                 }
                 ScanPairedOrConnected();
@@ -1968,11 +1968,11 @@ struct WinBleTransport::Impl {
                     active_count = sessions.size();
                 }
                 if (active_count > 0) {
-                    std::fprintf(
-                        stderr,
-                        "[SW2 BLE] Scanner stopped (connected pads active — radio free)\n");
+                    sw2_bridge_log(
+                        SW2_LOG_LEVEL_INFO,
+                        "[SW2 BLE] Scanner stopped (connected pads active — radio free)");
                 } else {
-                    std::fprintf(stderr, "[SW2 BLE] Scanner stopped (timeout — radio free)\n");
+                    sw2_bridge_log(SW2_LOG_LEVEL_INFO, "[SW2 BLE] Scanner stopped (timeout — radio free)");
                 }
             } else if (want_scan && force_rescan_paired) {
                 {

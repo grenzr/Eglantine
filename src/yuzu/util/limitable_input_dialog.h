@@ -3,36 +3,65 @@
 
 #pragma once
 
-#include <QDialog>
+#include <QString>
+#include <QVariantMap>
+#include "yuzu/util/qml_dialog.h"
 
-class QDialogButtonBox;
-class QLabel;
-class QLineEdit;
-
-class LimitableInputDialog final : public QDialog {
+class LimitableInputDialog final : public QmlDialog {
     Q_OBJECT
-public:
-    explicit LimitableInputDialog(QWidget* parent = nullptr);
-    ~LimitableInputDialog() override;
 
+    Q_PROPERTY(QString labelText READ labelText CONSTANT)
+    Q_PROPERTY(QString invalidCharacters READ invalidCharacters CONSTANT)
+    Q_PROPERTY(QString invalidText READ invalidText CONSTANT)
+    Q_PROPERTY(int minLength READ minLength CONSTANT)
+    Q_PROPERTY(int maxLength READ maxLength CONSTANT)
+    Q_PROPERTY(QString text READ text NOTIFY textChanged)
+    Q_PROPERTY(bool acceptable READ acceptable NOTIFY textChanged)
+
+public:
     enum class InputLimiter {
         None,
         Filesystem,
     };
 
+    explicit LimitableInputDialog(QWidget* parent, const QString& title, const QString& label,
+                                  int min_character_limit, int max_character_limit,
+                                  InputLimiter limit_type);
+    ~LimitableInputDialog() override;
+
     static QString GetText(QWidget* parent, const QString& title, const QString& text,
                            int min_character_limit, int max_character_limit,
                            InputLimiter limit_type = InputLimiter::None);
 
+    [[nodiscard]] QString labelText() const {
+        return label_text;
+    }
+    [[nodiscard]] QString invalidCharacters() const {
+        return invalid_characters;
+    }
+    [[nodiscard]] QString invalidText() const;
+    [[nodiscard]] int minLength() const {
+        return min_length;
+    }
+    [[nodiscard]] int maxLength() const {
+        return max_length;
+    }
+    [[nodiscard]] QString text() const {
+        return entered_text;
+    }
+    [[nodiscard]] bool acceptable() const {
+        return entered_text.length() >= min_length;
+    }
+
+    Q_INVOKABLE QVariantMap edit(const QString& value, int cursor);
+
+signals:
+    void textChanged();
+
 private:
-    void CreateUI();
-    void ConnectEvents();
-
-    void RemoveInvalidCharacters();
+    QString label_text;
     QString invalid_characters;
-
-    QLabel* text_label;
-    QLineEdit* text_entry;
-    QLabel* text_label_invalid;
-    QDialogButtonBox* buttons;
+    QString entered_text;
+    int min_length;
+    int max_length;
 };

@@ -9,7 +9,7 @@
 
 #ifdef BOARD_NINTENDO_NX
 
-#include "core/hle/kernel/board/nintendo/nx/k_system_control.h"
+#include "core/hle/kernel/board.h"
 
 namespace Kernel {
 

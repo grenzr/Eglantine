@@ -7,63 +7,53 @@
 // SPDX-FileCopyrightText: 2018 Citra Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <sstream>
 
 #include <QCloseEvent>
-#include <QMessageBox>
-#include <QStringListModel>
+#include <QRegularExpression>
+#include <QUrl>
 
 #include "common/logging.h"
 #include "common/settings.h"
 #include "input_common/drivers/udp_client.h"
 #include "input_common/helpers/udp_protocol.h"
 #include "input_common/main.h"
-#include "ui_configure_motion_touch.h"
 #include "yuzu/configuration/configure_motion_touch.h"
 #include "yuzu/configuration/configure_touch_from_button.h"
+#include "yuzu/util/qml_message_box.h"
 
 CalibrationConfigurationDialog::CalibrationConfigurationDialog(QWidget* parent,
                                                                const std::string& host, u16 port)
-    : QDialog(parent) {
-    layout = new QVBoxLayout(this);
-    status_label = new QLabel(tr("Communicating with the server..."));
-    cancel_button = new QPushButton(tr("Cancel"));
-    connect(cancel_button, &QPushButton::clicked, this, [this] {
-        if (!completed) {
-            job->Stop();
-        }
-        accept();
-    });
-    layout->addWidget(status_label);
-    layout->addWidget(cancel_button);
+    : QmlDialog(parent), status_text{tr("Communicating with the server...")},
+      button_text{tr("Cancel")} {
+    setObjectName(QStringLiteral("CalibrationConfigurationDialog"));
 
     using namespace InputCommon::CemuhookUDP;
     job = std::make_unique<CalibrationConfigurationJob>(
         host, port,
         [this](CalibrationConfigurationJob::Status status) {
             QMetaObject::invokeMethod(this, [status, this] {
-                QString text;
                 switch (status) {
                 case CalibrationConfigurationJob::Status::Ready:
-                    text = tr("Touch the top left corner <br>of your touchpad.");
+                    status_text = tr("Touch the top left corner <br>of your touchpad.");
                     break;
                 case CalibrationConfigurationJob::Status::Stage1Completed:
-                    text = tr("Now touch the bottom right corner <br>of your touchpad.");
+                    status_text = tr("Now touch the bottom right corner <br>of your touchpad.");
                     break;
                 case CalibrationConfigurationJob::Status::Completed:
-                    text = tr("Configuration completed!");
+                    status_text = tr("Configuration completed!");
+                    button_text = tr("OK");
                     break;
                 case CalibrationConfigurationJob::Status::Failed:
-                    text = tr("Could not open the UDP input connection.");
+                    status_text = tr("Could not open the UDP input connection.");
                     break;
                 default:
+                    status_text.clear();
                     break;
                 }
-                UpdateLabelText(text);
+                emit textChanged();
             });
-            if (status == CalibrationConfigurationJob::Status::Completed) {
-                QMetaObject::invokeMethod(this, [this] { UpdateButtonText(tr("OK")); });
-            }
         },
         [this](u16 min_x_, u16 min_y_, u16 max_x_, u16 max_y_) {
             completed = true;
@@ -72,26 +62,28 @@ CalibrationConfigurationDialog::CalibrationConfigurationDialog(QWidget* parent,
             max_x = max_x_;
             max_y = max_y_;
         });
+
+    Expose(QStringLiteral("calibration"), this);
+    LoadQml(QUrl{QStringLiteral("qrc:/qml/CalibrationConfiguration.qml")});
 }
 
 CalibrationConfigurationDialog::~CalibrationConfigurationDialog() = default;
 
-void CalibrationConfigurationDialog::UpdateLabelText(const QString& text) {
-    status_label->setText(text);
-}
-
-void CalibrationConfigurationDialog::UpdateButtonText(const QString& text) {
-    cancel_button->setText(text);
+void CalibrationConfigurationDialog::finish() {
+    if (!completed) {
+        job->Stop();
+    }
+    accept();
 }
 
 ConfigureMotionTouch::ConfigureMotionTouch(QWidget* parent,
                                            InputCommon::InputSubsystem* input_subsystem_)
-    : QDialog(parent), input_subsystem{input_subsystem_},
-      ui(std::make_unique<Ui::ConfigureMotionTouch>()) {
-    ui->setupUi(this);
+    : QmlDialog(parent), input_subsystem{input_subsystem_} {
+    setObjectName(QStringLiteral("ConfigureMotionTouch"));
+    setWindowTitle(tr("Configure Motion / Touch"));
     SetConfiguration();
-    UpdateUiDisplay();
-    ConnectEvents();
+    Expose(QStringLiteral("motionTouch"), this);
+    LoadQml(QUrl{QStringLiteral("qrc:/qml/ConfigureMotionTouch.qml")});
 }
 
 ConfigureMotionTouch::~ConfigureMotionTouch() = default;
@@ -100,112 +92,119 @@ void ConfigureMotionTouch::SetConfiguration() {
     const Common::ParamPackage touch_param(Settings::values.touch_device.GetValue());
 
     touch_from_button_maps = Settings::values.touch_from_button_maps;
-    for (const auto& touch_map : touch_from_button_maps)
-        ui->touch_from_button_map->addItem(QString::fromStdString(touch_map.name));
-    if (auto const index = Settings::values.touch_from_button_map_index.GetValue(); int(index) < ui->touch_from_button_map->count())
-        ui->touch_from_button_map->setCurrentIndex(index);
+    touch_map_index = touch_from_button_maps.empty() ? -1 : 0;
+    if (const auto index = Settings::values.touch_from_button_map_index.GetValue();
+        static_cast<std::size_t>(index) < touch_from_button_maps.size()) {
+        touch_map_index = static_cast<int>(index);
+    }
 
     min_x = touch_param.Get("min_x", 100);
     min_y = touch_param.Get("min_y", 50);
     max_x = touch_param.Get("max_x", 1800);
     max_y = touch_param.Get("max_y", 850);
 
-    ui->udp_server->setText(QString::fromStdString("127.0.0.1"));
-    ui->udp_port->setText(QString::number(26760));
-
-    udp_server_list_model = new QStringListModel(this);
-    udp_server_list_model->setStringList({});
-    ui->udp_server_list->setModel(udp_server_list_model);
+    server_address = QStringLiteral("127.0.0.1");
+    server_port = QString::number(26760);
 
     std::stringstream ss(Settings::values.udp_input_servers.GetValue());
     std::string token;
-
     while (std::getline(ss, token, ',')) {
-        const int row = udp_server_list_model->rowCount();
-        udp_server_list_model->insertRows(row, 1);
-        const QModelIndex index = udp_server_list_model->index(row);
-        udp_server_list_model->setData(index, QString::fromStdString(token));
+        server_list.append(QString::fromStdString(token));
     }
 }
 
-void ConfigureMotionTouch::UpdateUiDisplay() {
-    const QString cemuhook_udp = QStringLiteral("cemuhookudp");
-
-    ui->touch_calibration->setVisible(true);
-    ui->touch_calibration_config->setVisible(true);
-    ui->touch_calibration_label->setVisible(true);
-    ui->touch_calibration->setText(
-        QStringLiteral("(%1, %2) - (%3, %4)").arg(min_x).arg(min_y).arg(max_x).arg(max_y));
-
-    ui->udp_config_group_box->setVisible(true);
+QString ConfigureMotionTouch::calibrationText() const {
+    return QStringLiteral("(%1, %2) - (%3, %4)").arg(min_x).arg(min_y).arg(max_x).arg(max_y);
 }
 
-void ConfigureMotionTouch::ConnectEvents() {
-    connect(ui->udp_test, &QPushButton::clicked, this, &ConfigureMotionTouch::OnCemuhookUDPTest);
-    connect(ui->udp_add, &QPushButton::clicked, this, &ConfigureMotionTouch::OnUDPAddServer);
-    connect(ui->udp_remove, &QPushButton::clicked, this, &ConfigureMotionTouch::OnUDPDeleteServer);
-    connect(ui->touch_calibration_config, &QPushButton::clicked, this,
-            &ConfigureMotionTouch::OnConfigureTouchCalibration);
-    connect(ui->touch_from_button_config_btn, &QPushButton::clicked, this,
-            &ConfigureMotionTouch::OnConfigureTouchFromButton);
-    connect(ui->buttonBox, &QDialogButtonBox::accepted, this,
-            &ConfigureMotionTouch::ApplyConfiguration);
-    connect(ui->buttonBox, &QDialogButtonBox::rejected, this, [this] {
-        if (CanCloseDialog()) {
-            reject();
-        }
-    });
+QStringList ConfigureMotionTouch::touchMaps() const {
+    QStringList names;
+    for (const auto& touch_map : touch_from_button_maps) {
+        names.append(QString::fromStdString(touch_map.name));
+    }
+    return names;
 }
 
-void ConfigureMotionTouch::OnUDPAddServer() {
+void ConfigureMotionTouch::setTouchMapIndex(int index) {
+    if (index < 0 || static_cast<std::size_t>(index) >= touch_from_button_maps.size() ||
+        touch_map_index == index) {
+        return;
+    }
+    touch_map_index = index;
+    emit touchMapsChanged();
+}
+
+void ConfigureMotionTouch::setCurrentServer(int index) {
+    if (index < -1 || index >= server_list.size() || current_server == index) {
+        return;
+    }
+    current_server = index;
+    emit serversChanged();
+}
+
+void ConfigureMotionTouch::setServerAddress(const QString& value) {
+    if (server_address == value) {
+        return;
+    }
+    server_address = value;
+    emit serverFieldsChanged();
+}
+
+void ConfigureMotionTouch::setServerPort(const QString& value) {
+    if (server_port == value) {
+        return;
+    }
+    server_port = value;
+    emit serverFieldsChanged();
+}
+
+void ConfigureMotionTouch::addServer() {
     const QRegularExpression re(QStringLiteral(
         R"re(^(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$)re"));
     bool ok;
-    const QString port_text = ui->udp_port->text();
-    const QString server_text = ui->udp_server->text();
-    const QString server_string = tr("%1:%2").arg(server_text, port_text);
-    const int port_number = port_text.toInt(&ok, 10);
-    const int row = udp_server_list_model->rowCount();
+    const QString server_string = tr("%1:%2").arg(server_address, server_port);
+    const int port_number = server_port.toInt(&ok, 10);
 
     if (!ok) {
-        QMessageBox::warning(this, tr("Eglantine"), tr("Port number has invalid characters"));
+        QmlMessageBox::warning(this, tr("Eglantine"), tr("Port number has invalid characters"));
         return;
     }
     if (port_number < 0 || port_number > 65353) {
-        QMessageBox::warning(this, tr("Eglantine"), tr("Port has to be in range 0 and 65353"));
+        QmlMessageBox::warning(this, tr("Eglantine"), tr("Port has to be in range 0 and 65353"));
         return;
     }
-    if (!re.match(server_text).hasMatch()) {
-        QMessageBox::warning(this, tr("Eglantine"), tr("IP address is not valid"));
+    if (!re.match(server_address).hasMatch()) {
+        QmlMessageBox::warning(this, tr("Eglantine"), tr("IP address is not valid"));
         return;
     }
-    for (const auto& item : udp_server_list_model->stringList()) {
-        if (item == server_string) {
-            QMessageBox::warning(this, tr("Eglantine"), tr("This UDP server already exists"));
-            return;
-        }
+    if (server_list.contains(server_string)) {
+        QmlMessageBox::warning(this, tr("Eglantine"), tr("This UDP server already exists"));
+        return;
     }
-    if (row == 8) {
-        QMessageBox::warning(this, tr("Eglantine"), tr("Unable to add more than 8 servers"));
+    if (server_list.size() == 8) {
+        QmlMessageBox::warning(this, tr("Eglantine"), tr("Unable to add more than 8 servers"));
         return;
     }
 
-    udp_server_list_model->insertRows(row, 1);
-    QModelIndex index = udp_server_list_model->index(row);
-    udp_server_list_model->setData(index, server_string);
-    ui->udp_server_list->setCurrentIndex(index);
+    server_list.append(server_string);
+    current_server = static_cast<int>(server_list.size()) - 1;
+    emit serversChanged();
 }
 
-void ConfigureMotionTouch::OnUDPDeleteServer() {
-    udp_server_list_model->removeRows(ui->udp_server_list->currentIndex().row(), 1);
+void ConfigureMotionTouch::removeServer() {
+    if (current_server < 0 || current_server >= server_list.size()) {
+        return;
+    }
+    server_list.removeAt(current_server);
+    current_server = std::min(current_server, static_cast<int>(server_list.size()) - 1);
+    emit serversChanged();
 }
 
-void ConfigureMotionTouch::OnCemuhookUDPTest() {
-    ui->udp_test->setEnabled(false);
-    ui->udp_test->setText(tr("Testing"));
+void ConfigureMotionTouch::testServer() {
     udp_test_in_progress = true;
+    emit testingChanged();
     InputCommon::CemuhookUDP::TestCommunication(
-        ui->udp_server->text().toStdString(), static_cast<u16>(ui->udp_port->text().toInt()),
+        server_address.toStdString(), static_cast<u16>(server_port.toInt()),
         [this] {
             LOG_INFO(Frontend, "UDP input test success");
             QMetaObject::invokeMethod(this, [this] { ShowUDPTestResult(true); });
@@ -216,11 +215,11 @@ void ConfigureMotionTouch::OnCemuhookUDPTest() {
         });
 }
 
-void ConfigureMotionTouch::OnConfigureTouchCalibration() {
-    ui->touch_calibration_config->setEnabled(false);
-    ui->touch_calibration_config->setText(tr("Configuring"));
-    CalibrationConfigurationDialog dialog(this, ui->udp_server->text().toStdString(),
-                                          static_cast<u16>(ui->udp_port->text().toUInt()));
+void ConfigureMotionTouch::configureTouchCalibration() {
+    calibration_in_progress = true;
+    emit calibrationChanged();
+    CalibrationConfigurationDialog dialog(this, server_address.toStdString(),
+                                          static_cast<u16>(server_port.toUInt()));
     dialog.exec();
     if (dialog.completed) {
         min_x = dialog.min_x;
@@ -230,12 +229,11 @@ void ConfigureMotionTouch::OnConfigureTouchCalibration() {
         LOG_INFO(Frontend,
                  "UDP touchpad calibration config success: min_x={}, min_y={}, max_x={}, max_y={}",
                  min_x, min_y, max_x, max_y);
-        UpdateUiDisplay();
     } else {
         LOG_ERROR(Frontend, "UDP touchpad calibration config failed");
     }
-    ui->touch_calibration_config->setEnabled(true);
-    ui->touch_calibration_config->setText(tr("Configure"));
+    calibration_in_progress = false;
+    emit calibrationChanged();
 }
 
 void ConfigureMotionTouch::closeEvent(QCloseEvent* event) {
@@ -246,43 +244,49 @@ void ConfigureMotionTouch::closeEvent(QCloseEvent* event) {
     }
 }
 
+void ConfigureMotionTouch::reject() {
+    if (CanCloseDialog()) {
+        QmlDialog::reject();
+    }
+}
+
+void ConfigureMotionTouch::cancel() {
+    reject();
+}
+
 void ConfigureMotionTouch::ShowUDPTestResult(bool result) {
     udp_test_in_progress = false;
     if (result) {
-        QMessageBox::information(this, tr("Test Successful"),
-                                 tr("Successfully received data from the server."));
+        QmlMessageBox::information(this, tr("Test Successful"),
+                                   tr("Successfully received data from the server."));
     } else {
-        QMessageBox::warning(this, tr("Test Failed"),
-                             tr("Could not receive valid data from the server.<br>Please verify "
-                                "that the server is set up correctly and "
-                                "the address and port are correct."));
+        QmlMessageBox::warning(this, tr("Test Failed"),
+                               tr("Could not receive valid data from the server.<br>Please verify "
+                                  "that the server is set up correctly and "
+                                  "the address and port are correct."));
     }
-    ui->udp_test->setEnabled(true);
-    ui->udp_test->setText(tr("Test"));
+    emit testingChanged();
 }
 
-void ConfigureMotionTouch::OnConfigureTouchFromButton() {
+void ConfigureMotionTouch::configureTouchFromButton() {
     ConfigureTouchFromButton dialog{this, touch_from_button_maps, input_subsystem,
-                                    ui->touch_from_button_map->currentIndex()};
+                                    touch_map_index};
     if (dialog.exec() != QDialog::Accepted) {
         return;
     }
     touch_from_button_maps = dialog.GetMaps();
-
-    while (ui->touch_from_button_map->count() > 0) {
-        ui->touch_from_button_map->removeItem(0);
-    }
-    for (const auto& touch_map : touch_from_button_maps) {
-        ui->touch_from_button_map->addItem(QString::fromStdString(touch_map.name));
-    }
-    ui->touch_from_button_map->setCurrentIndex(dialog.GetSelectedIndex());
+    touch_map_index = touch_from_button_maps.empty()
+                          ? -1
+                          : std::clamp(dialog.GetSelectedIndex(), 0,
+                                       static_cast<int>(touch_from_button_maps.size()) - 1);
+    emit touchMapsChanged();
 }
 
 bool ConfigureMotionTouch::CanCloseDialog() {
     if (udp_test_in_progress) {
-        QMessageBox::warning(this, tr("Eglantine"),
-                             tr("UDP Test or calibration configuration is in progress.<br>Please "
-                                "wait for them to finish."));
+        QmlMessageBox::warning(this, tr("Eglantine"),
+                               tr("UDP Test or calibration configuration is in progress.<br>Please "
+                                  "wait for them to finish."));
         return false;
     }
     return true;
@@ -300,7 +304,7 @@ void ConfigureMotionTouch::ApplyConfiguration() {
     touch_param.Set("max_y", max_y);
 
     Settings::values.touch_device = touch_param.Serialize();
-    Settings::values.touch_from_button_map_index = ui->touch_from_button_map->currentIndex();
+    Settings::values.touch_from_button_map_index = static_cast<u32>(std::max(touch_map_index, 0));
     Settings::values.touch_from_button_maps = touch_from_button_maps;
     Settings::values.udp_input_servers = GetUDPServerString();
     input_subsystem->ReloadInputDevices();
@@ -309,13 +313,5 @@ void ConfigureMotionTouch::ApplyConfiguration() {
 }
 
 std::string ConfigureMotionTouch::GetUDPServerString() const {
-    QString input_servers;
-
-    for (const auto& item : udp_server_list_model->stringList()) {
-        input_servers += item;
-        input_servers += QLatin1Char{','};
-    }
-
-    input_servers.chop(1);
-    return input_servers.toStdString();
+    return server_list.join(QLatin1Char{','}).toStdString();
 }

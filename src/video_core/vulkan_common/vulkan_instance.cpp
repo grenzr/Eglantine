@@ -23,6 +23,7 @@
 #include "video_core/vulkan_common/vulkan_address_log.h"
 #include "video_core/vulkan_common/vulkan_instance.h"
 #include "video_core/renderer_vulkan/vk_vr_presenter.h"
+#include "video_core/vulkan_common/vk_enum_string_helper.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 #ifdef EGLANTINE_STREAMLINE
 #include <algorithm>
@@ -117,9 +118,11 @@ namespace {
 }
 
 void RemoveUnavailableLayers(const vk::InstanceDispatch& dld, std::vector<const char*>& layers) {
-    const std::optional layer_properties = vk::EnumerateInstanceLayerProperties(dld);
-    if (!layer_properties) {
-        LOG_ERROR(Render_Vulkan, "Failed to query layer properties, disabling layers");
+    std::vector<VkLayerProperties> layer_properties;
+    if (const VkResult result = vk::EnumerateInstanceLayerProperties(dld, layer_properties);
+        result != VK_SUCCESS) {
+        LOG_ERROR(Render_Vulkan, "Failed to query layer properties ({}), disabling layers",
+                  string_VkResult(result));
         layers.clear();
         return;
     }
@@ -127,8 +130,8 @@ void RemoveUnavailableLayers(const vk::InstanceDispatch& dld, std::vector<const 
         const auto comp = [layer](const VkLayerProperties& layer_property) {
             return std::strcmp(layer, layer_property.layerName) == 0;
         };
-        const auto it = std::ranges::find_if(*layer_properties, comp);
-        if (it == layer_properties->end()) {
+        const auto it = std::ranges::find_if(layer_properties, comp);
+        if (it == layer_properties.end()) {
             LOG_ERROR(Render_Vulkan, "Layer {} not available, removing it", layer);
             return true;
         }
@@ -153,14 +156,16 @@ VkResult TryCreateInstance(const Common::DynamicLibrary& library, vk::InstanceDi
         LOG_ERROR(Render_Vulkan, "Failed to load Vulkan function pointers");
         return VK_ERROR_INITIALIZATION_FAILED;
     }
-    auto const properties = vk::EnumerateInstanceExtensionProperties(dld);
-    if (!properties) {
-        LOG_ERROR(Render_Vulkan, "Failed to query instance extension properties");
-        return VK_ERROR_EXTENSION_NOT_PRESENT;
+    std::vector<VkExtensionProperties> properties;
+    if (const VkResult result = vk::EnumerateInstanceExtensionProperties(dld, properties);
+        result != VK_SUCCESS) {
+        LOG_ERROR(Render_Vulkan, "Failed to query instance extension properties: {}",
+                  string_VkResult(result));
+        return result;
     }
     std::vector<const char*> const extensions =
-        RequiredExtensions(dld, *properties, window_type, enable_validation);
-    if (!AreExtensionsSupported(dld, *properties, extensions)) {
+        RequiredExtensions(dld, properties, window_type, enable_validation);
+    if (!AreExtensionsSupported(dld, properties, extensions)) {
         return VK_ERROR_EXTENSION_NOT_PRESENT;
     }
     std::vector<const char*> layers = Layers(enable_validation);
@@ -203,6 +208,24 @@ VkResult TryCreateInstance(const Common::DynamicLibrary& library, vk::InstanceDi
         return VK_ERROR_INITIALIZATION_FAILED;
     }
     output = std::move(instance);
+    return VK_SUCCESS;
+}
+
+VkResult TryGetFirstPhysicalDevice(const Common::DynamicLibrary& library, vk::InstanceDispatch& dld,
+                                   vk::Instance& instance, vk::PhysicalDevice& physical_device) {
+    if (const VkResult result = TryCreateInstance(library, dld, VK_API_VERSION_1_1, instance);
+        result != VK_SUCCESS) {
+        return result;
+    }
+    std::vector<VkPhysicalDevice> devices;
+    if (const VkResult result = instance.EnumeratePhysicalDevices(devices);
+        result != VK_SUCCESS) {
+        return result;
+    }
+    if (devices.empty()) {
+        return VK_ERROR_INCOMPATIBLE_DRIVER;
+    }
+    physical_device = vk::PhysicalDevice{devices.front(), dld};
     return VK_SUCCESS;
 }
 

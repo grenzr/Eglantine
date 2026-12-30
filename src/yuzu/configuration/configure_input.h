@@ -17,23 +17,32 @@
 #include <QVariantList>
 #include <QWidget>
 
+#include "yuzu/configuration/qml_tab.h"
+
 namespace Core {
 class System;
+}
+
+namespace Common {
+class ParamPackage;
 }
 
 namespace InputCommon {
 class InputSubsystem;
 }
 
+class QEvent;
+class QKeySequence;
 class QTimer;
 
 class ConfigureInputAdvanced;
 class ConfigureInputPlayer;
+class ConfigureHotkeys;
 class InputProfiles;
 
 void OnDockedModeChanged(bool last_state, bool new_state, Core::System& system);
 
-class ConfigureInput : public QWidget {
+class ConfigureInput : public ConfigurationShared::QmlTab {
     Q_OBJECT
 
     Q_PROPERTY(bool consoleDocked READ consoleDocked WRITE setConsoleDocked NOTIFY consoleSettingsChanged)
@@ -52,6 +61,9 @@ class ConfigureInput : public QWidget {
     Q_PROPERTY(int sw2GlAction READ sw2GlAction WRITE setSw2GlAction NOTIFY sw2SettingsChanged)
     Q_PROPERTY(int sw2GrAction READ sw2GrAction WRITE setSw2GrAction NOTIFY sw2SettingsChanged)
     Q_PROPERTY(int sw2CAction READ sw2CAction WRITE setSw2CAction NOTIFY sw2SettingsChanged)
+    Q_PROPERTY(QVariantList players READ players NOTIFY playersChanged)
+    Q_PROPERTY(QObject* advanced READ advancedObject CONSTANT)
+    Q_PROPERTY(QObject* hotkeys READ hotkeysObject CONSTANT)
 
 public:
     explicit ConfigureInput(Core::System& system_, QWidget* parent = nullptr);
@@ -59,9 +71,15 @@ public:
 
     void Initialize(InputCommon::InputSubsystem* input_subsystem_, std::size_t max_players = 8);
 
-    void ApplyConfiguration();
+    void ApplyConfiguration() override;
+    void SetConfiguration() override {}
 
     QList<QWidget*> GetSubTabs() const;
+
+    [[nodiscard]] QVariantList players() const;
+    [[nodiscard]] QObject* advancedObject() const;
+    [[nodiscard]] QObject* hotkeysObject() const;
+    void setHotkeys(ConfigureHotkeys* hotkeys);
 
     [[nodiscard]] bool consoleDocked() const {
         return console_docked_;
@@ -126,12 +144,23 @@ public:
     Q_INVOKABLE void toggleSw2Scan();
     Q_INVOKABLE void toggleSw2JoinSplit();
     Q_INVOKABLE void openSwitch2ConfigDialog();
+    Q_INVOKABLE void openTouchscreenConfigDialog();
+    Q_INVOKABLE void openDebugControllerDialog();
+    Q_INVOKABLE void openRingControllerDialog();
+    Q_INVOKABLE void openCameraDialog();
+    Q_INVOKABLE void openMousePanningDialog();
+    Q_INVOKABLE void refreshDevices();
 
 signals:
     void consoleSettingsChanged();
     void connectedPlayersChanged();
     void sw2StateChanged();
     void sw2SettingsChanged();
+    void playersChanged();
+    void hotkeyTriggered(const QString& name);
+
+protected:
+    bool eventFilter(QObject* object, QEvent* event) override;
 
 private:
     void UpdateDockedState(bool is_handheld);
@@ -146,11 +175,14 @@ private:
     void LoadSwitch2QuickControls();
     void ApplySwitch2QuickControls();
     void RefreshSwitch2QuickStatus();
+    [[nodiscard]] QString FindHotkeyName(const QKeySequence& pressed) const;
+    void CloseDialogs();
 
     std::unique_ptr<InputProfiles> profiles;
 
     std::array<ConfigureInputPlayer*, 8> player_controllers{};
     ConfigureInputAdvanced* advanced = nullptr;
+    ConfigureHotkeys* hotkeys_ = nullptr;
     InputCommon::InputSubsystem* input_subsystem = nullptr;
 
     std::size_t max_players = 8;

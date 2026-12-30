@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+import json
 import re
 import shutil
 import subprocess
@@ -52,6 +53,30 @@ class SymbolStore:
         self.lock = threading.Lock()
         self.cache = OrderedDict()
 
+    def manifest_matches(self, base, report):
+        path = base / "manifest.json"
+        if not path.is_file():
+            return True
+        try:
+            manifest = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        if not isinstance(manifest, dict):
+            return False
+        build = report.get("build") if isinstance(report.get("build"), dict) else {}
+        platform = report.get("platform") if isinstance(report.get("platform"), dict) else {}
+        checks = (
+            ("commit", build.get("commit")),
+            ("tag", build.get("tag")),
+            ("os", platform.get("os")),
+            ("arch", platform.get("arch")),
+        )
+        for key, expected in checks:
+            value = manifest.get(key)
+            if isinstance(value, str) and value and value != expected:
+                return False
+        return True
+
     def symbol_files(self, report, module):
         if module != "eglantine":
             return None
@@ -59,14 +84,16 @@ class SymbolStore:
         platform = report.get("platform") if isinstance(report.get("platform"), dict) else {}
         directories = []
         commit = build.get("commit")
+        tag = build.get("tag")
         if isinstance(commit, str) and COMMIT_RE.fullmatch(commit):
             directories.append(commit)
-        tag = build.get("tag")
-        if isinstance(tag, str) and TAG_RE.fullmatch(tag):
+        elif isinstance(tag, str) and TAG_RE.fullmatch(tag):
             directories.append(tag)
         os_name = platform.get("os")
         for directory in directories:
             base = self.directory / directory
+            if not self.manifest_matches(base, report):
+                continue
             if os_name == "windows":
                 for object_name in ("eglantine.exe", "eglantine"):
                     for pdb_name in ("eglantine.pdb", "eglantine.exe.pdb"):

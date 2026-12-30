@@ -1,0 +1,59 @@
+# HLE IPC services
+
+Each service is one `src/core/hle/service/<name>.cpp`, `<name>.h` and, if it has registration-only constructors, `<name>.lisp`. `audio`, `filesystem`, `nfc`, `nfp`, `nvdrv` and `nvnflinger` also have `<name>_types.h` for declarations that lower layers include; keep it free of `service.h`. Service sources build with `-fno-exceptions`, and OpenSSL is the only SSL backend.
+
+Command numbers and names of HLE services come from the declarations described in [ADR 0025](../adr/0025-ipc-declarations-come-from-xspe). CMake writes them as `Service::Xspe` constants under `<build>/generated`.
+
+A service registers an interface and binds the commands it implements by number:
+
+```cpp
+static const HandlerBinding functions[] = {
+    {0, D<&ILibraryService::GetCount>},
+};
+RegisterHandlers(Xspe::nn::example::ILibraryService, functions);
+```
+
+`RegisterHandlers(interface)` alone declares a service with no implemented command, and `RegisterHandlersTipc` does the same for TIPC requests. A command that is declared but not bound is reported as unimplemented under its declared name.
+
+## Constructors
+
+A constructor that only registers commands is declared in the class and filled in by Lisp. The class keeps the prototype:
+
+```cpp
+explicit ILibraryService(Core::System& system_);
+```
+
+The `.lisp` file next to the source describes the body:
+
+```lisp
+(defconstructor "ILibraryService"
+  :namespace "Service::Example"
+  :parameters ("Core::System& system_")
+  :initializers ("ServiceFramework{system_, \"example\"}")
+  (register "nn::example::ILibraryService"
+    (0 (d "GetCount"))))
+```
+
+`(d "Method")` and `(c "Method")` wrap the handler in `D<>` or `C<>`. A plain string binds `&ILibraryService::Method` directly. `register-tipc` binds TIPC requests, and `:table-class` names the owner of a `HandlerBindingTyped` table. `tools/codegen/ctors.py` writes the definitions to `<build>/generated`, and the source ends with `#include "core/hle/service/<name>_ctors.inc"`.
+
+This is opt-in per class. A constructor that does anything besides registering stays in C++, as does one defined inline in a header.
+
+Declarations belong in xspe. To add a command or an interface that it does not declare, extend the patch `.patch/xspe/0002-eglantine-ipc-commands.patch`, which puts them in `src/os/horizon/service/stubs/eglantine.lisp` and renames xspe's placeholder (`CmdN`) commands where Eglantine knows the name:
+
+```lisp
+(defipc-command "nn::example::ILibraryService" 27 "GetCount" :unserved t :nosig t)
+```
+
+Use the interface's name from xspe whenever xspe has the interface. An `eglantine::` name is a stand-in for one that no source names.
+
+Binding a number that no declaration names asserts when the service is created.
+
+For a structure that xspe declares as a type, write `XSPE_LAYOUT(MyType, Service::Xspe::nn::example::MyType);` from `core/hle/service/xspe/types.h` rather than a size literal.
+
+## Result codes
+
+A result code is declared in xspe's `kernel/results.lisp`, which `.patch/xspe/0004-results.patch` adds. Add a `defhos-result` form to the group that the header includes.
+
+## Supervisor calls
+
+SVC numbers, argument types and registers come from xspe. To implement one, define `Kernel::Svc::<Name>`, `<Name>64` and `<Name>64From32` in `src/core/hle/kernel/svc/`; the generated `svc_table.inc` declares them. Correct a wrong declaration with a patch in `.patch/xspe/`, not in `tools/codegen/svc.py`. The enumerations and structures those calls use are in xspe's `kernel/types.lisp`, which `.patch/xspe/0003-kernel-types.patch` adds.

@@ -14,6 +14,9 @@ import tempfile
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "tools/nx2"))
+import switches
+
 REPO = Path(__file__).resolve().parents[4]
 DATA_DIRS = ("nand", "sdmc", "load", "dump", "tas")
 WINDOWS = sys.platform == "win32"
@@ -312,7 +315,8 @@ def main():
     for item in args.env:
         name, _, value = item.partition("=")
         env[name] = value
-    emulator = [str(binary), "-g", str(Path(args.program).expanduser().resolve())]
+    env, settings = switches.split(env)
+    emulator = [str(binary), *settings, "-g", str(Path(args.program).expanduser().resolve())]
     (out / "command.txt").write_text(" ".join(emulator) + "\n" + "\n".join(args.set + args.env) + "\n")
 
     host.lock()

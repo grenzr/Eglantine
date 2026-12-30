@@ -89,9 +89,6 @@ QString DescribeThread(const std::string& name) {
         return QObject::tr("Guest CPU core %1 (includes guest spin-waits)")
             .arg(QString::fromStdString(name.substr(8)));
     }
-    if (name == "CPUThread") {
-        return QObject::tr("Guest CPU (single core)");
-    }
     if (name == "VulkanWorker") {
         return QObject::tr("Vulkan submit worker");
     }

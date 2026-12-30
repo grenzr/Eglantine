@@ -15,6 +15,7 @@
 #include "common/bit_util.h"
 #include "common/div_ceil.h"
 #include "video_core/textures/decoders.h"
+#include "video_core/engines/maxwell_dma_copy.h"
 
 TEST_CASE("Tiled subrect copies honor reversed pitched rows", "[video_core][texture_swizzle]") {
     using namespace Tegra::Texture;
@@ -312,6 +313,46 @@ TEST_CASE("Texture swizzle round-trips", "[video_core][textures]") {
             UnswizzleTexture(linear_bytes, tiled_bytes, bpp, width, height, 1, 4, 0, 1, false);
 
             REQUIRE(memcmp(linear_bytes.data(), original.data(), linear) == 0);
+        }
+    }
+}
+
+
+TEST_CASE("Single-line DMA copies exactly the requested pitch and tiled bytes",
+          "[video_core][texture_swizzle]") {
+    constexpr auto gob_byte = [](GPUVAddr linear) {
+        const auto byte = linear % 512;
+        return linear / 512 * 512 + (byte % 16) + ((byte / 16) % 2) * 32 +
+               ((byte / 32) % 2) * 256 + ((byte / 64) % 2) * 16 +
+               ((byte / 128) % 4) * 64;
+    };
+    std::array<u8, 1536> source{};
+    for (size_t i = 0; i < source.size(); ++i) {
+        source[i] = static_cast<u8>(i * 17 + i / 16);
+    }
+    for (bool source_pitch : {false, true}) {
+        for (u32 source_offset : {0, 1, 7, 15, 16, 31, 499, 503, 511}) {
+            for (u32 destination_offset : {0, 1, 7, 15, 16, 31, 499, 503, 511}) {
+                for (u32 length : {0, 1, 5, 16, 17, 33, 511, 515}) {
+                    std::array<u8, 1536> actual{}, expected{};
+                    actual.fill(0xaa);
+                    expected.fill(0xaa);
+                    for (u32 i = 0; i < length; ++i) {
+                        const auto from = source_pitch ? source_offset + i
+                                                       : gob_byte(source_offset + i);
+                        const auto to = source_pitch ? gob_byte(destination_offset + i)
+                                                     : destination_offset + i;
+                        expected[to] = source[from];
+                    }
+                    Tegra::DMA::CopyLinearTiledRange(
+                        source_offset, destination_offset, length, source_pitch,
+                        [&](GPUVAddr from, GPUVAddr to, u32 count) {
+                            std::memcpy(actual.data() + to, source.data() + from, count);
+                        });
+                    CAPTURE(source_pitch, source_offset, destination_offset, length);
+                    REQUIRE(actual == expected);
+                }
+            }
         }
     }
 }

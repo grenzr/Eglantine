@@ -115,6 +115,22 @@ Result SetMemoryAttribute(Core::System& system, u64 address, u64 size, u32 mask,
                                            static_cast<KMemoryAttribute>(attr)));
 }
 
+Result SetGpuMemoryAttribute(Core::System& system, u64 address, u64 size, u32 mask, u32 attr) {
+    constexpr u32 SupportedMask = static_cast<u32>(MemoryAttribute::GpuAccessible);
+
+    R_UNLESS(Common::IsAligned(address, PageSize), ResultInvalidAddress);
+    R_UNLESS(size != 0 && Common::IsAligned(size, PageSize), ResultInvalidSize);
+    R_UNLESS((attr & ~mask) == 0 && ((mask | attr) & ~SupportedMask) == 0,
+             ResultInvalidCombination);
+
+    auto& page_table = GetCurrentProcess(system.Kernel()).GetPageTable();
+    R_UNLESS(address + size > address && page_table.Contains(address, size),
+             ResultInvalidCurrentMemory);
+
+    R_RETURN(page_table.SetMemoryAttribute(address, size, static_cast<KMemoryAttribute>(mask),
+                                           static_cast<KMemoryAttribute>(attr)));
+}
+
 Result MapMemory(Core::System& system, u64 dst_addr, u64 src_addr, u64 size) {
     LOG_TRACE(Kernel_SVC, "called, dst_addr={:#x}, src_addr={:#x}, size={:#x}", dst_addr,
               src_addr, size);
@@ -153,6 +169,11 @@ Result SetMemoryAttribute64(Core::System& system, uint64_t address, uint64_t siz
     R_RETURN(SetMemoryAttribute(system, address, size, mask, attr));
 }
 
+Result SetGpuMemoryAttribute64(Core::System& system, uint64_t address, uint64_t size, uint32_t mask,
+                                        uint32_t attr) {
+    R_RETURN(SetGpuMemoryAttribute(system, address, size, mask, attr));
+}
+
 Result MapMemory64(Core::System& system, uint64_t dst_address, uint64_t src_address,
                    uint64_t size) {
     R_RETURN(MapMemory(system, dst_address, src_address, size));
@@ -171,6 +192,11 @@ Result SetMemoryPermission64From32(Core::System& system, uint32_t address, uint3
 Result SetMemoryAttribute64From32(Core::System& system, uint32_t address, uint32_t size,
                                   uint32_t mask, uint32_t attr) {
     R_RETURN(SetMemoryAttribute(system, address, size, mask, attr));
+}
+
+Result SetGpuMemoryAttribute64From32(Core::System& system, uint32_t address, uint32_t size, uint32_t mask,
+                                        uint32_t attr) {
+    R_RETURN(SetGpuMemoryAttribute(system, address, size, mask, attr));
 }
 
 Result MapMemory64From32(Core::System& system, uint32_t dst_address, uint32_t src_address,

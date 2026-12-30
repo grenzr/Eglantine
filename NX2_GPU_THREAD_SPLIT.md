@@ -54,8 +54,8 @@ heavy courses needs work on more than one core.
 
 ## Status (2026-10-29)
 
-Stages 1-3 are in (babd395, `gpu_split.h`), off by default: `EDEN_NX2_SPLIT=1` runs engine methods
-on the back, `EDEN_NX2_SPLIT=2` also runs the 3D and compute macros on the front against register
+Stages 1-3 are in (babd395, `gpu_split.h`), off by default: `--set EDEN_NX2_SPLIT=1` runs engine methods
+on the back, `--set EDEN_NX2_SPLIT=2` also runs the 3D and compute macros on the front against register
 copies. Measured in title 1 (NX2_NOTES rows 142-144): ~44,000 draws a second on one thread, ~47,400
 with stage 2, 50,000-66,500 with stage 3. The front waits ~4,000-5,000 times a second (semaphore
 acquires, MME DMA reads); the back still spends ~200 ms a second outside its zones (ring dispatch,

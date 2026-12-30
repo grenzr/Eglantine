@@ -4,18 +4,34 @@
 import QtQuick
 
 SettingsPage {
-    spacing: 12
+    spacing: theme.contentPadding
 
     SettingsCard {
-        title: qsTr("Advanced Graphics Settings")
+        visible: page.accuracyRows.length > 0
+        title: qsTr("Accuracy & Synchronization")
 
-        Repeater {
-            model: page.rows
-            delegate: SettingRow {
-                required property var modelData
-                row: modelData
-            }
-        }
+        SettingsRows { model: page.accuracyRows }
+    }
+
+    SettingsCard {
+        visible: page.textureRows.length > 0
+        title: qsTr("Textures & Filtering")
+
+        SettingsRows { model: page.textureRows }
+    }
+
+    SettingsCard {
+        visible: page.videoRows.length > 0
+        title: qsTr("Video & Frame Pacing")
+
+        SettingsRows { model: page.videoRows }
+    }
+
+    SettingsCard {
+        visible: page.vramRows.length > 0
+        title: qsTr("VRAM & Compatibility")
+
+        SettingsRows { model: page.vramRows }
     }
 
     Item {

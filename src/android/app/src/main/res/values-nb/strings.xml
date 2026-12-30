@@ -58,8 +58,6 @@
 
     <string name="use_sync_core">Synkroniser kjernespeed</string>
     <string name="use_sync_core_description">Synkroniser kjernens hastighet med maksimal hastighetsprosent for å forbedre ytelsen uten å endre spillets faktiske hastighet.</string>
-    <string name="cpuopt_unsafe_host_mmu">Aktiver verts-MMU-emulering</string>
-    <string name="cpuopt_unsafe_host_mmu_description">Denne optimaliseringen fremskynder minnetilgang av gjesteprogrammet. Hvis aktivert, utføres gjestens minnelesing/skriving direkte i minnet og bruker vertens MMU. Deaktivering tvinger alle minnetilganger til å bruke programvarebasert MMU-emulering.</string>
     <!-- NVDEC Emulation -->
     <string name="nvdec_emulation">NVDEC-emulering</string>
     <string name="nvdec_emulation_none">Ingen</string>
@@ -296,7 +294,6 @@
     <string name="frame_limit_enable_description">Begrenser emuleringshastigheten til en spesifisert prosentandel av normal hastighet.</string>
     <string name="frame_limit_slider">Hastighetsbegrensning i prosent</string>
     <string name="frame_limit_slider_description">Angir prosentandelen som skal begrense emuleringshastigheten. 100 % er normal hastighet. Høyere eller lavere verdier vil øke eller redusere hastighetsgrensen.</string>
-    <string name="cpu_accuracy">CPU-nøyaktighet</string>
     <!-- System settings strings -->
     <string name="device_name">Enhetsnavn</string>
     <string name="use_docked_mode">Dokket modus</string>
@@ -309,9 +306,6 @@
     <string name="use_custom_rtc_description">Gjør det mulig å stille inn en egendefinert sanntidsklokke separat fra den gjeldende systemtiden.</string>
     <string name="set_custom_rtc">Angi tilpasset RTC</string>
 
-    <string name="custom_cpu_ticks">Egendefinerte CPU-takter</string>
-    <string name="custom_cpu_ticks_description">Angi en egendefinert verdi for CPU-takter. Høyere verdier kan øke ytelsen, men kan også føre til at spret fryser. Et område på 77–21000 anbefales.</string>
-    <string name="cpu_ticks">Takter</string>
     <string name="memory_layout">Minneoppsett</string>
     <string name="memory_layout_description">(EKSPERIMENTELL) Endre det emulerte minneoppsettet. Denne innstillingen øker ikke ytelsen, men kan hjelpe spill som bruker høy oppløsning via mods. Ikke bruk på telefoner med 8GB RAM eller mindre.</string>
 
@@ -373,7 +367,6 @@
     <string name="renderer_api">API</string>
     <string name="renderer_debug">Grafikkfeilsøking</string>
     <string name="renderer_debug_description">Setter grafikk-API i feilsøkingsmodus</string>
-    <string name="fastmem">Raskt minne</string>
 
     <string name="log">Logging</string>
     <string name="flush_by_line">Tøm feilsøkingslogger per linje</string>
@@ -589,9 +582,6 @@
     <string name="ratio_stretch">Strekk til vindu</string>
 
     <!-- CPU Accuracy -->
-    <string name="cpu_accuracy_accurate">Nøyaktig</string>
-    <string name="cpu_accuracy_unsafe">Utrygt</string>
-    <string name="cpu_accuracy_paranoid">Paranoid (Langsom)</string>
     <!-- Gamepad Buttons -->
     <string name="gamepad_d_pad">D-pad</string>
     <string name="gamepad_left_stick">Venstre spak</string>

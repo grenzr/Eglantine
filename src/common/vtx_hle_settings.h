@@ -30,7 +30,6 @@ struct PathQuery {
     bool game_running{};
     bool running_hle{};
     GraphicsPath selected{GraphicsPath::Emulated};
-    bool vulkan{true};
     bool switch2_program{true};
     const char* environment{};
 };

@@ -15,8 +15,8 @@
 #include "core/frontend/emu_window.h"
 #include "core/frontend/graphics_context.h"
 #include "core/hle/kernel/kernel.h"
-#include "core/hle/service/am/applet_manager.h"
-#include "core/hle/service/filesystem/filesystem.h"
+#include "core/hle/service/am.h"
+#include "core/hle/service/filesystem.h"
 #include "tests/core/system_test_context.h"
 #include "tests/temp_path.h"
 

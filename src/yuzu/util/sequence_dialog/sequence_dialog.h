@@ -3,12 +3,16 @@
 
 #pragma once
 
-#include <QDialog>
+#include <QKeySequence>
+#include <QString>
+#include "yuzu/util/qml_dialog.h"
 
-class QKeySequenceEdit;
+class QCloseEvent;
 
-class SequenceDialog : public QDialog {
+class SequenceDialog : public QmlDialog {
     Q_OBJECT
+
+    Q_PROPERTY(QString sequenceText READ sequenceText NOTIFY sequenceChanged)
 
 public:
     explicit SequenceDialog(QWidget* parent = nullptr);
@@ -17,7 +21,15 @@ public:
     QKeySequence GetSequence() const;
     void closeEvent(QCloseEvent*) override;
 
+    [[nodiscard]] QString sequenceText() const;
+
+    Q_INVOKABLE bool capture(int key, int modifiers, const QString& text);
+
+signals:
+    void sequenceChanged();
+
 private:
-    QKeySequenceEdit* key_sequence;
     bool focusNextPrevChild(bool next) override;
+
+    QKeySequence sequence;
 };

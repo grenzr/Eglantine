@@ -6,7 +6,7 @@
 #include <span>
 
 #include "audio_core/renderer/system.h"
-#include "core/hle/service/audio/errors.h"
+#include "core/hle/service/audio_types.h"
 
 namespace Core {
 class System;

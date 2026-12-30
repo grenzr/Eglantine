@@ -66,7 +66,7 @@ package.
 `Vulkan::Device` enables buffer device address and host memory import only
 when NVN HLE resolves on. The shared fixture's `HeadlessVulkanOptions` lets a
 test choose `nvn_hle`, `graphics_path` and `nvn_pipeline_library` without the
-environment variable; the fixture saves and restores those settings and
+switch; the fixture saves and restores those settings and
 `EDEN_NX2_NVN_HLE` around the device lifetime. Tests that need raw-global,
 buffer device address or host import pass `.nvn_hle = true`, so a plain run
 covers them; the GPL emulated-path test pins `.graphics_path = Emulated`.
@@ -75,7 +75,7 @@ Run both modes and report each:
 
 ```sh
 ./build/bin/tests "[nvn]"
-EDEN_NX2_NVN_HLE=1 ./build/bin/tests "[nvn]"
+./build/bin/tests --set EDEN_NX2_NVN_HLE=1 "[nvn]"
 ```
 
 ## Linux and Windows
@@ -253,7 +253,7 @@ GPU and vendor notes:
 | Sparse-capable hardware | Sparse tests require sparse residency images and may require a sparse graphics queue or native BC6H sparse residency |
 | Device without native BCn | Some block-view tests skip when native BC4 images or BCn encoders are unavailable |
 
-Settings and environment variables that change what is exercised:
+Settings and switches that change what is exercised (`EDEN_TEST_*` and `EDEN_NVN_*` harness inputs are environment variables; the emulator's own switches go to `tests` as `--set NAME=value`):
 
 - `EDEN_NX2_NVN_HLE`: overrides `graphics_path`; any value except `0` enables HLE.
   The shared fixture saves, clears and restores it for tests that pass an

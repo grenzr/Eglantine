@@ -7,4 +7,5 @@
 
 extern "C" {
 #include <scarletnx/snx_recompiler.h>
+#include "common/cpu/arm/exec.h"
 }

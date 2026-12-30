@@ -399,7 +399,6 @@ struct Info {
     bool raw_global_last_hit{};
     bool raw_global_store_alias{};
     bool uses_atomic_image_u32{};
-    bool uses_shadow_lod{};
     bool uses_rescaling_uniform{};
     bool uses_cbuf_indirect{};
     bool uses_render_area{};
@@ -420,7 +419,6 @@ struct Info {
     bool requires_layer_emulation{};
     IR::Attribute emulated_layer{};
 
-    u32 used_clip_distances{};
 
     boost::container::static_vector<ConstantBufferDescriptor, MAX_CBUFS>
         constant_buffer_descriptors;

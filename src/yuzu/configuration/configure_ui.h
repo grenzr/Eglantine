@@ -28,6 +28,9 @@ class ConfigureUi : public ConfigurationShared::QmlTab {
     Q_PROPERTY(QVariantList themeOptions READ themeOptions CONSTANT)
     Q_PROPERTY(int currentThemeIndex READ currentThemeIndex WRITE setCurrentThemeIndex NOTIFY
                    currentThemeIndexChanged)
+    Q_PROPERTY(bool showCustomTitleBar READ showCustomTitleBar CONSTANT)
+    Q_PROPERTY(bool customWindowDecoration READ customWindowDecoration
+                   WRITE setCustomWindowDecoration NOTIFY customWindowDecorationChanged)
     Q_PROPERTY(bool showSessionTimer READ showSessionTimer WRITE setShowSessionTimer NOTIFY
                    showSessionTimerChanged)
     Q_PROPERTY(bool showAddOns READ showAddOns WRITE setShowAddOns NOTIFY showAddOnsChanged)
@@ -35,6 +38,8 @@ class ConfigureUi : public ConfigurationShared::QmlTab {
     Q_PROPERTY(bool showTypes READ showTypes WRITE setShowTypes NOTIFY showTypesChanged)
     Q_PROPERTY(bool showPlayTime READ showPlayTime WRITE setShowPlayTime NOTIFY showPlayTimeChanged)
     Q_PROPERTY(bool showPath READ showPath WRITE setShowPath NOTIFY showPathChanged)
+    Q_PROPERTY(bool cacheGameList READ cacheGameList WRITE setCacheGameList
+                   NOTIFY cacheGameListChanged)
     Q_PROPERTY(QVariantList folderIconSizeOptions READ folderIconSizeOptions CONSTANT)
     Q_PROPERTY(int currentFolderIconSizeIndex READ currentFolderIconSizeIndex
                    WRITE setCurrentFolderIconSizeIndex NOTIFY currentFolderIconSizeIndexChanged)
@@ -78,6 +83,11 @@ public:
         return current_theme_index_;
     }
     void setCurrentThemeIndex(int index);
+    [[nodiscard]] bool showCustomTitleBar() const;
+    [[nodiscard]] bool customWindowDecoration() const {
+        return custom_window_decoration_;
+    }
+    void setCustomWindowDecoration(bool enabled);
     [[nodiscard]] bool showSessionTimer() const {
         return show_session_timer_;
     }
@@ -102,6 +112,10 @@ public:
         return show_path_;
     }
     void setShowPath(bool enabled);
+    [[nodiscard]] bool cacheGameList() const {
+        return cache_game_list_;
+    }
+    void setCacheGameList(bool enabled);
     [[nodiscard]] QVariantList folderIconSizeOptions() const {
         return folder_icon_size_options_;
     }
@@ -155,17 +169,20 @@ public:
     Q_INVOKABLE void selectRow2(int option_index);
     Q_INVOKABLE void setPerfOverlayLayout(const QString& layout);
     Q_INVOKABLE void browseScreenshotPath();
+    Q_INVOKABLE void resetMetadataCache();
 
 signals:
     void LanguageChanged(const QString& locale);
     void currentLanguageIndexChanged();
     void currentThemeIndexChanged();
+    void customWindowDecorationChanged();
     void showSessionTimerChanged();
     void showAddOnsChanged();
     void showSizeChanged();
     void showTypesChanged();
     void showPlayTimeChanged();
     void showPathChanged();
+    void cacheGameListChanged();
     void currentFolderIconSizeIndexChanged();
     void rowOptionsChanged();
     void overlayItemsChanged();
@@ -178,10 +195,10 @@ signals:
 private:
     void InitializeLanguageComboBox();
     void InitializeOptions();
+    void RegisterSearchItems();
     void RebuildRowOptions();
     void RebuildOverlayItems();
     void UpdateWidthText();
-    void RequestGameListUpdate();
 
     Core::System& system;
     QStringList language_locales_;
@@ -203,12 +220,14 @@ private:
 
     int current_language_index_{-1};
     int current_theme_index_{-1};
+    bool custom_window_decoration_{true};
     bool show_session_timer_{};
     bool show_add_ons_{};
     bool show_size_{};
     bool show_types_{};
     bool show_play_time_{};
     bool show_path_{};
+    bool cache_game_list_{};
     int current_folder_icon_size_index_{-1};
     int row1_text_id_{};
     int row2_text_id_{};

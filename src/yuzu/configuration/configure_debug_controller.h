@@ -3,10 +3,7 @@
 
 #pragma once
 
-#include <memory>
 #include <QDialog>
-
-class QPushButton;
 
 class ConfigureInputPlayer;
 
@@ -18,10 +15,6 @@ class HIDCore;
 
 namespace InputCommon {
 class InputSubsystem;
-}
-
-namespace Ui {
-class ConfigureDebugController;
 }
 
 class ConfigureDebugController : public QDialog {
@@ -37,9 +30,6 @@ public:
 
 private:
     void changeEvent(QEvent* event) override;
-    void RetranslateUI();
-
-    std::unique_ptr<Ui::ConfigureDebugController> ui;
 
     ConfigureInputPlayer* debug_controller;
 };

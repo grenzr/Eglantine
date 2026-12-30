@@ -30,6 +30,7 @@
 #include "common/logging.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
+#include "common/switches.h"
 #include "core/perf_stats.h"
 #include "video_core/game_frame_size.h"
 #include "video_core/nvn/nvn_types.h"
@@ -517,6 +518,12 @@ public:
     void HostUploadRanges(std::span<const MirrorUploadSpan> ranges) override {
         UploadRanges(ranges);
     }
+    SplitMirror HostSplitMirror(Pool& pool, u64 offset, u64 size) override {
+        return FindSplitMirror(pool, offset, size);
+    }
+    void HostKeepSplitMirrors(std::span<const MirrorUploadSpan> ranges) override {
+        KeepSplitMirrors(ranges);
+    }
     bool HostMirrorNeedsUpload(Pool& pool, u64 offset, u64 size) override {
         return MirrorNeedsUpload(pool, offset, size);
     }
@@ -536,7 +543,9 @@ public:
         ClearPrefetchedConditions(true);
         host_barrier_needed = true;
         flight.raw_writes = true;
+        impl.split_raw_seq = flight.seq;
         if (!written_through) {
+            impl.split_raw_unaliased_seq = flight.seq;
             flight.raw_writes_unaliased = true;
         }
         impl.uniform_snapshots.NoteRawWrite(impl.raw_table.generation, impl.raw_table.entries,
@@ -923,6 +932,9 @@ private:
     bool MirrorHasPendingGpuWrites(Pool& pool, u64 offset, u64 size);
     u64 GuestPageHash(const Pool& pool, u64 page) const;
     bool MirrorTakeCpuWrites(Pool& pool);
+    SplitMirror FindSplitMirror(Pool& pool, u64 offset, u64 size);
+    void KeepSplitMirrors(std::span<const MirrorUploadSpan> ranges);
+    [[nodiscard]] static bool SplitPageCurrent(const Pool& pool, const Pool::MirrorPage& page);
     MirrorWriteCoverage MirrorPageWrites(Pool& pool, u64 page, MirrorWriteCursor& writes);
     void NotePoolWrite(Pool& pool, u64 offset, u64 size, bool invalidate_mirror = true,
                        u64 row_bytes = 0, u64 row_stride = 0, u32 row_count = 0,
@@ -1311,6 +1323,7 @@ void Recorder::Abort() {
     }
     for (const auto& storage : flight.touched) {
         storage->current_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        ++storage->content_gen;
         impl.NoteBindlessLayoutDirty(*storage);
     }
     impl.ErasePendingPoolWritesForSeq(flight.seq);
@@ -1446,10 +1459,14 @@ void Recorder::PrepareImagesSpan(std::span<const std::pair<Storage*, VkImageLayo
             (barrier.dstAccessMask == ALL_ACCESS) ? ALL_STAGES : ImageLayoutStages(barrier.newLayout);
     }
     for (const auto& [storage, layout] : images) {
-        if (note_writes && track_writes && (layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL ||
-                             layout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL ||
-                             layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL ||
-                             layout == VK_IMAGE_LAYOUT_GENERAL)) {
+        const bool writable = layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL ||
+                              layout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL ||
+                              layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL ||
+                              layout == VK_IMAGE_LAYOUT_GENERAL;
+        if (writable) {
+            ++storage->content_gen;
+        }
+        if (note_writes && track_writes && writable) {
             NoteGpuWrite(*storage);
         }
         if (Storage* const twin = eye_mirror_layouts ? storage->eye.get() : nullptr;
@@ -1633,6 +1650,70 @@ u64 Recorder::GuestPageHash(const Pool& pool, u64 page) const {
 
 bool Recorder::MirrorTakeCpuWrites(Pool& pool) {
     return impl.TakePoolCpuWrites(pool);
+}
+
+bool Recorder::SplitPageCurrent(const Pool& pool, const Pool::MirrorPage& page) {
+    return page.valid && page.trusted &&
+           (pool.raw_written_through ? page.raw_epoch >= pool.split_raw_epoch_unaliased_seen
+                                     : page.raw_epoch == pool.split_raw_epoch_seen);
+}
+
+SplitMirror Recorder::FindSplitMirror(Pool& pool, u64 offset, u64 size) {
+    if (pool.split_runs.empty() || !pool.buffer_in_vram || pool.mirror_pages.empty() ||
+        size == 0 || offset >= pool.size || size > pool.size - offset ||
+        pool.pending.load(std::memory_order_acquire)) {
+        return SplitMirror::Unfit;
+    }
+    if ((pool.raw_written_through ? impl.split_raw_unaliased_seq : impl.split_raw_seq) >
+        impl.completed_seq.load(std::memory_order_acquire)) {
+        return SplitMirror::Unfit;
+    }
+    const std::pair<u64, u64> check{flight.seq, impl.split_mirror_pass};
+    if (pool.split_checked != check) {
+        if (!MirrorTakeCpuWrites(pool) || pool.mirror_track == 0) {
+            return SplitMirror::Unfit;
+        }
+        pool.split_checked = check;
+    }
+    const u64 first = offset / Pool::MIRROR_PAGE;
+    const u64 last = (offset + size - 1) / Pool::MIRROR_PAGE;
+    const u64 present = impl.stats.presents.load(std::memory_order_relaxed);
+    bool current = true;
+    for (u64 index = first; index <= last; ++index) {
+        const size_t page = static_cast<size_t>(index);
+        if (SplitPageCurrent(pool, pool.mirror_pages[page])) {
+            continue;
+        }
+        if (!pool.mirror_heat.empty() && pool.mirror_heat[page].Rests(present)) {
+            return SplitMirror::Unfit;
+        }
+        current = false;
+    }
+    return current ? SplitMirror::Current : SplitMirror::Stale;
+}
+
+void Recorder::KeepSplitMirrors(std::span<const MirrorUploadSpan> ranges) {
+    ++impl.split_mirror_pass;
+    if (ranges.empty()) {
+        return;
+    }
+    const u64 present = impl.stats.presents.load(std::memory_order_relaxed);
+    for (const MirrorUploadSpan& range : ranges) {
+        Pool& pool = *range.pool;
+        impl.NoteUse(pool, flight.seq);
+        MirrorTakeCpuWrites(pool);
+        pool.mirror_heat.resize(pool.mirror_pages.size());
+        const u64 end = (std::min)(range.offset + range.size, pool.size);
+        for (u64 index = range.offset / Pool::MIRROR_PAGE; index * Pool::MIRROR_PAGE < end;
+             ++index) {
+            const size_t page = static_cast<size_t>(index);
+            if (page < pool.mirror_pages.size() &&
+                !SplitPageCurrent(pool, pool.mirror_pages[page])) {
+                pool.mirror_heat[page].NoteUpload(present);
+            }
+        }
+    }
+    UploadRanges(ranges);
 }
 
 MirrorWriteCoverage Recorder::MirrorPageWrites(Pool& pool, u64 page, MirrorWriteCursor& writes) {
@@ -1844,11 +1925,15 @@ bool Recorder::CollectMirrorUploadParts(Pool& pool, u64 offset, u64 size,
         const bool hash_fresh =
             page.hash_valid && (!pool.raw_mirror_enabled || !pool.split_runs.empty() || !tracked ||
                                 page.raw_epoch == impl.mirror_raw_write_epoch);
-        ++hashed;
-        const u64 hash = GuestPageHash(pool, index);
-        const bool changed = !page.valid || !hash_fresh || page.hash != hash;
-        page.hash = hash;
-        page.hash_valid = true;
+        const bool gpu_copy_only = !page.valid && !pool.split_runs.empty();
+        bool changed = true;
+        if (!gpu_copy_only) {
+            ++hashed;
+            const u64 hash = GuestPageHash(pool, index);
+            changed = !page.valid || !hash_fresh || page.hash != hash;
+            page.hash = hash;
+        }
+        page.hash_valid = !gpu_copy_only;
         page.valid = true;
         page.checked = stamp;
         page.raw_epoch =
@@ -2529,7 +2614,7 @@ std::optional<u64> GuestSignatureOf(Context::Impl& impl, const Storage& s) {
 
 bool LegacyFirstUpload() {
     static const bool legacy = [] {
-        const char* value = std::getenv("EDEN_NX2_NVN_LEGACY_FIRST_UPLOAD");
+        const char* value = Common::Switch::Get("EDEN_NX2_NVN_LEGACY_FIRST_UPLOAD");
         const bool on = value != nullptr && *value != 0 && value[0] != '0';
         if (on) {
             LOG_INFO(Render_Vulkan, "[nvn] EDEN_NX2_NVN_LEGACY_FIRST_UPLOAD: overlapping GPU "
@@ -2949,7 +3034,7 @@ void Recorder::MakeNativeCurrent(Storage& s, const char* why) {
         return;
     }
     static const bool rescale_trace = [] {
-        const char* const value = std::getenv("EDEN_NX2_RESCALE_TRACE");
+        const char* const value = Common::Switch::Get("EDEN_NX2_RESCALE_TRACE");
         return value != nullptr && value[0] == '1';
     }();
     if (rescale_trace) [[unlikely]] {
@@ -4819,6 +4904,7 @@ void Recorder::FinishStandinUpgrade() {
     s.image = std::move(target.image);
     ++s.image_gen;
     s.current_layout = target.current_layout;
+    ++s.content_gen;
     s.device_local = target.device_local;
     s.vram_bytes = target.vram_bytes;
     if (s.cached) {
@@ -8928,7 +9014,7 @@ void Recorder::RecordHeadset(Storage& guest, Storage& left, const PixelRect& lef
     // twice the eye's width, then halved, so each eye pixel averages the game's pixels instead of
     // bilinear-sampling a few of them, which shimmers and stripes fine detail.)
     static const bool headset_filter = [] {
-        const char* const value = std::getenv("EDEN_VR_HEADSET_FILTER");
+        const char* const value = Common::Switch::Get("EDEN_VR_HEADSET_FILTER");
         return value != nullptr && value[0] == '1';
     }();
     const bool wide_blit = headset_filter && pair &&
@@ -9690,17 +9776,17 @@ bool Recorder::RecordPresent(Texture& texture, Frame*& window, std::vector<Frame
     };
     static const CaptureSchedule schedule = [] {
         CaptureSchedule result;
-        if (const char* every = std::getenv("EDEN_NX2_FRAME_CAPTURE_EVERY"); every != nullptr) {
+        if (const char* every = Common::Switch::Get("EDEN_NX2_FRAME_CAPTURE_EVERY"); every != nullptr) {
             result.every = (std::max)(u64{1}, static_cast<u64>(std::strtoull(every, nullptr, 10)));
         }
-        if (const char* range = std::getenv("EDEN_NX2_FRAME_CAPTURE_RANGE"); range != nullptr) {
+        if (const char* range = Common::Switch::Get("EDEN_NX2_FRAME_CAPTURE_RANGE"); range != nullptr) {
             char* end = nullptr;
             result.first = std::strtoull(range, &end, 10);
             if (end != nullptr && *end == '-') {
                 result.last = std::strtoull(end + 1, nullptr, 10);
             }
         }
-        if (const char* skips = std::getenv("EDEN_NX2_FRAME_CAPTURE_SKIPS"); skips != nullptr) {
+        if (const char* skips = Common::Switch::Get("EDEN_NX2_FRAME_CAPTURE_SKIPS"); skips != nullptr) {
             result.skip_frames = std::strtoull(skips, nullptr, 10);
         }
         return result;

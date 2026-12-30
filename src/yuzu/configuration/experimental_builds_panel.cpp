@@ -4,28 +4,21 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFileDialog>
-#include <QGroupBox>
-#include <QHBoxLayout>
-#include <QHeaderView>
-#include <QLabel>
-#include <QLineEdit>
 #include <QLocale>
-#include <QMessageBox>
-#include <QProgressDialog>
-#include <QPushButton>
-#include <QTreeWidget>
-#include <QVBoxLayout>
+#include <QVariantMap>
+#include <QWidget>
 #include <QtConcurrent>
+#include "common/switches.h"
 #include "frontend_common/tester_build.h"
 #include "frontend_common/update_installer.h"
 #include "yuzu/configuration/experimental_builds_panel.h"
 #include "yuzu/updater/tester_build_launcher.h"
+#include "yuzu/util/qml_message_box.h"
+#include "yuzu/util/qml_progress_dialog.h"
 
 namespace fs = std::filesystem;
 
 namespace {
-
-constexpr int VisibleRows = 4;
 
 QString PathText(const fs::path& path) {
     return QDir::toNativeSeparators(QString::fromStdString(TesterBuild::PathToUtf8(path)));
@@ -39,100 +32,21 @@ QString Title() {
     return QObject::tr("Experimental Builds");
 }
 
+bool RootSetBySwitch() {
+    const char* const root = Common::Switch::Get("EGLANTINE_TESTER_ROOT");
+    return root != nullptr && *root != '\0';
 }
 
-ExperimentalBuildsPanel::ExperimentalBuildsPanel(QWidget* parent) : QWidget(parent) {
-    m_folder = new QLineEdit;
-    m_browse = new QPushButton(tr("Browse..."));
-    auto* folder_row = new QHBoxLayout;
-    folder_row->addWidget(new QLabel(tr("Folder")));
-    folder_row->addWidget(m_folder, 1);
-    folder_row->addWidget(m_browse);
+}
 
-    m_builds = new QTreeWidget;
-    m_builds->setHeaderLabels({tr("Branch"), tr("Commit"), tr("Built"), tr("Status")});
-    m_builds->setRootIsDecorated(false);
-    m_builds->setSelectionMode(QAbstractItemView::SingleSelection);
-    m_builds->setSelectionBehavior(QAbstractItemView::SelectRows);
-    m_builds->setToolTip(tr("Select a build to launch or delete it."));
-    m_builds->header()->setStretchLastSection(false);
-    m_builds->header()->setSectionResizeMode(0, QHeaderView::Stretch);
-    for (int column = 1; column < 4; ++column) {
-        m_builds->header()->setSectionResizeMode(column, QHeaderView::ResizeToContents);
-    }
-    const int row_height = m_builds->fontMetrics().height() + 8;
-    m_builds->setFixedHeight(m_builds->header()->sizeHint().height() + row_height * VisibleRows +
-                             m_builds->frameWidth() * 2);
-    m_empty = new QLabel(tr("No experimental builds are installed. Build one from Help > Version "
-                            "Manager."));
-    m_empty->setWordWrap(true);
-    m_empty->setEnabled(false);
-
-    m_launch = new QPushButton(tr("Launch"));
-    m_delete_one = new QPushButton(tr("Delete"));
-    m_selection_buttons = new QWidget;
-    auto* selection_row = new QHBoxLayout(m_selection_buttons);
-    selection_row->setContentsMargins(0, 0, 0, 0);
-    selection_row->addWidget(m_launch);
-    selection_row->addWidget(m_delete_one);
-    selection_row->addStretch();
-
-    m_open = new QPushButton(tr("Open Version Manager..."));
-    m_open->setToolTip(tr("Saves the settings and closes this window."));
-    m_delete = new QPushButton(tr("Delete experimental builds"));
-    auto* action_row = new QHBoxLayout;
-    action_row->addWidget(m_open);
-    action_row->addWidget(m_delete);
-    action_row->addStretch();
-
-    auto* builds_group = new QGroupBox(tr("Experimental Builds"));
-    auto* builds_layout = new QVBoxLayout(builds_group);
-    builds_layout->addLayout(folder_row);
-    builds_layout->addWidget(m_builds);
-    builds_layout->addWidget(m_empty);
-    builds_layout->addWidget(m_selection_buttons);
-
-    auto* actions_group = new QGroupBox(tr("Actions"));
-    (new QVBoxLayout(actions_group))->addLayout(action_row);
-
-    auto* layout = new QVBoxLayout(this);
-    layout->setContentsMargins(0, 0, 0, 0);
-    layout->addWidget(builds_group);
-    layout->addWidget(actions_group);
-
-    if (TesterLauncher::IsTesterBuild()) {
-        const auto reason = tr("This is an experimental build and cannot move or delete itself. "
-                               "Start the release build to do that.");
-        for (QWidget* widget : {static_cast<QWidget*>(m_folder), static_cast<QWidget*>(m_browse),
-                                static_cast<QWidget*>(m_delete)}) {
-            widget->setEnabled(false);
-            widget->setToolTip(reason);
-        }
-    } else if (!qEnvironmentVariableIsEmpty("EGLANTINE_TESTER_ROOT")) {
-        const auto reason = tr("Set by the EGLANTINE_TESTER_ROOT environment variable.");
-        for (QWidget* widget : {static_cast<QWidget*>(m_folder), static_cast<QWidget*>(m_browse)}) {
-            widget->setEnabled(false);
-            widget->setToolTip(reason);
-        }
-    }
-
-    connect(m_browse, &QPushButton::clicked, this, &ExperimentalBuildsPanel::Browse);
-    connect(m_folder, &QLineEdit::editingFinished, this,
-            [this] { ChangeFolder(m_folder->text()); });
-    connect(m_open, &QPushButton::clicked, this,
-            &ExperimentalBuildsPanel::OpenVersionManagerRequested);
-    connect(m_delete, &QPushButton::clicked, this, &ExperimentalBuildsPanel::DeleteBuilds);
-    connect(m_builds, &QTreeWidget::itemSelectionChanged, this,
-            &ExperimentalBuildsPanel::UpdateSelectionButtons);
-    connect(m_builds, &QTreeWidget::itemDoubleClicked, this,
-            &ExperimentalBuildsPanel::LaunchSelected);
-    connect(m_launch, &QPushButton::clicked, this, &ExperimentalBuildsPanel::LaunchSelected);
-    connect(m_delete_one, &QPushButton::clicked, this, &ExperimentalBuildsPanel::DeleteSelected);
+ExperimentalBuildsPanel::ExperimentalBuildsPanel(QWidget* owner)
+    : QObject(owner), m_owner{owner}, m_delete_text{tr("Delete experimental builds")} {
     connect(&m_size_watcher, &QFutureWatcher<quint64>::finished, this, [this] {
         const auto size = m_size_watcher.result();
-        m_delete->setText(size == 0 ? tr("Delete experimental builds")
-                                    : tr("Delete experimental builds (%1)")
-                                          .arg(QLocale().formattedDataSize(size)));
+        m_delete_text = size == 0 ? tr("Delete experimental builds")
+                                  : tr("Delete experimental builds (%1)")
+                                        .arg(QLocale().formattedDataSize(size));
+        emit changed();
     });
     Refresh();
 }
@@ -141,44 +55,68 @@ ExperimentalBuildsPanel::~ExperimentalBuildsPanel() {
     m_size_watcher.waitForFinished();
 }
 
+bool ExperimentalBuildsPanel::folderEditable() const {
+    return !TesterLauncher::IsTesterBuild() && !RootSetBySwitch();
+}
+
+QString ExperimentalBuildsPanel::folderToolTip() const {
+    if (TesterLauncher::IsTesterBuild()) {
+        return tr("This is an experimental build and cannot move or delete itself. "
+                  "Start the release build to do that.");
+    }
+    if (RootSetBySwitch()) {
+        return tr("Set by the EGLANTINE_TESTER_ROOT switch.");
+    }
+    return {};
+}
+
+bool ExperimentalBuildsPanel::deleteAllEnabled() const {
+    return !TesterLauncher::IsTesterBuild();
+}
+
+QString ExperimentalBuildsPanel::deleteAllToolTip() const {
+    return TesterLauncher::IsTesterBuild() ? folderToolTip() : QString{};
+}
+
+void ExperimentalBuildsPanel::ResetFolderText(const QString& text) {
+    m_folder = text;
+    emit changed();
+}
+
 void ExperimentalBuildsPanel::Refresh() {
     const auto root = TesterLauncher::Root();
-    m_folder->setText(PathText(root));
+    m_folder = PathText(root);
 
     const auto state = TesterBuild::LoadState(TesterLauncher::StateFile());
     m_installs = root.empty() ? std::vector<TesterBuild::InstallInfo>{}
                               : TesterBuild::ListInstalls(TesterBuild::MakeLayout(root), state);
-    const auto& installs = m_installs;
-    m_builds->clear();
-    for (const auto& install : installs) {
-        auto* item = new QTreeWidgetItem(m_builds);
-        item->setText(0, install.source ? QString::fromStdString(install.source->DisplayName())
-                                        : tr("Unknown branch"));
-        item->setText(1, QString::fromStdString(install.sha.substr(0, 10)));
-        item->setToolTip(1, QString::fromStdString(install.sha));
-        if (install.built_at != 0) {
-            item->setText(2, QLocale().toString(QDateTime::fromSecsSinceEpoch(install.built_at),
-                                                QLocale::ShortFormat));
-        }
+    m_rows.clear();
+    for (const auto& install : m_installs) {
+        QVariantMap row;
+        row.insert(QStringLiteral("branch"),
+                   install.source ? QString::fromStdString(install.source->DisplayName())
+                                  : tr("Unknown branch"));
+        row.insert(QStringLiteral("commit"), QString::fromStdString(install.sha.substr(0, 10)));
+        row.insert(QStringLiteral("commitToolTip"), QString::fromStdString(install.sha));
+        row.insert(QStringLiteral("built"),
+                   install.built_at != 0
+                       ? QLocale().toString(QDateTime::fromSecsSinceEpoch(install.built_at),
+                                            QLocale::ShortFormat)
+                       : QString{});
         const bool current = !state.current_install.empty() &&
                              TesterBuild::PathFromUtf8(state.current_install) == install.dir;
+        QString status;
         if (TesterLauncher::IsRunningInstall(install)) {
-            item->setText(3, tr("Running"));
+            status = tr("Running");
         } else if (current && state.start_tester) {
-            item->setText(3, tr("Starts with Eglantine"));
+            status = tr("Starts with Eglantine");
         }
-        if (current && state.start_tester) {
-            QFont font = item->font(0);
-            font.setBold(true);
-            for (int column = 0; column < 4; ++column) {
-                item->setFont(column, font);
-            }
-        }
+        row.insert(QStringLiteral("status"), status);
+        row.insert(QStringLiteral("bold"), current && state.start_tester);
+        m_rows.push_back(row);
     }
-    m_builds->setVisible(!installs.empty());
-    m_empty->setVisible(installs.empty());
-    m_selection_buttons->setVisible(!installs.empty());
-    UpdateSelectionButtons();
+    m_selected = -1;
+    emit changed();
 
     if (!root.empty()) {
         m_size_watcher.setFuture(
@@ -186,24 +124,30 @@ void ExperimentalBuildsPanel::Refresh() {
     }
 }
 
-void ExperimentalBuildsPanel::Browse() {
-    const auto folder = QFileDialog::getExistingDirectory(this, tr("Folder for experimental builds"),
-                                                          m_folder->text());
+void ExperimentalBuildsPanel::browse() {
+    if (!folderEditable()) {
+        return;
+    }
+    const auto folder =
+        QFileDialog::getExistingDirectory(m_owner, tr("Folder for experimental builds"), m_folder);
     if (!folder.isEmpty()) {
-        ChangeFolder(folder);
+        changeFolder(folder);
     }
 }
 
-void ExperimentalBuildsPanel::ChangeFolder(const QString& folder) {
+void ExperimentalBuildsPanel::changeFolder(const QString& folder) {
+    if (!folderEditable()) {
+        return;
+    }
     const auto old_root = TesterLauncher::Root();
     if (folder.trimmed().isEmpty()) {
-        m_folder->setText(PathText(old_root));
+        ResetFolderText(PathText(old_root));
         return;
     }
     auto new_root = PathOf(folder.trimmed());
     std::error_code ec;
     if (!old_root.empty() && fs::weakly_canonical(new_root, ec) == fs::weakly_canonical(old_root, ec)) {
-        m_folder->setText(PathText(old_root));
+        ResetFolderText(PathText(old_root));
         return;
     }
     if (fs::is_directory(new_root, ec) && !fs::is_empty(new_root, ec) &&
@@ -218,43 +162,46 @@ void ExperimentalBuildsPanel::ChangeFolder(const QString& folder) {
     if (!old_root.empty() && TesterBuild::HasContent(old_layout)) {
         const UpdateInstaller::Lock lock{old_root / "builder.lock"};
         if (!lock.Held()) {
-            QMessageBox::warning(this, Title(),
-                                 tr("An experimental build is being built. Wait until it is done, "
-                                    "then change the folder."));
-            m_folder->setText(PathText(old_root));
+            QmlMessageBox::Warning(m_owner, Title(),
+                                   tr("An experimental build is being built. Wait until it is "
+                                      "done, then change the folder."));
+            ResetFolderText(PathText(old_root));
             return;
         }
 
-        QMessageBox box{QMessageBox::Question, Title(),
-                        tr("%1 already holds experimental builds. What should happen to them?")
-                            .arg(PathText(old_root)),
-                        QMessageBox::NoButton, this};
-        box.setInformativeText(tr("Move takes them to the new folder; the next build compiles "
+        QmlMessageBox box{m_owner, QmlMessageBox::Icon::Question, Title(),
+                          tr("%1 already holds experimental builds. What should happen to them?")
+                              .arg(PathText(old_root))};
+        box.SetInformativeText(tr("Move takes them to the new folder; the next build compiles "
                                   "from scratch. Delete removes them for good."));
-        auto* move = box.addButton(tr("Move"), QMessageBox::AcceptRole);
-        auto* remove = box.addButton(tr("Delete"), QMessageBox::DestructiveRole);
-        box.addButton(QMessageBox::Cancel);
-        box.setDefaultButton(move);
-        box.exec();
+        const int move =
+            box.AddButton(tr("Move"), QmlMessageBox::Role::Accept, QStringLiteral("moveButton"));
+        const int remove = box.AddButton(tr("Delete"), QmlMessageBox::Role::Destructive,
+                                         QStringLiteral("deleteButton"));
+        const int cancel = box.AddButton(tr("Cancel"), QmlMessageBox::Role::Reject,
+                                         QStringLiteral("cancelButton"));
+        box.SetDefaultButton(move);
+        box.SetEscapeButton(cancel);
+        const int choice = box.Exec();
 
-        if (box.clickedButton() == move) {
-            QProgressDialog progress{tr("Moving the experimental builds..."), {}, 0, 0, this};
-            progress.setWindowTitle(Title());
-            progress.setWindowModality(Qt::WindowModal);
-            progress.setMinimumDuration(0);
+        if (choice == move) {
+            QmlProgressDialog progress{m_owner, Title(), tr("Moving the experimental builds..."),
+                                       QString{}, 0, 0};
             QFutureWatcher<std::error_code> watcher;
             connect(&watcher, &QFutureWatcher<std::error_code>::finished, &progress,
-                    &QProgressDialog::reset);
+                    &QmlProgressDialog::Finish);
             watcher.setFuture(QtConcurrent::run([&] {
                 std::error_code move_ec;
                 TesterBuild::MoveRoot(old_layout, new_layout, state, move_ec);
                 return move_ec;
             }));
-            progress.exec();
+            if (!watcher.isFinished()) {
+                progress.exec();
+            }
             watcher.waitForFinished();
             if (const auto move_ec = watcher.result()) {
-                QMessageBox::warning(
-                    this, Title(),
+                QmlMessageBox::Warning(
+                    m_owner, Title(),
                     move_ec == std::errc::file_exists
                         ? tr("%1 already has files of the same names. Choose an empty folder.")
                               .arg(PathText(new_root))
@@ -262,11 +209,11 @@ void ExperimentalBuildsPanel::ChangeFolder(const QString& folder) {
                              "already be in %2.")
                               .arg(QString::fromStdString(move_ec.message()), PathText(new_root)));
                 if (move_ec == std::errc::file_exists) {
-                    m_folder->setText(PathText(old_root));
+                    ResetFolderText(PathText(old_root));
                     return;
                 }
             }
-        } else if (box.clickedButton() == remove) {
+        } else if (choice == remove) {
             TesterBuild::RemoveAll(old_layout, ec);
             state.built_sha.clear();
             state.current_install.clear();
@@ -274,7 +221,7 @@ void ExperimentalBuildsPanel::ChangeFolder(const QString& folder) {
             state.built_at = 0;
             state.start_tester = false;
         } else {
-            m_folder->setText(PathText(old_root));
+            ResetFolderText(PathText(old_root));
             return;
         }
     }
@@ -284,23 +231,28 @@ void ExperimentalBuildsPanel::ChangeFolder(const QString& folder) {
     const bool is_default = new_root == TesterBuild::DefaultRoot();
     if (!TesterBuild::SaveRootSetting(TesterLauncher::RootSettingFile(),
                                       is_default ? fs::path{} : new_root, save_ec)) {
-        QMessageBox::warning(this, Title(),
-                             tr("Could not save the folder: %1")
-                                 .arg(QString::fromStdString(save_ec.message())));
+        QmlMessageBox::Warning(m_owner, Title(),
+                               tr("Could not save the folder: %1")
+                                   .arg(QString::fromStdString(save_ec.message())));
     }
     Refresh();
 }
 
-void ExperimentalBuildsPanel::DeleteBuilds() {
+void ExperimentalBuildsPanel::openVersionManager() {
+    emit OpenVersionManagerRequested();
+}
+
+void ExperimentalBuildsPanel::deleteBuilds() {
+    if (!deleteAllEnabled()) {
+        return;
+    }
     const auto root = TesterLauncher::Root();
     if (root.empty()) {
         return;
     }
-    if (QMessageBox::question(this, Title(),
-                              tr("Delete all experimental builds and their downloaded tools? The "
-                                 "release build is not affected."),
-                              QMessageBox::Yes | QMessageBox::No, QMessageBox::No) !=
-        QMessageBox::Yes) {
+    if (!QmlMessageBox::Question(m_owner, Title(),
+                                 tr("Delete all experimental builds and their downloaded tools? "
+                                    "The release build is not affected."))) {
         return;
     }
     std::error_code ec;
@@ -316,50 +268,68 @@ void ExperimentalBuildsPanel::DeleteBuilds() {
     TesterBuild::SaveState(TesterLauncher::StateFile(), state, save_ec);
 
     if (!removed) {
-        QMessageBox::warning(this, Title(),
-                             tr("Some files could not be deleted: %1")
-                                 .arg(QString::fromStdString(ec.message())));
+        QmlMessageBox::Warning(m_owner, Title(),
+                               tr("Some files could not be deleted: %1")
+                                   .arg(QString::fromStdString(ec.message())));
     }
     Refresh();
 }
 
-const TesterBuild::InstallInfo* ExperimentalBuildsPanel::SelectedInstall() const {
-    const auto selected = m_builds->selectedItems();
-    if (selected.isEmpty()) {
-        return nullptr;
+void ExperimentalBuildsPanel::setSelectedIndex(int index) {
+    if (index < -1 || index >= static_cast<int>(m_installs.size())) {
+        index = -1;
     }
-    const int row = m_builds->indexOfTopLevelItem(selected.front());
-    return row >= 0 && row < static_cast<int>(m_installs.size()) ? &m_installs[row] : nullptr;
+    if (m_selected == index) {
+        return;
+    }
+    m_selected = index;
+    emit changed();
 }
 
-void ExperimentalBuildsPanel::UpdateSelectionButtons() {
+const TesterBuild::InstallInfo* ExperimentalBuildsPanel::SelectedInstall() const {
+    return m_selected >= 0 && m_selected < static_cast<int>(m_installs.size())
+               ? &m_installs[static_cast<size_t>(m_selected)]
+               : nullptr;
+}
+
+QString ExperimentalBuildsPanel::SelectionReason() const {
     const auto* install = SelectedInstall();
-    const bool running = install && TesterLauncher::IsRunningInstall(*install);
-    const QString why = !install   ? tr("Select a build in the list first.")
-                        : running ? tr("This build is running.")
-                                  : QString{};
-    m_launch->setEnabled(install && !running);
-    m_launch->setToolTip(why.isEmpty() ? tr("Saves the settings, closes Eglantine and starts it "
-                                            "again as this build.")
-                                       : why);
-    m_delete_one->setEnabled(install && !running);
-    m_delete_one->setToolTip(why);
+    if (!install) {
+        return tr("Select a build in the list first.");
+    }
+    if (TesterLauncher::IsRunningInstall(*install)) {
+        return tr("This build is running.");
+    }
+    return {};
 }
 
-void ExperimentalBuildsPanel::LaunchSelected() {
+bool ExperimentalBuildsPanel::selectionActionsEnabled() const {
+    return SelectionReason().isEmpty();
+}
+
+QString ExperimentalBuildsPanel::launchToolTip() const {
+    const QString why = SelectionReason();
+    return why.isEmpty()
+               ? tr("Saves the settings, closes Eglantine and starts it again as this build.")
+               : why;
+}
+
+QString ExperimentalBuildsPanel::deleteToolTip() const {
+    return SelectionReason();
+}
+
+void ExperimentalBuildsPanel::launchSelected() {
     const auto* install = SelectedInstall();
     if (!install || TesterLauncher::IsRunningInstall(*install)) {
         return;
     }
-    if (QMessageBox::question(this, tr("Launch"), TesterLauncher::LaunchQuestion(*install),
-                              QMessageBox::Ok | QMessageBox::Cancel,
-                              QMessageBox::Ok) != QMessageBox::Ok) {
+    if (!QmlMessageBox::Confirm(m_owner, tr("Launch"), TesterLauncher::LaunchQuestion(*install))) {
         return;
     }
     emit LaunchRequested(QString::fromStdString(TesterBuild::PathToUtf8(install->dir)));
 }
 
-void ExperimentalBuildsPanel::DeleteSelected() {
+void ExperimentalBuildsPanel::deleteSelected() {
     const auto* install = SelectedInstall();
     if (!install || TesterLauncher::IsRunningInstall(*install)) {
         return;
@@ -367,19 +337,17 @@ void ExperimentalBuildsPanel::DeleteSelected() {
     const auto info = *install;
     const QString name = info.source ? QString::fromStdString(info.source->DisplayName())
                                      : tr("an unknown branch");
-    if (QMessageBox::question(this, tr("Delete"),
-                              tr("Delete the build of %1 at %2?")
-                                  .arg(name, QString::fromStdString(info.sha.substr(0, 10))),
-                              QMessageBox::Yes | QMessageBox::No,
-                              QMessageBox::No) != QMessageBox::Yes) {
+    if (!QmlMessageBox::Question(m_owner, tr("Delete"),
+                                 tr("Delete the build of %1 at %2?")
+                                     .arg(name, QString::fromStdString(info.sha.substr(0, 10))))) {
         return;
     }
     auto state = TesterBuild::LoadState(TesterLauncher::StateFile());
     std::error_code ec;
     if (!TesterBuild::RemoveInstall(state, info, ec)) {
-        QMessageBox::warning(this, tr("Delete"),
-                             tr("Could not delete %1: %2")
-                                 .arg(PathText(info.dir), QString::fromStdString(ec.message())));
+        QmlMessageBox::Warning(m_owner, tr("Delete"),
+                               tr("Could not delete %1: %2")
+                                   .arg(PathText(info.dir), QString::fromStdString(ec.message())));
     } else {
         TesterBuild::SaveState(TesterLauncher::StateFile(), state, ec);
     }

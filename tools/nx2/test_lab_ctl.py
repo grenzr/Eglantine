@@ -39,6 +39,7 @@ def launch_args(diag, **extra):
         "hidden": False,
         "keys": None,
         "env": None,
+        "set": None,
         "max_seconds": 900,
         "binary": "/bin/true",
         "config": None,

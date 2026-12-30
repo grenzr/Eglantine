@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: Copyright 2020 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <QEvent>
+#include <QVBoxLayout>
+
 #include "hid_core/hid_core.h"
-#include "ui_configure_debug_controller.h"
 #include "yuzu/configuration/configure_debug_controller.h"
 #include "yuzu/configuration/configure_input_player.h"
 
@@ -10,19 +12,20 @@ ConfigureDebugController::ConfigureDebugController(QWidget* parent,
                                                    InputCommon::InputSubsystem* input_subsystem,
                                                    InputProfiles* profiles,
                                                    Core::HID::HIDCore& hid_core, bool is_powered_on)
-    : QDialog(parent), ui(std::make_unique<Ui::ConfigureDebugController>()),
+    : QDialog(parent),
       debug_controller(new ConfigureInputPlayer(this, 9, nullptr, input_subsystem, profiles,
                                                 hid_core, is_powered_on, true)) {
-    ui->setupUi(this);
+    setObjectName(QStringLiteral("ConfigureDebugController"));
+    setWindowTitle(tr("Configure Debug Controller"));
+    resize(780, 760);
 
-    ui->controllerLayout->addWidget(debug_controller);
+    debug_controller->SetDialogButtons(ConfigureInputPlayer::DialogButtons::OkCancel);
+    connect(debug_controller, &ConfigureInputPlayer::dialogAccepted, this, &QDialog::accept);
+    connect(debug_controller, &ConfigureInputPlayer::dialogRejected, this, &QDialog::reject);
 
-    connect(ui->clear_all_button, &QPushButton::clicked, this,
-            [this] { debug_controller->ClearAll(); });
-    connect(ui->restore_defaults_button, &QPushButton::clicked, this,
-            [this] { debug_controller->RestoreDefaults(); });
-
-    RetranslateUI();
+    auto* layout = new QVBoxLayout(this);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->addWidget(debug_controller);
 }
 
 ConfigureDebugController::~ConfigureDebugController() = default;
@@ -33,12 +36,7 @@ void ConfigureDebugController::ApplyConfiguration() {
 
 void ConfigureDebugController::changeEvent(QEvent* event) {
     if (event->type() == QEvent::LanguageChange) {
-        RetranslateUI();
+        setWindowTitle(tr("Configure Debug Controller"));
     }
-
     QDialog::changeEvent(event);
-}
-
-void ConfigureDebugController::RetranslateUI() {
-    ui->retranslateUi(this);
 }

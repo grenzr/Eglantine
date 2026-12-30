@@ -1,32 +1,37 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: Copyright 2017 Citra Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <array>
-#include <future>
-#include <QColor>
+#include <QAction>
 #include <QDesktopServices>
 #include <QFutureWatcher>
-#include <QImage>
-#include <QList>
+#include <QIcon>
 #include <QLocale>
 #include <QMenu>
-#include <QMessageBox>
-#include <QMetaType>
+#include <QPixmap>
+#include <QQuickWidget>
 #include <QTime>
 #include <QUrl>
+#include <QVariantMap>
 #include <QtConcurrentRun>
 #include "common/logging.h"
-#include "network/announce_multiplayer_session.h"
-#include "ui_chat_room.h"
-#include "qt_common/game_list/game_list_p.h"
-#include "qt_common/icons.h"
 #include "yuzu/multiplayer/chat_room.h"
 #include "yuzu/multiplayer/message.h"
+#include "yuzu/multiplayer/multiplayer_common.h"
+#include "yuzu/util/qml_dialog.h"
+#include "yuzu/util/qml_menu.h"
+#include "yuzu/util/qml_message_box.h"
 #ifdef ENABLE_WEB_SERVICE
 #include "web_service/web_backend.h"
 #endif
+
+namespace {
 
 class ChatMessage {
 public:
@@ -117,78 +122,13 @@ private:
     QString message;
 };
 
-class PlayerListItem : public QStandardItem {
-public:
-    static const int NicknameRole = Qt::UserRole + 1;
-    static const int UsernameRole = Qt::UserRole + 2;
-    static const int AvatarUrlRole = Qt::UserRole + 3;
-    static const int GameNameRole = Qt::UserRole + 4;
-    static const int GameVersionRole = Qt::UserRole + 5;
+}
 
-    PlayerListItem() = default;
-    explicit PlayerListItem(const std::string& nickname, const std::string& username,
-                            const std::string& avatar_url,
-                            const AnnounceMultiplayerRoom::GameInfo& game_info) {
-        setEditable(false);
-        setData(QString::fromStdString(nickname), NicknameRole);
-        setData(QString::fromStdString(username), UsernameRole);
-        setData(QString::fromStdString(avatar_url), AvatarUrlRole);
-        if (game_info.name.empty()) {
-            setData(QObject::tr("Not playing a game"), GameNameRole);
-        } else {
-            setData(QString::fromStdString(game_info.name), GameNameRole);
-        }
-        setData(QString::fromStdString(game_info.version), GameVersionRole);
-    }
-
-    QVariant data(int role) const override {
-        if (role != Qt::DisplayRole) {
-            return QStandardItem::data(role);
-        }
-        QString name;
-        const QString nickname = data(NicknameRole).toString();
-        const QString username = data(UsernameRole).toString();
-        if (username.isEmpty() || username == nickname) {
-            name = nickname;
-        } else {
-            name = QStringLiteral("%1 (%2)").arg(nickname, username);
-        }
-        const QString version = data(GameVersionRole).toString();
-        QString version_string;
-        if (!version.isEmpty()) {
-            version_string = QStringLiteral("(%1)").arg(version);
-        }
-        return QStringLiteral("%1\n      %2 %3")
-            .arg(name, data(GameNameRole).toString(), version_string);
-    }
-};
-
-ChatRoom::ChatRoom(QWidget* parent) : QWidget(parent), ui(std::make_unique<Ui::ChatRoom>()) {
-    ui->setupUi(this);
-
-
-    player_list = new QStandardItemModel(ui->player_view);
-    ui->player_view->setModel(player_list);
-    ui->player_view->setContextMenuPolicy(Qt::CustomContextMenu);
-    player_list->insertColumns(0, 1);
-    player_list->setHeaderData(0, Qt::Horizontal, tr("Members"));
-
-    ui->chat_history->document()->setMaximumBlockCount(max_chat_lines);
-
-    auto font = ui->chat_history->font();
-    font.setPointSizeF(10);
-    ui->chat_history->setFont(font);
-
+ChatRoom::ChatRoom(QmlDialog* host_) : QObject(host_), host{host_} {
     qRegisterMetaType<Network::ChatEntry>();
     qRegisterMetaType<Network::StatusMessageEntry>();
     qRegisterMetaType<Network::RoomInformation>();
     qRegisterMetaType<Network::RoomMember::State>();
-
-    connect(ui->player_view, &QTreeView::customContextMenuRequested, this,
-            &ChatRoom::PopupContextMenu);
-    connect(ui->chat_message, &QLineEdit::returnPressed, this, &ChatRoom::OnSendChat);
-    connect(ui->chat_message, &QLineEdit::textChanged, this, &ChatRoom::OnChatTextChanged);
-    connect(ui->send_message, &QPushButton::clicked, this, &ChatRoom::OnSendChat);
 }
 
 ChatRoom::~ChatRoom() = default;
@@ -210,21 +150,22 @@ void ChatRoom::SetModPerms(bool is_mod) {
     has_mod_perms = is_mod;
 }
 
-void ChatRoom::RetranslateUi() {
-    ui->retranslateUi(this);
-}
-
 void ChatRoom::Clear() {
-    ui->chat_history->clear();
+    chat_lines.clear();
     block_list.clear();
+    emit chatChanged();
 }
 
 void ChatRoom::AppendStatusMessage(const QString& msg) {
-    ui->chat_history->append(StatusMessage(msg).GetSystemChatMessage());
+    AppendChatMessage(StatusMessage(msg).GetSystemChatMessage());
 }
 
 void ChatRoom::AppendChatMessage(const QString& msg) {
-    ui->chat_history->append(msg);
+    chat_lines.push_back(msg);
+    if (chat_lines.size() > max_chat_lines) {
+        chat_lines.erase(chat_lines.begin(), chat_lines.end() - max_chat_lines);
+    }
+    emit chatChanged();
 }
 
 void ChatRoom::SendModerationRequest(Network::RoomMessageTypes type, const std::string& nickname) {
@@ -246,20 +187,33 @@ bool ChatRoom::ValidateMessage(const std::string& msg) {
     return !msg.empty();
 }
 
-void ChatRoom::OnRoomUpdate(const Network::RoomInformation& info) {
+void ChatRoom::OnRoomUpdate(const Network::RoomInformation&) {
     if (auto room_member = Network::GetRoomMember().lock()) {
         SetPlayerList(room_member->GetMemberInformation());
     }
 }
 
+void ChatRoom::SetEnabled(bool value) {
+    if (enabled != value) {
+        enabled = value;
+        emit enabledChanged();
+    }
+}
+
 void ChatRoom::Disable() {
-    ui->send_message->setDisabled(true);
-    ui->chat_message->setDisabled(true);
+    SetEnabled(false);
 }
 
 void ChatRoom::Enable() {
-    ui->send_message->setEnabled(true);
-    ui->chat_message->setEnabled(true);
+    SetEnabled(true);
+}
+
+void ChatRoom::setMessage(const QString& value) {
+    const QString limited = value.left(static_cast<qsizetype>(Network::MaxMessageSize));
+    if (message_ != limited) {
+        message_ = limited;
+        emit messageChanged();
+    }
 }
 
 void ChatRoom::OnChatReceive(const Network::ChatEntry& chat) {
@@ -287,7 +241,7 @@ void ChatRoom::OnChatReceive(const Network::ChatEntry& chat) {
         if (m.ContainsPing()) {
             emit UserPinged();
         }
-        AppendChatMessage(m.GetPlayerChatMessage(player));
+        AppendChatMessage(m.GetPlayerChatMessage(static_cast<u16>(player)));
     }
 }
 
@@ -321,12 +275,15 @@ void ChatRoom::OnStatusMessageReceive(const Network::StatusMessageEntry& status_
         AppendStatusMessage(message);
 }
 
-void ChatRoom::OnSendChat() {
+void ChatRoom::sendChat() {
+    if (!enabled) {
+        return;
+    }
     if (auto room_member = Network::GetRoomMember().lock()) {
         if (!room_member->IsConnected()) {
             return;
         }
-        auto message = ui->chat_message->text().toStdString();
+        auto message = message_.toStdString();
         if (!ValidateMessage(message)) {
             return;
         }
@@ -346,32 +303,56 @@ void ChatRoom::OnSendChat() {
         auto player = std::distance(members.begin(), it);
         ChatMessage m(chat);
         room_member->SendChatMessage(message);
-        AppendChatMessage(m.GetPlayerChatMessage(player));
-        ui->chat_message->clear();
+        AppendChatMessage(m.GetPlayerChatMessage(static_cast<u16>(player)));
+        setMessage({});
     }
+}
+
+void ChatRoom::RebuildMembers() {
+    members_.clear();
+    members_.reserve(static_cast<qsizetype>(member_entries.size()));
+    for (const auto& member : member_entries) {
+        const QString nickname = QString::fromStdString(member.nickname);
+        const QString username = QString::fromStdString(member.username);
+        const QString name = username.isEmpty() || username == nickname
+                                 ? nickname
+                                 : QStringLiteral("%1 (%2)").arg(nickname, username);
+        const QString version = member.game_version.isEmpty()
+                                    ? QString{}
+                                    : QStringLiteral("(%1)").arg(member.game_version);
+        QString avatar;
+        if (const auto cached = icon_cache.find(member.avatar_url); cached != icon_cache.end()) {
+            avatar = MultiplayerImages::Source(
+                QStringLiteral("avatar/") + QString::fromStdString(member.avatar_url),
+                cached->second);
+        }
+        members_.push_back(QVariantMap{
+            {QStringLiteral("name"), name},
+            {QStringLiteral("game"), QStringLiteral("%1 %2").arg(member.game_name, version)},
+            {QStringLiteral("avatar"), avatar},
+        });
+    }
+    emit membersChanged();
 }
 
 void ChatRoom::UpdateIconDisplay() {
-    for (int row = 0; row < player_list->invisibleRootItem()->rowCount(); ++row) {
-        QStandardItem* item = player_list->invisibleRootItem()->child(row);
-        const std::string avatar_url =
-            item->data(PlayerListItem::AvatarUrlRole).toString().toStdString();
-        if (icon_cache.count(avatar_url)) {
-            item->setData(icon_cache.at(avatar_url), Qt::DecorationRole);
-        } else {
-            item->setData(QtCommon::Icons::Pixmap(QStringLiteral("no_avatar"), 48),
-                          Qt::DecorationRole);
-        }
-    }
+    RebuildMembers();
 }
 
 void ChatRoom::SetPlayerList(const Network::RoomMember::MemberList& member_list) {
-    player_list->removeRows(0, player_list->rowCount());
+    member_entries.clear();
     for (const auto& member : member_list) {
         if (member.nickname.empty())
             continue;
-        QStandardItem* name_item = new PlayerListItem(member.nickname, member.username,
-                                                      member.avatar_url, member.game_info);
+        member_entries.push_back(Member{
+            .nickname = member.nickname,
+            .username = member.username,
+            .avatar_url = member.avatar_url,
+            .game_name = member.game_info.name.empty()
+                             ? QObject::tr("Not playing a game")
+                             : QString::fromStdString(member.game_info.name),
+            .game_version = QString::fromStdString(member.game_info.version),
+        });
 
 #ifdef ENABLE_WEB_SERVICE
         if (!icon_cache.count(member.avatar_url) && !member.avatar_url.empty()) {
@@ -388,6 +369,7 @@ void ChatRoom::SetPlayerList(const Network::RoomMember::MemberList& member_list)
             auto* future_watcher = new QFutureWatcher<std::string>(this);
             connect(future_watcher, &QFutureWatcher<std::string>::finished, this,
                     [this, future_watcher, avatar_url = member.avatar_url] {
+                        future_watcher->deleteLater();
                         const std::string result = future_watcher->result();
                         if (result.empty())
                             return;
@@ -396,35 +378,27 @@ void ChatRoom::SetPlayerList(const Network::RoomMember::MemberList& member_list)
                                                  static_cast<uint>(result.size())))
                             return;
                         icon_cache[avatar_url] =
-                            pixmap.scaled(48, 48, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+                            pixmap.scaled(48, 48, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                                .toImage();
                         UpdateIconDisplay();
                     });
             future_watcher->setFuture(future);
         }
 #endif
-
-        player_list->invisibleRootItem()->appendRow(name_item);
     }
     UpdateIconDisplay();
 }
 
-void ChatRoom::OnChatTextChanged() {
-    if (ui->chat_message->text().length() > static_cast<int>(Network::MaxMessageSize))
-        ui->chat_message->setText(
-            ui->chat_message->text().left(static_cast<int>(Network::MaxMessageSize)));
-}
-
-void ChatRoom::PopupContextMenu(const QPoint& menu_location) {
-    QModelIndex item = ui->player_view->indexAt(menu_location);
-    if (!item.isValid())
+void ChatRoom::openMemberMenu(int row, qreal x, qreal y) {
+    if (row < 0 || row >= static_cast<int>(member_entries.size())) {
         return;
-
-    std::string nickname =
-        player_list->item(item.row())->data(PlayerListItem::NicknameRole).toString().toStdString();
+    }
+    const Member& member = member_entries[static_cast<std::size_t>(row)];
+    const std::string nickname = member.nickname;
+    const QString username = QString::fromStdString(member.username);
 
     QMenu context_menu;
 
-    QString username = player_list->item(item.row())->data(PlayerListItem::UsernameRole).toString();
     if (!username.isEmpty()) {
         QAction* view_profile_action = context_menu.addAction(tr("View Profile"));
         connect(view_profile_action, &QAction::triggered, [username] {
@@ -447,15 +421,13 @@ void ChatRoom::PopupContextMenu(const QPoint& menu_location) {
         connect(block_action, &QAction::triggered, [this, nickname] {
             if (block_list.count(nickname)) {
                 block_list.erase(nickname);
-            } else {
-                QMessageBox::StandardButton result = QMessageBox::question(
-                    this, tr("Block Player"),
-                    tr("When you block a player, you will no longer receive chat messages from "
-                       "them.<br><br>Are you sure you would like to block %1?")
-                        .arg(QString::fromStdString(nickname)),
-                    QMessageBox::Yes | QMessageBox::No);
-                if (result == QMessageBox::Yes)
-                    block_list.emplace(nickname);
+            } else if (QmlMessageBox::Question(
+                           host, tr("Block Player"),
+                           tr("When you block a player, you will no longer receive chat messages "
+                              "from them.<br><br>Are you sure you would like to block %1?")
+                               .arg(QString::fromStdString(nickname)),
+                           true)) {
+                block_list.emplace(nickname);
             }
         });
     }
@@ -467,25 +439,28 @@ void ChatRoom::PopupContextMenu(const QPoint& menu_location) {
         QAction* ban_action = context_menu.addAction(tr("Ban"));
 
         connect(kick_action, &QAction::triggered, [this, nickname] {
-            QMessageBox::StandardButton result =
-                QMessageBox::question(this, tr("Kick Player"),
-                                      tr("Are you sure you would like to <b>kick</b> %1?")
-                                          .arg(QString::fromStdString(nickname)),
-                                      QMessageBox::Yes | QMessageBox::No);
-            if (result == QMessageBox::Yes)
+            if (QmlMessageBox::Question(host, tr("Kick Player"),
+                                        tr("Are you sure you would like to <b>kick</b> %1?")
+                                            .arg(QString::fromStdString(nickname)),
+                                        true)) {
                 SendModerationRequest(Network::IdModKick, nickname);
+            }
         });
         connect(ban_action, &QAction::triggered, [this, nickname] {
-            QMessageBox::StandardButton result = QMessageBox::question(
-                this, tr("Ban Player"),
-                tr("Are you sure you would like to <b>kick and ban</b> %1?\n\nThis would "
-                   "ban both their forum username and their IP address.")
-                    .arg(QString::fromStdString(nickname)),
-                QMessageBox::Yes | QMessageBox::No);
-            if (result == QMessageBox::Yes)
+            if (QmlMessageBox::Question(
+                    host, tr("Ban Player"),
+                    tr("Are you sure you would like to <b>kick and ban</b> %1?\n\nThis would "
+                       "ban both their forum username and their IP address.")
+                        .arg(QString::fromStdString(nickname)),
+                    true)) {
                 SendModerationRequest(Network::IdModBan, nickname);
+            }
         });
     }
 
-    context_menu.exec(ui->player_view->viewport()->mapToGlobal(menu_location));
+    if (context_menu.actions().isEmpty()) {
+        return;
+    }
+    const QPoint local{static_cast<int>(x), static_cast<int>(y)};
+    QmlMenu::Exec(&context_menu, host->View()->mapToGlobal(local), host);
 }

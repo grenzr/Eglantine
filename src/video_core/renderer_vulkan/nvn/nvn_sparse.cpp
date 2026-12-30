@@ -393,7 +393,7 @@ bool SparsePagePool::HasRoom() const {
 
 bool UseAmdMkwAtlasTiles(const Device& device) {
     return device.GetDriverID() == VK_DRIVER_ID_AMD_PROPRIETARY &&
-           std::getenv("EDEN_NX2_SPARSE_UNBACKED") == nullptr &&
+           Common::Switch::Get("EDEN_NX2_SPARSE_UNBACKED") == nullptr &&
            Common::EnvGate("EGLANTINE_AMD_ATLAS_TILES");
 }
 
@@ -413,7 +413,7 @@ std::shared_ptr<SparseBacking> SparseBacking::Make(const Storage& s, const Devic
                                 s.layout.size >= SPARSE_TILE_BYTES && s.levels == 1;
     const bool amd_terrain = terrain_windows && (IsMkwTerrainMap(s) || terrain_window) &&
                              device.GetDriverID() == VK_DRIVER_ID_AMD_PROPRIETARY &&
-                             std::getenv("EDEN_NX2_SPARSE_UNBACKED") == nullptr &&
+                             Common::Switch::Get("EDEN_NX2_SPARSE_UNBACKED") == nullptr &&
                              Common::EnvGate("EGLANTINE_AMD_TERRAIN_TILES");
     const bool amd_atlas = terrain_windows && s.layers > 1 &&
                            (s.desc.format == 0x26 || s.desc.format == 0x32 ||

@@ -106,7 +106,7 @@ public:
 
     void focusOutEvent(QFocusEvent* event) override;
 
-    bool InitRenderTarget();
+    void InitRenderTarget();
 
     void ReleaseRenderTarget();
 
@@ -142,21 +142,16 @@ private:
     void TouchEndEvent();
     void ConstrainMouse();
     void UpdateMouse();
+    void UpdateOsCursorClip(bool lock);
 
     void RequestCameraCapture();
     void OnCameraCapture(int requestId, const QImage& img);
 
     void OnMinimalClientAreaChangeRequest(std::pair<u32, u32> minimal_size) override;
 
-    bool InitializeOpenGL();
-    bool InitializeVulkan();
-    void InitializeNull();
-    bool LoadOpenGL();
-    QStringList GetUnsupportedGLExtensions() const;
 
     std::shared_ptr<InputCommon::InputSubsystem> input_subsystem;
 
-    std::shared_ptr<Core::Frontend::GraphicsContext> main_context;
 
     QImage screenshot_image;
 
@@ -181,6 +176,7 @@ private:
     QTimer mouse_update_timer;
     bool has_last_pc_jc2_pos{false};
     bool pc_jc2_cursor_locked{false};
+    bool os_cursor_clipped{false};
     QPoint last_pc_jc2_pos{};
     u32 pc_jc2_buttons{0};
 

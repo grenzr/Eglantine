@@ -25,60 +25,19 @@ add_library(hid_core STATIC
     hidbus/starlink.h
     hidbus/stubbed.cpp
     hidbus/stubbed.h
-    irsensor/clustering_processor.cpp
-    irsensor/clustering_processor.h
-    irsensor/image_transfer_processor.cpp
-    irsensor/image_transfer_processor.h
-    irsensor/ir_led_processor.cpp
-    irsensor/ir_led_processor.h
-    irsensor/moment_processor.cpp
-    irsensor/moment_processor.h
-    irsensor/pointing_processor.cpp
-    irsensor/pointing_processor.h
-    irsensor/processor_base.cpp
-    irsensor/processor_base.h
-    irsensor/tera_plugin_processor.cpp
-    irsensor/tera_plugin_processor.h
-    resources/abstracted_pad/abstract_battery_handler.cpp
-    resources/abstracted_pad/abstract_battery_handler.h
-    resources/abstracted_pad/abstract_button_handler.cpp
-    resources/abstracted_pad/abstract_button_handler.h
-    resources/abstracted_pad/abstract_ir_sensor_handler.cpp
-    resources/abstracted_pad/abstract_ir_sensor_handler.h
-    resources/abstracted_pad/abstract_led_handler.cpp
-    resources/abstracted_pad/abstract_led_handler.h
-    resources/abstracted_pad/abstract_mcu_handler.cpp
-    resources/abstracted_pad/abstract_mcu_handler.h
-    resources/abstracted_pad/abstract_nfc_handler.cpp
-    resources/abstracted_pad/abstract_nfc_handler.h
-    resources/abstracted_pad/abstract_pad.cpp
-    resources/abstracted_pad/abstract_pad.h
-    resources/abstracted_pad/abstract_pad_holder.cpp
-    resources/abstracted_pad/abstract_pad_holder.h
-    resources/abstracted_pad/abstract_palma_handler.cpp
-    resources/abstracted_pad/abstract_palma_handler.h
-    resources/abstracted_pad/abstract_properties_handler.cpp
-    resources/abstracted_pad/abstract_properties_handler.h
-    resources/abstracted_pad/abstract_sixaxis_handler.cpp
-    resources/abstracted_pad/abstract_sixaxis_handler.h
-    resources/abstracted_pad/abstract_vibration_handler.cpp
-    resources/abstracted_pad/abstract_vibration_handler.h
-    resources/debug_pad/debug_pad.cpp
-    resources/debug_pad/debug_pad.h
-    resources/debug_pad/debug_pad_types.h
-    resources/digitizer/digitizer.cpp
-    resources/digitizer/digitizer.h
-    resources/keyboard/keyboard.cpp
-    resources/keyboard/keyboard.h
-    resources/keyboard/keyboard_types.h
-    resources/mouse/debug_mouse.cpp
-    resources/mouse/debug_mouse.h
-    resources/mouse/mouse.cpp
-    resources/mouse/mouse.h
-    resources/mouse/mouse_types.h
-    resources/mouse/nmouse.cpp
-    resources/mouse/nmouse.h
-    resources/mouse/synced_pointer.h
+    irsensor.cpp
+    irsensor.h
+    resources/debug_pad.cpp
+    resources/debug_pad.h
+    resources/digitizer.cpp
+    resources/digitizer.h
+    resources/keyboard.cpp
+    resources/keyboard.h
+    resources/mouse.cpp
+    resources/mouse.h
+    resources/nmouse.cpp
+    resources/nmouse.h
+    resources/synced_pointer.h
     resources/npad/npad.cpp
     resources/npad/npad.h
     resources/npad/npad_data.cpp
@@ -88,21 +47,16 @@ add_library(hid_core STATIC
     resources/npad/npad_types.h
     resources/npad/npad_vibration.cpp
     resources/npad/npad_vibration.h
-    resources/palma/palma.cpp
-    resources/palma/palma.h
+    resources/palma.cpp
+    resources/palma.h
     resources/six_axis/console_six_axis.cpp
     resources/six_axis/console_six_axis.h
     resources/six_axis/seven_six_axis.cpp
     resources/six_axis/seven_six_axis.h
     resources/six_axis/six_axis.cpp
     resources/six_axis/six_axis.h
-    resources/system_buttons/capture_button.cpp
-    resources/system_buttons/capture_button.h
-    resources/system_buttons/home_button.cpp
-    resources/system_buttons/home_button.h
-    resources/system_buttons/sleep_button.cpp
-    resources/system_buttons/sleep_button.h
-    resources/system_buttons/system_button_types.h
+    resources/system_buttons.cpp
+    resources/system_buttons.h
     resources/touch_screen/gesture.cpp
     resources/touch_screen/gesture.h
     resources/touch_screen/gesture_handler.cpp
@@ -114,16 +68,10 @@ add_library(hid_core STATIC
     resources/touch_screen/touch_screen_resource.cpp
     resources/touch_screen/touch_screen_resource.h
     resources/touch_screen/touch_types.h
-    resources/unique_pad/unique_pad.cpp
-    resources/unique_pad/unique_pad.h
-    resources/vibration/gc_vibration_device.h
-    resources/vibration/gc_vibration_device.cpp
-    resources/vibration/n64_vibration_device.h
-    resources/vibration/n64_vibration_device.cpp
-    resources/vibration/vibration_base.h
-    resources/vibration/vibration_base.cpp
-    resources/vibration/vibration_device.h
-    resources/vibration/vibration_device.cpp
+    resources/unique_pad.cpp
+    resources/unique_pad.h
+    resources/vibration.cpp
+    resources/vibration.h
     resources/applet_resource.cpp
     resources/applet_resource.h
     resources/controller_base.cpp

@@ -14,6 +14,8 @@ Item {
     property bool hovered: fieldHover.hovered
     property string toolTip: ""
     property Item tooltipHost: null
+    readonly property bool popupVisible: popup.visible
+    property string accessibleName: displayText
 
     readonly property string displayText: currentIndex >= 0 && currentIndex < options.length
                                            ? options[currentIndex].text
@@ -25,7 +27,21 @@ Item {
     focus: true
     activeFocusOnTab: true
     opacity: enabled ? 1 : 0.7
-    implicitHeight: 30
+    implicitHeight: theme.controlHeight
+    Accessible.role: Accessible.ComboBox
+    Accessible.name: accessibleName
+    Accessible.description: displayText
+    Accessible.onPressAction: openPopup()
+
+    function iconSource(icon, selected) {
+        if (!icon)
+            return "";
+        const value = String(icon);
+        if (value.includes(":") || value.includes("/"))
+            return value;
+        const color = selected ? theme.highlightedText : theme.text;
+        return "image://themeicon/" + value + "?color=" + encodeURIComponent(String(color));
+    }
 
     function openPopup() {
         if (!enabled || options.length === 0) {
@@ -77,19 +93,31 @@ Item {
         }
     }
 
-    Rectangle {
+    FieldBackground {
         id: field
         anchors.fill: parent
-        radius: 8
-        color: root.enabled ? theme.base : theme.window
-        border.width: root.activeFocus ? 2 : 1
-        border.color: !root.enabled ? theme.midlight
-                                    : (root.hovered || popup.visible ? theme.highlight : theme.mid)
+        focused: root.activeFocus
+        highlighted: focused || root.hovered || popup.visible
+
+        Image {
+            id: currentIcon
+            objectName: "settingsComboCurrentIcon"
+            anchors.left: parent.left
+            anchors.leftMargin: 10
+            anchors.verticalCenter: parent.verticalCenter
+            width: source.toString().length > 0 ? 16 : 0
+            height: 16
+            source: root.currentIndex >= 0 && root.currentIndex < root.options.length
+                    && root.options[root.currentIndex].icon
+                    ? root.iconSource(root.options[root.currentIndex].icon, false) : ""
+            sourceSize.width: 16
+            sourceSize.height: 16
+        }
 
         Text {
-            anchors.left: parent.left
+            anchors.left: currentIcon.right
             anchors.right: arrow.left
-            anchors.leftMargin: 10
+            anchors.leftMargin: currentIcon.width > 0 ? 6 : 0
             anchors.rightMargin: 4
             anchors.verticalCenter: parent.verticalCenter
             text: root.displayText
@@ -117,7 +145,7 @@ Item {
     SettingsToolTip {
         host: root.tooltipHost ? root.tooltipHost : root.parent
         anchorItem: root
-        active: fieldHover.hovered && root.toolTip.length > 0
+        active: !popup.visible && fieldHover.hovered && root.toolTip.length > 0
         text: root.toolTip
     }
 
@@ -136,18 +164,37 @@ Item {
 
     C.Popup {
         id: popup
+        objectName: "settingsComboPopup"
         x: 2
         y: root.height + 2
         width: Math.max(0, root.width - 4)
         height: Math.min(optionList.contentHeight + 8, 240)
-        padding: 4
+        padding: theme.smallSpacing
         modal: true
+        dim: false
+        transformOrigin: C.Popup.Top
+        enter: Transition {
+            NumberAnimation {
+                property: "opacity"
+                from: 0
+                to: 1
+                duration: theme.hoverDuration
+                easing.type: Easing.OutCubic
+            }
+            NumberAnimation {
+                property: "scale"
+                from: 0.97
+                to: 1
+                duration: theme.slideDuration
+                easing.type: Easing.OutCubic
+            }
+        }
         closePolicy: C.Popup.CloseOnEscape | C.Popup.CloseOnPressOutside
         background: Rectangle {
             color: theme.window
             border.width: 1
-            border.color: theme.mid
-            radius: 8
+            border.color: theme.border
+            radius: theme.controlRadius
         }
         contentItem: ListView {
             id: optionList
@@ -164,17 +211,29 @@ Item {
                 required property var modelData
                 required property int index
                 width: optionList.width
-                height: 30
+                height: theme.controlHeight
                 radius: 5
                 color: index === root.currentIndex
                            ? theme.highlight
                            : (index === root.highlightedIndex || optionMouse.containsMouse
                               ? theme.alternateBase : "transparent")
 
-                Text {
+                Image {
+                    id: optionIcon
                     anchors.left: parent.left
-                    anchors.right: parent.right
                     anchors.leftMargin: 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: source.toString().length > 0 ? 16 : 0
+                    height: 16
+                    source: root.iconSource(optionRow.modelData.icon, optionRow.index === root.currentIndex)
+                    sourceSize.width: 16
+                    sourceSize.height: 16
+                }
+
+                Text {
+                    anchors.left: optionIcon.right
+                    anchors.right: parent.right
+                    anchors.leftMargin: optionIcon.width > 0 ? 6 : 0
                     anchors.rightMargin: 8
                     anchors.verticalCenter: parent.verticalCenter
                     text: optionRow.modelData.text

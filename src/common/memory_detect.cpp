@@ -36,6 +36,11 @@ static MemoryInfo Detect() {
     mem_info.TotalPhysicalMemory = memorystatus.ullTotalPhys;
     mem_info.AvailablePhysicalMemory = memorystatus.ullAvailPhys;
     mem_info.TotalSwapMemory = memorystatus.ullTotalPageFile - mem_info.TotalPhysicalMemory;
+    mem_info.CommitLimitMemory = memorystatus.ullTotalPageFile;
+    mem_info.CommitUsedMemory =
+        memorystatus.ullTotalPageFile > memorystatus.ullAvailPageFile
+            ? memorystatus.ullTotalPageFile - memorystatus.ullAvailPageFile
+            : 0;
 #elif defined(__APPLE__)
     u64 ramsize;
     struct xsw_usage vmusage;

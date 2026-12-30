@@ -58,8 +58,6 @@
 
     <string name="use_sync_core">Magsebesség szinkronizálása</string>
     <string name="use_sync_core_description">A mag sebességének szinkronizálása a maximális sebesség százalékával a teljesítmény javítása érdekében a játék tényleges sebességének megváltoztatása nélkül.</string>
-    <string name="cpuopt_unsafe_host_mmu">Gazda MMU emuláció engedélyezése</string>
-    <string name="cpuopt_unsafe_host_mmu_description">Ez az optimalizáció gyorsítja a vendégprogram memória-hozzáférését. Engedélyezése esetén a vendég memóriaolvasási/írási műveletei közvetlenül a memóriában történnek, és kihasználják a gazda MMU-ját. Letiltás esetén minden memória-hozzáférés a szoftveres MMU emulációt használja.</string>
     <!-- NVDEC Emulation -->
     <string name="nvdec_emulation">NVDEC emuláció</string>
     <string name="nvdec_emulation_none">Nincs</string>
@@ -313,7 +311,6 @@
     <string name="frame_limit_slider">Sebesség korlátozása</string>
     <string name="frame_limit_slider_description">Az emuláció sebességét határozza meg. 100% a normál sebesség. A magasabb értékek növelik, az alacsonyabbak csökkentik a sebességkorlátot.</string>
     <string name="cpu_backend">CPU backend</string>
-    <string name="cpu_accuracy">CPU pontosság</string>
     <string name="value_with_units">%1$s%2$s</string>
 
     <!-- System settings strings -->
@@ -328,9 +325,6 @@
     <string name="use_custom_rtc_description">Megadhatsz egy valós idejű órát, amely eltér a rendszer által használt órától.</string>
     <string name="set_custom_rtc">Egyéni RTC beállítása</string>
 
-    <string name="custom_cpu_ticks">Egyéni CPU tick-ek</string>
-    <string name="custom_cpu_ticks_description">Egyéni CPU tick érték beállítása. A magasabb értékek növelhetik a teljesítményt, de a játék befagyását is okozhatják. 77–21000 közötti tartomány ajánlott.</string>
-    <string name="cpu_ticks">Tick-ek</string>
     <string name="memory_layout">Memórialayout</string>
     <string name="memory_layout_description">(KÍSÉRLETI) Megváltoztatja az emulált memórialayoutot. Ez a beállítás nem növeli a teljesítményt, de segíthet a magas felbontást használó játékokban modok segítségével. Ne használd 8GB RAM vagy kevesebb rendelkező telefonokon.</string>
 
@@ -715,9 +709,6 @@
     <string name="ratio_stretch">Ablakhoz nyújtás</string>
 
     <!-- CPU Accuracy -->
-    <string name="cpu_accuracy_accurate">Pontos</string>
-    <string name="cpu_accuracy_unsafe">Nem biztonságos</string>
-    <string name="cpu_accuracy_paranoid">Paranoid</string>
     <!-- Gamepad Buttons -->
     <string name="gamepad_d_pad">D-pad</string>
     <string name="gamepad_left_stick">Bal kar</string>

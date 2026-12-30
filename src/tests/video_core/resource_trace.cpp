@@ -8,6 +8,7 @@
 #include <sstream>
 #include <catch2/catch_test_macros.hpp>
 
+#include "common/switches.h"
 #include "video_core/nx2_resource_trace.h"
 #include "video_core/texture_cache/image_base.h"
 
@@ -57,7 +58,7 @@ TEST_CASE("Oversized resource events cannot erase retained history", "[resource_
 
 TEST_CASE("Resource recorder saves baseline and acknowledged checkpoints", "[resource_trace_io]") {
     namespace Trace = VideoCommon::ResourceTrace;
-    const char* const output = std::getenv("EDEN_NX2_TERRAIN_TRACE");
+    const char* const output = Common::Switch::Get("EDEN_NX2_TERRAIN_TRACE");
     if (!output || !*output) {
         SKIP("Run with EDEN_NX2_TERRAIN_TRACE set to a disposable test directory");
     }

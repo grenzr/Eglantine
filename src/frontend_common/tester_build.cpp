@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "common/switches.h"
 #include "frontend_common/tester_build.h"
 
 #include <algorithm>
@@ -135,6 +136,14 @@ std::optional<std::string> EnvVar(const char* name) {
     }
     return std::string{value};
 #endif
+}
+
+std::optional<std::string> TesterRootSwitch() {
+    const char* const value = Common::Switch::Get("EGLANTINE_TESTER_ROOT");
+    if (value == nullptr || *value == '\0') {
+        return std::nullopt;
+    }
+    return std::string{value};
 }
 
 bool SameComponent(const fs::path& a, const fs::path& b) {
@@ -298,7 +307,7 @@ fs::path Layout::InstallDir(std::string_view sha) const {
 }
 
 fs::path DefaultRoot() {
-    if (const auto root = EnvVar("EGLANTINE_TESTER_ROOT")) {
+    if (const auto root = TesterRootSwitch()) {
         return PathFromUtf8(*root);
     }
 #ifdef _WIN32
@@ -346,7 +355,7 @@ bool SaveRootSetting(const fs::path& file, const fs::path& root, std::error_code
 }
 
 fs::path ConfiguredRoot(const fs::path& config_dir) {
-    if (const auto root = EnvVar("EGLANTINE_TESTER_ROOT")) {
+    if (const auto root = TesterRootSwitch()) {
         return PathFromUtf8(*root);
     }
     if (auto chosen = LoadRootSetting(RootSettingPath(config_dir)); !chosen.empty()) {
@@ -1115,7 +1124,7 @@ fs::path UsableSystemQt(std::string_view version, std::string_view libs, int min
     }
     const auto cmake = lib_dir / "cmake";
     std::error_code ec;
-    for (const char* module : {"", "Core", "Gui", "Widgets", "Charts", "Concurrent", "Qml", "Quick",
+    for (const char* module : {"", "Core", "Gui", "Widgets", "Concurrent", "Qml", "Quick",
                                "QuickWidgets", "QuickControls2", "DBus"}) {
         const std::string name = std::string{"Qt6"} + module;
         if (!fs::is_regular_file(cmake / name / (name + "Config.cmake"), ec)) {

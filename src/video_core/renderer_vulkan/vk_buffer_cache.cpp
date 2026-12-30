@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "common/scope_exit.h"
+#include "common/switches.h"
 #include "video_core/buffer_cache/buffer_cache_base.h"
 #include "video_core/nx2_perf.h"
 #include "video_core/nx2_profile.h"
@@ -115,10 +116,83 @@ Buffer::Buffer(BufferCacheRuntime& runtime, VideoCommon::NullBufferParams null_p
 }
 
 bool Buffer::IsRegionUsed(u64 offset, u64 size) const noexcept {
-    if (scheduler->CurrentTick() != last_usage_tick) {
-        return false;
+    return curr_whole_used || (tracker_dirty && tracker.IsUsed(offset, size)) ||
+           (prev_usage_tick != 0 &&
+            (prev_whole_used || (prev_tracker_dirty && prev_tracker.IsUsed(offset, size))));
+}
+
+void Buffer::RollUsageTick(u64 now) noexcept {
+    if (last_usage_tick == 0 || last_usage_tick == now) {
+        return;
     }
-    return tracker.IsUsed(offset, size);
+    const auto is_free = [this](u64 tick) { return scheduler->IsFree(tick); };
+    if (is_free(last_usage_tick)) {
+        if (tracker_dirty) {
+            tracker.Reset();
+            tracker_dirty = false;
+        }
+        curr_whole_used = false;
+        last_tracked_offset[0] = ~u64{0};
+        last_tracked_offset[1] = ~u64{0};
+        last_tracked_size[0] = 0;
+        last_tracked_size[1] = 0;
+        if (prev_usage_tick != 0) {
+            if (prev_tracker_dirty) {
+                prev_tracker.Reset();
+                prev_tracker_dirty = false;
+            }
+            prev_whole_used = false;
+            prev_usage_tick = 0;
+        }
+    } else {
+        if (prev_usage_tick != 0 && is_free(prev_usage_tick)) {
+            if (prev_tracker_dirty) {
+                prev_tracker.Reset();
+                prev_tracker_dirty = false;
+            }
+            prev_whole_used = false;
+            prev_usage_tick = 0;
+        }
+        if (prev_usage_tick == 0) {
+            if (tracker_dirty) {
+                prev_tracker.EnsureSize((std::max<size_t>)(SizeBytes(), 4096));
+                std::swap(tracker, prev_tracker);
+                prev_tracker_dirty = true;
+                tracker_dirty = false;
+            }
+            prev_whole_used = curr_whole_used;
+            curr_whole_used = false;
+            last_tracked_offset[0] = ~u64{0};
+            last_tracked_offset[1] = ~u64{0};
+            last_tracked_size[0] = 0;
+            last_tracked_size[1] = 0;
+            prev_usage_tick = last_usage_tick;
+        }
+    }
+}
+
+void Buffer::MarkUsageWhole(u64 now) noexcept {
+    RollUsageTick(now);
+    curr_whole_used = true;
+    last_usage_tick = now;
+    if (!has_usage_tracking) {
+        has_usage_tracking = true;
+    }
+}
+
+void Buffer::MarkUsageSlow(u64 offset, u64 size, u64 now) noexcept {
+    RollUsageTick(now);
+    tracker.EnsureSize((std::max<size_t>)(SizeBytes(), 4096));
+    tracker.Track(offset, size);
+    tracker_dirty = true;
+    last_tracked_offset[1] = last_tracked_offset[0];
+    last_tracked_size[1] = last_tracked_size[0];
+    last_tracked_offset[0] = offset;
+    last_tracked_size[0] = size;
+    last_usage_tick = now;
+    if (!has_usage_tracking) {
+        has_usage_tracking = true;
+    }
 }
 
 void Buffer::MarkUsage(u64 offset, u64 size) noexcept {
@@ -132,16 +206,79 @@ void Buffer::MarkUsage(u64 offset, u64 size) noexcept {
     last_mark_epoch = epoch;
     last_mark_offset = offset;
     last_mark_size = size;
-    if (current_tick != last_usage_tick) {
-        tracker.Reset();
-        last_usage_tick = current_tick;
-    }
-    tracker.Track(offset, size);
     if (epoch != pass_epoch) {
         pass_tracker.Reset();
         pass_epoch = epoch;
     }
     pass_tracker.Track(offset, size);
+
+    constexpr u64 FineUsageWindow = 64;
+    if (last_upload_tick == 0 || current_tick - last_upload_tick > FineUsageWindow) [[likely]] {
+        if (has_usage_tracking && curr_whole_used) [[likely]] {
+            if (last_usage_tick == current_tick) [[likely]] {
+                return;
+            }
+            if (!scheduler->IsFree(last_usage_tick)) [[likely]] {
+                last_usage_tick = current_tick;
+                return;
+            }
+        }
+        MarkUsageWhole(current_tick);
+        return;
+    }
+    if (has_usage_tracking) [[likely]] {
+        if (last_usage_tick == current_tick) [[likely]] {
+            if ((offset == last_tracked_offset[0] && size == last_tracked_size[0]) ||
+                (offset == last_tracked_offset[1] && size == last_tracked_size[1])) [[likely]] {
+                return;
+            }
+            tracker.Track(offset, size);
+            tracker_dirty = true;
+            last_tracked_offset[1] = last_tracked_offset[0];
+            last_tracked_size[1] = last_tracked_size[0];
+            last_tracked_offset[0] = offset;
+            last_tracked_size[0] = size;
+            return;
+        }
+        if (!scheduler->IsFree(last_usage_tick)) [[likely]] {
+            RollUsageTick(current_tick);
+            tracker.Track(offset, size);
+            tracker_dirty = true;
+            last_tracked_offset[1] = last_tracked_offset[0];
+            last_tracked_size[1] = last_tracked_size[0];
+            last_tracked_offset[0] = offset;
+            last_tracked_size[0] = size;
+            last_usage_tick = current_tick;
+            return;
+        }
+    }
+    MarkUsageSlow(offset, size, current_tick);
+}
+
+void Buffer::ResetUsageTracking() noexcept {
+    if (tracker_dirty) {
+        tracker.Reset();
+        tracker_dirty = false;
+    }
+    if (prev_tracker_dirty) {
+        prev_tracker.Reset();
+        prev_tracker_dirty = false;
+    }
+    curr_whole_used = false;
+    prev_whole_used = false;
+    last_usage_tick = 0;
+    prev_usage_tick = 0;
+    last_tracked_offset[0] = ~u64{0};
+    last_tracked_offset[1] = ~u64{0};
+    last_tracked_size[0] = 0;
+    last_tracked_size[1] = 0;
+    last_mark_tick = ~u64{0};
+    has_usage_tracking = false;
+    ++usage_serial;
+}
+
+void Buffer::NoteUpload() noexcept {
+    last_upload_tick = scheduler->CurrentTick();
 }
 
 bool Buffer::IsRegionUsedInPass(u64 offset, u64 size) const noexcept {
@@ -443,8 +580,14 @@ BufferCacheRuntime::BufferCacheRuntime(const Device& device_, MemoryAllocator& m
 }
 
 u32 BufferCacheRuntime::SetVertexRepackLayout(const Tegra::Engines::Maxwell3D::Regs& regs,
-                                            bool dynamic_input) {
+                                            bool dynamic_input, bool state_dirty) {
     const u32 old_mask = vertex_repack_mask;
+    if (!state_dirty && dynamic_input && vertex_repack_layout_valid &&
+        dynamic_input == vertex_repack_dynamic_input) {
+        return 0;
+    }
+    vertex_repack_layout_valid = true;
+    vertex_repack_dynamic_input = dynamic_input;
     const bool input_supported = VertexRepackInputSupported(dynamic_input, static_vertex_repack);
     vertex_repack_mask = vertex_repack_pass && input_supported ? VertexRepackMask(regs) : 0;
     if (vertex_repack_mask != old_mask) {
@@ -517,7 +660,7 @@ void BufferCacheRuntime::WaitSubmittedTick(u64 tick) {
         return;
     }
     static const bool stats = [] {
-        const char* value = std::getenv("EDEN_NX2_LIST_COPY_STATS");
+        const char* value = Common::Switch::Get("EDEN_NX2_LIST_COPY_STATS");
         return value != nullptr && value[0] == '1';
     }();
     using Clock = std::chrono::steady_clock;
@@ -566,7 +709,7 @@ void BufferCacheRuntime::Finish() {
 namespace {
 bool UploadHoistEnabled() {
     static const bool enabled = [] {
-        const char* value = std::getenv("EDEN_NX2_UPLOAD_HOIST");
+        const char* value = Common::Switch::Get("EDEN_NX2_UPLOAD_HOIST");
         return value == nullptr || value[0] != '0';
     }();
     return enabled;
@@ -578,6 +721,7 @@ bool BufferCacheRuntime::CanReorderUpload(Buffer& buffer,
     if (Settings::values.disable_buffer_reorder) {
         return false;
     }
+    buffer.NoteUpload();
     const bool can_use_upload_cmdbuf =
         std::ranges::all_of(copies, [&](const VideoCommon::BufferCopy& copy) {
             return !buffer.IsRegionUsed(copy.dst_offset, copy.size);
@@ -748,6 +892,16 @@ bool BufferCacheRuntime::BindMultiRangeStorageBuffer(u64 key, bool is_written) {
 void BufferCacheRuntime::BindIndexBuffer(PrimitiveTopology topology, IndexFormat index_format,
                                          u32 first_index, u32 num_indices, VkBuffer buffer,
                                          u32 offset, [[maybe_unused]] u32 size, bool provoke_last) {
+    const bool check_rebind =
+        VideoCommon::Nx2Perf::On(VideoCommon::Nx2Perf::Opt::IndexRebind) &&
+        !VideoCommon::Nx2Perf::Verify();
+    if (check_rebind && bound_index_valid &&
+        scheduler.RecordingEpoch() == bound_index_epoch && topology == bound_index_topology &&
+        index_format == bound_index_format && first_index == bound_index_first &&
+        num_indices == bound_index_num && buffer == bound_index_source &&
+        offset == bound_index_source_offset && provoke_last == bound_index_provoke_last) {
+        return;
+    }
     VkIndexType vk_index_type = MaxwellToVK::IndexFormat(index_format);
     VkDeviceSize vk_offset = offset;
     VkBuffer vk_buffer = buffer;
@@ -770,11 +924,18 @@ void BufferCacheRuntime::BindIndexBuffer(PrimitiveTopology topology, IndexFormat
         ReserveNullBuffer();
         vk_buffer = *null_buffer;
     }
-    if (VideoCommon::Nx2Perf::On(VideoCommon::Nx2Perf::Opt::IndexRebind) && !VideoCommon::Nx2Perf::Verify()) {
+    if (check_rebind) {
         const u64 epoch = scheduler.RecordingEpoch();
         if (bound_index_valid && vk_buffer == bound_index_buffer &&
             vk_offset == bound_index_offset && vk_index_type == bound_index_type &&
             epoch == bound_index_epoch) {
+            bound_index_topology = topology;
+            bound_index_format = index_format;
+            bound_index_first = first_index;
+            bound_index_num = num_indices;
+            bound_index_source = buffer;
+            bound_index_source_offset = offset;
+            bound_index_provoke_last = provoke_last;
             return;
         }
         bound_index_valid = true;
@@ -782,6 +943,13 @@ void BufferCacheRuntime::BindIndexBuffer(PrimitiveTopology topology, IndexFormat
         bound_index_offset = vk_offset;
         bound_index_type = vk_index_type;
         bound_index_epoch = epoch;
+        bound_index_topology = topology;
+        bound_index_format = index_format;
+        bound_index_first = first_index;
+        bound_index_num = num_indices;
+        bound_index_source = buffer;
+        bound_index_source_offset = offset;
+        bound_index_provoke_last = provoke_last;
     }
     scheduler.RecordState([vk_buffer, vk_offset, vk_index_type](vk::CommandBuffer cmdbuf) {
         cmdbuf.BindIndexBuffer(vk_buffer, vk_offset, vk_index_type);

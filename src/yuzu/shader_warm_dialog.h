@@ -15,9 +15,10 @@
 #include <thread>
 #include <utility>
 
-#include <QDialog>
+#include <QString>
 
 #include "common/common_types.h"
+#include "yuzu/util/qml_dialog.h"
 
 namespace Core {
 class System;
@@ -27,17 +28,24 @@ namespace VideoCommon::ShaderWarm {
 struct Result;
 }
 
-class QLabel;
-class QProgressBar;
-class QPushButton;
 class QTimer;
 
 bool ShaderWarmFilesExist(u64 title_id);
 
 bool DeleteShaderWarmFiles(u64 title_id, std::string& error);
 
-class ShaderWarmDialog : public QDialog {
+class ShaderWarmDialog : public QmlDialog {
     Q_OBJECT
+
+    Q_PROPERTY(QString gameName READ gameName CONSTANT)
+    Q_PROPERTY(bool hasIcon READ hasIcon CONSTANT)
+    Q_PROPERTY(QString stageText READ stageText NOTIFY stateChanged)
+    Q_PROPERTY(double progress READ progress NOTIFY stateChanged)
+    Q_PROPERTY(QString timeText READ timeText NOTIFY stateChanged)
+    Q_PROPERTY(QString resultText READ resultText NOTIFY stateChanged)
+    Q_PROPERTY(bool resultVisible READ resultVisible NOTIFY stateChanged)
+    Q_PROPERTY(QString buttonText READ buttonText NOTIFY stateChanged)
+    Q_PROPERTY(bool buttonEnabled READ buttonEnabled NOTIFY stateChanged)
 
 public:
     explicit ShaderWarmDialog(Core::System& system, std::filesystem::path game_path, u64 title_id,
@@ -52,8 +60,37 @@ public:
         return title_id;
     }
 
+    [[nodiscard]] QString gameName() const {
+        return game_name;
+    }
+    [[nodiscard]] bool hasIcon() const {
+        return has_icon;
+    }
+    [[nodiscard]] QString stageText() const {
+        return stage_text;
+    }
+    [[nodiscard]] double progress() const {
+        return progress_value;
+    }
+    [[nodiscard]] QString timeText() const {
+        return time_text;
+    }
+    [[nodiscard]] QString resultText() const {
+        return result_text;
+    }
+    [[nodiscard]] bool resultVisible() const {
+        return result_visible;
+    }
+    [[nodiscard]] QString buttonText() const {
+        return button_text;
+    }
+    [[nodiscard]] bool buttonEnabled() const {
+        return button_enabled;
+    }
+
 signals:
     void BuildFinished(bool ok);
+    void stateChanged();
 
 protected:
     void reject() override;
@@ -75,11 +112,15 @@ private:
     std::filesystem::path game_path;
     u64 title_id;
 
-    QLabel* stage_label{};
-    QProgressBar* progress_bar{};
-    QLabel* time_label{};
-    QLabel* result_label{};
-    QPushButton* button{};
+    QString game_name;
+    bool has_icon{};
+    QString stage_text;
+    double progress_value{};
+    QString time_text;
+    QString result_text;
+    bool result_visible{};
+    QString button_text;
+    bool button_enabled{true};
     QTimer* timer{};
 
     std::mutex reported_mutex;

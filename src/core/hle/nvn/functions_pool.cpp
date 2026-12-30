@@ -14,6 +14,7 @@
 
 #include "common/boot_counter.h"
 #include "common/logging.h"
+#include "common/switches.h"
 #include "core/core.h"
 #include "core/debugger/mapped_range_hook.h"
 #include "core/hle/nvn/config.h"
@@ -314,7 +315,7 @@ bool DiagMappedRanges() {
 
 size_t DiagMappedRangeWords() {
     static const size_t count = [] {
-        const char* text = std::getenv("EDEN_NX2_DIAG_INVALIDATE_WORDS");
+        const char* text = Common::Switch::Get("EDEN_NX2_DIAG_INVALIDATE_WORDS");
         const unsigned long n = text != nullptr ? std::strtoul(text, nullptr, 10) : 0;
         return n == 0 ? size_t{16} : static_cast<size_t>((std::min)(n, 64UL));
     }();

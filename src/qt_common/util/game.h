@@ -16,7 +16,6 @@ enum class InstalledEntryType {
 };
 
 enum class GameListRemoveTarget {
-    GlShaderCache,
     VkShaderCache,
     AllShaderCache,
     CustomConfiguration,
@@ -56,7 +55,7 @@ void RemoveAllTransferableShaderCaches(u64 program_id);
 void RemoveCustomConfiguration(u64 program_id, const std::string& game_path);
 void RemoveCacheStorage(u64 program_id);
 
-void ResetMetadata(bool show_message = true);
+bool ResetMetadata(bool show_message = true);
 
 void CreateShortcut(const std::string& game_path, const u64 program_id,
                     const std::string& game_title_, const ShortcutTarget& target,

@@ -11,71 +11,70 @@
 
 #include "common/logging.h"
 #include "common/settings.h"
-#include "core/det_mode.h"
 #include "core/hle/service/server_manager.h"
 
-#include "core/hle/service/acc/acc.h"
-#include "core/hle/service/am/am.h"
-#include "core/hle/service/aoc/addon_content_manager.h"
-#include "core/hle/service/apm/apm.h"
-#include "core/hle/service/audio/audio.h"
-#include "core/hle/service/bcat/bcat.h"
-#include "core/hle/service/bpc/bpc.h"
-#include "core/hle/service/btdrv/btdrv.h"
-#include "core/hle/service/btm/btm.h"
-#include "core/hle/service/caps/caps.h"
-#include "core/hle/service/erpt/erpt.h"
-#include "core/hle/service/es/es.h"
-#include "core/hle/service/eupld/eupld.h"
-#include "core/hle/service/fatal/fatal.h"
-#include "core/hle/service/fgm/fgm.h"
-#include "core/hle/service/filesystem/filesystem.h"
-#include "core/hle/service/friend/friend.h"
-#include "core/hle/service/glue/glue.h"
-#include "core/hle/service/grc/grc.h"
-#include "core/hle/service/gpio/gpio.h"
-#include "core/hle/service/hid/hid.h"
+#include "core/hle/service/acc.h"
+#include "core/hle/service/am.h"
+#include "core/hle/service/aoc.h"
+#include "core/hle/service/apm.h"
+#include "core/hle/service/audio.h"
+#include "core/hle/service/bcat.h"
+#include "core/hle/service/bpc.h"
+#include "core/hle/service/btdrv.h"
+#include "core/hle/service/btm.h"
+#include "core/hle/service/caps.h"
+#include "core/hle/service/erpt.h"
+#include "core/hle/service/es.h"
+#include "core/hle/service/eupld.h"
+#include "core/hle/service/fatal.h"
+#include "core/hle/service/fgm.h"
+#include "core/hle/service/filesystem_types.h"
+#include "core/hle/service/friend.h"
+#include "core/hle/service/glue.h"
+#include "core/hle/service/grc.h"
+#include "core/hle/service/gpio.h"
+#include "core/hle/service/hid.h"
 #include "core/hle/service/ipc_helpers.h"
-#include "core/hle/service/i2c/i2c.h"
-#include "core/hle/service/jit/jit.h"
-#include "core/hle/service/lbl/lbl.h"
-#include "core/hle/service/ldn/ldn.h"
-#include "core/hle/service/ldr/ldr.h"
-#include "core/hle/service/lm/lm.h"
-#include "core/hle/service/mig/mig.h"
-#include "core/hle/service/mii/mii.h"
-#include "core/hle/service/mm/mm_u.h"
-#include "core/hle/service/mnpp/mnpp.h"
-#include "core/hle/service/ncm/ncm.h"
-#include "core/hle/service/nfc/nfc.h"
-#include "core/hle/service/nfp/nfp.h"
-#include "core/hle/service/ngc/ngc.h"
-#include "core/hle/service/nifm/nifm.h"
-#include "core/hle/service/nim/nim.h"
-#include "core/hle/service/npns/npns.h"
-#include "core/hle/service/ns/ns.h"
-#include "core/hle/service/nvdrv/nvdrv.h"
-#include "core/hle/service/nvnflinger/nvnflinger.h"
-#include "core/hle/service/olsc/olsc.h"
-#include "core/hle/service/omm/omm.h"
-#include "core/hle/service/pcie/pcie.h"
-#include "core/hle/service/pctl/pctl.h"
-#include "core/hle/service/pcv/pcv.h"
-#include "core/hle/service/pm/pm.h"
-#include "core/hle/service/prepo/prepo.h"
-#include "core/hle/service/psc/psc.h"
-#include "core/hle/service/ptm/ptm.h"
-#include "core/hle/service/ro/ro.h"
+#include "core/hle/service/i2c.h"
+#include "core/hle/service/jit.h"
+#include "core/hle/service/lbl.h"
+#include "core/hle/service/ldn.h"
+#include "core/hle/service/ldr.h"
+#include "core/hle/service/lm.h"
+#include "core/hle/service/mig.h"
+#include "core/hle/service/mii.h"
+#include "core/hle/service/mm.h"
+#include "core/hle/service/mnpp.h"
+#include "core/hle/service/ncm.h"
+#include "core/hle/service/nfc.h"
+#include "core/hle/service/nfp.h"
+#include "core/hle/service/ngc.h"
+#include "core/hle/service/nifm.h"
+#include "core/hle/service/nim.h"
+#include "core/hle/service/npns.h"
+#include "core/hle/service/ns.h"
+#include "core/hle/service/nvdrv.h"
+#include "core/hle/service/nvnflinger.h"
+#include "core/hle/service/olsc.h"
+#include "core/hle/service/omm.h"
+#include "core/hle/service/pcie.h"
+#include "core/hle/service/pctl.h"
+#include "core/hle/service/pcv.h"
+#include "core/hle/service/pm.h"
+#include "core/hle/service/prepo.h"
+#include "core/hle/service/psc.h"
+#include "core/hle/service/ptm.h"
+#include "core/hle/service/ro.h"
 #include "core/hle/service/service.h"
-#include "core/hle/service/set/settings.h"
-#include "core/hle/service/sm/sm.h"
-#include "core/hle/service/sockets/sockets.h"
-#include "core/hle/service/spl/spl_module.h"
-#include "core/hle/service/ssl/ssl.h"
-#include "core/hle/service/wlan/wlan.h"
-#include "core/hle/service/tma/tma.h"
-#include "core/hle/service/usb/usb.h"
-#include "core/hle/service/vi/vi.h"
+#include "core/hle/service/set.h"
+#include "core/hle/service/sm.h"
+#include "core/hle/service/sockets.h"
+#include "core/hle/service/spl.h"
+#include "core/hle/service/ssl.h"
+#include "core/hle/service/wlan.h"
+#include "core/hle/service/tma.h"
+#include "core/hle/service/usb.h"
+#include "core/hle/service/vi.h"
 
 namespace Service {
 
@@ -85,46 +84,19 @@ Services::Services(std::shared_ptr<SM::ServiceManager>& sm, Core::System& system
 
     system.GetFileSystemController().CreateFactories(*system.GetFilesystem(), false);
 
-    const bool ordered_start = Core::Det::ModeEligible();
-    const auto wait_started = [&](std::string_view name, Common::Event& started) {
-        if (!ordered_start) {
-            return;
-        }
-        if (!started.WaitFor(std::chrono::seconds{5})) {
-            LOG_ERROR(Service, "Deterministic mode: server {} did not start in 5 s", name);
-        }
-    };
-    const auto start_audio_vi = [&] {
-        kernel.RunOnHostCoreProcess("audio", [&system] { Audio::LoopProcess(system); }).detach();
-        kernel.RunOnHostCoreProcess("vi", [&, token] { VI::LoopProcess(system, token); }).detach();
-    };
-    if (!ordered_start) {
-        kernel.RunOnHostCoreProcess("audio", [&system] { Audio::LoopProcess(system); }).detach();
-    }
+    kernel.RunOnHostCoreProcess("audio", [&system] { Audio::LoopProcess(system); }).detach();
     for (auto const& e : std::vector<std::pair<std::string_view, void (*)(Core::System&)>>{
         {"FS",         &FileSystem::LoopProcess},
         {"ldn",        &LDN::LoopProcess},
         {"nvservices", &Nvidia::LoopProcess},
         {"bsdsocket",  &Sockets::LoopProcess},
     }) {
-        auto started = std::make_shared<Common::Event>();
         kernel
             .RunOnHostCoreProcess(std::string(e.first),
-                                  [&system, f = e.second, started, ordered_start] {
-                                      if (ordered_start) {
-                                          ServerManager::SetThreadStartSignal(started);
-                                      }
-                                      f(system);
-                                      if (ordered_start) {
-                                          ServerManager::SetThreadStartSignal(nullptr);
-                                      }
-                                  })
+                                  [&system, f = e.second] { f(system); })
             .detach();
-        wait_started(e.first, *started);
     }
-    if (!ordered_start) {
-        kernel.RunOnHostCoreProcess("vi", [&, token] { VI::LoopProcess(system, token); }).detach();
-    }
+    kernel.RunOnHostCoreProcess("vi", [&, token] { VI::LoopProcess(system, token); }).detach();
     for (auto const& e : std::vector<std::pair<std::string_view, void (*)(Core::System&)>>{
         {"sm",         &SM::LoopProcess},
         {"account",    &Account::LoopProcess},
@@ -182,9 +154,6 @@ Services::Services(std::shared_ptr<SM::ServiceManager>& sm, Core::System& system
         {"gpio",        &GPIO::LoopProcess},
     })
         kernel.RunOnGuestCoreProcess(std::string(e.first), [&system, f = e.second] { f(system); });
-    if (ordered_start) {
-        start_audio_vi();
-    }
 }
 
 }

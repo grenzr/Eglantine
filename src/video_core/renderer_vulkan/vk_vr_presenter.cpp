@@ -33,6 +33,7 @@
 #include <fmt/format.h>
 
 #include "common/logging.h"
+#include "common/switches.h"
 #include "common/thread.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_stereo_present.h"
@@ -55,8 +56,8 @@ namespace {
 constexpr float kDegreesToRadians = 0.01745329252f;
 constexpr float kRadiansToDegrees = 57.295779513f;
 
-float EnvFloat(const char* name, float fallback = 0.0f) {
-    if (const char* value = std::getenv(name)) {
+float EnvFloat(Common::Switch::Name name, float fallback = 0.0f) {
+    if (const char* value = Common::Switch::Get(name)) {
         return std::strtof(value, nullptr);
     }
     return fallback;
@@ -68,7 +69,7 @@ float EnvFloat(const char* name, float fallback = 0.0f) {
 /// runtime's and are "shown" 72 times a second, so the detached hand-over runs without a
 /// headset (timing and plumbing only; nothing is displayed).
 bool NullRuntime() {
-    static const bool null_runtime = std::getenv("EDEN_VR_NULL_RUNTIME") != nullptr;
+    static const bool null_runtime = Common::Switch::Get("EDEN_VR_NULL_RUNTIME") != nullptr;
     return null_runtime;
 }
 
@@ -376,8 +377,8 @@ void LogXr(const char* what, XrResult result) {
 #endif // EGLANTINE_HAS_OPENXR
 
 bool VrPresenter::Requested() {
-    static const bool requested = std::getenv("EDEN_VR_STEREO") != nullptr ||
-                                  std::getenv("EDEN_VR_NULL_RUNTIME") != nullptr;
+    static const bool requested = Common::Switch::Get("EDEN_VR_STEREO") != nullptr ||
+                                  Common::Switch::Get("EDEN_VR_NULL_RUNTIME") != nullptr;
     return requested;
 }
 
@@ -2170,7 +2171,7 @@ bool CreateDeviceThroughRuntime(VkPhysicalDevice physical, const VkDeviceCreateI
 #endif
 
 bool VrRuntime::Requested() {
-    static const bool requested = std::getenv("EDEN_VR_STEREO") != nullptr;
+    static const bool requested = Common::Switch::Get("EDEN_VR_STEREO") != nullptr;
     return requested;
 }
 

@@ -3,30 +3,18 @@
 
 #include "yuzu/music_extract_dialog.h"
 
-#include <QCheckBox>
-#include <QComboBox>
-#include <QDialogButtonBox>
 #include <QDir>
-#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QFormLayout>
-#include <QGridLayout>
-#include <QHBoxLayout>
-#include <QLabel>
-#include <QLineEdit>
-#include <QPushButton>
-#include <QRadioButton>
 #include <QStandardPaths>
-#include <QVBoxLayout>
+#include <QUrl>
+#include <QVariantMap>
 
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <vector>
-
-#include "common/fs/fs_util.h"
 
 namespace {
 
@@ -53,135 +41,126 @@ struct KindChoice {
     const char* tooltip;
 };
 constexpr std::array<KindChoice, FileSys::Music::KindCount> KindRows{{
-    {"Music", "The BGM_ songs played during normal play."},
-    {"Cutscenes", "Dm_ cutscene music, including the BGM_Dm_ variants."},
-    {"Title", "The title screen performance (Dm_Title)."},
-    {"Segments", "Intros, loops, jingles and other sequenced parts of a song."},
-    {"Stems", "Close and far ambience, vocal and noise layers the game mixes live."},
+    {QT_TRANSLATE_NOOP("MusicExtractDialog", "Music"),
+     QT_TRANSLATE_NOOP("MusicExtractDialog", "The BGM_ songs played during normal play.")},
+    {QT_TRANSLATE_NOOP("MusicExtractDialog", "Cutscenes"),
+     QT_TRANSLATE_NOOP("MusicExtractDialog",
+                       "Dm_ cutscene music, including the BGM_Dm_ variants.")},
+    {QT_TRANSLATE_NOOP("MusicExtractDialog", "Title"),
+     QT_TRANSLATE_NOOP("MusicExtractDialog", "The title screen performance (Dm_Title).")},
+    {QT_TRANSLATE_NOOP("MusicExtractDialog", "Segments"),
+     QT_TRANSLATE_NOOP("MusicExtractDialog",
+                       "Intros, loops, jingles and other sequenced parts of a song.")},
+    {QT_TRANSLATE_NOOP("MusicExtractDialog", "Stems"),
+     QT_TRANSLATE_NOOP("MusicExtractDialog",
+                       "Close and far ambience, vocal and noise layers the game mixes live.")},
 }};
+
+constexpr std::array<FileSys::Music::Encoding, 2> EncodingValues{
+    FileSys::Music::Encoding::Wav, FileSys::Music::Encoding::Opus};
 
 }
 
 MusicExtractDialog::MusicExtractDialog(const FileSys::Music::SourceInfo& info, QWidget* parent)
-    : QDialog(parent), nup_cover(info.cover) {
+    : QmlDialog(parent), kind_counts(info.kind_counts), nup_cover(info.cover) {
+    setObjectName(QStringLiteral("musicExtractDialog"));
     setWindowTitle(tr("Audio Explorer"));
     setModal(true);
     setMinimumWidth(520);
 
     const QString title = QString::fromStdString(info.game_title).trimmed();
-    auto* summary = new QLabel(
-        tr("Only unencrypted formats are supported. NSP files and any format that requires "
-           "decryption keys can't be used.\n\n"
-           "Extracted audio is for your personal use only and remains the property of Nintendo. "
-           "Eglantine does not support or allow its distribution.")
-            .arg(info.stream_count)
-            .arg(info.stream_bytes / (1024 * 1024))
-            .arg(title.isEmpty() ? tr("this game") : title));
-    summary->setWordWrap(true);
-
-    auto* out_label = new QLabel(tr("Output folder:"));
-    out_edit = new QLineEdit;
     const QString default_dir =
         QStandardPaths::writableLocation(QStandardPaths::MusicLocation) + QDir::separator() +
         (title.isEmpty() ? tr("game music") : Sanitized(title.toStdString()));
-    out_edit->setText(QDir::toNativeSeparators(default_dir));
-    auto* browse = new QPushButton(tr("Browse..."));
-    connect(browse, &QPushButton::clicked, this, &MusicExtractDialog::Browse);
-
-    auto* out_row = new QHBoxLayout;
-    out_row->setContentsMargins(0, 0, 0, 0);
-    out_row->addWidget(out_label);
-    out_row->addWidget(out_edit, 1);
-    out_row->addWidget(browse);
-
-    encoding_combo = new QComboBox;
-    encoding_combo->addItem(tr("WAV (PCM 16-bit)"), int(FileSys::Music::Encoding::Wav));
-    encoding_combo->addItem(tr("Opus (compact)"), int(FileSys::Music::Encoding::Opus));
-    encoding_combo->setItemData(
-        1, tr("Ogg Opus at 48 kHz; roughly a tenth of the WAV size for the same game audio."),
-        Qt::ToolTipRole);
-
-    auto* kinds_grid = new QGridLayout;
-    kinds_grid->setContentsMargins(0, 0, 0, 0);
-    kinds_grid->setHorizontalSpacing(12);
-    kinds_grid->setVerticalSpacing(4);
-    for (std::size_t index = 0; index < KindRows.size(); ++index) {
-        const KindChoice& choice = KindRows[index];
-        auto* box = new QCheckBox(tr("%1 (%2)").arg(tr(choice.label)).arg(info.kind_counts[index]));
-        box->setToolTip(tr(choice.tooltip));
-        box->setChecked(info.kind_counts[index] > 0);
-        box->setEnabled(info.kind_counts[index] > 0);
-        connect(box, &QCheckBox::toggled, this, &MusicExtractDialog::UpdateOkEnabled);
-        kind_boxes[index] = box;
-        kinds_grid->addWidget(box, static_cast<int>(index / 3), static_cast<int>(index % 3));
+    out_dir = QDir::toNativeSeparators(default_dir);
+    for (std::size_t index = 0; index < kind_checked.size(); ++index) {
+        kind_checked[index] = kind_counts[index] > 0;
     }
-    auto* kinds_holder = new QWidget;
-    kinds_holder->setLayout(kinds_grid);
 
-    layout_tree = new QRadioButton(
-        tr("Sort into category folders (Music, Cutscenes, Title, Segments, Stems), "
-           "one subfolder per area or scene inside each"));
-    layout_tree->setChecked(true);
-    layout_flat = new QRadioButton(tr("Flat - every track directly in the output folder"));
-
-    auto* structure_box = new QVBoxLayout;
-    structure_box->setContentsMargins(0, 0, 0, 0);
-    structure_box->setSpacing(4);
-    structure_box->addWidget(layout_tree);
-    structure_box->addWidget(layout_flat);
-    auto* structure_holder = new QWidget;
-    structure_holder->setLayout(structure_box);
-
-    cover_state = new QLabel;
-    auto* cover_choose = new QPushButton(tr("Choose..."));
-    cover_reset = new QPushButton(tr("Reset"));
-    connect(cover_choose, &QPushButton::clicked, this, &MusicExtractDialog::ChooseCover);
-    connect(cover_reset, &QPushButton::clicked, this, &MusicExtractDialog::ResetCover);
-    auto* cover_row = new QHBoxLayout;
-    cover_row->setContentsMargins(0, 0, 0, 0);
-    cover_row->addWidget(cover_state, 1);
-    cover_row->addWidget(cover_choose);
-    cover_row->addWidget(cover_reset);
-    auto* cover_holder = new QWidget;
-    cover_holder->setLayout(cover_row);
-    UpdateCoverLabel();
-
-    auto* form = new QFormLayout;
-    form->addRow(tr("Extract:"), kinds_holder);
-    form->addRow(tr("Encoding:"), encoding_combo);
-    form->addRow(tr("Structure:"), structure_holder);
-    form->addRow(tr("Cover art:"), cover_holder);
-
-    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
-    ok_button = buttons->button(QDialogButtonBox::Ok);
-    ok_button->setText(tr("Extract"));
-    connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
-
-    auto* column = new QVBoxLayout(this);
-    column->setContentsMargins(24, 24, 24, 20);
-    column->setSpacing(14);
-    column->addWidget(summary);
-    column->addLayout(out_row);
-    column->addLayout(form);
-    column->addStretch();
-    column->addWidget(buttons);
-
-    connect(out_edit, &QLineEdit::textChanged, this, &MusicExtractDialog::UpdateOkEnabled);
-    UpdateOkEnabled();
+    LoadQml(QUrl{QStringLiteral("qrc:/qml/MusicExtract.qml")});
 }
 
-void MusicExtractDialog::Browse() {
-    const QString current = out_edit->text();
+MusicExtractDialog::~MusicExtractDialog() = default;
+
+void MusicExtractDialog::setOutDir(const QString& value) {
+    if (out_dir == value) {
+        return;
+    }
+    out_dir = value;
+    emit outDirChanged();
+    emit canExtractChanged();
+}
+
+QVariantList MusicExtractDialog::kindRows() const {
+    QVariantList rows;
+    for (std::size_t index = 0; index < KindRows.size(); ++index) {
+        const KindChoice& choice = KindRows[index];
+        rows.append(QVariantMap{
+            {QStringLiteral("text"),
+             tr("%1 (%2)").arg(tr(choice.label)).arg(kind_counts[index])},
+            {QStringLiteral("toolTip"), tr(choice.tooltip)},
+            {QStringLiteral("checked"), kind_checked[index]},
+            {QStringLiteral("enabled"), kind_counts[index] > 0},
+        });
+    }
+    return rows;
+}
+
+QVariantList MusicExtractDialog::encodings() const {
+    return {
+        QVariantMap{{QStringLiteral("text"), tr("WAV (PCM 16-bit)")},
+                    {QStringLiteral("toolTip"), QString{}}},
+        QVariantMap{{QStringLiteral("text"), tr("Opus (compact)")},
+                    {QStringLiteral("toolTip"),
+                     tr("Ogg Opus at 48 kHz; roughly a tenth of the WAV size for the same game "
+                        "audio.")}},
+    };
+}
+
+void MusicExtractDialog::setEncodingIndex(int value) {
+    value = std::clamp(value, 0, static_cast<int>(EncodingValues.size()) - 1);
+    if (encoding_index == value) {
+        return;
+    }
+    encoding_index = value;
+    emit encodingChanged();
+}
+
+void MusicExtractDialog::setFlatLayout(bool value) {
+    if (flat_layout == value) {
+        return;
+    }
+    flat_layout = value;
+    emit layoutChanged();
+}
+
+void MusicExtractDialog::setKindChecked(int index, bool checked) {
+    if (index < 0 || index >= static_cast<int>(kind_checked.size()) ||
+        kind_counts[static_cast<std::size_t>(index)] == 0 ||
+        kind_checked[static_cast<std::size_t>(index)] == checked) {
+        return;
+    }
+    kind_checked[static_cast<std::size_t>(index)] = checked;
+    emit canExtractChanged();
+}
+
+bool MusicExtractDialog::canExtract() const {
+    const bool any_kind =
+        std::any_of(kind_checked.begin(), kind_checked.end(), [](bool checked) { return checked; });
+    return !out_dir.trimmed().isEmpty() && any_kind;
+}
+
+void MusicExtractDialog::browse() {
+    const QString current = out_dir;
     const QString dir =
         QFileDialog::getExistingDirectory(this, tr("Select Music Output Folder"),
                                           QDir(current).dirName().isEmpty() ? QString{} : current);
     if (!dir.isEmpty()) {
-        out_edit->setText(QDir::toNativeSeparators(dir));
+        setOutDir(QDir::toNativeSeparators(dir));
     }
 }
 
-void MusicExtractDialog::ChooseCover() {
+void MusicExtractDialog::chooseCover() {
     const QString path = QFileDialog::getOpenFileName(
         this, tr("Select Cover Art"), QString{}, tr("Images (*.png *.jpg *.jpeg);;All Files (*)"));
     if (path.isEmpty()) {
@@ -193,50 +172,39 @@ void MusicExtractDialog::ChooseCover() {
     }
     chosen_cover = std::move(bytes);
     chosen_name = QFileInfo(path).fileName();
-    UpdateCoverLabel();
+    emit coverChanged();
 }
 
-void MusicExtractDialog::ResetCover() {
+void MusicExtractDialog::resetCover() {
     chosen_cover.clear();
     chosen_name.clear();
-    UpdateCoverLabel();
+    emit coverChanged();
 }
 
-void MusicExtractDialog::UpdateCoverLabel() {
+QString MusicExtractDialog::coverText() const {
     if (!chosen_name.isEmpty()) {
-        cover_state->setText(tr("Cover: %1").arg(chosen_name));
-    } else if (!nup_cover.empty()) {
-        cover_state->setText(tr("Cover: the NUP thumbnail"));
-    } else {
-        cover_state->setText(tr("Cover: none (this NUP stores no thumbnail)"));
+        return tr("Cover: %1").arg(chosen_name);
     }
-    cover_reset->setEnabled(!chosen_name.isEmpty());
-}
-
-void MusicExtractDialog::UpdateOkEnabled() {
-    const bool any_kind = std::any_of(kind_boxes.begin(), kind_boxes.end(),
-                                      [](const QCheckBox* box) { return box->isChecked(); });
-    ok_button->setEnabled(!out_edit->text().trimmed().isEmpty() && any_kind);
+    if (!nup_cover.empty()) {
+        return tr("Cover: the NUP thumbnail");
+    }
+    return tr("Cover: none (this NUP stores no thumbnail)");
 }
 
 std::filesystem::path MusicExtractDialog::OutDir() const {
-    return std::filesystem::path{out_edit->text().trimmed().toStdU16String()};
+    return std::filesystem::path{out_dir.trimmed().toStdU16String()};
 }
 
 FileSys::Music::Layout MusicExtractDialog::Layout() const {
-    return layout_flat->isChecked() ? FileSys::Music::Layout::Flat : FileSys::Music::Layout::ByKind;
+    return flat_layout ? FileSys::Music::Layout::Flat : FileSys::Music::Layout::ByKind;
 }
 
 FileSys::Music::Encoding MusicExtractDialog::Encoding() const {
-    return static_cast<FileSys::Music::Encoding>(encoding_combo->currentData().toInt());
+    return EncodingValues[static_cast<std::size_t>(encoding_index)];
 }
 
 std::array<bool, FileSys::Music::KindCount> MusicExtractDialog::Kinds() const {
-    std::array<bool, FileSys::Music::KindCount> out{};
-    for (std::size_t index = 0; index < out.size(); ++index) {
-        out[index] = kind_boxes[index]->isChecked();
-    }
-    return out;
+    return kind_checked;
 }
 
 const std::vector<u8>& MusicExtractDialog::CoverOverride() const {

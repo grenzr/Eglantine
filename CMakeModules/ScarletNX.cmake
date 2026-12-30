@@ -1,18 +1,35 @@
 # SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-if (ANDROID OR CMAKE_CROSSCOMPILING OR
-    NOT ((LINUX AND (ARCHITECTURE_x86_64 OR ARCHITECTURE_arm64))
-         OR (WIN32 AND CXX_CLANG_CL AND ARCHITECTURE_x86_64)
-         OR (CMAKE_SYSTEM_NAME STREQUAL "FreeBSD" AND ARCHITECTURE_x86_64)
-         OR (CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND ARCHITECTURE_arm64)))
-    message(FATAL_ERROR "ScarletNX requires native Linux (x86-64/ARM64), Windows clang-cl x86-64, FreeBSD x86-64, or macOS ARM64")
+if (ANDROID)
+    set(snx_supported ${ARCHITECTURE_arm64})
+elseif (CMAKE_CROSSCOMPILING)
+    set(snx_supported OFF)
+elseif ((LINUX AND (ARCHITECTURE_x86_64 OR ARCHITECTURE_arm64))
+        OR (WIN32 AND CXX_CLANG_CL AND ARCHITECTURE_x86_64)
+        OR (CMAKE_SYSTEM_NAME STREQUAL "FreeBSD" AND ARCHITECTURE_x86_64)
+        OR (CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND ARCHITECTURE_arm64))
+    set(snx_supported ON)
+else()
+    set(snx_supported OFF)
+endif()
+if (NOT snx_supported)
+    message(FATAL_ERROR "ScarletNX requires Android ARM64, native Linux (x86-64/ARM64), Windows clang-cl x86-64, FreeBSD x86-64, or macOS ARM64")
 endif()
 
 include(ExternalProject)
 include(GNUInstallDirs)
 find_package(Threads REQUIRED)
-if (DEFINED ENV{SCARLETNX_CLANG_VERSION})
+if (ANDROID)
+    find_program(SNX_HOST_CC NAMES clang cc PATHS ENV PATH NO_DEFAULT_PATH REQUIRED)
+    set(snx_platform_args
+        -DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}
+        -DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}
+        -DANDROID_ABI=${ANDROID_ABI}
+        -DANDROID_PLATFORM=${ANDROID_PLATFORM}
+        -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+        -DSNX_HOST_CC=${SNX_HOST_CC})
+elseif (DEFINED ENV{SCARLETNX_CLANG_VERSION})
     find_program(SCARLETNX_CLANG NAMES "clang-$ENV{SCARLETNX_CLANG_VERSION}" REQUIRED)
     find_program(SCARLETNX_CLANGXX NAMES "clang++-$ENV{SCARLETNX_CLANG_VERSION}" REQUIRED)
 elseif (NOT MSVC AND CMAKE_C_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
@@ -21,6 +38,11 @@ elseif (NOT MSVC AND CMAKE_C_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER
 else()
     find_program(SCARLETNX_CLANG NAMES clang REQUIRED)
     find_program(SCARLETNX_CLANGXX NAMES clang++ REQUIRED)
+endif()
+if (NOT ANDROID)
+    set(snx_platform_args
+        -DCMAKE_C_COMPILER=${SCARLETNX_CLANG}
+        -DCMAKE_CXX_COMPILER=${SCARLETNX_CLANGXX})
 endif()
 find_program(SCARLETNX_PATCH NAMES gpatch patch PATHS "$ENV{ProgramFiles}/Git/usr/bin" REQUIRED)
 set(snx_prefix "${PROJECT_BINARY_DIR}/scarletnx")
@@ -36,9 +58,13 @@ set(snx_patches
     sail-unit-cache.patch
     sail-local-links.patch
     sail-prune-dlopen.patch
-    sail-loader-auto.patch)
+    sail-loader-auto.patch
+    sail-fastmem-regs.patch)
 if (ARCHITECTURE_arm64)
     list(APPEND snx_patches sail-arm64.patch)
+endif()
+if (APPLE)
+    list(APPEND snx_patches sail-darwin-elf-compiler.patch)
 endif()
 if (WIN32)
     list(APPEND snx_patches sail-win64.patch)
@@ -61,22 +87,33 @@ if (APPLE)
         -DCMAKE_OSX_ARCHITECTURES=arm64
         -DCMAKE_OSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}
         -DCMAKE_OSX_SYSROOT=${CMAKE_OSX_SYSROOT})
+    set(SCARLETNX_RTLIB_ELF_CC "" CACHE FILEPATH "Unwrapped compiler for ScarletNX embedded runtime objects on Darwin")
+    if (SCARLETNX_RTLIB_ELF_CC)
+        list(APPEND snx_platform_args "-DSNX_RTLIB_ELF_CC=${SCARLETNX_RTLIB_ELF_CC}")
+    endif()
 endif()
 
+cmake_policy(PUSH)
+if (POLICY CMP0225)
+    cmake_policy(SET CMP0225 NEW)
+endif()
+set(SCARLETNX_ARCHIVE "" CACHE FILEPATH "Pinned local ScarletNX archive")
+set(snx_url https://codeload.github.com/scarletnx/ScarletNX/tar.gz/e1ceb819bd2b48d11322bafc7852584c6c0a5c84)
+if (SCARLETNX_ARCHIVE)
+    set(snx_url "${SCARLETNX_ARCHIVE}")
+endif()
 ExternalProject_Add(scarletnx-project
     PREFIX "${snx_prefix}"
     SOURCE_DIR "${snx_source}"
     BINARY_DIR "${snx_build}"
-    DOWNLOAD_NAME scarletnx-e6ab9ea.tar.gz
-    URL https://codeload.github.com/scarletnx/ScarletNX/tar.gz/e6ab9ea239be4070a7871ece3c77d02e238c6ca5
-    URL_HASH SHA512=fd5be217be4cfc2f6c52c75b6cf9c2b66088d0ccd54a63cf5c1aa5ff63577affce2abf679856229743bd82f8453d34090cba38256c8fb671df0dfe58934a173d
+    DOWNLOAD_NAME scarletnx-e1ceb81.tar.gz
+    URL "${snx_url}"
+    URL_HASH SHA512=ad85cd27e1fc109ac753df0dbc5c3c78ca3aa85f0a440ecfefc0e3abedfaad4f01fdd3b587c9bc7d5d4208da8cf95b77ad52262ec8bddfdcb72839266dab8190
     PATCH_COMMAND ${snx_patch_commands}
     CMAKE_GENERATOR "${CMAKE_GENERATOR}"
     CMAKE_ARGS
         -DCMAKE_BUILD_TYPE=Release
         ${snx_platform_args}
-        -DCMAKE_C_COMPILER=${SCARLETNX_CLANG}
-        -DCMAKE_CXX_COMPILER=${SCARLETNX_CLANGXX}
         -DSNX_BUILD_NX=OFF
         -DSNX_BUILD_GNUABI=OFF
         -DSNX_BUILD_3DS=OFF
@@ -91,6 +128,7 @@ ExternalProject_Add(scarletnx-project
                   --target scarletnx-recompiler
     BUILD_BYPRODUCTS "${snx_archive}"
     INSTALL_COMMAND "")
+cmake_policy(POP)
 ExternalProject_Add_StepDependencies(scarletnx-project download ${snx_patches})
 
 if (WIN32)

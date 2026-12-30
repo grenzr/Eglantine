@@ -1,85 +1,143 @@
 // SPDX-FileCopyrightText: 2023 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include <QCloseEvent>
-#include <QMessageBox>
+#include <algorithm>
+
+#include <QCoreApplication>
+#include <QUrl>
+#include <QVariantMap>
 
 #include "common/settings.h"
-#include "ui_configure_mouse_panning.h"
 #include "yuzu/configuration/configure_mouse_panning.h"
+#include "yuzu/util/qml_message_box.h"
 
-ConfigureMousePanning::ConfigureMousePanning(QWidget* parent,
-                                             InputCommon::InputSubsystem* input_subsystem_,
+namespace {
+struct PanningField {
+    Settings::Setting<u8, true>* setting;
+    const char* group;
+    const char* group_tooltip;
+    const char* label;
+};
+
+std::array<PanningField, 5> Fields() {
+    return {{
+        {&Settings::values.mouse_panning_x_sensitivity,
+         QT_TRANSLATE_NOOP("ConfigureMousePanning", "Sensitivity"), "",
+         QT_TRANSLATE_NOOP("ConfigureMousePanning", "Horizontal")},
+        {&Settings::values.mouse_panning_y_sensitivity,
+         QT_TRANSLATE_NOOP("ConfigureMousePanning", "Sensitivity"), "",
+         QT_TRANSLATE_NOOP("ConfigureMousePanning", "Vertical")},
+        {&Settings::values.mouse_panning_deadzone_counterweight,
+         QT_TRANSLATE_NOOP("ConfigureMousePanning", "Deadzone counterweight"),
+         QT_TRANSLATE_NOOP("ConfigureMousePanning", "Counteracts a game's built-in deadzone"),
+         QT_TRANSLATE_NOOP("ConfigureMousePanning", "Deadzone")},
+        {&Settings::values.mouse_panning_decay_strength,
+         QT_TRANSLATE_NOOP("ConfigureMousePanning", "Stick decay"), "",
+         QT_TRANSLATE_NOOP("ConfigureMousePanning", "Strength")},
+        {&Settings::values.mouse_panning_min_decay,
+         QT_TRANSLATE_NOOP("ConfigureMousePanning", "Stick decay"), "",
+         QT_TRANSLATE_NOOP("ConfigureMousePanning", "Minimum")},
+    }};
+}
+
+int Minimum(const PanningField& field) {
+    return QString::fromStdString(field.setting->MinVal()).toInt();
+}
+
+int Maximum(const PanningField& field) {
+    return QString::fromStdString(field.setting->MaxVal()).toInt();
+}
+
+QString Translate(const char* text) {
+    return *text == '\0' ? QString{} : QCoreApplication::translate("ConfigureMousePanning", text);
+}
+}
+
+ConfigureMousePanning::ConfigureMousePanning(QWidget* parent, InputCommon::InputSubsystem*,
                                              float right_stick_deadzone, float right_stick_range)
-    : QDialog(parent), input_subsystem{input_subsystem_},
-      ui(std::make_unique<Ui::ConfigureMousePanning>()) {
-    ui->setupUi(this);
+    : QmlDialog(parent) {
+    setObjectName(QStringLiteral("configure_mouse_panning"));
+    setWindowTitle(tr("Configure mouse panning"));
     SetConfiguration(right_stick_deadzone, right_stick_range);
-    ConnectEvents();
+    Expose(QStringLiteral("panning"), this);
+    LoadQml(QUrl{QStringLiteral("qrc:/qml/ConfigureMousePanning.qml")});
 }
 
 ConfigureMousePanning::~ConfigureMousePanning() = default;
 
-void ConfigureMousePanning::closeEvent(QCloseEvent* event) {
-    event->accept();
-}
-
 void ConfigureMousePanning::SetConfiguration(float right_stick_deadzone, float right_stick_range) {
-    ui->enable->setChecked(Settings::values.mouse_panning.GetValue());
-    ui->x_sensitivity->setValue(Settings::values.mouse_panning_x_sensitivity.GetValue());
-    ui->y_sensitivity->setValue(Settings::values.mouse_panning_y_sensitivity.GetValue());
-    ui->deadzone_counterweight->setValue(
-        Settings::values.mouse_panning_deadzone_counterweight.GetValue());
-    ui->decay_strength->setValue(Settings::values.mouse_panning_decay_strength.GetValue());
-    ui->min_decay->setValue(Settings::values.mouse_panning_min_decay.GetValue());
+    enabled = Settings::values.mouse_panning.GetValue();
+    const auto fields = Fields();
+    for (std::size_t i = 0; i < fields.size(); ++i) {
+        field_values[i] = fields[i].setting->GetValue();
+    }
 
     if (right_stick_deadzone > 0.0f || right_stick_range != 1.0f) {
-        const QString right_stick_deadzone_str =
-            QString::fromStdString(std::to_string(static_cast<int>(right_stick_deadzone * 100.0f)));
-        const QString right_stick_range_str =
-            QString::fromStdString(std::to_string(static_cast<int>(right_stick_range * 100.0f)));
-
-        ui->warning_label->setText(
+        warning_text =
             tr("Mouse panning works better with a deadzone of 0% and a range of 100%.\nCurrent "
                "values are %1% and %2% respectively.")
-                .arg(right_stick_deadzone_str, right_stick_range_str));
+                .arg(QString::number(static_cast<int>(right_stick_deadzone * 100.0f)),
+                     QString::number(static_cast<int>(right_stick_range * 100.0f)));
     }
 
     if (Settings::values.mouse_enabled) {
-        ui->warning_label->setText(
-            tr("Emulated mouse is enabled. This is incompatible with mouse panning."));
+        warning_text = tr("Emulated mouse is enabled. This is incompatible with mouse panning.");
     }
 }
 
-void ConfigureMousePanning::SetDefaultConfiguration() {
-    ui->x_sensitivity->setValue(Settings::values.mouse_panning_x_sensitivity.GetDefault());
-    ui->y_sensitivity->setValue(Settings::values.mouse_panning_y_sensitivity.GetDefault());
-    ui->deadzone_counterweight->setValue(
-        Settings::values.mouse_panning_deadzone_counterweight.GetDefault());
-    ui->decay_strength->setValue(Settings::values.mouse_panning_decay_strength.GetDefault());
-    ui->min_decay->setValue(Settings::values.mouse_panning_min_decay.GetDefault());
+void ConfigureMousePanning::setPanningEnabled(bool value) {
+    if (enabled == value) {
+        return;
+    }
+    enabled = value;
+    emit valuesChanged();
 }
 
-void ConfigureMousePanning::ConnectEvents() {
-    connect(ui->default_button, &QPushButton::clicked, this,
-            &ConfigureMousePanning::SetDefaultConfiguration);
-    connect(ui->button_box, &QDialogButtonBox::accepted, this,
-            &ConfigureMousePanning::ApplyConfiguration);
-    connect(ui->button_box, &QDialogButtonBox::rejected, this, [this] { reject(); });
+QVariantList ConfigureMousePanning::values() const {
+    QVariantList list;
+    const auto fields = Fields();
+    for (std::size_t i = 0; i < fields.size(); ++i) {
+        list.append(QVariantMap{
+            {QStringLiteral("group"), Translate(fields[i].group)},
+            {QStringLiteral("groupToolTip"), Translate(fields[i].group_tooltip)},
+            {QStringLiteral("label"), Translate(fields[i].label)},
+            {QStringLiteral("minimum"), Minimum(fields[i])},
+            {QStringLiteral("maximum"), Maximum(fields[i])},
+            {QStringLiteral("value"), field_values[i]},
+        });
+    }
+    return list;
 }
 
-void ConfigureMousePanning::ApplyConfiguration() {
-    Settings::values.mouse_panning = ui->enable->isChecked();
-    Settings::values.mouse_panning_x_sensitivity = static_cast<float>(ui->x_sensitivity->value());
-    Settings::values.mouse_panning_y_sensitivity = static_cast<float>(ui->y_sensitivity->value());
-    Settings::values.mouse_panning_deadzone_counterweight =
-        static_cast<float>(ui->deadzone_counterweight->value());
-    Settings::values.mouse_panning_decay_strength = static_cast<float>(ui->decay_strength->value());
-    Settings::values.mouse_panning_min_decay = static_cast<float>(ui->min_decay->value());
+void ConfigureMousePanning::setValue(int index, int value) {
+    const auto fields = Fields();
+    if (index < 0 || static_cast<std::size_t>(index) >= fields.size()) {
+        return;
+    }
+    const auto& field = fields[static_cast<std::size_t>(index)];
+    value = std::clamp(value, Minimum(field), Maximum(field));
+    if (field_values[static_cast<std::size_t>(index)] == value) {
+        return;
+    }
+    field_values[static_cast<std::size_t>(index)] = value;
+    emit valuesChanged();
+}
 
-    if (Settings::values.mouse_enabled && Settings::values.mouse_panning) {
-        Settings::values.mouse_panning = false;
-        QMessageBox::critical(
+void ConfigureMousePanning::restoreDefaults() {
+    const auto fields = Fields();
+    for (std::size_t i = 0; i < fields.size(); ++i) {
+        field_values[i] = fields[i].setting->GetDefault();
+    }
+    emit valuesChanged();
+}
+
+void ConfigureMousePanning::confirm() {
+    ApplyConfiguration();
+
+    if (Settings::values.mouse_enabled && enabled) {
+        enabled = false;
+        emit valuesChanged();
+        QmlMessageBox::critical(
             this, tr("Emulated mouse is enabled"),
             tr("Real mouse input and mouse panning are incompatible. Please disable the "
                "emulated mouse in input advanced settings to allow mouse panning."));
@@ -87,4 +145,15 @@ void ConfigureMousePanning::ApplyConfiguration() {
     }
 
     accept();
+}
+
+void ConfigureMousePanning::ApplyConfiguration() {
+    Settings::values.mouse_panning = enabled;
+    const auto fields = Fields();
+    for (std::size_t i = 0; i < fields.size(); ++i) {
+        fields[i].setting->SetValue(static_cast<u8>(field_values[i]));
+    }
+    if (Settings::values.mouse_enabled && Settings::values.mouse_panning) {
+        Settings::values.mouse_panning = false;
+    }
 }

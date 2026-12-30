@@ -16,7 +16,7 @@
 #include "core/core.h"
 #include "core/file_sys/patch_manager.h"
 #include "core/file_sys/registered_cache.h"
-#include "core/hle/service/filesystem/filesystem.h"
+#include "core/hle/service/filesystem_types.h"
 #include "qt_common/config/uisettings.h"
 #include "qt_common/qt_common.h"
 #include "qt_common/util/game.h"
@@ -96,9 +96,19 @@ void GameListModel::DonePopulating(const QStringList& watch_list) {
     invisibleRootItem()->appendRow(new GameListAddDir());
     invisibleRootItem()->insertRow(0, new GameListFavorites());
 
-    for (const auto id : std::as_const(UISettings::values.favorited_ids)) {
-        AddFavorite(id);
+    for (const auto& entry : std::as_const(UISettings::values.favorite_games)) {
+        AddFavorite(entry);
     }
+    UISettings::values.favorited_ids.removeIf([this](u64 id) {
+        const auto entry = AddFavorite({{}, id});
+        if (entry.path.isEmpty()) {
+            return false;
+        }
+        if (!UISettings::values.favorite_games.contains(entry)) {
+            UISettings::values.favorite_games.append(entry);
+        }
+        return true;
+    });
 
     emit PopulatingCompleted(watch_list);
 }
@@ -119,46 +129,59 @@ bool GameListModel::IsEmpty() const {
     return !invisibleRootItem()->hasChildren();
 }
 
-void GameListModel::ToggleFavorite(u64 program_id) {
-    if (!UISettings::values.favorited_ids.contains(program_id)) {
-        UISettings::values.favorited_ids.append(program_id);
-        AddFavorite(program_id);
-    } else {
-        UISettings::values.favorited_ids.removeOne(program_id);
-        RemoveFavorite(program_id);
+void GameListModel::ToggleFavorite(const UISettings::GameEntry& entry) {
+    if (entry.path.isEmpty()) {
+        return;
+    }
+    const bool removed = UISettings::values.favorite_games.removeOne(entry);
+    if (!removed) {
+        UISettings::values.favorite_games.append(entry);
+    }
+    const auto* first_row = item(0);
+    if (first_row && first_row->data(GameListItem::TypeRole).value<GameListItemType>() ==
+                         GameListItemType::Favorites) {
+        if (removed) {
+            RemoveFavorite(entry);
+        } else {
+            AddFavorite(entry);
+        }
     }
     emit SaveConfig();
 }
 
-void GameListModel::AddFavorite(u64 program_id) {
+UISettings::GameEntry GameListModel::AddFavorite(const UISettings::GameEntry& entry) {
     auto* favorites_row = item(0);
 
     for (int i = 1; i < rowCount() - 1; i++) {
         const auto* folder = item(i);
         for (int j = 0; j < folder->rowCount(); j++) {
-            if (folder->child(j)->data(GameListItemPath::ProgramIdRole).toULongLong() ==
-                program_id) {
-                QList<QStandardItem*> list;
-                for (int k = 0; k < COLUMN_COUNT; k++) {
-                    list.append(folder->child(j, k)->clone());
-                }
-                list[0]->setData(folder->child(j)->data(GameListItem::SortRole),
-                                 GameListItem::SortRole);
-                list[0]->setText(folder->child(j)->data(Qt::DisplayRole).toString());
-
-                favorites_row->appendRow(list);
-                return;
+            const auto* game = folder->child(j);
+            const auto candidate = GameListItemPath::Entry(game->index());
+            if (candidate.path.isEmpty() || candidate.program_id != entry.program_id ||
+                (!entry.path.isEmpty() && candidate.path != entry.path)) {
+                continue;
             }
+            if (entry.path.isEmpty() && UISettings::values.favorite_games.contains(candidate)) {
+                return candidate;
+            }
+            QList<QStandardItem*> list;
+            for (int k = 0; k < COLUMN_COUNT; k++) {
+                list.append(folder->child(j, k)->clone());
+            }
+            list[0]->setData(game->data(GameListItem::SortRole), GameListItem::SortRole);
+            list[0]->setText(game->data(Qt::DisplayRole).toString());
+
+            favorites_row->appendRow(list);
+            return candidate;
         }
     }
+    return {};
 }
 
-void GameListModel::RemoveFavorite(u64 program_id) {
+void GameListModel::RemoveFavorite(const UISettings::GameEntry& entry) {
     auto* favorites_row = item(0);
-
     for (int i = 0; i < favorites_row->rowCount(); i++) {
-        const auto* game = favorites_row->child(i);
-        if (game->data(GameListItemPath::ProgramIdRole).toULongLong() == program_id) {
+        if (GameListItemPath::Entry(favorites_row->child(i)->index()) == entry) {
             favorites_row->removeRow(i);
             return;
         }

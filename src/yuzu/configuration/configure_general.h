@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -10,7 +13,6 @@
 #include <memory>
 #include <vector>
 
-#include <QStringList>
 #include <QVariantList>
 
 #include "yuzu/configuration/qml_tab.h"
@@ -24,11 +26,13 @@ class Builder;
 class SettingRow;
 }
 
+class ConfigureUpdates;
+
 class ConfigureGeneral : public ConfigurationShared::QmlTab {
     Q_OBJECT
 
-    Q_PROPERTY(QVariantList rows READ rows CONSTANT)
-    Q_PROPERTY(QStringList externalDirectories READ externalDirectories NOTIFY externalDirectoriesChanged)
+    Q_PROPERTY(QVariantList behaviorRows READ behaviorRows CONSTANT)
+    Q_PROPERTY(QVariantList platformRows READ platformRows CONSTANT)
     Q_PROPERTY(bool canReset READ canReset CONSTANT)
 
 public:
@@ -44,32 +48,27 @@ public:
     void SetConfiguration() override;
     [[nodiscard]] QWidget* UpdatesPage() const;
 
-    [[nodiscard]] QVariantList rows() const;
-    [[nodiscard]] QStringList externalDirectories() const {
-        return external_directories_;
-    }
+    [[nodiscard]] QVariantList behaviorRows() const;
+    [[nodiscard]] QVariantList platformRows() const;
     [[nodiscard]] bool canReset() const;
 
-    Q_INVOKABLE void addExternalContentDirectory();
-    Q_INVOKABLE void removeExternalContentDirectory(int index);
     Q_INVOKABLE void resetDefaults();
 
 signals:
-    void ExternalContentDirsChanged();
     void OpenVersionManagerRequested();
     void LaunchExperimentalBuildRequested(const QString& install_dir);
-    void externalDirectoriesChanged();
 
 private:
     void Setup(const ConfigurationShared::Builder& builder);
-    void UpdateExternalContentList();
 
     std::function<void()> reset_callback;
     std::vector<std::function<void(bool)>> apply_funcs;
-    std::vector<ConfigurationShared::SettingRow*> row_list;
-    QStringList external_directories_;
+    std::vector<ConfigurationShared::SettingRow*> behavior_rows_;
+    std::vector<ConfigurationShared::SettingRow*> platform_rows_;
 
     const Core::System& system;
 
-    std::unique_ptr<QWidget> updates_page;
+#ifdef ENABLE_UPDATE_CHECKER
+    std::unique_ptr<ConfigureUpdates> updates_page;
+#endif
 };

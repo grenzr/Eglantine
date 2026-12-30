@@ -48,8 +48,7 @@ bool IsActive(const PathQuery& query) {
     if (query.game_running) {
         return query.running_hle;
     }
-    return query.vulkan &&
-           ChooseNvnHle(query.environment, query.selected, query.switch2_program).hle;
+    return ChooseNvnHle(query.environment, query.selected, query.switch2_program).hle;
 }
 
 }

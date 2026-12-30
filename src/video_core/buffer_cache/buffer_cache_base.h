@@ -36,6 +36,7 @@
 #include "common/settings.h"
 #include "common/slot_vector.h"
 #include "common/spin_recursive_mutex.h"
+#include "common/switches.h"
 #include "shader_recompiler/shader_info.h"
 #include "video_core/buffer_cache/buffer_base.h"
 #include "video_core/buffer_cache/buffer_dependency_trace.h"
@@ -43,7 +44,7 @@
 #include "video_core/buffer_cache/list_writer_trace.h"
 #include "video_core/buffer_cache/read_trap_tracker.h"
 #include "video_core/buffer_cache/virtual_range_cache.h"
-#include "video_core/control/channel_state_cache.h"
+#include "video_core/control.h"
 #include "video_core/delayed_destruction_ring.h"
 #include "video_core/dirty_flags.h"
 #include "video_core/engines/kepler_compute.h"
@@ -113,8 +114,9 @@ struct Binding {
     u32 size{};
     BufferId buffer_id;
     u32 segment_first{};
-    u32 segment_count{};
+    u16 segment_count{};
     bool single_range{};
+    bool known_single_range{};
 };
 
 struct MultiRangeSegment {
@@ -180,6 +182,7 @@ public:
     std::array<u32, NUM_STAGES> enabled_texture_buffers{};
     std::array<u32, NUM_STAGES> written_texture_buffers{};
     std::array<u32, NUM_STAGES> image_texture_buffers{};
+    u8 enabled_texture_buffers_stage_mask = 0;
     u32 enabled_compute_texture_buffers = 0;
     u32 written_compute_texture_buffers = 0;
     u32 image_compute_texture_buffers = 0;
@@ -191,7 +194,6 @@ public:
 
     bool has_deleted_buffers = false;
 
-    std::array<u32, NUM_STAGES> dirty_uniform_buffers{};
     std::array<u32, NUM_STAGES> unresolved_uniform_buffers{
         ~u32{0}, ~u32{0}, ~u32{0}, ~u32{0}, ~u32{0},
     };
@@ -209,16 +211,6 @@ class BufferCache : public VideoCommon::ChannelSetupCaches<BufferCacheChannelInf
 #endif
     static constexpr u64 CACHING_PAGESIZE = u64{1} << CACHING_PAGEBITS;
 
-    static constexpr bool IS_OPENGL = P::IS_OPENGL;
-    static constexpr bool HAS_PERSISTENT_UNIFORM_BUFFER_BINDINGS =
-        P::HAS_PERSISTENT_UNIFORM_BUFFER_BINDINGS;
-    static constexpr bool HAS_FULL_INDEX_AND_PRIMITIVE_SUPPORT =
-        P::HAS_FULL_INDEX_AND_PRIMITIVE_SUPPORT;
-    static constexpr bool NEEDS_BIND_UNIFORM_INDEX = P::NEEDS_BIND_UNIFORM_INDEX;
-    static constexpr bool NEEDS_BIND_STORAGE_INDEX = P::NEEDS_BIND_STORAGE_INDEX;
-    static constexpr bool USE_MEMORY_MAPS = P::USE_MEMORY_MAPS;
-    static constexpr bool SEPARATE_IMAGE_BUFFERS_BINDINGS = P::SEPARATE_IMAGE_BUFFER_BINDINGS;
-    static constexpr bool USE_MEMORY_MAPS_FOR_UPLOADS = P::USE_MEMORY_MAPS_FOR_UPLOADS;
 
 #ifdef YUZU_LEGACY
     static constexpr s64 TARGET_THRESHOLD = 3_GiB;
@@ -261,7 +253,8 @@ public:
 
     void UnmapGPUMemory(size_t as_id, GPUVAddr gpu_addr, size_t size);
 
-    void WriteMemory(DAddr device_addr, u64 size, bool keep_page_gpu_data = true);
+    void WriteMemory(DAddr device_addr, u64 size, bool keep_page_gpu_data = true,
+                     bool engine_write = false);
 
     void CachedWriteMemory(DAddr device_addr, u64 size);
 
@@ -357,10 +350,6 @@ public:
         }
         if (channel_state->enabled_uniform_buffer_masks != mask) {
             channel_state->fast_bound_uniform_buffers.fill(0);
-            if constexpr (HAS_PERSISTENT_UNIFORM_BUFFER_BINDINGS) {
-                channel_state->dirty_uniform_buffers.fill(~u32{0});
-                channel_state->uniform_buffer_binding_sizes.fill({});
-            }
             channel_state->enabled_uniform_buffer_masks = mask;
         }
         channel_state->uniform_buffer_sizes = sizes;
@@ -389,6 +378,7 @@ public:
                                    bool is_written, u32 indirect_offset = ~0U);
 
     void UnbindGraphicsTextureBuffers(size_t stage) {
+        channel_state->enabled_texture_buffers_stage_mask &= ~(u8{1} << stage);
         if (channel_state->enabled_texture_buffers[stage] == 0) {
             return;
         }
@@ -593,6 +583,27 @@ public:
 
     [[nodiscard]] bool IsRegionCpuModified(DAddr addr, size_t size);
 
+    [[nodiscard]] u64 ExternalCpuDirtySerial() const noexcept {
+        return memory_tracker.ExternalCpuDirtySerial();
+    }
+
+    [[nodiscard]] u64 TrackedWriteSerial() const noexcept {
+        return memory_tracker.TrackedWriteSerial();
+    }
+
+    [[nodiscard]] u64 GpuDirtySerial() const noexcept {
+        return memory_tracker.GpuDirtySerial();
+    }
+
+    [[nodiscard]] bool CleanSince(u64 saved_ext_serial, u64 saved_tracked_serial, DAddr addr,
+                                  u64 size) const noexcept {
+        return memory_tracker.CleanSince(saved_ext_serial, saved_tracked_serial, addr, size);
+    }
+
+    [[nodiscard]] bool HasAnyGraphicsTextureBuffers() const noexcept {
+        return channel_state != nullptr && channel_state->enabled_texture_buffers_stage_mask != 0;
+    }
+
     void SetDrawIndirect(
         const Tegra::Engines::Maxwell3D::DrawManager::IndirectParams* current_draw_indirect_) {
         current_draw_indirect = current_draw_indirect_;
@@ -616,6 +627,7 @@ public:
     }
     Runtime& runtime;
     u32 uniform_buffer_alignment{};
+    u32 uniform_buffer_alignment_mask{};
     u32 storage_buffer_alignment{};
     bool bind_memo_enabled{};
     bool any_buffer_uploaded = false;
@@ -669,8 +681,12 @@ public:
         u32 size{};
         bool valid{};
         bool usage_marked{};
-        u64 cpu_epoch{};
-        u64 gpu_epoch{};
+        bool native_checked{};
+        u64 ext_cpu_serial{};
+        u64 tracked_write_serial{};
+        u64 gpu_serial{};
+        u64 gpu_written_gen{};
+        bool may_be_gpu_written{};
         u64 tick{};
         u32 usage_serial{};
         bool usage_serial_init{};
@@ -692,8 +708,9 @@ public:
         u32 enabled_mask{};
         u64 vertex_serial{};
         u64 deletions{};
-        u64 cpu_epoch{};
-        u64 gpu_epoch{};
+        u64 ext_cpu_serial{};
+        u64 tracked_write_serial{};
+        u64 gpu_serial{};
         bool valid{};
     } vertex_bind_fast_check{};
     u64 bind_memo_mismatches = 0;
@@ -705,6 +722,7 @@ public:
         DAddr device_addr{};
         u64 map_serial{};
         size_t memory_id{};
+        u64 size_word{};
         u32 binding_size{};
         u8 flags{};
         bool single_range{};
@@ -721,7 +739,22 @@ public:
         BufferId buffer_id{};
         bool sparse_compatible{};
     };
-    std::array<FindMemo, 256> find_memos{};
+    std::array<FindMemo, 512> find_memos{};
+    struct CleanUploadMemo {
+        u64 ext_cpu_serial{};
+        u64 tracked_write_serial{};
+        DAddr device_addr{};
+        u32 size{};
+    };
+    std::array<CleanUploadMemo, 1024> clean_upload_memos{};
+    struct NativeBankHash {
+        u64 size{};
+        u64 hash{};
+        u64 creation_id{};
+        u32 stable_checks{};
+    };
+    Common::unordered_map<DAddr, NativeBankHash> native_indirect_hashes;
+    u64 next_buffer_creation_id{1};
     u64 buffer_deletions = 0;
 
 private:
@@ -836,10 +869,13 @@ private:
     void ChangeRegister(BufferId buffer_id);
 
     void TouchBuffer(Buffer& buffer, BufferId buffer_id) noexcept {
-        if (buffer_id != NULL_BUFFER_ID) {
+        if (buffer_id != NULL_BUFFER_ID && buffer.getLruTick() != frame_tick) [[unlikely]] {
+            buffer.setLruTick(frame_tick);
             lru_cache.Touch(buffer.getLRUID(), frame_tick);
         }
     }
+
+    [[nodiscard]] bool VertexBindFastCheckHit(u32 enabled_mask, u32 dirty_vb_mask);
 
     bool SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 size);
 
@@ -847,6 +883,8 @@ private:
     [[nodiscard]] bool BindMemoHit(BindMemo& memo, Buffer& buffer, BufferId buffer_id,
                                    DAddr device_addr, u32 size, u32 offset, const char* kind,
                                    size_t stage, u32 index);
+    [[nodiscard]] bool BindMemoSyncHit(BindMemo& memo, BufferId buffer_id, DAddr device_addr,
+                                       u32 size);
     template <typename B>
     [[nodiscard]] static u32 UsageSerial(const B& buffer) noexcept {
         if constexpr (requires { buffer.usage_serial; }) {
@@ -856,14 +894,9 @@ private:
         }
     }
     void BindMemoNote(BindMemo& memo, BufferId buffer_id, DAddr device_addr, u32 size,
-                      u64 cpu_epoch_before, u32 usage_serial);
+                      u64 ext_cpu_before, u64 tracked_before, u32 usage_serial,
+                      bool native_checked = false);
     void BindMemoNoteUsage(BindMemo& memo, u32 usage_serial);
-
-    void UploadMemory(Buffer& buffer, u64 total_size_bytes, u64 largest_copy,
-                      std::span<BufferCopy> copies);
-
-    void ImmediateUploadMemory(Buffer& buffer, u64 largest_copy,
-                               std::span<const BufferCopy> copies);
 
     void MappedUploadMemory(Buffer& buffer, u64 total_size_bytes, std::span<BufferCopy> copies);
 
@@ -930,7 +963,7 @@ private:
 
     bool AsyncBufferDownloads() const {
         static const int forced = [] {
-            const char* value = std::getenv("EDEN_NX2_BUFFER_DOWNLOADS");
+            const char* value = Common::Switch::Get("EDEN_NX2_BUFFER_DOWNLOADS");
             return value == nullptr ? -1 : (value[0] == '0' ? 0 : 1);
         }();
         if (forced >= 0) {
@@ -941,7 +974,7 @@ private:
 
     static u64 SmallDownloadLimit() {
         static const u64 limit = [] {
-            const char* value = std::getenv("EDEN_NX2_DOWNLOAD_SMALL");
+            const char* value = Common::Switch::Get("EDEN_NX2_DOWNLOAD_SMALL");
             return value != nullptr ? std::strtoull(value, nullptr, 0) : u64{0};
         }();
         return limit;
@@ -1093,7 +1126,7 @@ private:
     };
     std::mutex nx2_list_mutex;
     std::optional<ListWriterTrace> nx2_writer_trace = []() -> std::optional<ListWriterTrace> {
-        const char* value = std::getenv("EDEN_NX2_WRITER_DEPS");
+        const char* value = Common::Switch::Get("EDEN_NX2_WRITER_DEPS");
         if (value != nullptr && value[0] == '1') {
             return std::optional<ListWriterTrace>{std::in_place};
         }
@@ -1101,14 +1134,14 @@ private:
     }();
     std::optional<BufferDependencyTrace> nx2_buffer_deps = []()
         -> std::optional<BufferDependencyTrace> {
-        const char* value = std::getenv("EDEN_NX2_BUFFER_DEPS");
+        const char* value = Common::Switch::Get("EDEN_NX2_BUFFER_DEPS");
         if (value != nullptr && value[0] == '1') {
             return std::optional<BufferDependencyTrace>{std::in_place};
         }
         return std::nullopt;
     }();
     const bool nx2_list_copy_log = [] {
-        const char* value = std::getenv("EDEN_NX2_LIST_COPY_LOG");
+        const char* value = Common::Switch::Get("EDEN_NX2_LIST_COPY_LOG");
         return value != nullptr && value[0] == '1';
     }();
     static constexpr bool nx2_list_copy_demand = true;

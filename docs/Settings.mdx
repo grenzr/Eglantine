@@ -49,14 +49,34 @@ This guide walks through adding a boolean setting to the common settings registr
 
 ### Step 1 - Common Setting
 
-Add the setting to `Settings::Values` in `src/common/settings.h`. `SwitchableSetting<bool>` is the common setting type used for a boolean that can be overridden.
+Declare the setting in `src/common/settings.lisp`. `defswitchable` declares a setting that can be overridden per game; `defsetting` declares a global one. The member appears in `Settings::Values` where you put the form.
 
-```cpp title="src/common/settings.h"
-// Inside Settings::Values
-SwitchableSetting<bool> your_setting_name{linkage, false, "your_setting_name", Category::RendererExtensions};
+```lisp title="src/common/settings.lisp"
+(defswitchable "your_setting_name" :type "bool"
+  :text "Your Setting Display Name"
+  :tooltip "Detailed description of this setting."
+  :default nil
+  :category "RendererExtensions")
 ```
 
-Choose the matching `Settings::Category` for the setting; for example, use `Category::RendererExtensions` only for renderer extension settings. The `false` is the default value; use `true` only if enabled by default is intended.
+Choose the matching `Settings::Category` for the setting. `:default nil` is `false` and `:default t` is `true`.
+
+| Option | Meaning |
+| --- | --- |
+| `:type` | C++ value type |
+| `:default` | `t`, `nil`, an integer, a string, `(enum "Name")`, `(cxx "expression")` or `(cpp-cond ("condition" value) (t value))` |
+| `:label` | Configuration key, when it differs from the member name |
+| `:min`, `:max`, `:ranged` | Range of a ranged setting |
+| `:category` | `Settings::Category` value |
+| `:specialization` | List of `Settings::Specialization` flags |
+| `:save`, `:runtime-modifiable` | `t` or `nil` |
+| `:paired` | Member name of the setting this one depends on, or `nil` |
+| `:restart` | `Settings::RestartRequirement` value |
+| `:text`, `:tooltip` | Display name and tooltip the Qt frontend shows; a line break in the string is a line break in the tooltip |
+
+`(defmember "...")` declares a member that is not a setting, and `(cpp-when "condition" ...)` guards forms with a preprocessor condition. Frontend settings live in `src/qt_common/config/uisettings.lisp` and `src/android/app/src/main/jni/android_settings.lisp`. CMake runs `tools/codegen/settings.py` on all three while it configures.
+
+Setting enums are declared in `src/common/settings.lisp` with `(defenum "Name" "First" "Second")`. A member written as `("Name" :value 1 :name "text")` fixes its number or the text it is saved as. A new category needs `(defcategory "Name" :section "IniSection")`.
 
 :::warning[Warning]
 
@@ -64,20 +84,16 @@ The setting label is its serialized configuration key. Keep it stable and use th
 
 :::
 
-`SwitchableSetting<bool>` is already explicitly instantiated in `src/common/settings.cpp`; no generated settings file or additional instantiation is needed for this type.
+`SwitchableSetting<bool>` is already explicitly instantiated in `src/common/settings.cpp`; no additional instantiation is needed for this type.
 
 ### Step 2 - Qt Toggle
 
 <Tabs groupId="frontend">
 <TabItem value="qt" label="Qt">
 
-Add its display name and tooltip to the translation map in `src/qt_common/config/shared_translation.cpp`. The macro is `INSERT` (uppercase); the translation map supplies text, not widget placement.
+Give the setting `:text` and `:tooltip` in its Lisp form (Step 1). `tools/codegen/settings.py --translations` writes them to `settings_translations.inc` and `uisettings_translations.inc` as `QCoreApplication::translate("ConfigurationShared", ...)` calls, which `src/qt_common/config/shared_translation.cpp` includes into the translation map. The `translation` target passes those generated files to `lupdate`, so the strings stay translatable.
 
-```cpp title="src/qt_common/config/shared_translation.cpp"
-INSERT(Settings, your_setting_name,
-       tr("Your Setting Display Name"),
-       tr("Detailed description of this setting."));
-```
+Only entries whose text is computed (an `arg()`, a `QStringLiteral`, or text that differs between platforms) are still written as `INSERT(...)` in `shared_translation.cpp`. The map supplies text, not widget placement.
 
 </TabItem>
 <TabItem value="android" label="Android">
@@ -329,3 +345,17 @@ void ExperimentalFeature() {
 * This setting is intended for development and testing purposes only
 * Remove temporary feature wiring before submitting a change, unless the knob is intentionally retained and documented
 * The setting is per-game configurable, allowing different debug setups for different titles
+
+## GPU thread pinning
+
+`pin_gpu_threads` (off by default) pins the GPU front, GPU back, optional GPU render follower, and other
+GPU-adjacent worker threads to separate physical performance cores when the host exposes at least the
+cores needed for a safe plan. On Linux the topology comes from sysfs (`core_id`, physical package, and
+the `cpu_atom` / `cpu_core` CPU lists); hybrid 4 P-core / 4 E-core CPUs keep front and back on distinct
+P-cores and leave the remaining P-core and E-cores for guest and worker threads. Hosts with fewer than
+four performance cores, uniform four-core SMT CPUs, or missing topology information leave thread
+affinity unchanged.
+
+`EDEN_NX2_PIN_GPU_THREADS=1` enables the same placement for a single run and
+`EDEN_NX2_PIN_GPU_THREADS=0` disables it, overriding the setting. The environment override is read once
+when the first GPU thread starts.

@@ -27,8 +27,6 @@ void EmuThread::run() {
 
     QtCommon::system->RegisterHostThread();
 
-    gpu.ObtainContext();
-
     gpu.LoadProgress().Set(
         [this](VideoCore::LoadCallbackStage stage, std::size_t value, std::size_t total) {
             emit LoadProgress(stage, value, total);
@@ -46,7 +44,6 @@ void EmuThread::run() {
     }
     emit LoadProgress(VideoCore::LoadCallbackStage::Complete, 0, 0);
 
-    gpu.ReleaseContext();
     gpu.Start();
 
     QtCommon::system->GetCpuManager().OnGpuReady();
@@ -106,8 +103,6 @@ void EmuThread::ReloadDiskShaderCache(u64 program_id) {
 
     system.Pause();
     gpu.WaitForIdle();
-    gpu.ObtainContext();
-
     emit ShaderCacheReloadStarted();
     emit LoadProgress(VideoCore::LoadCallbackStage::Prepare, 0, 0);
     system.Renderer().ReadRasterizer()->LoadDiskResources(program_id, m_stop_source.get_token(),
@@ -116,8 +111,6 @@ void EmuThread::ReloadDiskShaderCache(u64 program_id) {
         });
     emit LoadProgress(VideoCore::LoadCallbackStage::Complete, 0, 0);
     emit ShaderCacheReloadFinished();
-
-    gpu.ReleaseContext();
 }
 
 

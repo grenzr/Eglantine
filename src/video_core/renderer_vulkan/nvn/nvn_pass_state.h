@@ -59,19 +59,32 @@ struct FeedbackSnapshot {
     std::weak_ptr<Source> from;
     const void* by{nullptr};
     u64 epoch{0};
+    u64 contents{0};
     SubresourceSpan span;
 
     void Record(const std::shared_ptr<Source>& source, const void* context, u64 now,
-                const SubresourceSpan& copied) {
+                const SubresourceSpan& copied, u64 source_contents = 0) {
         from = source;
         by = context;
         epoch = now;
+        contents = source_contents;
         span = copied;
     }
     [[nodiscard]] bool Serves(const std::shared_ptr<Source>& source, const void* context, u64 now,
                               const SubresourceSpan& wanted) const {
-        return by == context && epoch == now && !from.owner_before(source) &&
-               !source.owner_before(from) && span.Covers(wanted);
+        return epoch == now && IsCopyOf(source, context, wanted);
+    }
+    [[nodiscard]] bool HoldsContents(const std::shared_ptr<Source>& source, const void* context,
+                                     u64 source_contents, const SubresourceSpan& wanted) const {
+        return source_contents != 0 && contents == source_contents &&
+               IsCopyOf(source, context, wanted);
+    }
+
+private:
+    [[nodiscard]] bool IsCopyOf(const std::shared_ptr<Source>& source, const void* context,
+                                const SubresourceSpan& wanted) const {
+        return by == context && !from.owner_before(source) && !source.owner_before(from) &&
+               span.Covers(wanted);
     }
 };
 

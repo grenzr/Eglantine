@@ -3,18 +3,17 @@
 
 #include "title_bar_ui.h"
 
-#include <array>
 #include <filesystem>
 #include <memory>
 
 #include <QApplication>
+#include <QColor>
 #include <QDialog>
 #include <QDir>
 #include <QFile>
 #include <QIcon>
 #include <QImage>
 #include <QLabel>
-#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPalette>
 #include <QPointer>
@@ -76,6 +75,9 @@ void ApplyTheme(const std::string& theme_id) {
                   dark_check_ink ? QStringLiteral("dark") : QStringLiteral("light"));
     rules.replace(QStringLiteral("@menu-bar-background@"),
                   palette.color(QPalette::Window).name());
+    const QColor border = SettingsTheme::Border(palette);
+    rules.replace(QStringLiteral("@border@"),
+                  border.alpha() == 0 ? QStringLiteral("transparent") : border.name());
     rules.replace(QStringLiteral("@gpu-accurate-background@"), QStringLiteral("transparent"));
     rules.replace(QStringLiteral("@gpu-accurate-border@"), QStringLiteral("none"));
     rules.replace(QStringLiteral("@gpu-accurate-text@"), QStringLiteral("palette(button-text)"));
@@ -186,12 +188,12 @@ void TitleBarUiTest::closeButtonClosesWindow() {
 }
 
 void TitleBarUiTest::titleBarRendersInEveryTheme() {
-    constexpr std::array themes{
-        "system", "default_light", "default_dark", "eglantine_light", "eglantine_dark",
-    };
     auto fixture = MakeWindow();
-    for (const char* theme : themes) {
+    for (const auto& preset : UISettings::themes) {
+        const char* theme = preset.id;
         ApplyTheme(theme);
+        const QColor border = SettingsTheme::Border(qApp->palette());
+        QCOMPARE(border.alpha() == 255, preset.high_contrast);
         QCoreApplication::processEvents();
         const QPixmap grab = fixture->title_bar->grab();
         QVERIFY2(!grab.isNull(), theme);

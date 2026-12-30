@@ -35,7 +35,7 @@ same on every GPU.
   before blaming the current code.
 - **HMMA (0x23c) "set EDEN_NX2_TENSOR to emulate" is opt-in, not a gap.** Unset, the program is
   rejected and `KeplerCompute` draws a plain-upscale stand-in (only Donkey Kong Bananza emulates by
-  default). `EDEN_NX2_TENSOR=1` forces the FFMA emulation for every title, which changes the
+  default). `--set EDEN_NX2_TENSOR=1` forces the FFMA emulation for every title, which changes the
   image. Don't add it to a run command "to see more rejections" without saying it alters the
   output. For a colour cast or tint, A/B three ways before anything else: TENSOR unset,
   `=1`, `=stub` (every HMMA returns C). A tint that stays with `stub` isn't the HMMA emulation.
@@ -86,7 +86,7 @@ program-level context (uniform-bank use, call linkage) can differ.
 ### 3. Dump run (when the log is exhausted)
 
 ```bash
-EDEN_NX2_SHADER_DUMP=<existing plain dir> EDEN_NX2_TENSOR=1 <repo>/build/bin/eglantine
+<repo>/build/bin/eglantine --set "EDEN_NX2_SHADER_DUMP=<existing plain dir>" --set EDEN_NX2_TENSOR=1
 ```
 
 Writes `<key>-gfx-<addr>.bin` / `-cs-` (16 bytes per instruction, no header), rejected programs

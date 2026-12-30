@@ -3,17 +3,15 @@
 
 #pragma once
 
-#include <QDialog>
+#include <QStringList>
+#include <QVariantList>
+#include <QVector>
+#include "yuzu/util/qml_dialog.h"
 
-class QCheckBox;
-class QDialogButtonBox;
-class QHBoxLayout;
-class QLabel;
-class QListWidget;
-class QVBoxLayout;
-
-class InstallDialog : public QDialog {
+class InstallDialog : public QmlDialog {
     Q_OBJECT
+
+    Q_PROPERTY(QVariantList files READ files CONSTANT)
 
 public:
     explicit InstallDialog(QWidget* parent, const QStringList& files);
@@ -22,13 +20,11 @@ public:
     [[nodiscard]] QStringList GetFiles() const;
     [[nodiscard]] int GetMinimumWidth() const;
 
+    [[nodiscard]] QVariantList files() const;
+
+    Q_INVOKABLE void setChecked(int index, bool checked);
+
 private:
-    QListWidget* file_list;
-
-    QVBoxLayout* vbox_layout;
-    QHBoxLayout* hbox_layout;
-
-    QLabel* description;
-    QLabel* update_description;
-    QDialogButtonBox* buttons;
+    QStringList paths;
+    QVector<bool> checked_state;
 };

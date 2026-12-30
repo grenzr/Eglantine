@@ -9,7 +9,7 @@
 #include "common/fs/fs.h"
 #include "common/fs/path_util.h"
 #include "core/file_sys/savedata_factory.h"
-#include "core/hle/service/am/am_types.h"
+#include "core/hle/service/am.h"
 #include "frontend_common/content_manager.h"
 #include "qt_common/abstract/frontend.h"
 #include "qt_common/config/uisettings.h"
@@ -251,9 +251,8 @@ void RemoveTransferableShaderCache(u64 program_id, GameListRemoveTarget target) 
             dir,
             [&](const std::filesystem::directory_entry& entry) {
                 const std::string name = entry.path().filename().string();
-                if ((target == GameListRemoveTarget::GlShaderCache && name == "opengl.bin") ||
-                    (target == GameListRemoveTarget::VkShaderCache &&
-                     VideoCommon::IsVulkanPipelineCacheFile(name))) {
+                if (target == GameListRemoveTarget::VkShaderCache &&
+                    VideoCommon::IsVulkanPipelineCacheFile(name)) {
                     files.push_back(entry.path());
                 }
                 return true;
@@ -344,7 +343,7 @@ void RemoveCacheStorage(u64 program_id) {
     Common::FS::RemoveDirRecursively(path);
 }
 
-void ResetMetadata(bool show_message) {
+bool ResetMetadata(bool show_message) {
     const QString title = tr("Reset Metadata Cache");
 
     if (!Common::FS::Exists(Common::FS::GetEdenPath(Common::FS::EdenPath::CacheDir) /
@@ -357,13 +356,14 @@ void ResetMetadata(bool show_message) {
         if (show_message)
             QtCommon::Frontend::Information(rootObject, title,
                                             tr("The operation completed successfully."));
-        UISettings::values.is_game_list_reload_pending.exchange(true);
+        return true;
     } else {
         if (show_message)
             QtCommon::Frontend::Warning(
                 title,
                 tr("The metadata cache couldn't be deleted. It might be in use or non-existent."));
     }
+    return false;
 }
 
 

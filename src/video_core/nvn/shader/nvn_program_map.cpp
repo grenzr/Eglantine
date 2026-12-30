@@ -148,7 +148,7 @@ std::shared_ptr<LoweredNvnProgram> CaptureNvnProgram(const NvnProgramBinary& bin
         return instruction.words[0] == 0x00ff7802U && instruction.words[1] == immediate;
     };
     const u32 limit = (std::min<u32>)(instruction_count, Capture::MaximumInstructions);
-    result->native.reserve(limit);
+    result->native.reserve((std::min<u32>)(limit, 512));
     for (u32 index = 0; index < limit; ++index) {
         Instruction instruction;
         std::memcpy(&instruction, binary.code.data() + out_header_bytes + index * sizeof(Instruction),
@@ -180,6 +180,7 @@ std::shared_ptr<LoweredNvnProgram> CaptureNvnProgram(const NvnProgramBinary& bin
         }
     }
     result->capture_complete = complete;
+    result->native.shrink_to_fit();
     result->native_key = Shader::Ampere::NativeProgramKey(result->native);
     return result;
 }
@@ -760,7 +761,6 @@ Shader::Profile MakeReferenceProfile() {
     profile.support_demote_to_helper_invocation = true;
     profile.support_int64_atomics = true;
     profile.support_shared_int64_atomics = true;
-    profile.support_derivative_control = true;
     profile.support_native_ndc = true;
     profile.support_scaled_attributes = true;
     profile.support_multi_viewport = true;

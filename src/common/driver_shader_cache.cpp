@@ -15,6 +15,7 @@
 #include "common/common_types.h"
 #include "common/driver_shader_cache.h"
 #include "common/fs/path_util.h"
+#include "common/switches.h"
 
 namespace Common {
 namespace {
@@ -99,7 +100,7 @@ void ConfigureDriverShaderCache([[maybe_unused]] bool enabled, [[maybe_unused]] 
         description = "Driver shader caches left shared (turned off in the settings)";
         return;
     }
-    if (IsFalse(std::getenv("EDEN_NX2_PRIVATE_DRIVER_CACHE"))) {
+    if (IsFalse(Common::Switch::Get("EDEN_NX2_PRIVATE_DRIVER_CACHE"))) {
         description = "Driver shader caches left shared (EDEN_NX2_PRIVATE_DRIVER_CACHE=0)";
         return;
     }

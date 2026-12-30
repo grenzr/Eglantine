@@ -14,7 +14,7 @@ all without the user. Built on `eden-cli` (SDL frontend) and the shader lab's di
 ## When to Use
 
 - Reproducing a visual bug, crash or hang instead of asking the user to "launch it again".
-- Checking a fix in game, A/B-ing environment switches (`EDEN_NX2_TENSOR`, `EDEN_NX2_DUMP`, ...).
+- Checking a fix in game, A/B-ing launch switches (`lab_ctl.py launch --set NAME=VALUE`) (`EDEN_NX2_TENSOR`, `EDEN_NX2_DUMP`, ...).
 - Any "test and control it yourself" request on an NX2 title.
 - Not for lowering rejections alone: `nx2-shader-triage` handles those offline from dumps.
 
@@ -74,11 +74,11 @@ $L stop
 
 - Live keys: `eden-cli` polls `<EDEN_NX2_DIAG_DIR>/keys.txt` (`<scancode> [ms]` lines; it renames
   and deletes the file). `EDEN_NX2_KEY_SCRIPT` is the timed, at-launch alternative;
-  `EDEN_NX2_KEY_RECORD=<file>` records a session in the same format. A `gpu low` / `gpu high`
+  `--set EDEN_NX2_KEY_RECORD=<file>` records a session in the same format. A `gpu low` / `gpu high`
   line sets the GPU accuracy mid-game and applies it, like the Qt app's Change GPU Mode hotkey.
   The camera (right stick) is on I/J/K/L = scancodes 12 up, 13 left, 14 down, 15 right; `press`
   has no names for them, so write `<code> <ms>` lines to `keys.txt` directly.
-- `EDEN_NX2_HIDE_WINDOW=1` (set by `--hidden`) creates the window hidden and unfocusable.
+- `--set EDEN_NX2_HIDE_WINDOW=1` (set by `--hidden`) creates the window hidden and unfocusable.
 - Screenshots are 1280x720 TGA, the presented frame. `capture` converts to PNG without Pillow; look
   at it with vision, not just the stats.
 - Image dumps: `--env EDEN_NX2_FRAME_CAPTURE=<dir> --env EDEN_NX2_DUMP=<present>:<addr>:<size>,...`
@@ -159,7 +159,7 @@ thread`, is a fence/split deadlock: see `references/gpu-split-hangs.md` for the 
   `--env EDEN_NX2_SPLIT_VERIFY=1`: "Split front register" warnings right after the restart mean the
   front's macro state went stale. The verifier resyncs what it finds, so verified runs don't hang;
   compare the difference counts instead.
-- The shader lab browser UI (`EDEN_NX2_LAB=open`) and `lab_ctl` share the same files and can run
+- The shader lab browser UI (`--set EDEN_NX2_LAB=open`) and `lab_ctl` share the same files and can run
   together. The lab shows each program's shader catalogue entry and saves new names to the local
   catalogue (`tools/nx2/catalog.py`); the pre-commit hook runs `catalog.py status` and fails until
   you merge and commit the JSON (AGENTS.md).

@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <array>
 #include <functional>
 #include <vector>
 
@@ -29,6 +30,7 @@ class ConfigureGraphicsExtensions : public ConfigurationShared::QmlTab {
     Q_OBJECT
 
     Q_PROPERTY(QVariantList extensionRows READ extensionRows CONSTANT)
+    Q_PROPERTY(QVariantList unswizzleRows READ unswizzleRows CONSTANT)
     Q_PROPERTY(QVariantList hackRows READ hackRows CONSTANT)
 
 public:
@@ -41,13 +43,18 @@ public:
     void SetConfiguration() override;
 
     [[nodiscard]] QVariantList extensionRows() const;
+    [[nodiscard]] QVariantList unswizzleRows() const;
     [[nodiscard]] QVariantList hackRows() const;
 
 private:
     void Setup(const ConfigurationShared::Builder& builder);
+    void UpdateUnswizzleControls();
 
     const Core::System& system;
     std::vector<std::function<void(bool)>> apply_funcs;
     std::vector<ConfigurationShared::SettingRow*> extension_rows;
+    std::vector<ConfigurationShared::SettingRow*> unswizzle_rows;
     std::vector<ConfigurationShared::SettingRow*> hack_rows;
+    ConfigurationShared::SettingRow* unswizzle_enabled_row_{};
+    std::array<ConfigurationShared::SettingRow*, 3> unswizzle_sub_rows_{};
 };

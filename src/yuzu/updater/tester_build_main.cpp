@@ -11,17 +11,17 @@
 #include <QApplication>
 #include <QCoreApplication>
 #include <QElapsedTimer>
-#include <QMessageBox>
 #include <QThread>
 #include <QTimer>
-#include "frontend_common/tester_build.h"
 #include "frontend_common/config.h"
+#include "frontend_common/tester_build.h"
 #include "frontend_common/update_installer.h"
 #include "qt_common/config/uisettings.h"
 #include "tester_build_dialog.h"
 #include "tester_build_launcher.h"
 #include "tester_build_main.h"
 #include "tester_build_runner.h"
+#include "yuzu/util/qml_message_box.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -97,7 +97,7 @@ void Report(bool console, const QString& text) {
     if (console) {
         Print(text);
     } else {
-        QMessageBox::critical(nullptr, QObject::tr("Experimental build"), text);
+        QmlMessageBox::critical(nullptr, QObject::tr("Experimental build"), text);
     }
 }
 

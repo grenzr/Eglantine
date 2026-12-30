@@ -26,6 +26,7 @@
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "common/stb.h"
+#include "common/switches.h"
 #include "core/core.h"
 #include "core/debugger/nx2_debug_server.h"
 #include "core/debugger/nx2_debug_tools.h"
@@ -86,7 +87,7 @@ struct ToolState {
                     .count()};
     std::string log_filter{Settings::values.log_filter.GetValue()};
     bool write_enabled{[] {
-        const char* const value = std::getenv("EDEN_NX2_DEBUG_WRITE");
+        const char* const value = Common::Switch::Get("EDEN_NX2_DEBUG_WRITE");
         return value != nullptr && std::string_view{value} == "1";
     }()};
     u64 captures{};
@@ -170,10 +171,6 @@ const u8* GuestByte(Memory::Memory& memory, u64 address) {
     return (address >> 48) == 0 ? memory.GetPointerSilent(address) : nullptr;
 }
 
-bool IsVulkan() {
-    return Settings::values.renderer_backend.GetValue() == Settings::RendererBackend::Vulkan;
-}
-
 void RequireNvnHle(std::string_view what) {
     if (!NvnHle::HleRunning()) {
         throw std::runtime_error{fmt::format("{} needs the NVN (VTX-HLE) graphics path", what)};
@@ -234,7 +231,7 @@ json Status(ToolState& state, const json& params) {
         {"build", std::string{Common::g_build_fullname}},
         {"scm_rev", std::string{Common::g_scm_rev}},
         {"switch2", Settings::CurrentProgramIsSwitch2()},
-        {"renderer", IsVulkan() ? "vulkan" : "other"},
+        {"renderer", "vulkan"},
         {"powered_on", state.system.IsPoweredOn()},
         {"paused", state.system.IsPaused()},
         {"presents", after},
@@ -448,9 +445,6 @@ json CaptureFrameResult(const std::filesystem::path& directory, bool vtx_hle,
 namespace {
 
 json CaptureFrame(ToolState& state, const json& params) {
-    if (!IsVulkan()) {
-        throw std::runtime_error{"frame capture needs the Vulkan renderer"};
-    }
     const u64 id = ++state.captures;
     const auto directory =
         state.dump_directory / fmt::format("capture-{}-{:03}", state.session, id);
@@ -493,9 +487,6 @@ json CaptureFrame(ToolState& state, const json& params) {
 }
 
 json RejectShaders(ToolState&, const json& params) {
-    if (!IsVulkan()) {
-        throw std::runtime_error{"runtime rejection needs the Vulkan renderer"};
-    }
     std::vector<u64> hashes;
     for (const json& hash : params.value("hashes", json::array())) {
         hashes.push_back(ParseShaderHash(hash.get<std::string>()));
@@ -528,9 +519,6 @@ json AstcFusion(ToolState& state, const json& params) {
             throw std::runtime_error{"enable must be true or false (omit it to query)"};
         }
         enable = it->get<bool>();
-    }
-    if (!IsVulkan()) {
-        return AstcFusionReply(AstcFusionOutcome::NotVulkan, enable, {});
     }
     if (NvnHle::HleRunning()) {
         return AstcFusionReply(AstcFusionOutcome::VtxHle, enable, {});
@@ -695,9 +683,6 @@ json SearchMemory(ToolState& state, const json& params) {
 }
 
 json ReadGpuMemory(ToolState& state, const json& params) {
-    if (!IsVulkan()) {
-        throw std::runtime_error{"GPU memory reads need the Vulkan renderer"};
-    }
     const u64 address = AddressParam(params, "gpu_address");
     const u64 size = ReadSize(params, address);
     const std::string as = params.value("as", std::string{"hex"});
@@ -1222,9 +1207,6 @@ json AstcFusionReply(AstcFusionOutcome outcome, std::optional<bool> enable,
         {"graphics_path", path},
     };
     switch (outcome) {
-    case AstcFusionOutcome::NotVulkan:
-        reply["note"] = "ASTC fusion needs the Vulkan renderer.";
-        break;
     case AstcFusionOutcome::VtxHle:
         reply["note"] = "VTX-HLE is active: ASTC fusion belongs to the emulated GPU's texture "
                         "cache and does not apply to VTX-HLE textures; nothing was changed.";
@@ -1521,7 +1503,7 @@ Service::~Service() {
 }
 
 std::unique_ptr<Service> MaybeStartService(System& system, std::string title, u64 program_id) {
-    const char* const text = std::getenv("EDEN_NX2_DEBUG_SERVER");
+    const char* const text = Common::Switch::Get("EDEN_NX2_DEBUG_SERVER");
     std::optional<Endpoint> endpoint;
     if (text != nullptr && *text != '\0') {
         std::string error;
@@ -1542,7 +1524,7 @@ std::unique_ptr<Service> MaybeStartService(System& system, std::string title, u6
         return nullptr;
     }
     try {
-        const char* const directory = std::getenv("EDEN_NX2_DEBUG_DIR");
+        const char* const directory = Common::Switch::Get("EDEN_NX2_DEBUG_DIR");
         auto dump_directory =
             directory != nullptr && *directory != '\0'
                 ? std::filesystem::path{directory}

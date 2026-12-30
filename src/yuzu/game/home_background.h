@@ -59,7 +59,7 @@ public:
     static QString FileDialogFilter();
     static QImage LoadThumbnail(const QString& path, const QSize& size);
     static void PaintCover(QPainter& painter, const QRect& target, const QImage& image);
-    static QPixmap ScaledHero(u64 program_id, const QSize& target, qreal dpr);
+    static QImage ScaledHero(const QString& path, const QSize& target, qreal dpr);
     static Kind KindFromInt(int value) {
         return value == 1 ? Kind::Solid : value == 2 ? Kind::Gradient : Kind::Picture;
     }

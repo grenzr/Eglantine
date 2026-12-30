@@ -16,7 +16,7 @@
 #include "core/memory.h"
 #include "tests/core/system_test_context.h"
 #include "video_core/gpu.h"
-#include "video_core/renderer_null/null_rasterizer.h"
+#include "tests/video_core/null_rasterizer.h"
 #include "core/device_memory.h"
 #include "video_core/memory_manager.h"
 #include "video_core/nx2.h"

@@ -4,6 +4,8 @@
 #include "sw2_bridge_runtime.h"
 
 #include <atomic>
+#include <cstdarg>
+#include <cstdio>
 #include <mutex>
 #include <thread>
 
@@ -27,11 +29,33 @@
 #include "platform/posix/sw2_posix_usb.h"
 #endif
 
+namespace {
+std::atomic<Sw2BridgeLogCallback> g_log_callback{nullptr};
+}
+
+extern "C" void sw2_bridge_set_log_callback(Sw2BridgeLogCallback callback) {
+    g_log_callback.store(callback, std::memory_order_release);
+}
+
+extern "C" void sw2_bridge_log(int level, const char* format, ...) {
+    char buffer[1024]{};
+    va_list args;
+    va_start(args, format);
+    std::vsnprintf(buffer, sizeof(buffer), format, args);
+    va_end(args);
+    if (const auto callback = g_log_callback.load(std::memory_order_acquire)) {
+        callback(level, buffer);
+        return;
+    }
+    std::fprintf(stderr, "%s\n", buffer);
+}
+
 namespace Sw2Bridge {
 
 struct Runtime::Impl {
     bool started{false};
     std::atomic<bool> sleep_on_suspend{true};
+    std::atomic<bool> host_bond_enabled{false};
     std::atomic<int> requested_backend{static_cast<int>(BleBackendKind::StandardWinRt)};
     mutable std::mutex diag_mutex;
     std::string backend_note;
@@ -346,6 +370,13 @@ void Runtime::SetBleBackend(BleBackendKind backend) {
 
 void Runtime::SetSleepOnSuspend(bool enabled) {
     impl_->sleep_on_suspend.store(enabled, std::memory_order_release);
+}
+
+void Runtime::SetHostBondEnabled(bool enabled) {
+    impl_->host_bond_enabled.store(enabled, std::memory_order_release);
+#if defined(__linux__)
+    impl_->ble.SetHostBondEnabled(enabled);
+#endif
 }
 
 std::string Runtime::GetDiagnosticsText() const {

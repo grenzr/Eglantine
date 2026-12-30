@@ -11,17 +11,17 @@
 
 #include "audio_core/renderer/behavior/behavior_info.h"
 #include "audio_core/renderer/command/command_processing_time_estimator.h"
-#include "audio_core/renderer/effect/effect_context.h"
-#include "audio_core/renderer/memory/memory_pool_info.h"
-#include "audio_core/renderer/mix/mix_context.h"
+#include "audio_core/renderer/effect.h"
+#include "audio_core/renderer/memory.h"
+#include "audio_core/renderer/mix.h"
 #include "audio_core/renderer/performance/performance_manager.h"
-#include "audio_core/renderer/sink/sink_context.h"
+#include "audio_core/renderer/sink.h"
 #include "audio_core/renderer/splitter/splitter_context.h"
-#include "audio_core/renderer/upsampler/upsampler_manager.h"
+#include "audio_core/renderer/upsampler.h"
 #include "audio_core/renderer/voice/voice_context.h"
 #include "audio_core/sink/sound_onset.h"
 #include "common/thread.h"
-#include "core/hle/service/audio/errors.h"
+#include "core/hle/service/audio_types.h"
 
 namespace Core {
 namespace Memory {

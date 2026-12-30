@@ -18,6 +18,7 @@
 #include "common/common_types.h"
 #include "common/range_sets.h"
 #include "common/range_sets.inc"
+#include "common/switches.h"
 #include "core/device_memory.h"
 #include "video_core/buffer_cache/memory_tracker_base.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
@@ -131,8 +132,8 @@ Runs RandomCollected(std::mt19937_64& rng, VAddr base) {
 
 TEST_CASE("Nx2Perf texture-writes: switches can be disabled independently", "[video_core]") {
     using namespace VideoCommon::Nx2Perf;
-    const char* master = std::getenv("EDEN_NX2_PERF_OPT");
-    const char* disabled = std::getenv("EDEN_NX2_PERF_OFF");
+    const char* master = Common::Switch::Get("EDEN_NX2_PERF_OPT");
+    const char* disabled = Common::Switch::Get("EDEN_NX2_PERF_OFF");
     const bool enabled = master == nullptr || master[0] != '0';
     const std::string list = "," + std::string{disabled ? disabled : ""} + ",";
     REQUIRE(On(Opt::SortedPageBatches) ==

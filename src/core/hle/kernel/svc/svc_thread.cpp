@@ -99,7 +99,7 @@ Result StartThread(Core::System& system, Handle thread_handle) {
 
     auto& kernel = system.Kernel();
     const s32 core = thread->GetActiveCore();
-    if (core == GetCurrentCoreId(kernel) || !kernel.IsMulticore()) {
+    if (core == GetCurrentCoreId(kernel)) {
         for (int i = 0; i < 10 && !thread->HasEnteredKernel() && !thread->IsTerminationRequested();
              ++i) {
             const s64 timeout = kernel.HardwareTimer().GetTick() + 100'000 + 2;

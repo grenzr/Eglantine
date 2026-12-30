@@ -8,6 +8,7 @@
 #include <fmt/format.h>
 #include "common/fs/path_util.h"
 #include "common/logging.h"
+#include "common/switches.h"
 #include "video_core/renderer_vulkan/maxwell_to_vk.h"
 #include "video_core/renderer_vulkan/vk_frame_dump.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
@@ -18,7 +19,7 @@ namespace VideoCommon::VR {
 
 std::string DumpDir() {
     std::string dir;
-    if (const char* const env = std::getenv("EDEN_VR_DUMP_DIR"); env != nullptr && *env != '\0') {
+    if (const char* const env = Common::Switch::Get("EDEN_VR_DUMP_DIR"); env != nullptr && *env != '\0') {
         dir = env;
     } else {
         dir = Common::FS::PathToUTF8String(

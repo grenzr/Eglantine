@@ -57,21 +57,29 @@ class AdminReportUiMixin:
         available_text = f"{available} GiB" if available is not None else ""
         pagefile = hardware.get("pagefile_gib")
         pagefile_text = f"{pagefile} GiB" if pagefile is not None else ""
-        system_html = fact_section(
-            "System",
-            [
-                fact("Operating system", platform.get("os")),
-                fact("OS version", platform.get("os_version")),
-                fact("Architecture", platform.get("arch")),
-                fact("CPU", hardware.get("cpu")),
-                fact("Memory", memory_text),
-                fact("Available memory", available_text),
-                fact("Page file / swap", pagefile_text),
-                fact("GPU", hardware.get("gpu")),
-                fact("GPU driver", hardware.get("gpu_driver")),
-                fact("Graphics API", hardware.get("gpu_api")),
-            ],
-        )
+        system_facts = [
+            fact("Operating system", platform.get("os")),
+            fact("OS version", platform.get("os_version")),
+            fact("Architecture", platform.get("arch")),
+            fact("CPU", hardware.get("cpu")),
+            fact("Memory", memory_text),
+            fact("Available memory", available_text),
+            fact("Page file / swap", pagefile_text),
+            fact("GPU", hardware.get("gpu")),
+            fact("GPU driver", hardware.get("gpu_driver")),
+            fact("Graphics API", hardware.get("gpu_api")),
+        ]
+        if "commit_used_gib" in hardware or "commit_limit_gib" in hardware:
+            commit_used = hardware.get("commit_used_gib")
+            commit_limit = hardware.get("commit_limit_gib")
+            system_facts.append(
+                fact(
+                    "Commit used / limit",
+                    f"{commit_used if commit_used is not None else 0} / "
+                    f"{commit_limit if commit_limit is not None else 0} GiB",
+                )
+            )
+        system_html = fact_section("System", system_facts)
         game_title = self.app.game_title(game.get("program_id"))
         build_html = fact_section(
             "Game and build",
@@ -83,6 +91,111 @@ class AdminReportUiMixin:
                 fact("Commit", build.get("commit")),
             ],
         )
+        session = body.get("session") if isinstance(body.get("session"), dict) else {}
+        session_html = ""
+        if session:
+            events = session.get("events") if isinstance(session.get("events"), list) else []
+            session_facts = [
+                fact("Session", session.get("id")),
+                fact("Force stopped", "yes" if session.get("force_stopped") else "no"),
+                fact("After shutdown began", "yes" if session.get("after_shutdown") else "no"),
+                fact("Launch events", len(events)),
+            ]
+            event_lines = []
+            for event in events:
+                if not isinstance(event, dict):
+                    continue
+                event_lines.append(
+                    f"{event.get('at_s', 0)} s: {event.get('event', '')}"
+                )
+            event_text = "\n".join(event_lines) if event_lines else "No session events."
+            session_html = fact_section("Session", session_facts) + (
+                f'<h2>Launch timeline</h2><div class="card"><pre>'
+                f"{html.escape(event_text)}</pre></div>"
+            )
+        first_failure = (
+            body.get("first_failure") if isinstance(body.get("first_failure"), dict) else {}
+        )
+        first_failure_html = ""
+        if first_failure:
+            first_failure_html = fact_section(
+                "First failure",
+                [
+                    fact("Kind", first_failure.get("kind")),
+                    fact("Code", first_failure.get("code")),
+                    fact("Thread", first_failure.get("thread")),
+                    fact("Where", first_failure.get("where")),
+                    fact("Access", first_failure.get("access")),
+                    fact("Error", first_failure.get("error")),
+                    fact("GPU fault", first_failure.get("gpu_fault")),
+                    fact("At seconds", first_failure.get("at_s")),
+                ],
+            )
+        ipc = body.get("ipc") if isinstance(body.get("ipc"), list) else []
+        ipc_html = ""
+        if ipc:
+            lines = []
+            for call in ipc:
+                if not isinstance(call, dict):
+                    continue
+                lines.append(
+                    f"{call.get('at_s', 0)} s  {call.get('service', '')}  "
+                    f"{call.get('function', '') or '-'}  cmd {call.get('command', 0)}  "
+                    f"result {int(call.get('result', 0)):#x}"
+                )
+            ipc_html = (
+                f'<h2>Recent guest IPC calls <span class="muted">({len(lines)})</span></h2>'
+                f'<div class="card"><pre>{html.escape(chr(10).join(lines))}</pre></div>'
+            )
+        failed_api = body.get("failed_api") if isinstance(body.get("failed_api"), dict) else {}
+        failed_api_html = ""
+        if failed_api:
+            failed_api_html = fact_section(
+                "Failed API",
+                [
+                    fact("API", failed_api.get("api")),
+                    fact("Result", failed_api.get("result")),
+                    fact("Allocation bytes", failed_api.get("allocation_bytes")),
+                ],
+            )
+        graphics = body.get("graphics") if isinstance(body.get("graphics"), dict) else {}
+        graphics_html = ""
+        if graphics:
+            graphics_lines = [
+                f"{key} = {value}" for key, value in sorted(graphics.items())
+            ]
+            graphics_html = (
+                f'<h2>Effective graphics settings <span class="muted">({len(graphics)})</span></h2>'
+                f'<div class="card"><pre>{html.escape(chr(10).join(graphics_lines))}</pre></div>'
+            )
+        breadcrumbs = (
+            body.get("gpu_breadcrumbs")
+            if isinstance(body.get("gpu_breadcrumbs"), list)
+            else []
+        )
+        breadcrumb_html = ""
+        if breadcrumbs:
+            lines = []
+            for item in breadcrumbs:
+                if not isinstance(item, dict):
+                    continue
+                line = (
+                    f"{item.get('at_s', 0)} s  {item.get('kind', '')}  "
+                    f"{item.get('api', '')}  {item.get('result', '')}"
+                )
+                if item.get("hash", "0x0") not in ("0x0", ""):
+                    line += f"  hash {item.get('hash')}"
+                if item.get("size_bytes"):
+                    line += f"  bytes {item.get('size_bytes')}"
+                if item.get("budget_bytes"):
+                    line += f"  budget {item.get('budget_bytes')}"
+                if item.get("tick"):
+                    line += f"  tick {item.get('tick')}"
+                lines.append(line)
+            breadcrumb_html = (
+                f'<h2>GPU breadcrumbs <span class="muted">({len(lines)})</span></h2>'
+                f'<div class="card"><pre>{html.escape(chr(10).join(lines))}</pre></div>'
+            )
         failure_html = ""
         stack_html = ""
         if row["kind"] != "manual" and failure:
@@ -374,6 +487,12 @@ class AdminReportUiMixin:
             f'{html.escape(REPORT_STATUS_LABELS[status])}</option>'
             for status in REPORT_STATUSES
         )
+        members = self.github_org_members()
+        include_me = (
+            self.identity.get("login", "")
+            if self.identity.get("via") == "github"
+            else ""
+        )
         triage_html = (
             "<h2>Triage</h2>"
             '<div class="card">'
@@ -383,10 +502,10 @@ class AdminReportUiMixin:
             '<button type="submit">Save status</button></form>'
             f'<form class="triage-form" method="post" '
             f'action="{html.escape(report_link + "/assignee")}">'
-            f'<label>Assignee <input type="text" name="assignee" '
-            f'value="{html.escape(row["assignee"])}" '
-            'placeholder="GitHub login (empty to unassign)" maxlength="39"></label>'
-            '<button type="submit">Save assignee</button></form>'
+            + self.render_member_menu(
+                row["assignee"], members, "Unassigned", include_me
+            )
+            + "</form>"
             "</div>"
         )
         notes_meta = ""
@@ -439,14 +558,18 @@ class AdminReportUiMixin:
             f'<div class="card meta">'
             f'<span>Kind: {kind_badge}</span>'
             f'<span>Status: {status_badge}</span>'
-            f'<span>Assignee: <strong>{html.escape(row["assignee"] or "—")}</strong></span>'
+            f'<span class="assignee-cell">Assignee: '
+            + (self.render_avatar(row["assignee"]) if row["assignee"] else "")
+            + f'<strong>{html.escape(row["assignee"] or "—")}</strong></span>'
             f'<span>Build: <strong>{html.escape(row["build_tag"])}</strong></span>'
             f'<span>Received: <strong>{html.escape(received)}</strong></span>'
             f'<span>Outcome: <strong>{html.escape(row["outcome"] or "—")}</strong></span>'
             f'<span>Messages: <strong>{len(messages)}</strong></span>'
             "</div>"
             f"{triage_html}{notes_html}{messages_html}"
-            f"{notice}{build_html}{failure_html}{stack_html}{description_html}{attachment_html}{log_html}"
+            f"{notice}{build_html}{session_html}{first_failure_html}{failure_html}"
+            f"{stack_html}{failed_api_html}{ipc_html}{breadcrumb_html}{graphics_html}"
+            f"{description_html}{attachment_html}{log_html}"
             "<h2>Report fields</h2>"
             f"<details><summary>Show JSON</summary><pre>{html.escape(raw)}</pre></details>"
         )

@@ -8,6 +8,7 @@
 #include <vector>
 #include <catch2/catch_test_macros.hpp>
 
+#include "common/switches.h"
 #include "shader_recompiler/environment.h"
 #include "shader_recompiler/frontend/ampere/control_flow.h"
 #include "shader_recompiler/frontend/ampere/instruction.h"
@@ -480,15 +481,8 @@ TEST_CASE("Ampere Ocarina sign extends, uniform shifts and carries, LEA.HI and S
 TEST_CASE("Ampere Ocarina byte constant loads, ULEA carries to UP3 and two-source F2IP",
           "[video_core][ampere]") {
     const auto set_extended = [](const char* value) {
-#ifdef _WIN32
-        _putenv_s("EDEN_NX2_LOWER_EXTENDED", value ? value : "");
-#else
-        if (value) {
-            setenv("EDEN_NX2_LOWER_EXTENDED", value, 1);
-        } else {
-            unsetenv("EDEN_NX2_LOWER_EXTENDED");
-        }
-#endif
+        Common::Switch::Set("EDEN_NX2_LOWER_EXTENDED",
+                            value ? std::optional<std::string_view>{value} : std::nullopt);
     };
     constexpr Instruction ByteLoad{0x06087abb, 0x01002080, 0x08000000, 0x000fe400};
     set_extended("0");

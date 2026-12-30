@@ -11,7 +11,7 @@
 #include "common/common_types.h"
 
 #include "core/frontend/applets/applet.h"
-#include "core/hle/service/am/frontend/applet_software_keyboard_types.h"
+#include "core/hle/service/am.h"
 
 namespace Core::Frontend {
 

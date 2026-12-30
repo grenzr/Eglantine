@@ -3,36 +3,22 @@
 
 #pragma once
 
-#include <memory>
-#include <QDialog>
-#include <QStyledItemDelegate>
-#include <QTableView>
+#include <QVariantList>
+#include "yuzu/util/qml_dialog.h"
 
-namespace Ui {
-class DepsDialog;
-}
-
-class DepsDialog : public QDialog {
+class DepsDialog : public QmlDialog {
     Q_OBJECT
+
+    Q_PROPERTY(QVariantList dependencies READ dependencies CONSTANT)
 
 public:
     explicit DepsDialog(QWidget* parent);
     ~DepsDialog() override;
 
+    [[nodiscard]] QVariantList dependencies() const {
+        return dependencies_;
+    }
+
 private:
-    std::unique_ptr<Ui::DepsDialog> ui;
-};
-
-class LinkItemDelegate : public QStyledItemDelegate {
-    Q_OBJECT
-
-public:
-    explicit LinkItemDelegate(QObject* parent = 0);
-
-protected:
-    void paint(QPainter* painter, const QStyleOptionViewItem& option,
-               const QModelIndex& index) const override;
-    QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override;
-    bool editorEvent(QEvent* event, QAbstractItemModel* model, const QStyleOptionViewItem& option,
-                     const QModelIndex& index) override;
+    QVariantList dependencies_;
 };

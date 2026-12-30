@@ -12,6 +12,7 @@
 #include "core/hle/kernel/k_shared_memory.h"
 #include "core/hle/service/ipc_helpers.h"
 #include "core/hle/service/service.h"
+#include "core/hle/service/xspe/streamplay.h"
 
 namespace Service {
 
@@ -19,10 +20,10 @@ class INx2StreamPlayUserService final : public ServiceFramework<INx2StreamPlayUs
 public:
     explicit INx2StreamPlayUserService(Core::System& system_)
         : ServiceFramework{system_, "nx2:stpl:u::0"} {
-        static const FunctionInfo functions[] = {
-            {300, &INx2StreamPlayUserService::GetHidSharedMemory, "GetHidSharedMemory (guessed)"},
+        static const HandlerBinding functions[] = {
+            {300, &INx2StreamPlayUserService::GetHidSharedMemory},
         };
-        RegisterHandlers(functions);
+        RegisterHandlers(Xspe::nn::streamplay::IUserShimScopedObject, functions);
     }
 
     ~INx2StreamPlayUserService() override {
@@ -68,10 +69,10 @@ class INx2StreamPlayService final : public ServiceFramework<INx2StreamPlayServic
 public:
     explicit INx2StreamPlayService(Core::System& system_)
         : ServiceFramework{system_, "nx2:stpl:u"} {
-        static const FunctionInfo functions[] = {
-            {0, &INx2StreamPlayService::GetUserService, "GetUserService (guessed)"},
+        static const HandlerBinding functions[] = {
+            {0, &INx2StreamPlayService::GetUserService},
         };
-        RegisterHandlers(functions);
+        RegisterHandlers(Xspe::nn::streamplay::IUserService, functions);
     }
 
 private:

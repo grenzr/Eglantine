@@ -113,7 +113,6 @@ struct RuntimeInfo {
     std::optional<u32> alpha_test_reference_offset;
 
     bool y_negate{};
-    bool glasm_use_storage_buffers{};
 
     std::array<TransformFeedbackVarying, 256> xfb_varyings{};
     u32 xfb_count{0};

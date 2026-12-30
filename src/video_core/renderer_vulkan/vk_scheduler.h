@@ -174,6 +174,10 @@ public:
         return state.renderpass != VK_NULL_HANDLE;
     }
 
+    [[nodiscard]] bool IsBetweenRenderPasses() const {
+        return state.renderpass == VK_NULL_HANDLE && deferred_clear.framebuffer == nullptr;
+    }
+
     [[nodiscard]] GraphicsPipeline* BoundGraphicsPipeline() const noexcept {
         return state.graphics_pipeline;
     }

@@ -458,8 +458,8 @@ ToolResult FrameSpikes(ToolContext&, const json& args) {
         "do, 'other (no zone)' = no zone or one still running at the present). host: CPU time and time runnable but waiting for a CPU, per host thread, over "
         "samples bracketing the frame (Linux). guest_threads: the game's busiest threads by guest CPU "
         "time in the frame. events: what the frame counted (CPU writes to GPU-cached pages and "
-        "their GPU cache lock waits, page protection changes, read traps, JIT compiles and "
-        "invalidations, SVCs by kind with the time inside them, blocked time included).";
+        "their GPU cache lock waits, page protection changes, read traps, "
+        "SVCs by kind with the time inside them, blocked time included).";
     return ToolResult::Structured(std::move(out));
 }
 
@@ -589,8 +589,8 @@ void RegisterPerfTools(ToolRegistry& registry) {
             "turns the recorder on/off live (it turns the GPU profiler on too); a spike is a "
             "frame over min_ms (default 50) and over ratio (default 2) times the median of the "
             "last 120 frames. Also the game's busiest guest threads, CPU writes to GPU-cached "
-            "pages and lock waits, JIT compiles and SVCs by kind. Returns the newest `limit` spikes in full and the worst 8 as one "
-            "line each.",
+            "pages and lock waits, SVCs by kind. Returns the newest `limit` spikes in full and the "
+            "worst 8 as one line each.",
         .input_schema = {{"type", "object"},
                          {"properties",
                           {{"enable", {{"type", "boolean"}}},

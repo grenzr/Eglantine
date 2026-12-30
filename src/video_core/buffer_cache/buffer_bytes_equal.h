@@ -9,6 +9,7 @@
 
 #include "common/common_types.h"
 #include "common/cpu_features.h"
+#include "common/fast_copy.h"
 
 #if defined(ARCHITECTURE_x86_64)
 #include <immintrin.h>
@@ -55,6 +56,9 @@ inline bool BufferBytesEqualAvx2(const u8* left, const u8* right, size_t size) n
         return BufferBytesEqualAvx2(left, right, size);
     }
 #endif
+    if (size <= 16) {
+        return Common::EqualBytes(left, right, size);
+    }
     return std::memcmp(left, right, size) == 0;
 }
 

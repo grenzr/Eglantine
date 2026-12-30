@@ -8,43 +8,101 @@ import QtQuick.Controls.Basic as C
 SettingsPage {
     id: graphicsRoot
 
-    spacing: 12
+    spacing: theme.contentPadding
 
     SettingsCard {
-        title: qsTr("API Settings")
+        title: qsTr("Vulkan")
 
-        Repeater {
-            model: page.apiRows
-            delegate: SettingRow {
-                required property var modelData
-                width: parent ? parent.width : 0
-                row: modelData
-            }
-        }
+        SettingsRows { model: page.apiRows }
     }
 
     SettingsCard {
         visible: page.pathRows.length > 0
-        title: qsTr("Graphics Path")
+        title: qsTr("Switch 2 Graphics Path")
 
-        Repeater {
-            model: page.pathRows
-            delegate: SettingRow {
-                required property var modelData
-                width: parent ? parent.width : 0
-                row: modelData
+        SettingsRows { model: page.pathRows }
+    }
+
+    SettingsCard {
+        title: qsTr("Display & Resolution")
+
+        SettingsRows { model: page.displayRows }
+
+        RowLayout {
+            width: parent.width
+            spacing: 8
+
+            Text {
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                Layout.alignment: Qt.AlignVCenter
+                text: qsTr("Background Color:")
+                color: theme.text
+                font.pixelSize: theme.fontSize
+            }
+
+            C.Button {
+                id: bgButton
+
+                Layout.preferredWidth: 40
+                Layout.preferredHeight: 30
+                text: ""
+                hoverEnabled: true
+
+                onClicked: page.chooseBackgroundColor()
+
+                background: Rectangle {
+                    radius: theme.controlRadius
+                    color: page.backgroundColor
+                    border.width: bgButton.visualFocus ? 2 : 1
+                    border.color: bgButton.hovered || bgButton.visualFocus
+                                  ? theme.highlight : theme.border
+                    opacity: bgButton.enabled ? 1 : theme.disabledOpacity
+                }
+            }
+
+            C.Button {
+                id: bgRestoreButton
+
+                visible: page.backgroundColorCustom
+                Layout.preferredWidth: 26
+                Layout.preferredHeight: 26
+                Layout.alignment: Qt.AlignVCenter
+                padding: 0
+                hoverEnabled: true
+                text: "\u21BA"
+
+                onClicked: page.restoreBackgroundColor()
+
+                background: Rectangle {
+                    radius: theme.compactRadius
+                    color: bgRestoreButton.down ? theme.mid
+                         : (bgRestoreButton.hovered ? theme.midlight : theme.button)
+                    border.width: 1
+                    border.color: bgRestoreButton.hovered || bgRestoreButton.visualFocus
+                                  ? theme.highlight : theme.border
+                }
+
+                contentItem: Text {
+                    text: bgRestoreButton.text
+                    color: theme.buttonText
+                    font.pixelSize: 15
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
             }
         }
     }
 
     SettingsCard {
-        title: qsTr("Graphics Settings")
+        visible: page.upscalingRows.length > 0
+        title: qsTr("Upscaling & Post-Processing")
 
         Repeater {
-            model: page.graphicsRows
+            model: page.upscalingRows
 
             delegate: Column {
-                id: graphicsRowDelegate
+                id: upscalingRowDelegate
 
                 required property var modelData
 
@@ -52,12 +110,12 @@ SettingsPage {
                 spacing: 4
 
                 SettingRow {
-                    width: graphicsRowDelegate.width
-                    row: graphicsRowDelegate.modelData
+                    width: upscalingRowDelegate.width
+                    row: upscalingRowDelegate.modelData
                 }
 
                 SettingsButton {
-                    visible: graphicsRowDelegate.modelData === page.postShaderRow
+                    visible: upscalingRowDelegate.modelData === page.postShaderRow
                              && page.postShaderRow !== null
                              && page.postShaderRow.checked
                     text: qsTr("Configure Effects...")
@@ -66,13 +124,13 @@ SettingsPage {
 
                 Item {
                     readonly property bool shown:
-                        graphicsRowDelegate.modelData === page.dlssRow
+                        upscalingRowDelegate.modelData === page.dlssRow
                         && page.dlssRow !== null
                         && page.dlssRow.checked
                         && page.dlssPanel !== null
 
                     visible: shown
-                    width: graphicsRowDelegate.width
+                    width: upscalingRowDelegate.width
                     height: shown ? dlssPanelColumn.implicitHeight + 8 : 0
 
                     Column {
@@ -159,84 +217,6 @@ SettingsPage {
                             }
                         }
                     }
-                }
-            }
-        }
-    }
-
-    SettingsCard {
-        title: qsTr("Display")
-
-        Repeater {
-            model: page.displayRows
-            delegate: SettingRow {
-                required property var modelData
-                width: parent ? parent.width : 0
-                row: modelData
-            }
-        }
-
-        RowLayout {
-            width: parent.width
-            spacing: 8
-
-            Text {
-                Layout.fillWidth: true
-                Layout.preferredWidth: 1
-                Layout.alignment: Qt.AlignVCenter
-                text: qsTr("Background Color:")
-                color: theme.text
-                font.pixelSize: theme.fontSize
-            }
-
-            C.Button {
-                id: bgButton
-
-                Layout.preferredWidth: 40
-                Layout.preferredHeight: 30
-                text: ""
-                hoverEnabled: true
-
-                onClicked: page.chooseBackgroundColor()
-
-                background: Rectangle {
-                    radius: 8
-                    color: page.backgroundColor
-                    border.width: bgButton.visualFocus ? 2 : 1
-                    border.color: bgButton.hovered || bgButton.visualFocus
-                                  ? theme.highlight : theme.mid
-                    opacity: bgButton.enabled ? 1 : 0.5
-                }
-            }
-
-            C.Button {
-                id: bgRestoreButton
-
-                visible: page.backgroundColorCustom
-                Layout.preferredWidth: 26
-                Layout.preferredHeight: 26
-                Layout.alignment: Qt.AlignVCenter
-                padding: 0
-                hoverEnabled: true
-                text: "\u21BA"
-
-                onClicked: page.restoreBackgroundColor()
-
-                background: Rectangle {
-                    radius: 6
-                    color: bgRestoreButton.down ? theme.mid
-                         : (bgRestoreButton.hovered ? theme.midlight : theme.button)
-                    border.width: 1
-                    border.color: bgRestoreButton.hovered || bgRestoreButton.visualFocus
-                                  ? theme.highlight : theme.mid
-                }
-
-                contentItem: Text {
-                    text: bgRestoreButton.text
-                    color: theme.buttonText
-                    font.pixelSize: 15
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
                 }
             }
         }

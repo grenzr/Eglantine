@@ -117,7 +117,11 @@ private:
     static constexpr u8 GranuleDirty = 1 << 1;
     std::unique_ptr<std::atomic<u8>[]> granules;
     size_t num_granules{};
-    bool fallback_buffer{false};
+    struct FallbackDeleter {
+        size_t size{};
+        void operator()(u8* ptr) const noexcept;
+    };
+    std::unique_ptr<u8, FallbackDeleter> fallback_buffer{nullptr, FallbackDeleter{}};
 
     class PinState;
     void PinBackingRange(size_t physical_offset, size_t length);

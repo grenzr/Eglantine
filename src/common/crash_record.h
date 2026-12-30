@@ -11,6 +11,8 @@
 #include <span>
 #include <string>
 
+#include "common/common_types.h"
+
 namespace Common::CrashRecord {
 
 enum class Kind {
@@ -45,6 +47,11 @@ void InstallHandlers();
 void Enable(const std::filesystem::path& directory);
 void Disable();
 void Clear();
+bool IsEnabled();
+u32 ElapsedSeconds();
+void MarkShutdownRequested();
+void MarkForceStop();
+void MarkShutdownComplete(bool abandoned);
 std::filesystem::path CurrentPath();
 void SetContext(std::string context);
 void Write(const Failure& failure);
@@ -52,6 +59,7 @@ bool SetOutOfMemory(bool out_of_memory);
 void WriteHere(Kind kind, std::source_location where = std::source_location::current(),
                const char* code = "", int elapsed_s = 0, int still_s = 0,
                bool ever_presented = false, const char* gpu_fault = "");
+void WriteException(Kind kind, const void* exception_pointers, const char* code = "minidump");
 void WriteFreeze(std::source_location where = std::source_location::current(),
                  const char* code = "", int elapsed_s = 0, int still_s = 0,
                  bool ever_presented = false);

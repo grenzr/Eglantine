@@ -113,7 +113,8 @@ std::string SaveDataFactory::GetSaveDataSpaceIdPath(SaveDataSpaceId space) {
 std::string SaveDataFactory::GetFullPath(ProgramId program_id, VirtualDir dir,
                                          SaveDataSpaceId space, SaveDataType type, u64 title_id,
                                          u128 user_id, u64 save_id) {
-    if (type == SaveDataType::Account || type == SaveDataType::Device) {
+    if (type == SaveDataType::Account || type == SaveDataType::Device ||
+        type == SaveDataType::Cache || type == SaveDataType::Temporary) {
         if (title_id == 0) {
             title_id = program_id;
         }

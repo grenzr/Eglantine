@@ -625,7 +625,7 @@ class ReturnAddressTest(unittest.TestCase):
         self.assertEqual(attributed[1].frames[1].file, "src/dynarmic/b.cpp")
 
     def test_wait_list_files_exist_and_contain_function_names(self):
-        required = {"PhysicalCore::Idle", "CpuManager::MultiCoreRunIdleThread",
+        required = {"PhysicalCore::Idle", "CpuManager::RunIdleThread",
                     "KSpinLock::Lock", "SpinPause", "CpuRelax", "WaitFor",
                     "WaitForFlag", "Event::SpinFor", "Pause", "GpuSplit::Backoff",
                     "Context::SetGuestMemory", "SpinLock::Lock", "LockContended"}

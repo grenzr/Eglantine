@@ -41,6 +41,9 @@ class AdminHandler(
         json_api = path.startswith("/api/")
         if not self.require_auth(json_api):
             return
+        if path.startswith("/avatar/"):
+            self.handle_avatar(urllib.parse.unquote(path[len("/avatar/"):]))
+            return
         if path in ("/", ""):
             self.handle_index(query)
             return

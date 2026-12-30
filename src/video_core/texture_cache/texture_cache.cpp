@@ -4,7 +4,7 @@
 // SPDX-FileCopyrightText: 2021 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include "video_core/control/channel_state_cache.inc"
+#include "video_core/channel_state_cache.inc"
 #include "video_core/texture_cache/texture_cache_base.h"
 
 namespace VideoCommon {

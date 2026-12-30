@@ -7,8 +7,6 @@
 #pragma once
 
 #include <array>
-#include <atomic>
-#include <chrono>
 #include <functional>
 #include <memory>
 #include <thread>
@@ -43,14 +41,6 @@ public:
     CpuManager& operator=(const CpuManager&) = delete;
     CpuManager& operator=(CpuManager&&) = delete;
 
-    void SetMulticore(bool is_multi) {
-        is_multicore = is_multi;
-    }
-
-    void SetAsyncGpu(bool is_async) {
-        is_async_gpu = is_async;
-    }
-
     void OnGpuReady() {
         gpu_barrier->Sync();
     }
@@ -58,37 +48,26 @@ public:
     void Initialize();
     void Shutdown();
 
+    [[nodiscard]] bool HasHostThreads() const {
+        return core_data.front().host_thread.joinable();
+    }
+
     std::function<void()> GetGuestActivateFunc(Kernel::KernelCore& kernel) {
         return [this, &kernel] { GuestActivate(kernel); };
     }
     std::function<void()> GetGuestThreadFunc(Kernel::KernelCore& kernel) {
-        return [this, &kernel] { GuestThreadFunction(kernel); };
+        return [this, &kernel] { RunGuestThread(kernel); };
     }
     std::function<void()> GetIdleThreadStartFunc(Kernel::KernelCore& kernel) {
-        return [this, &kernel] { IdleThreadFunction(kernel); };
+        return [this, &kernel] { RunIdleThread(kernel); };
     }
     std::function<void()> GetShutdownThreadStartFunc(Kernel::KernelCore& kernel) {
-        return [this, &kernel] { ShutdownThreadFunction(kernel); };
-    }
-
-    void PreemptSingleCore(Kernel::KernelCore& kernel, bool from_running_environment = true);
-
-    std::size_t CurrentCore() const {
-        return current_core.load();
+        return [this, &kernel] { ShutdownThread(kernel); };
     }
 
 private:
-    void GuestThreadFunction(Kernel::KernelCore& kernel);
-    void IdleThreadFunction(Kernel::KernelCore& kernel);
-    void ShutdownThreadFunction(Kernel::KernelCore& kernel);
-
-    void MultiCoreRunGuestThread(Kernel::KernelCore& kernel);
-    void MultiCoreRunIdleThread(Kernel::KernelCore& kernel);
-
-    void SingleCoreRunGuestThread(Kernel::KernelCore& kernel);
-    void SingleCoreRunIdleThread(Kernel::KernelCore& kernel);
-    void DeterministicIdle(Kernel::KernelCore& kernel);
-    void ReportDeterministicStall(Kernel::KernelCore& kernel);
+    void RunGuestThread(Kernel::KernelCore& kernel);
+    void RunIdleThread(Kernel::KernelCore& kernel);
 
     void GuestActivate(Kernel::KernelCore& kernel);
     void HandleInterrupt(Kernel::KernelCore& kernel);
@@ -106,22 +85,6 @@ private:
     std::array<CoreData, Core::Hardware::NUM_CPU_CORES> core_data{};
     std::unique_ptr<LateFrameWatch> late_frame_watch;
     Core::System& system;
-    std::atomic<std::size_t> current_core{};
-    std::size_t idle_count{};
-    u64 det_progress{};
-    u64 det_claim_progress{~u64{}};
-    u64 det_claim_wakes{};
-    bool det_hold_handed_off{};
-    u64 det_hold_handoffs{};
-    s64 det_stuck_ns{-1};
-    std::chrono::steady_clock::time_point det_stuck_since{};
-    std::chrono::steady_clock::time_point det_stuck_reported{};
-    u64 det_stuck_progress{};
-    std::chrono::steady_clock::time_point det_progress_since{};
-    const char* det_last_path{"none"};
-    std::size_t num_cores{};
-    bool is_async_gpu{};
-    bool is_multicore{};
 };
 
 }

@@ -290,6 +290,11 @@ TextureLayout ComputeTextureLayout(const TextureLayoutDesc& d) {
     } else if (s.dims_per_layer == 3) {
         tile_d = PickTile(s.z + s.z / 2);
     }
+    if ((d.flags & (TexFlag::MinimalLayout | TexFlag::SingleGobLayout)) ==
+            TexFlag::SingleGobLayout &&
+        !d.pkg_block_h && !sparse) {
+        tile_h = tile_d = 0;
+    }
     u64 ls = LayerBytes(d, s, tile_h, tile_d, t);
     if ((d.flags & TexFlag::MinimalLayout) && !d.pkg_block_h && !sparse && (tile_h || tile_d)) {
         const u64 one = LayerBytes(d, s, 0, 0, t);

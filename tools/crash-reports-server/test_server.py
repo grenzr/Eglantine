@@ -67,7 +67,7 @@ def sample_report(kind="crash"):
         },
         "failure": failure,
         "settings": {"resolution_setup": 2, "use_multi_core": True},
-        "consent": {"granted": True, "version": 6},
+        "consent": {"granted": True, "version": 10},
     }
 
 
@@ -158,7 +158,7 @@ class ServerTest(unittest.TestCase):
         self.assertIn("General Data Protection", text)
         self.assertIn("90", text)
         self.assertIn("https://github.com/example/issues", text)
-        self.assertIn("Policy version 6", text)
+        self.assertIn("Policy version 10", text)
         self.assertIn("color attachments", text)
 
     def test_upload_retrieve_delete(self):
@@ -190,6 +190,30 @@ class ServerTest(unittest.TestCase):
             report = sample_report(kind)
             status, data = self.post_report(report)
             self.assertEqual(status, 201, (kind, data))
+
+    def test_accepts_legacy_report_versions(self):
+        report = sample_report()
+        report["consent"]["version"] = 6
+        status, data = self.post_report(report)
+        self.assertEqual(status, 201, data)
+
+        for kind in ("crash", "freeze", "device_lost", "out_of_memory", "launch_failed"):
+            legacy = sample_report(kind)
+            legacy["consent"]["version"] = 3
+            legacy["hardware"].pop("available_gib")
+            legacy["hardware"].pop("pagefile_gib")
+            legacy["failure"].pop("access")
+            legacy["failure"].pop("error")
+            legacy["failure"].pop("gpu_fault")
+            legacy["failure"].pop("threads")
+            status, data = self.post_report(legacy)
+            self.assertEqual(status, 201, (kind, data))
+
+        for version in (2, 11, True):
+            report = sample_report()
+            report["consent"]["version"] = version
+            status, _ = self.post_report(report)
+            self.assertEqual(status, 400, version)
 
     def test_log_is_optional_and_bounded(self):
         report = sample_report()
@@ -1107,7 +1131,9 @@ class ServerTest(unittest.TestCase):
         self.assertIn('value="finished" selected', html_page)
         self.assertIn('name="assignee"', html_page)
         self.assertIn("Messages", html_page)
-        self.assertIn("suspect shader cache", html_page)
+        self.assertNotIn("suspect shader cache", html_page)
+        self.assertNotIn(">Description</a>", html_page)
+        self.assertNotIn(">Notes</a>", html_page)
         status, page = self.request(
             "GET", f"/report/{report_id}", headers=auth, admin=True
         )
@@ -1434,6 +1460,318 @@ class ServerTest(unittest.TestCase):
         frame = json.loads(data)["report"]["failure"]["frames"][0]
         self.assertNotIn("symbol", frame)
 
+        tag_dir = self.symbols_dir / report["build"]["tag"]
+        tag_dir.mkdir()
+        (tag_dir / "eglantine.exe").write_bytes(b"fake exe")
+        (tag_dir / "eglantine.pdb").write_bytes(b"fake pdb")
+        status, data = self.request(
+            "GET", f"/api/reports/{missing_id}", headers=auth, admin=True
+        )
+        self.assertEqual(status, 200, data)
+        self.assertNotIn("symbol", json.loads(data)["report"]["failure"]["frames"][0])
+
+        manifest_dir = self.symbols_dir / ("c" * 40)
+        manifest_dir.mkdir()
+        (manifest_dir / "eglantine.exe").write_bytes(b"fake exe")
+        (manifest_dir / "eglantine.pdb").write_bytes(b"fake pdb")
+        (manifest_dir / "manifest.json").write_text(
+            json.dumps({"commit": "c" * 40, "os": "windows", "arch": "x86_64"}),
+            encoding="utf-8",
+        )
+        mismatched = sample_report()
+        mismatched["build"]["commit"] = "c" * 40
+        mismatched["platform"] = {"os": "linux", "os_version": "Ubuntu 24.04", "arch": "x86_64"}
+        status, data = self.post_report(mismatched)
+        self.assertEqual(status, 201, data)
+        mismatched_id = json.loads(data)["id"]
+        status, data = self.request(
+            "GET", f"/api/reports/{mismatched_id}", headers=auth, admin=True
+        )
+        self.assertEqual(status, 200, data)
+        self.assertNotIn("symbol", json.loads(data)["report"]["failure"]["frames"][0])
+
+        freeze = sample_report("freeze")
+        freeze["platform"] = {"os": "windows", "os_version": "Windows 11", "arch": "x86_64"}
+        freeze["failure"]["frames"] = [{"module": "eglantine", "offset": "0x1234"}]
+        freeze["failure"]["threads"] = [
+            {"thread": "GPU", "frames": [{"module": "eglantine", "offset": "0x1234"}]}
+        ]
+        status, data = self.post_report(freeze)
+        self.assertEqual(status, 201, data)
+        freeze_id = json.loads(data)["id"]
+        status, data = self.request(
+            "GET", f"/api/reports/{freeze_id}", headers=auth, admin=True
+        )
+        self.assertEqual(status, 200, data)
+        failure = json.loads(data)["report"]["failure"]
+        self.assertEqual(failure["frames"][0]["symbol"]["function"], "DemoFunction")
+        self.assertEqual(
+            failure["threads"][0]["frames"][0]["symbol"]["function"], "DemoFunction"
+        )
+
+    def test_session_shutdown_timeline(self):
+        self.app.config.admin_token = "test-token"
+        auth = {"Authorization": "Bearer test-token"}
+        report = sample_report()
+        report["session"] = {
+            "id": "0x1234abcd",
+            "force_stopped": True,
+            "after_shutdown": True,
+            "events": [
+                {"at_s": 0, "event": "launch"},
+                {"at_s": 42, "event": "shutdown_requested"},
+                {"at_s": 43, "event": "force_stop"},
+                {"at_s": 44, "event": "abandoned"},
+            ],
+        }
+        status, data = self.post_report(report)
+        self.assertEqual(status, 201, data)
+        report_id = json.loads(data)["id"]
+        status, data = self.request(
+            "GET", "/api/reports?after_shutdown=1&force_stopped=1",
+            headers=auth, admin=True,
+        )
+        self.assertEqual(status, 200, data)
+        listing = json.loads(data)["reports"]
+        self.assertEqual([item["id"] for item in listing], [report_id])
+        self.assertTrue(listing[0]["after_shutdown"])
+        self.assertTrue(listing[0]["force_stopped"])
+        status, page = self.request(
+            "GET", f"/report/{report_id}", headers=auth, admin=True
+        )
+        self.assertEqual(status, 200)
+        detail = page.decode("utf-8")
+        for expected in ("Session", "Launch timeline", "force_stop", "After shutdown began"):
+            self.assertIn(expected, detail)
+        status, data = self.request(
+            "GET", f"/api/reports/{report_id}", headers=auth, admin=True
+        )
+        self.assertEqual(status, 200, data)
+        self.assertEqual(
+            json.loads(data)["report"]["session"]["events"][2]["event"], "force_stop"
+        )
+        bad = sample_report()
+        bad["session"] = {"id": "session", "force_stopped": False, "after_shutdown": False,
+                          "events": []}
+        status, _ = self.post_report(bad)
+        self.assertEqual(status, 400)
+        bad = sample_report()
+        bad["session"] = {"id": "0x1", "force_stopped": "yes", "after_shutdown": False,
+                          "events": []}
+        status, _ = self.post_report(bad)
+        self.assertEqual(status, 400)
+        bad = sample_report()
+        bad["session"] = {"id": "0x1", "force_stopped": False, "after_shutdown": False,
+                          "events": [{"at_s": 1, "event": "unknown"}]}
+        status, _ = self.post_report(bad)
+        self.assertEqual(status, 400)
+
+    def test_first_failure_and_recent_ipc(self):
+        self.app.config.admin_token = "test-token"
+        auth = {"Authorization": "Bearer test-token"}
+        report = sample_report()
+        report["first_failure"] = {
+            "kind": "device_lost",
+            "code": "device_lost",
+            "where": "vulkan_device.cpp",
+            "thread": "GPU",
+            "access": "",
+            "error": "",
+            "gpu_fault": "read_invalid",
+            "at_s": 10,
+        }
+        report["ipc"] = [
+            {"at_s": 11, "service": "fsp-srv", "command": 1, "result": 0, "function": "OpenFile"},
+            {"at_s": 12, "service": "nx2:gsv", "command": 903, "result": 0xE401, "function": ""},
+        ]
+        status, data = self.post_report(report)
+        self.assertEqual(status, 201, data)
+        report_id = json.loads(data)["id"]
+        status, data = self.request(
+            "GET", f"/api/reports/{report_id}", headers=auth, admin=True
+        )
+        self.assertEqual(status, 200, data)
+        detail_report = json.loads(data)["report"]
+        self.assertEqual(detail_report["first_failure"]["kind"], "device_lost")
+        self.assertEqual(detail_report["ipc"][1]["result"], 0xE401)
+        status, data = self.request(
+            "GET", "/api/reports?q=device_lost", headers=auth, admin=True
+        )
+        self.assertEqual(status, 200, data)
+        listing = json.loads(data)["reports"]
+        self.assertEqual([item["id"] for item in listing], [report_id])
+        self.assertEqual(listing[0]["first_failure_kind"], "device_lost")
+        self.assertEqual(listing[0]["first_failure_code"], "device_lost")
+        self.assertEqual(listing[0]["ipc_count"], 2)
+        status, page = self.request(
+            "GET", f"/report/{report_id}", headers=auth, admin=True
+        )
+        self.assertEqual(status, 200)
+        detail = page.decode("utf-8")
+        for expected in ("First failure", "Recent guest IPC calls", "OpenFile", "0xe401"):
+            self.assertIn(expected, detail)
+        bad = sample_report()
+        bad["first_failure"] = {"kind": "device_lost", "code": "device_lost", "where": "",
+                                "thread": "GPU", "access": "", "error": "",
+                                "gpu_fault": "C:/secret", "at_s": 1}
+        status, _ = self.post_report(bad)
+        self.assertEqual(status, 400)
+        bad = sample_report()
+        bad["ipc"] = [{"at_s": 1, "service": "fsp srv", "command": 1, "result": 0,
+                       "function": ""}]
+        status, _ = self.post_report(bad)
+        self.assertEqual(status, 400)
+        bad = sample_report()
+        bad["ipc"] = [{"at_s": 1, "service": "fsp-srv", "command": -1, "result": 0,
+                       "function": ""}]
+        status, _ = self.post_report(bad)
+        self.assertEqual(status, 400)
+        manual = sample_report("freeze")
+        manual["kind"] = "manual"
+        manual["failure"] = {"code": "", "where": "", "thread": "", "access": "",
+                             "error": "", "gpu_fault": "", "frames": [], "threads": []}
+        manual["ipc"] = []
+        status, _ = self.post_report(manual)
+        self.assertEqual(status, 400)
+
+    def test_bounded_gpu_breadcrumbs(self):
+        self.app.config.admin_token = "test-token"
+        auth = {"Authorization": "Bearer test-token"}
+        report = sample_report("device_lost")
+        report["gpu_breadcrumbs"] = [
+            {"at_s": 20, "kind": "submit", "api": "vkQueueSubmit",
+             "result": "VK_ERROR_DEVICE_LOST", "hash": "0x0", "size_bytes": 0,
+             "budget_bytes": 0, "tick": 42},
+            {"at_s": 20, "kind": "fence", "api": "vkWaitForFences",
+             "result": "VK_ERROR_DEVICE_LOST", "hash": "0x0", "size_bytes": 0,
+             "budget_bytes": 0, "tick": 41},
+            {"at_s": 21, "kind": "allocation", "api": "vkCreateImage",
+             "result": "VK_ERROR_OUT_OF_DEVICE_MEMORY", "hash": "0x0",
+             "size_bytes": 67108864, "budget_bytes": 0, "tick": 0},
+            {"at_s": 21, "kind": "pipeline", "api": "Graphics",
+             "result": "VK_SUCCESS", "hash": "0x1234abcd", "size_bytes": 0,
+             "budget_bytes": 0, "tick": 0},
+            {"at_s": 22, "kind": "vram", "api": "vram", "result": "pressure",
+             "hash": "0x0", "size_bytes": 7340032000, "budget_bytes": 8589934592,
+             "tick": 0},
+        ]
+        status, data = self.post_report(report)
+        self.assertEqual(status, 201, data)
+        report_id = json.loads(data)["id"]
+        status, data = self.request(
+            "GET", f"/api/reports/{report_id}", headers=auth, admin=True
+        )
+        self.assertEqual(status, 200, data)
+        detail_report = json.loads(data)["report"]
+        self.assertEqual(len(detail_report["gpu_breadcrumbs"]), 5)
+        self.assertEqual(detail_report["gpu_breadcrumbs"][3]["hash"], "0x1234abcd")
+        self.assertEqual(detail_report["gpu_breadcrumbs"][4]["budget_bytes"], 8589934592)
+        status, data = self.request(
+            "GET", "/api/reports?q=pressure", headers=auth, admin=True
+        )
+        self.assertEqual(status, 200, data)
+        listing = json.loads(data)["reports"]
+        self.assertEqual([item["id"] for item in listing], [report_id])
+        self.assertEqual(listing[0]["gpu_breadcrumb_count"], 5)
+        self.assertEqual(listing[0]["gpu_last_kind"], "vram")
+        self.assertEqual(listing[0]["gpu_last_api"], "vram")
+        self.assertEqual(listing[0]["gpu_last_result"], "pressure")
+        status, page = self.request(
+            "GET", f"/report/{report_id}", headers=auth, admin=True
+        )
+        self.assertEqual(status, 200)
+        detail = page.decode("utf-8")
+        for expected in ("GPU breadcrumbs", "vkQueueSubmit", "0x1234abcd", "pressure"):
+            self.assertIn(expected, detail)
+        bad = sample_report()
+        bad["gpu_breadcrumbs"] = [
+            {"at_s": 1, "kind": "unknown", "api": "vkQueueSubmit", "result": "VK_SUCCESS",
+             "hash": "0x0", "size_bytes": 0, "budget_bytes": 0, "tick": 0}
+        ]
+        status, _ = self.post_report(bad)
+        self.assertEqual(status, 400)
+        bad = sample_report()
+        bad["gpu_breadcrumbs"] = [
+            {"at_s": 1, "kind": "submit", "api": "vkQueueSubmit", "result": "VK_SUCCESS",
+             "hash": "bad", "size_bytes": 0, "budget_bytes": 0, "tick": 0}
+        ]
+        status, _ = self.post_report(bad)
+        self.assertEqual(status, 400)
+        bad = sample_report()
+        bad["gpu_breadcrumbs"] = [
+            {"at_s": 1, "kind": "submit", "api": "vkQueueSubmit", "result": "VK_SUCCESS",
+             "hash": "0x0", "size_bytes": -1, "budget_bytes": 0, "tick": 0}
+        ]
+        status, _ = self.post_report(bad)
+        self.assertEqual(status, 400)
+
+    def test_failed_api_commit_usage_and_graphics(self):
+        self.app.config.admin_token = "test-token"
+        auth = {"Authorization": "Bearer test-token"}
+        report = sample_report("out_of_memory")
+        report["hardware"]["commit_used_gib"] = 14
+        report["hardware"]["commit_limit_gib"] = 24
+        report["failed_api"] = {
+            "api": "vkAllocateMemory",
+            "result": "VK_ERROR_OUT_OF_DEVICE_MEMORY",
+            "allocation_bytes": 268435456,
+        }
+        report["graphics"] = {
+            "renderer_backend": 1,
+            "graphics_path": 0,
+            "resolution_setup": 3,
+            "nvn_hle": False,
+            "vram_usage_mode": 1,
+        }
+        status, data = self.post_report(report)
+        self.assertEqual(status, 201, data)
+        report_id = json.loads(data)["id"]
+        status, data = self.request(
+            "GET", f"/api/reports/{report_id}", headers=auth, admin=True
+        )
+        self.assertEqual(status, 200, data)
+        detail_report = json.loads(data)["report"]
+        self.assertEqual(detail_report["failed_api"]["allocation_bytes"], 268435456)
+        self.assertEqual(detail_report["hardware"]["commit_limit_gib"], 24)
+        self.assertEqual(detail_report["graphics"]["nvn_hle"], False)
+        status, data = self.request(
+            "GET", "/api/reports?q=vkAllocateMemory", headers=auth, admin=True
+        )
+        self.assertEqual(status, 200, data)
+        listing = json.loads(data)["reports"]
+        self.assertEqual([item["id"] for item in listing], [report_id])
+        self.assertEqual(listing[0]["failed_api"], "vkAllocateMemory")
+        self.assertEqual(listing[0]["failed_result"], "VK_ERROR_OUT_OF_DEVICE_MEMORY")
+        self.assertEqual(listing[0]["allocation_bytes"], 268435456)
+        self.assertEqual(listing[0]["commit_used_gib"], 14)
+        self.assertEqual(listing[0]["commit_limit_gib"], 24)
+        status, page = self.request(
+            "GET", f"/report/{report_id}", headers=auth, admin=True
+        )
+        self.assertEqual(status, 200)
+        detail = page.decode("utf-8")
+        for expected in ("Failed API", "vkAllocateMemory", "268435456",
+                         "Commit used / limit", "14 / 24 GiB",
+                         "Effective graphics settings", "nvn_hle = False"):
+            self.assertIn(expected, detail)
+        bad = sample_report()
+        bad["failed_api"] = {"api": "vkQueueSubmit", "result": "VK_ERROR",
+                             "allocation_bytes": -1}
+        status, _ = self.post_report(bad)
+        self.assertEqual(status, 400)
+        bad = sample_report()
+        bad["graphics"] = {"unknown_setting": 1}
+        status, _ = self.post_report(bad)
+        self.assertEqual(status, 400)
+        bad = sample_report()
+        bad["graphics"] = {"nvn_hle": "yes"}
+        status, _ = self.post_report(bad)
+        self.assertEqual(status, 400)
+        bad = sample_report()
+        bad["hardware"]["commit_limit_gib"] = 513
+        status, _ = self.post_report(bad)
+        self.assertEqual(status, 400)
+
     def test_legacy_store_backfills_log_metrics(self):
         with tempfile.TemporaryDirectory() as directory:
             report = sample_report()
@@ -1572,6 +1910,10 @@ class ServerTest(unittest.TestCase):
         import re
         names = set(re.findall(r'"([a-z0-9_]+)"', block))
         self.assertEqual(names, set(server.SETTING_NAMES))
+        start = text.index("constexpr auto GraphicsSettingNames")
+        block = text[start:text.index("});", start)]
+        graphics = set(re.findall(r'"([a-z0-9_]+)"', block))
+        self.assertEqual(graphics, set(server.GRAPHICS_SETTING_NAMES))
         header = (Path(__file__).resolve().parents[2] / "src/yuzu/crash_report.h").read_text(
             encoding="utf-8"
         )
@@ -1603,14 +1945,48 @@ class FakeGitHub(http.server.BaseHTTPRequestHandler):
             self.send_json(200, {"error": "bad_verification_code"})
 
     def do_GET(self):
+        parsed = urllib.parse.urlsplit(self.path)
+        if parsed.path.startswith("/avatars/"):
+            name = parsed.path[len("/avatars/"):]
+            bodies = {"alice": b"alice-avatar", "PastaLaPate": b"pasta-avatar"}
+            body = bodies.get(name)
+            if body is None:
+                self.send_json(404, {"message": "Not Found"})
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         header = self.headers.get("Authorization", "")
         token = header[7:] if header.startswith("Bearer ") else ""
         users = {"gho_member": "alice", "gho_outsider": "bob"}
         if token not in users:
             self.send_json(401, {"message": "Bad credentials"})
             return
-        if self.path == "/user":
+        if parsed.path == "/user":
             self.send_json(200, {"login": users[token]})
+            return
+        if parsed.path.startswith("/orgs/") and parsed.path.endswith("/members"):
+            org = urllib.parse.unquote(parsed.path[len("/orgs/"):-len("/members")])
+            query = urllib.parse.parse_qs(parsed.query)
+            page = query.get("page", ["1"])[0]
+            if token == "gho_member" and org == "Eglantine-Community" and page == "1":
+                host = self.headers.get("Host", "")
+                base = f"http://{host}"
+                self.send_json(
+                    200,
+                    [
+                        {"login": "alice", "avatar_url": base + "/avatars/alice"},
+                        {"login": "PastaLaPate", "avatar_url": base + "/avatars/PastaLaPate"},
+                        {"login": "ghost", "avatar_url": base + "/avatars/missing"},
+                    ],
+                )
+            elif token == "gho_member" and org == "Eglantine-Community":
+                self.send_json(200, [])
+            else:
+                self.send_json(403, {"message": "Forbidden"})
             return
         if self.path.startswith("/user/memberships/orgs/"):
             org = urllib.parse.unquote(self.path[len("/user/memberships/orgs/"):])
@@ -1761,7 +2137,9 @@ class GitHubAdminTest(unittest.TestCase):
         status, _, page = self.admin_request("GET", "/", headers={"Cookie": session})
         self.assertEqual(status, 200)
         self.assertIn(report_id, page.decode())
-        self.assertIn("The minimap is black", page.decode())
+        self.assertNotIn("The minimap is black", page.decode())
+        self.assertNotIn(">Description</a>", page.decode())
+        self.assertNotIn(">Notes</a>", page.decode())
         status, _, page = self.admin_request(
             "GET", f"/report/{report_id}", headers={"Cookie": session}
         )
@@ -1939,6 +2317,77 @@ class GitHubAdminTest(unittest.TestCase):
         )
         self.assertEqual(status, 204)
         self.assertIsNone(self.app.store.get(report_id))
+
+    def test_assignee_dropdown_members_avatars_and_origin(self):
+        report_id = self.add_manual_report()
+        status, headers, _ = self.login("member")
+        self.assertEqual(status, 302)
+        session = self.cookie_from(headers, server.AdminHandler.session_cookie)
+        cookie = {"Cookie": session}
+        status, _, page = self.admin_request(
+            "GET", f"/report/{report_id}", headers=cookie
+        )
+        html_page = page.decode()
+        self.assertEqual(status, 200)
+        self.assertIn('class="member-menu"', html_page)
+        self.assertIn('name="assignee" value="PastaLaPate"', html_page)
+        self.assertIn(f"/avatar/PastaLaPate", html_page)
+        self.assertIn("ghost", html_page)
+        self.assertNotIn("placeholder=\"GitHub login", html_page)
+        status, _, listing_page = self.admin_request("GET", "/", headers=cookie)
+        self.assertEqual(status, 200)
+        self.assertIn('name="assignee" value="PastaLaPate"', listing_page.decode())
+        status, _, avatar = self.admin_request(
+            "GET", "/avatar/PastaLaPate", headers=cookie
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(avatar, b"pasta-avatar")
+        status, headers, fallback = self.admin_request(
+            "GET", "/avatar/ghost", headers=cookie
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(fallback.startswith(b"<svg"))
+        self.assertIn("image/svg+xml", dict(headers)["Content-Type"])
+
+        origin = {
+            "Cookie": session,
+            "Host": "reports.alternate.test",
+            "X-Forwarded-Proto": "https",
+            "Origin": "https://reports.alternate.test",
+        }
+        status, _, body = self.admin_request(
+            "POST",
+            f"/report/{report_id}/assignee",
+            headers=origin,
+            body={"assignee": "PastaLaPate"},
+            form=True,
+        )
+        self.assertEqual(status, 303, body)
+        self.assertEqual(self.app.store.get(report_id)["assignee"], "PastaLaPate")
+        status, _, _ = self.admin_request(
+            "POST",
+            f"/report/{report_id}/assignee",
+            headers={
+                "Cookie": session,
+                "Sec-Fetch-Site": "same-origin",
+            },
+            body={"assignee": "alice"},
+            form=True,
+        )
+        self.assertEqual(status, 303)
+        self.assertEqual(self.app.store.get(report_id)["assignee"], "alice")
+        status, _, _ = self.admin_request(
+            "POST",
+            f"/report/{report_id}/assignee",
+            headers={"Cookie": session, "Origin": "https://evil.example"},
+            body={"assignee": "ghost"},
+            form=True,
+        )
+        self.assertEqual(status, 403)
+        self.assertEqual(self.app.store.get(report_id)["assignee"], "alice")
+        status, headers, _ = self.admin_request("GET", "/auth/logout", headers=cookie)
+        self.assertEqual(status, 302)
+        self.assertEqual(self.app.github.session_token(session), "")
 
     def test_outsider_and_bad_state_are_rejected(self):
         status, headers, body = self.login("outsider")

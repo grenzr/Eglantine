@@ -4,6 +4,7 @@
 import base64
 import hashlib
 import hmac
+import html
 import http.cookies
 import json
 import secrets
@@ -12,7 +13,7 @@ import urllib.parse
 
 from app import security_headers
 from github_auth import GitHubAuthError
-from schema import MAX_JSON_REQUEST_BYTES, ValidationError
+from schema import GITHUB_LOGIN_RE, MAX_JSON_REQUEST_BYTES, ValidationError
 
 
 class AdminCoreMixin:
@@ -82,7 +83,7 @@ class AdminCoreMixin:
             status,
             text.encode("utf-8"),
             "text/html; charset=utf-8",
-            csp="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+            csp="default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
         )
 
 
@@ -218,15 +219,55 @@ class AdminCoreMixin:
         return None, None
 
 
+    def origin_tuple(self, value):
+        try:
+            parsed = urllib.parse.urlsplit(value)
+            scheme = parsed.scheme.lower()
+            host = (parsed.hostname or "").lower()
+            port = parsed.port
+        except ValueError:
+            return None
+        if scheme not in ("http", "https") or not host:
+            return None
+        if port is None:
+            port = 443 if scheme == "https" else 80
+        return scheme, host, port
+
+    def request_origins(self):
+        origins = [self.config.public_url.rstrip("/")]
+        host = self.headers.get("Host", "").strip()
+        proto = self.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower()
+        if proto not in ("http", "https"):
+            proto = "https" if self.config.public_url.startswith("https://") else "http"
+        if host:
+            origins.append(f"{proto}://{host}")
+        return origins
+
+    def origin_allowed(self, value):
+        candidate = self.origin_tuple(value)
+        if candidate is None:
+            return False
+        return any(
+            self.origin_tuple(origin) == candidate for origin in self.request_origins()
+        )
+
     def require_mutation_origin(self, json_api=False, browser_form=False):
         require_origin = self._auth_source == "session" or (
             browser_form and self.identity.get("via") == "github"
         )
         if not require_origin:
             return True
-        origin = self.headers.get("Origin", "")
-        if origin and hmac.compare_digest(origin, self.config.public_url):
-            return True
+        origin = self.headers.get("Origin", "").strip()
+        if origin:
+            if self.origin_allowed(origin):
+                return True
+        else:
+            site = self.headers.get("Sec-Fetch-Site", "").strip().lower()
+            if site == "same-origin":
+                return True
+            referer = self.headers.get("Referer", "").strip()
+            if referer and self.origin_allowed(referer):
+                return True
         if json_api:
             self.send_error_json(
                 403, "cross_origin", "Cross-origin request is not allowed."
@@ -234,6 +275,105 @@ class AdminCoreMixin:
         else:
             self.send_text(403, "Cross-origin form submission is not allowed.\n")
         return False
+
+    def github_org_members(self):
+        if not self.config.github_enabled or self.identity.get("via") != "github":
+            return []
+        token = self.app.github.session_token(self.cookie_value(self.session_cookie))
+        return self.app.github.org_members(self.config.github_orgs, token)
+
+    def render_avatar(self, login):
+        if not isinstance(login, str) or not GITHUB_LOGIN_RE.fullmatch(login):
+            return '<span class="avatar avatar-empty" aria-hidden="true"></span>'
+        url = self.admin_url("/avatar/" + urllib.parse.quote(login))
+        return (
+            f'<span class="avatar"><img src="{html.escape(url)}" alt="" '
+            f'width="20" height="20" loading="lazy"></span>'
+        )
+
+    def render_member_menu(self, current, members, empty_label, include_me=""):
+        current = current.strip() if isinstance(current, str) else ""
+        logins = []
+        seen = set()
+        for member in members or []:
+            login = member.get("login", "") if isinstance(member, dict) else ""
+            if not isinstance(login, str) or not GITHUB_LOGIN_RE.fullmatch(login):
+                continue
+            key = login.casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            logins.append(login)
+        me = include_me if isinstance(include_me, str) else ""
+        if GITHUB_LOGIN_RE.fullmatch(me) and me.casefold() not in seen:
+            logins.append(me)
+            seen.add(me.casefold())
+        if current and GITHUB_LOGIN_RE.fullmatch(current) and current.casefold() not in seen:
+            logins.append(current)
+            seen.add(current.casefold())
+        logins.sort(key=str.casefold)
+        options = [
+            '<button type="submit" class="member-option'
+            + ("" if current else " selected")
+            + '" name="assignee" value="">'
+            '<span class="avatar avatar-empty" aria-hidden="true"></span>'
+            f'<span>{html.escape(empty_label)}</span></button>'
+        ]
+        for login in logins:
+            selected = " selected" if current.casefold() == login.casefold() else ""
+            suffix = (
+                ' <span class="muted">(you)</span>'
+                if GITHUB_LOGIN_RE.fullmatch(me) and me.casefold() == login.casefold()
+                else ""
+            )
+            options.append(
+                f'<button type="submit" class="member-option{selected}" '
+                f'name="assignee" value="{html.escape(login)}">'
+                f'{self.render_avatar(login)}<span>{html.escape(login)}{suffix}</span></button>'
+            )
+        if not logins:
+            options.append(
+                '<p class="member-empty muted">No organization members available.</p>'
+            )
+        summary_login = current if GITHUB_LOGIN_RE.fullmatch(current) else ""
+        summary_avatar = (
+            self.render_avatar(summary_login)
+            if summary_login
+            else '<span class="avatar avatar-empty" aria-hidden="true"></span>'
+        )
+        summary_label = html.escape(current) if current else html.escape(empty_label)
+        return (
+            '<details class="member-menu">'
+            '<summary aria-label="Choose assignee">'
+            f'<span class="muted">Assignee</span>{summary_avatar}'
+            f'<strong>{summary_label}</strong><span class="caret">▾</span>'
+            "</summary>"
+            f'<div class="member-list">{"".join(options)}</div>'
+            "</details>"
+        )
+
+    def avatar_svg(self, login):
+        initial = login[0].upper() if login else "?"
+        colors = ("#9f2d5a", "#174a7c", "#1c6633", "#7a5200", "#7a1464", "#555")
+        color = colors[sum(login.encode("utf-8")) % len(colors)]
+        return (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" '
+            'width="32" height="32">'
+            f'<rect width="32" height="32" rx="16" fill="{color}"/>'
+            '<text x="16" y="21" text-anchor="middle" '
+            'font-family="system-ui,sans-serif" font-size="14" font-weight="600" '
+            f'fill="#fff">{html.escape(initial)}</text></svg>'
+        ).encode("utf-8")
+
+    def handle_avatar(self, login):
+        if not GITHUB_LOGIN_RE.fullmatch(login):
+            self.send_bytes(404, b"", "image/svg+xml")
+            return
+        raw, mime = self.app.github.avatar(login)
+        if raw is None:
+            raw = self.avatar_svg(login)
+            mime = "image/svg+xml; charset=utf-8"
+        self.send_bytes(200, raw, mime)
 
 
     def read_raw_body(self, maximum):
@@ -404,6 +544,7 @@ class AdminCoreMixin:
             )
             return
         session = self.session_token(identity)
+        self.app.github.remember_session(session, token)
         self.send_redirect(
             self.admin_url("/"),
             extra_cookies=(
@@ -414,5 +555,6 @@ class AdminCoreMixin:
 
 
     def handle_github_logout(self):
+        self.app.github.forget_session(self.cookie_value(self.session_cookie))
         clear_session = self.cookie_header(self.session_cookie, "", 0)
         self.send_redirect(self.admin_url("/"), extra_cookies=(clear_session,))

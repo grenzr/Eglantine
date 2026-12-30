@@ -23,6 +23,7 @@
 #include "common/common_types.h"
 #include "common/logging.h"
 #include "common/div_ceil.h"
+#include "common/switches.h"
 #include "common/vector_math.h"
 #include "video_core/host_shaders/astc_bc_comp_spv.h"
 #include "video_core/host_shaders/astc_decoder_comp_spv.h"
@@ -937,7 +938,7 @@ void ASTCDecoderPass::AssembleInto(const VideoCommon::ImageInfo& info, u32 skip,
     });
     scheduler.InvalidateDescriptorBuffer();
     static const bool flush_only = [] {
-        const char* value = std::getenv("EDEN_NX2_ASTC_FLUSH");
+        const char* value = Common::Switch::Get("EDEN_NX2_ASTC_FLUSH");
         return value == nullptr || value[0] != '0';
     }();
     if (!target.wait) {

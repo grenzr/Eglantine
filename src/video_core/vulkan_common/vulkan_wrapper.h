@@ -1806,11 +1806,11 @@ private:
 
 u32 AvailableVersion(const InstanceDispatch& dld) noexcept;
 
-std::optional<std::vector<VkExtensionProperties>> EnumerateInstanceExtensionProperties(
-    const InstanceDispatch& dld);
+[[nodiscard]] VkResult EnumerateInstanceExtensionProperties(
+    const InstanceDispatch& dld, std::vector<VkExtensionProperties>& properties);
 
-std::optional<std::vector<VkLayerProperties>> EnumerateInstanceLayerProperties(
-    const InstanceDispatch& dld);
+[[nodiscard]] VkResult EnumerateInstanceLayerProperties(
+    const InstanceDispatch& dld, std::vector<VkLayerProperties>& properties);
 
 std::string GetDriverName(VkPhysicalDeviceDriverProperties driver);
 

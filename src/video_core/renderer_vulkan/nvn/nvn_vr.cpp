@@ -9,6 +9,7 @@
 #include <cstdlib>
 
 #include "common/logging.h"
+#include "common/switches.h"
 #include "video_core/renderer_vulkan/nvn/nvn_command_stream.h"
 #include "video_core/renderer_vulkan/nvn/nvn_impl.h"
 #include "video_core/renderer_vulkan/nvn/nvn_vr.h"
@@ -172,7 +173,7 @@ VkCommandBuffer Context::Impl::AcquireEyeCommandBuffer() {
 
 namespace {
 bool FakeHeadset() {
-    static const bool fake = std::getenv("EDEN_VR_FAKE_HEADSET") != nullptr;
+    static const bool fake = Common::Switch::Get("EDEN_VR_FAKE_HEADSET") != nullptr;
     return fake;
 }
 } // namespace

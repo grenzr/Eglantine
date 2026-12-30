@@ -1,0 +1,85 @@
+---
+title: "ADR 0049: Shader IR emission is declared in Lisp"
+sidebar_label: "0049 Declarative shader IR emission"
+---
+
+# ADR 0049: Shader IR emission is declared in Lisp
+
+- Status: Accepted
+- Date: 2026-12-25
+
+## Context
+
+[ADR 0048](./0048-shader-isa-definitions-come-from-xspe) moved Maxwell (`sm53`)
+and Ampere (`sm86`) instruction encodings and shared operand bitfields to xspe.
+Each instruction's translation into Eglantine's `Shader::IR` (`IR::IREmitter`)
+still lived in handwritten C++ files under
+`src/shader_recompiler/frontend/maxwell/translate/impl/` (81 instruction
+translator files across 280 opcodes) and
+`src/shader_recompiler/frontend/ampere/translate/impl/` (12 instruction
+translator files across 96 `TranslatorVisitor` methods).
+
+Upstream xspe models ISA execution semantics directly in Sail/Lisp rather than
+lowering to Eglantine's `Shader::IR` emitter API, so declarative `Shader::IR`
+emission rules and their supporting Lisp forms are Eglantine-specific and are
+not expected to be upstreamed into xspe.
+
+## Decision
+
+Every Maxwell (`sm53`) and Ampere (`sm86`) instruction's `Shader::IR` emission
+is declared explicitly in Lisp beside its frontend, and compiled to C++26
+translation units while CMake configures:
+
+- `.patch/xspe/0007-nvsass-ir-emission.patch` (registered in `cpmfile.json`)
+  adds `src/isa/nvsass/ir-emit.lisp` to the patched xspe package—defining and
+  exporting the Eglantine-specific declarative forms (`defir-sm53`,
+  `defir-sm53-stub`, `defir-sm53-nop`, `defir-sm86`, `defir-sm86-nop`,
+  `defir-helper`, `defir-macro`, `defir-table`, `defir-enum`, and
+  `ir-include`)—and refines named modifier bitfields in
+  `src/isa/nvsass/gen/sm53-enc.lisp` and `src/isa/nvsass/gen/sm86-enc.lisp`.
+- Declarative IR emission specifications live in:
+  - `src/shader_recompiler/frontend/maxwell/translate/ir/*.lisp` (7 files
+    covering all 280 Maxwell opcodes: `stubs.lisp`, `move_pred_warp.lisp`,
+    `float_double.lisp`, `int_logic_video.lisp`, `half_convert.lisp`,
+    `memory_atomic.lisp`, and `surface_texture.lisp`).
+  - `src/shader_recompiler/frontend/ampere/translate/ir/*.lisp` (5 files
+    covering all 96 Ampere `TranslatorVisitor` instruction methods:
+    `move_fp_warp.lisp`, `int_logic_pred.lisp`, `fp16_convert.lisp`,
+    `memory_barrier.lisp`, and `surface_tex_tensor.lisp`).
+- While CMake configures (`CMakeModules/DeclarativeSources.cmake`),
+  `tools/codegen/shader_ir.py` parses the `.lisp` specifications as data (no
+  Lisp runtime is required), validates every instruction name and named bitfield
+  against xspe's `sm53-enc.lisp` / `sm86-enc.lisp`, validates every `(ir-*)`
+  emitter call against `src/shader_recompiler/frontend/ir/ir_emitter.h`, and
+  emits one C++ translation unit per `.lisp` file under:
+  - `<build>/generated/shader_recompiler/frontend/maxwell/ir/*.cpp`
+  - `<build>/generated/shader_recompiler/frontend/ampere/ir/*.cpp`
+- Both architectures run with `--check-complete` at configure time:
+  - `--arch sm53` checks every opcode in `sm53-enc.lisp`.
+  - `--arch sm86` checks every instruction method declared in
+    `src/shader_recompiler/frontend/ampere/translate/impl/impl.h` via
+    `--visitor-header`.
+- Handwritten per-instruction `.cpp` translator files are removed from both
+  frontends. Only shared C++ runtime helpers remain in `translate/impl/`:
+  - Maxwell: `impl.cpp` (operand/register/predicate/constant decoders),
+    `common_funcs.cpp`, `half_floating_point_helper.cpp`, `video_helper.cpp`,
+    and `ApplyLUT` in `logic_operation_three_input.cpp`.
+  - Ampere: `impl.cpp` (register/predicate/source/address/handle/FP-control
+    decoders).
+- Instruction-for-instruction IR equivalence (`same instruction == same IR`) is
+  verified by `src/tests/video_core/nvsass_ir_equivalence.cpp` (byte-identical
+  Maxwell and Ampere IR dumps and FNV-1a hashes) together with the Ampere unit
+  test suite (`src/tests/video_core/ampere_*.cpp`).
+
+## Consequences
+
+- Adding or changing an instruction's `Shader::IR` lowering happens in the
+  corresponding `.lisp` file; CMake reconfigures automatically via
+  `CMAKE_CONFIGURE_DEPENDS` and fails fast if an opcode, xspe bitfield, or
+  `IR::IREmitter` method name is invalid or missing.
+- Updating the xspe pin in `cpmfile.json` requires keeping
+  `.patch/xspe/0007-nvsass-ir-emission.patch` rebased cleanly; because the
+  machinery is Eglantine-specific, this patch is expected to stay local to
+  Eglantine rather than being upstreamed to xspe.
+- Code comments remain banned across `.lisp`, `.py`, and `.cpp` files per
+  [ADR 0001](./0001-code-comments-are-banned); rationale belongs in ADRs.

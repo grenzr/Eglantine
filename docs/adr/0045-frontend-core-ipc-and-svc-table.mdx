@@ -1,0 +1,43 @@
+---
+title: "ADR 0045: Frontend/core boundary, IPC and .svc table ownership"
+sidebar_label: "0032 Frontend and IPC boundary"
+---
+
+# ADR 0045: Frontend/core boundary, IPC and .svc table ownership
+
+- Status: Accepted
+- Date: 2026-12-24
+
+## Context
+
+Frontends currently link directly into core internals and share object graphs
+with emulator state. Qt Widgets dialogs and applets still remain beside the
+QML/Qt Quick migration, and future consumers such as SwipC, xspe/Pi and Android
+need a boundary that does not depend on Qt. Service dispatch and the generated
+`.svc` table also need a single owner.
+
+## Decision
+
+- The desktop user interface is QML/Qt Quick. Continue migrating remaining Qt
+  Widgets dialogs, settings and applets, then remove the QtWidgets dependency
+  after parity.
+- The emulator core is independent from every frontend. Frontends consume a
+  versioned service/IPC boundary; they do not include or own core internals or
+  core object graphs. The boundary carries typed snapshots and commands.
+- Define one versioned IPC/service contract for SwipC and future xspe/Pi
+  consumers. Android uses the same boundary instead of frontend-specific core
+  hooks. Do not guess xspe/Pi APIs before their contracts are pinned.
+- SVC, NVN and NN hook dispatch and the generated `.svc` table have one owner
+  in core. Bind the ScarletNX SVC/NVN/NN references and generated tables to
+  tests and contract checks rather than duplicating mappings per frontend.
+- Keep idiomatic OOP where it belongs at UI, OS and external API boundaries;
+  the boundary itself is explicit data and commands, not shared live objects.
+
+## Consequences
+
+- The Qt/QML frontend can be built or replaced independently of the emulator
+  core, and headless/other frontends use the same interface.
+- The first IPC boundary work is a design and compatibility task; existing
+  frontends need migration shims until they consume it.
+- Generated `.svc`/NVN/NN tables become testable contracts, and divergent
+  hand-written dispatch maps are not added.

@@ -14,6 +14,7 @@
 #include <catch2/catch_session.hpp>
 
 #include "common/fs/path_util.h"
+#include "common/switches.h"
 #include "tests/temp_path.h"
 
 namespace {
@@ -110,6 +111,9 @@ private:
 
 int main(int argc, char* argv[]) {
     try {
+        if (!Common::Switch::TakeArguments(argc, argv)) {
+            return 1;
+        }
         TestProfile profile;
         if (!profile.Create()) {
             std::cerr << "Cannot create isolated test profile\n";

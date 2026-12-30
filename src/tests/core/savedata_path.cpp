@@ -79,3 +79,17 @@ TEST_CASE("A program keeps the save it already has", "[savedata]") {
     CHECK(root.Find(ProgramId) == SaveRoot::Expected(ProgramId));
     CHECK(root.Find(ApplicationId) == SaveRoot::Expected(ApplicationId));
 }
+
+TEST_CASE("Cache and temporary saves use the program id when the title id is zero",
+          "[savedata]") {
+    SaveRoot root;
+    auto dir = root.filesystem.OpenDirectory(root.path.string(), FileSys::OpenMode::ReadWrite);
+    const auto cache = FileSys::SaveDataFactory::GetFullPath(
+        ProgramId, dir, FileSys::SaveDataSpaceId::User, FileSys::SaveDataType::Cache, 0, UserId, 0);
+    const auto temporary = FileSys::SaveDataFactory::GetFullPath(
+        ProgramId, dir, FileSys::SaveDataSpaceId::User, FileSys::SaveDataType::Temporary, 0,
+        UserId, 0);
+    CHECK(cache == fmt::format("/user/save/cache/{:016X}", ProgramId));
+    CHECK(temporary == fmt::format("/user/{:016X}/{:016X}{:016X}/{:016X}", 0, UserId[1],
+                                   UserId[0], ProgramId));
+}

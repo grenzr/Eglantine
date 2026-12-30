@@ -75,6 +75,7 @@
 #include "common/host_memory.h"
 #include "common/logging.h"
 #include "common/settings.h"
+#include "common/switches.h"
 
 #if defined(__ANDROID__) && __ANDROID_API__ < 30
 #include <sys/syscall.h>
@@ -321,7 +322,8 @@ private:
                 LOG_CRITICAL(HW_Memory, "Failed to free backing memory");
             }
         }
-        if (!CloseHandle(backing_handle)) {
+        if (const HANDLE handle = std::exchange(backing_handle, nullptr);
+            handle && !CloseHandle(handle)) {
             LOG_CRITICAL(HW_Memory, "Failed to free backing memory file handle");
         }
     }
@@ -632,6 +634,7 @@ public:
         auto* ptr = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
         if (ptr == MAP_FAILED) {
             LOG_CRITICAL(HW_Memory, "Failed to allocate fallback buffer with size {:#x}, {}", size, strerror(errno));
+            return nullptr;
         }
         return ptr;
     }
@@ -770,25 +773,24 @@ HostMemory::HostMemory(size_t backing_size_, size_t virtual_size_)
         }
     } else {
         LOG_WARNING(HW_Memory, "Platform can support fastmem, but can't create it");
-        fallback_buffer = true;
-        backing_base = static_cast<u8*>(impl->Allocate(backing_size));
+        fallback_buffer.get_deleter().size = backing_size;
+        fallback_buffer.reset(static_cast<u8*>(impl->Allocate(backing_size)));
+        backing_base = fallback_buffer.get();
         virtual_base = nullptr;
         impl.reset();
     }
 #endif
 }
 
-HostMemory::~HostMemory() {
+void HostMemory::FallbackDeleter::operator()(u8* ptr) const noexcept {
 #ifdef _WIN32
-    if (fallback_buffer) {
-        VirtualFree(backing_base, backing_size, MEM_RELEASE);
-    }
+    VirtualFree(ptr, 0, MEM_RELEASE);
 #else
-    if (fallback_buffer) {
-        munmap(backing_base, backing_size);
-    }
+    munmap(ptr, size);
 #endif
 }
+
+HostMemory::~HostMemory() = default;
 
 HostMemory::HostMemory(HostMemory&&) noexcept = default;
 
@@ -836,20 +838,23 @@ void HostMemory::Protect(size_t virtual_offset, size_t length, MemoryPermission 
 }
 
 namespace {
-std::atomic<int> g_cold_hint_override{[] {
-    const char* const value = std::getenv("EDEN_NX2_COLD_HINT");
-    if (value == nullptr || value[0] == '\0') {
-        return -1;
-    }
-    const std::string_view mode{value};
-    if (mode == "0" || mode == "off") {
-        return static_cast<int>(Settings::ColdHintMode::Off);
-    }
-    if (mode == "low" || mode == "2") {
-        return static_cast<int>(Settings::ColdHintMode::WhenRamIsLow);
-    }
-    return static_cast<int>(Settings::ColdHintMode::Always);
-}()};
+std::atomic<int> g_cold_hint_override{-1};
+const Common::Switch::Latch g_cold_hint_override_latch{[] {
+    g_cold_hint_override.store([] {
+        const char* const value = Common::Switch::Get("EDEN_NX2_COLD_HINT");
+        if (value == nullptr || value[0] == '\0') {
+            return -1;
+        }
+        const std::string_view mode{value};
+        if (mode == "0" || mode == "off") {
+            return static_cast<int>(Settings::ColdHintMode::Off);
+        }
+        if (mode == "low" || mode == "2") {
+            return static_cast<int>(Settings::ColdHintMode::WhenRamIsLow);
+        }
+        return static_cast<int>(Settings::ColdHintMode::Always);
+    }());
+}};
 
 const char* ColdHintModeName(Settings::ColdHintMode mode) {
     switch (mode) {
@@ -1106,7 +1111,7 @@ void HostMemory::ClearBackingRegion(size_t physical_offset, size_t length, u32 f
     }
 #ifdef __linux__
     static const bool punch = [] {
-        const char* value = std::getenv("EDEN_PUNCH_HOLE");
+        const char* value = Common::Switch::Get("EDEN_PUNCH_HOLE");
         return value == nullptr || value[0] != '0';
     }();
 #endif

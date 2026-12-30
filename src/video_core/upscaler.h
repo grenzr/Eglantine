@@ -298,6 +298,40 @@ struct HlePassPrecedence {
     return view_of != 0 ? view_of : serial;
 }
 
+struct MovieInputCandidate {
+    std::uint32_t width{};
+    std::uint32_t height{};
+    bool usable{};
+    bool written{};
+};
+
+[[nodiscard]] constexpr std::optional<std::size_t> ChooseMovieInput(
+    std::span<const MovieInputCandidate> candidates) noexcept {
+    constexpr std::uint32_t MinSide = 128;
+    constexpr std::uint64_t LargeArea = 640 * 360;
+    std::optional<std::size_t> large;
+    std::optional<std::size_t> small;
+    for (std::size_t index = 0; index < candidates.size(); ++index) {
+        const MovieInputCandidate& candidate = candidates[index];
+        if (!candidate.usable || candidate.width < MinSide || candidate.height < MinSide) {
+            continue;
+        }
+        if (std::uint64_t{candidate.width} * candidate.height >= LargeArea) {
+            if (candidate.written) {
+                return index;
+            }
+            if (!large) {
+                large = index;
+            }
+        } else if (candidate.written && !small) {
+            small = index;
+        }
+    }
+    return large ? large : small;
+}
+
+inline constexpr std::uint32_t MovieNetworkOtherDispatches = 8;
+
 inline constexpr std::uint32_t REPLACEMENT_DLSS_COLOUR = 1;
 
 struct DlssColour {

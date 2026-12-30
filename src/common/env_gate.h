@@ -8,10 +8,12 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "common/switches.h"
+
 namespace Common {
 
 inline bool EnvGate(const char* name) {
-    const char* value = std::getenv(name);
+    const char* value = Common::Switch::Find(name);
     return value == nullptr || std::strcmp(value, "0") != 0;
 }
 

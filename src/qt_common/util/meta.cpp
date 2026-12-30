@@ -7,7 +7,7 @@
 #include "core/frontend/applets/controller.h"
 #include "core/frontend/applets/profile_select.h"
 #include "core/frontend/applets/software_keyboard.h"
-#include "core/hle/service/am/frontend/applet_web_browser_types.h"
+#include "core/hle/service/am.h"
 #include "qt_common/util/meta.h"
 
 namespace QtCommon::Meta {

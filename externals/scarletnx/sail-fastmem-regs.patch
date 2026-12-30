@@ -1,0 +1,159 @@
+--- a/src/common/cpu/aarch64/cpu.h
++++ b/src/common/cpu/aarch64/cpu.h
+@@ -70,7 +70,7 @@
+       opens services the runtime no longer serves (a fatal at pctl), so the number rises and every game is made
+       again.
+   20: Eglantine's per-CPU CNTFRQ, confined fastmem and identity PAuth. */
+-#define SNX_ABI 20
++#define SNX_ABI 21
+ 
+ #if defined(_WIN32)
+ #define SNX_EXPORT __declspec(dllexport)
+@@ -118,6 +118,10 @@
+        calls rt->poll */
+     SNX_ATOMIC(u32) poll;
+     u32 cntfrq; /* guest counter frequency in Hz, set by the runtime */
++    u64 fastmem_mask;
++    u64 fastmem_limit;
++    u64 fastmem_zero;
++    u64 code_span;
+ } CPU;
+ 
+ /* The emitters bake these offsets into generated code, so modules built before a layout change would read the
+@@ -142,7 +146,12 @@
+ typedef char snx_check_cpu_tail[sizeof(void*) != 8 || (offsetof(CPU, disp) == 856 && offsetof(CPU, code_lo) == 864 &&
+                                                        offsetof(CPU, code_hi) == 872 && offsetof(CPU, rt) == 880 &&
+                                                        offsetof(CPU, thread) == 888 && offsetof(CPU, poll) == 896 &&
+-                                                       offsetof(CPU, cntfrq) == 900 && sizeof(CPU) == 904)
++                                                       offsetof(CPU, cntfrq) == 900 &&
++                                                       offsetof(CPU, fastmem_mask) == 904 &&
++                                                       offsetof(CPU, fastmem_limit) == 912 &&
++                                                       offsetof(CPU, fastmem_zero) == 920 &&
++                                                       offsetof(CPU, code_span) == 928 &&
++                                                       sizeof(CPU) == 936)
+                                     ? 1
+                                     : -1];
+ 
+@@ -187,7 +196,7 @@
+ SNX_INLINE GuestFn snx_lookup(CPU* c, u64 pc) {
+     u64 offset = pc - c->code_lo;
+     GuestFn fn;
+-    if (UNLIKELY(offset >= c->code_hi - c->code_lo || (pc & 3))) return c->rt->miss;
++    if (UNLIKELY(offset >= c->code_span || (pc & 3))) return c->rt->miss;
+ #ifdef __cplusplus
+     fn = __atomic_load_n(&c->disp[offset >> 2], __ATOMIC_RELAXED);
+ #else
+--- a/src/common/cpu/recompiler/library.c
++++ b/src/common/cpu/recompiler/library.c
+@@ -1602,6 +1602,7 @@
+     cpu->disp = m->dispatch;
+     cpu->code_lo = m->code_lo;
+     cpu->code_hi = m->code_hi;
++    cpu->code_span = m->code_hi - m->code_lo;
+     return 0;
+ }
+ 
+--- a/src/common/cpu/recompiler/x64/x64_codegen.c
++++ b/src/common/cpu/recompiler/x64/x64_codegen.c
+@@ -387,14 +387,9 @@
+     int miss = new_label(u), found = new_label(u);
+     mov_rax_target(u);
+     byte(u, 0x48), byte(u, 0x2B), byte(u, 0x83), imm(u, (long long)offsetof(CPU, code_lo), 4); /* sub rax, lo */
+-    scratch_op(u, 0x8B, offsetof(CPU, code_hi));                                               /* mov rdx, hi */
+-    scratch_op(u, 0x2B, offsetof(CPU, code_lo));                                               /* sub rdx, lo */
+-    byte(u, win64(u) ? 0x4C : 0x48), byte(u, 0x39), byte(u, win64(u) ? 0xC0 : 0xD0);           /* cmp rax, rdx */
++    byte(u, 0x48), byte(u, 0x3B), byte(u, 0x83), imm(u, (long long)offsetof(CPU, code_span), 4); /* cmp rax, span */
+     jcc(u, 0x3, miss);                                                               /* jae */
+-    if (win64(u))
+-        byte(u, 0xF6), byte(u, 0xC2), byte(u, 0x03); /* test dl, 3 */
+-    else
+-        byte(u, 0x40), byte(u, 0xF6), byte(u, 0xC6), byte(u, 0x03);                  /* test sil, 3 */
++    byte(u, 0xA8), byte(u, 0x03);                                                    /* test al, 3 */
+     jcc(u, 0x5, miss);                                                               /* jnz */
+     byte(u, 0x48), byte(u, 0xC1), byte(u, 0xE8), byte(u, 0x02);                      /* shr rax, 2 */
+     scratch_op(u, 0x8B, offsetof(CPU, disp));                                        /* mov rdx, disp */
+--- a/tests/module_contract.c
++++ b/tests/module_contract.c
+@@ -24,10 +24,10 @@
+ #define VALUE(name)     {#name, (unsigned long long)(name), 0}
+ 
+ /* the SNX_ABI the table below was recorded at, and the table */
+-#define RECORDED_ABI 20
++#define RECORDED_ABI 21
+ static const Field g_recorded[] = {
+     {"sizeof(V128)", 16, 0},
+-    {"sizeof(CPU)", 904, 0},
++    {"sizeof(CPU)", 936, 0},
+     {"CPU.x", 0, 256},
+     {"CPU.pc", 256, 8},
+     {"CPU.n", 264, 4},
+@@ -52,6 +52,10 @@
+     {"CPU.thread", 888, 8},
+     {"CPU.poll", 896, 4},
+     {"CPU.cntfrq", 900, 4},
++    {"CPU.fastmem_mask", 904, 8},
++    {"CPU.fastmem_limit", 912, 8},
++    {"CPU.fastmem_zero", 920, 8},
++    {"CPU.code_span", 928, 8},
+     {"SNX_FP_ADD", 0, 0},
+     {"SNX_FP_SUB", 1, 0},
+     {"SNX_FP_MUL", 2, 0},
+@@ -142,6 +146,10 @@
+         AT(CPU, thread),
+         AT(CPU, poll),
+         AT(CPU, cntfrq),
++        AT(CPU, fastmem_mask),
++        AT(CPU, fastmem_limit),
++        AT(CPU, fastmem_zero),
++        AT(CPU, code_span),
+         VALUE(SNX_FP_ADD),
+         VALUE(SNX_FP_SUB),
+         VALUE(SNX_FP_MUL),
+--- a/tools/sailgen/mach_a64.h
++++ b/tools/sailgen/mach_a64.h
+@@ -687,10 +687,22 @@
+     sg_fail("no form of a load or a store", (long long)n, rm_out);
+ }
+ #ifdef SGX_FASTMEM
++static inline SgD sgx_fastmem_state(SgCtx* g, int disp) {
++    SgX* x = sgx(g);
++    SgXIns* i = sgx_append(x, SGX_K_LOAD);
++    i->w = 64;
++    i->disp = disp;
++    i->def = sgx_vreg(x, x->n - 1, 64);
++    return sgx_val(64, i->def);
++}
++
+ static inline SgD sgx_fastmem_offset(SgCtx* g, SgD address) {
+-    SgD offset = sg_d_and(g, address, sgx_const(64, SNX_FASTMEM_MASK));
+-    SgB valid = sgx_d_ult(g, offset, sgx_const(64, SNX_FASTMEM_LIMIT));
+-    return sg_d_select(g, valid, offset, sgx_const(64, 0));
++    SgD mask = sgx_fastmem_state(g, (int)offsetof(CPU, fastmem_mask));
++    SgD offset = sg_d_and(g, mask, address);
++    SgD limit = sgx_fastmem_state(g, (int)offsetof(CPU, fastmem_limit));
++    SgB valid = sgx_d_ult(g, offset, limit);
++    SgD zero = sgx_fastmem_state(g, (int)offsetof(CPU, fastmem_zero));
++    return sg_d_select(g, sg_b_not(g, valid), zero, offset);
+ }
+ 
+ static inline int sgx_base(SgCtx* g, SgD* address, int* disp) {
+--- a/tools/sailgen/mach.h
++++ b/tools/sailgen/mach.h
+@@ -2367,6 +2367,7 @@
+         const SgXSel* table;
+         unsigned count;
+     } sets[] = {SGX_SIBLINGS(add),       SGX_SIBLINGS(sub),     SGX_SIBLINGS(and),    SGX_SIBLINGS(or),
++                SGX_SIBLINGS(cmp),
+                 SGX_SIBLINGS(xor),       SGX_SIBLINGS(mul),     SGX_SIBLINGS(adds),   SGX_SIBLINGS(subs),
+                 SGX_SIBLINGS(ands),      SGX_SIBLINGS(add_i),   SGX_SIBLINGS(and_i),  SGX_SIBLINGS(or_i),
+                 SGX_SIBLINGS(xor_i),     SGX_SIBLINGS(adds_i),  SGX_SIBLINGS(subs_i), SGX_SIBLING(zext32, 64),
+@@ -2393,7 +2394,8 @@
+    nothing reads t's (an addition for its LEA) */
+ static inline int sgx_sel_alike(const SgXSel* t, const SgXSel* c, int any_flags) {
+     if (t == c) return 1;
+-    if (t->imm != c->imm || t->clean_out != c->clean_out || t->clobber || t->zero || t->out < 0 || t->out >= SGX_FIX)
++    if (t->imm != c->imm || t->clean_out != c->clean_out || t->clobber || t->zero ||
++        (t->out < 0) != (c->out < 0) || t->out >= SGX_FIX)
+         return 0;
+     for (int k = 0; k < 4; ++k)
+         if (t->in[k] >= SGX_FIX || (!(c->imm >> k & 1) && (t->in[k] < 0) != (c->in[k] < 0))) return 0;

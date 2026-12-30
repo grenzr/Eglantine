@@ -14,7 +14,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cubeb/cubeb.h>
 
-#include "audio_core/common/common.h"
+#include "audio_core/common.h"
 #include "audio_core/sink/cubeb_sink.h"
 #include "audio_core/sink/sink.h"
 #include "audio_core/sink/sink_details.h"

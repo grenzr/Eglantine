@@ -8,8 +8,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "audio_core/audio_render_manager.h"
-#include "audio_core/common/audio_renderer_parameter.h"
-#include "audio_core/common/feature_support.h"
+#include "audio_core/audio_renderer_parameter.h"
+#include "audio_core/common.h"
 #include "core/core.h"
 
 namespace AudioCore::Renderer {

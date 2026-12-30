@@ -14,11 +14,14 @@
 #include "common/cpu_features.h"
 #include "audio_core/audio_core.h"
 #include "common/fs/fs.h"
+#include "common/galaxy_mouse.h"
+#include "common/joycon2_mouse.h"
 #include "common/logging.h"
 #include "common/adpf.h"
 #include "common/settings.h"
 #include "common/settings_enums.h"
 #include "common/string_util.h"
+#include "common/switches.h"
 #include "common/thread.h"
 #include "core/arm/exclusive_monitor.h"
 #include "core/core.h"
@@ -27,7 +30,6 @@
 #include "core/arm/debug.h"
 #include "core/core_timing.h"
 #include "core/cpu_manager.h"
-#include "core/det_mode.h"
 #include "core/savestate/enabled.h"
 #include "core/savestate/savestate.h"
 #include "core/debugger/debugger.h"
@@ -57,22 +59,16 @@
 #include "core/hle/kernel/physical_core.h"
 #include "core/hle/nvn/bridge.h"
 #include "core/hle/nvn/hle_runtime.h"
-#include "core/hle/service/acc/profile_manager.h"
-#include "core/hle/service/am/applet_manager.h"
-#include "core/hle/service/am/frontend/applets.h"
-#include "core/hle/service/am/process_creation.h"
-#include "core/hle/service/apm/apm_controller.h"
-#include "core/hle/service/filesystem/filesystem.h"
-#include "core/hle/service/glue/glue_manager.h"
-#include "core/hle/service/glue/time/static.h"
-#include "core/hle/service/psc/time/static.h"
-#include "core/hle/service/psc/time/steady_clock.h"
-#include "core/hle/service/psc/time/system_clock.h"
-#include "core/hle/service/psc/time/time_zone_service.h"
+#include "core/hle/service/acc.h"
+#include "core/hle/service/am.h"
+#include "core/hle/service/apm.h"
+#include "core/hle/service/filesystem_types.h"
+#include "core/hle/service/glue.h"
+#include "core/hle/service/psc.h"
 #include "core/hle/service/service.h"
 #include "core/hle/service/services.h"
-#include "core/hle/service/set/system_settings_server.h"
-#include "core/hle/service/sm/sm.h"
+#include "core/hle/service/set.h"
+#include "core/hle/service/sm.h"
 #include "core/internal_network/network.h"
 #include "core/loader/loader.h"
 #include "core/memory.h"
@@ -188,10 +184,8 @@ struct System::Impl {
     void Initialize(System& system) {
         device_memory.emplace();
 
-        is_multicore = Settings::values.use_multi_core.GetValue();
-        memory_layout = Settings::values.memory_layout_mode.GetValue();
+        extended_memory_layout = Settings::values.memory_layout_mode.GetValue() != Settings::MemoryLayout::Memory_4Gb;
 
-        core_timing.SetMulticore(is_multicore);
         core_timing.Initialize([&system]() { system.RegisterHostThread(); });
 
         if (virtual_filesystem == nullptr) {
@@ -202,25 +196,22 @@ struct System::Impl {
         }
 
         frontend_applets.SetDefaultAppletsIfMissing();
-
-        auto const is_async_gpu = Settings::values.use_asynchronous_gpu_emulation.GetValue();
-
-        kernel.SetMulticore(is_multicore);
-        cpu_manager.SetMulticore(is_multicore);
-        cpu_manager.SetAsyncGpu(is_async_gpu);
     }
 
     void ReinitializeIfNecessary(System& system) {
         const bool must_reinitialize =
             !device_memory.has_value() ||
-            is_multicore != Settings::values.use_multi_core.GetValue() ||
-            memory_layout != Settings::values.memory_layout_mode.GetValue();
+            extended_memory_layout != (Settings::values.memory_layout_mode.GetValue() !=
+                                       Settings::MemoryLayout::Memory_4Gb);
 
         if (!must_reinitialize) {
             return;
         }
 
         LOG_DEBUG(Kernel, "Re-initializing");
+
+        extended_memory_layout =
+            Settings::values.memory_layout_mode.GetValue() != Settings::MemoryLayout::Memory_4Gb;
 
         Initialize(system);
     }
@@ -265,8 +256,7 @@ struct System::Impl {
         const auto posix_time = std::chrono::system_clock::now().time_since_epoch();
         const s64 current_time =
             std::chrono::duration_cast<std::chrono::seconds>(posix_time).count();
-        const auto det_time = Core::Det::WallSeconds(system);
-        const s64 target_time = det_time ? *det_time : current_time + time_offset;
+        const s64 target_time = current_time + time_offset;
         const u64 new_time = static_cast<u64>((std::max<s64>)(0, target_time));
 
         Service::PSC::Time::SystemClockContext context{};
@@ -388,7 +378,7 @@ struct System::Impl {
         }
 
         static const u64 forced_cntfrq = [] {
-            const char* value = std::getenv("EDEN_NX2_CNTFRQ");
+            const char* value = Common::Switch::Get("EDEN_NX2_CNTFRQ");
             return value != nullptr ? std::strtoull(value, nullptr, 10) : 0ULL;
         }();
         const u64 cntfrq = forced_cntfrq != 0 ? forced_cntfrq
@@ -437,6 +427,13 @@ struct System::Impl {
         LOG_INFO(Core, "Loading {} ({:016X}) ...", name, params.program_id);
 
         Settings::SetCurrentProgramID(params.program_id);
+        Common::Input::JoyCon2MouseHub::Instance().SetAllSlotConfigs(
+            Common::Input::JoyCon2MouseHub::DeserializeSlotConfigs(
+                Settings::values.sw2_mouse_slots_config.GetValue()));
+        Common::Input::GalaxyMouseModule::Instance().SetActiveTitleId(params.program_id);
+        Common::Input::GalaxyMouseModule::Instance().SetConfig(
+            Common::Input::GalaxyMouseConfig::Deserialize(
+                Settings::values.galaxy_mouse_config.GetValue()));
 
         LaunchTimestampCache::SaveLaunchTimestamp(params.program_id);
 
@@ -495,6 +492,8 @@ struct System::Impl {
     }
 
     void ShutdownMainProcess() {
+        Common::Input::GalaxyMouseModule::Instance().RequestRumbleStopAll();
+        Common::Input::GalaxyMouseModule::Instance().SetActiveTitleId(0);
         VideoCommon::Nx2Spikes::SetGuestThreadSource({});
         debug_service.reset();
         fresh_process_hook = {};
@@ -536,8 +535,6 @@ struct System::Impl {
         host1x_core.reset();
         perf_stats.reset();
         cpu_manager.Shutdown();
-        kernel.WorkerTaskManager().ReleaseDeterministicTasks(kernel);
-        Core::Det::Shutdown();
         Core::NvnHle::Hle::Runtime::Instance().Release();
         debugger.reset();
         kernel.Shutdown();
@@ -605,7 +602,6 @@ struct System::Impl {
     Service::Glue::ARPManager arp_manager;
     Service::Account::ProfileManager profile_manager;
     Network::NetworkInstance network_instance;
-    Core::SpeedLimiter speed_limiter;
     ExecuteProgramCallback execute_program_callback;
     ExitCallback exit_callback;
     ApplicationChangedCallback application_changed_callback;
@@ -649,8 +645,7 @@ struct System::Impl {
     std::atomic_bool is_shutting_down{};
     std::atomic_bool is_powered_on{};
     std::atomic_bool is_stop_requested{};
-    bool is_multicore : 1 = false;
-    Settings::MemoryLayout memory_layout{};
+    bool extended_memory_layout : 1 = false;
     bool exit_locked : 1 = false;
     bool exit_requested : 1 = false;
     bool nvdec_active : 1 = false;
@@ -668,6 +663,7 @@ System::System() : impl{std::make_unique<Impl>(*this)} {}
 
 System::~System() {
     VR::CameraHook::Instance().Shutdown();
+    impl->core_timing.Reset();
 }
 
 CpuManager& System::GetCpuManager() {
@@ -888,14 +884,6 @@ const Core::PerfStats& System::GetPerfStats() const {
     return *impl->perf_stats;
 }
 
-Core::SpeedLimiter& System::SpeedLimiter() {
-    return impl->speed_limiter;
-}
-
-const Core::SpeedLimiter& System::SpeedLimiter() const {
-    return impl->speed_limiter;
-}
-
 u64 System::GetApplicationProcessProgramID() const {
     const auto* const process = impl->kernel.ApplicationProcess();
     return process != nullptr ? process->GetProgramId() : 0;
@@ -1060,10 +1048,6 @@ void System::RegisterCoreThread(std::size_t id) {
 
 void System::RegisterHostThread() {
     impl->kernel.RegisterHostThread();
-}
-
-bool System::IsMulticore() const {
-    return impl->is_multicore;
 }
 
 bool System::DebuggerEnabled() const {

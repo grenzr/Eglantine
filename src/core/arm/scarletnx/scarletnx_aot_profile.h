@@ -4,9 +4,12 @@
 #pragma once
 
 #include <algorithm>
+#include <charconv>
 #include <filesystem>
 #include <fstream>
-#include <sstream>
+#include <mutex>
+#include <shared_mutex>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -21,12 +24,27 @@ public:
         std::ifstream input{path};
         std::string line;
         for (std::size_t count = 0; count < MaxEntries && std::getline(input, line); ++count) {
-            std::istringstream record{line};
-            u64 hash{};
-            u32 offset{};
-            if (record >> std::hex >> hash >> offset && offset < MaxOffset && offset % 4 == 0) {
-                m_count += m_entries[hash].insert(offset).second;
+            const char* cursor = line.data();
+            const char* const end = cursor + line.size();
+            while (cursor != end && (*cursor == ' ' || *cursor == '\t')) {
+                ++cursor;
             }
+            u64 hash{};
+            const auto [hash_end, hash_error] = std::from_chars(cursor, end, hash, 16);
+            if (hash_error != std::errc{}) {
+                continue;
+            }
+            cursor = hash_end;
+            while (cursor != end && (*cursor == ' ' || *cursor == '\t')) {
+                ++cursor;
+            }
+            u32 offset{};
+            const auto [offset_end, offset_error] = std::from_chars(cursor, end, offset, 16);
+            static_cast<void>(offset_end);
+            if (offset_error != std::errc{} || offset >= MaxOffset || offset % 4 != 0) {
+                continue;
+            }
+            m_count += m_entries[hash].insert(offset).second;
         }
         m_output.open(path, std::ios::out | std::ios::app);
         if (m_output) {
@@ -36,6 +54,7 @@ public:
 
     std::vector<u64> Hints(u64 hash, u64 address, std::size_t size) const {
         std::vector<u64> hints;
+        std::shared_lock lk{m_mutex};
         if (const auto found = m_entries.find(hash); found != m_entries.end()) {
             hints.reserve(found->second.size());
             for (const auto offset : found->second) {
@@ -54,7 +73,18 @@ public:
             return {};
         }
         std::vector<u64> result{pc};
-        auto candidates = Hints(hash, address, size);
+        std::vector<u64> candidates;
+        {
+            std::shared_lock lk{m_mutex};
+            if (const auto found = m_entries.find(hash); found != m_entries.end()) {
+                candidates.reserve(found->second.size());
+                for (const auto offset : found->second) {
+                    if (offset < size) {
+                        candidates.push_back(address + offset);
+                    }
+                }
+            }
+        }
         std::sort(candidates.begin(), candidates.end());
         for (const auto candidate : candidates) {
             if (result.size() >= limit) {
@@ -68,8 +98,11 @@ public:
     }
 
     void Record(u64 hash, u32 offset) {
-        if (offset >= MaxOffset || offset % 4 != 0 || m_count >= MaxEntries ||
-            !m_entries[hash].insert(offset).second) {
+        if (offset >= MaxOffset || offset % 4 != 0) {
+            return;
+        }
+        std::unique_lock lk{m_mutex};
+        if (m_count >= MaxEntries || !m_entries[hash].insert(offset).second) {
             return;
         }
         ++m_count;
@@ -81,6 +114,7 @@ public:
 private:
     static constexpr u32 MaxOffset = 4096;
     static constexpr std::size_t MaxEntries = 2'000'000;
+    mutable std::shared_mutex m_mutex;
     std::unordered_map<u64, std::unordered_set<u32>> m_entries;
     std::ofstream m_output;
     std::size_t m_count{};

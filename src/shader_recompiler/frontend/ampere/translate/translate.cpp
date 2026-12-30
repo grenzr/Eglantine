@@ -10,6 +10,22 @@ namespace Shader::Ampere {
 
 namespace {
 thread_local const std::vector<RegisterTap>* register_taps{};
+
+[[nodiscard]] constexpr bool IsControlFlowOpcode(Sm86::Opcode op) noexcept {
+    switch (op) {
+    case Sm86::Opcode::BRA:
+    case Sm86::Opcode::CALL_REL:
+    case Sm86::Opcode::RET:
+    case Sm86::Opcode::BRX:
+    case Sm86::Opcode::BRXU:
+    case Sm86::Opcode::EXIT:
+    case Sm86::Opcode::KILL:
+    case Sm86::Opcode::TRAP:
+        return true;
+    default:
+        return false;
+    }
+}
 }
 
 void SetRegisterTaps(const std::vector<RegisterTap>* taps) {
@@ -35,8 +51,8 @@ void TranslateBlock(Environment& env, IR::Block* block, std::span<const Instruct
     if (((begin_offset - AmpereLocationBase) & 15U) == 8U) {
         const u32 index = (begin_offset - AmpereLocationBase) / static_cast<u32>(sizeof(Instruction));
         if (index < code.size()) {
-            if (code[index].Bits(0, 12) == 0x381U) {
-                const u32 size = code[index].Bits(73, 3), dest = code[index].Bits(16, 8);
+            if (Sm86::OpcodeOf(code[index]) == Sm86::Opcode::LDG_NOU) {
+                const u32 size = code[index].Bits(73, 3), dest = Sm86::Rd(code[index]);
                 const u32 count = size == 6U ? 4U : size == 5U ? 2U : 1U;
                 if (dest != 255U)
                     for (u32 i = 0; i < count; ++i)
@@ -66,244 +82,236 @@ void TranslateBlock(Environment& env, IR::Block* block, std::span<const Instruct
             }
         }
         const Instruction& insn = code[index];
-        const u32 pred_bits = insn.Bits(12, 4);
+        const u32 pred_bits = Sm86::GuardPred(insn);
         if (pred_bits == 15U) {
             continue;
         }
         if (pred_bits != 7U && CanIfConvertPredicated(insn)) {
             visitor.SetActiveGuard(visitor.EvalGuard(insn));
         }
-        const u32 opcode = insn.Bits(0, 12);
-        switch (opcode) {
-        case 0x947: case 0x944: case 0x950: case 0x949: case 0x958: case 0x95b:
-        case 0x918: case 0x945: case 0x941: case 0x942: case 0x948: case 0x348:
-        case 0xf55: case 0xf56: case 0x357: case 0x957:
+        const u32 opcode = Sm86::OpcodeBits(insn);
+        const Sm86::OpcodeInfo& info = Sm86::InfoOf(opcode);
+        if (!IsDirectTier1Opcode(opcode) && !IsDirectTier2Opcode(opcode) &&
+            !IsControlFlowOpcode(info.opcode)) {
+            throw NotImplementedException("Unsupported native Ampere opcode {:#05x} at {}", opcode,
+                                          index);
+        }
+        switch (info.family) {
+        case Sm86::Family::BRA:
+        case Sm86::Family::CALL:
+        case Sm86::Family::RET:
+        case Sm86::Family::BRX:
+        case Sm86::Family::BRXU:
+        case Sm86::Family::KILL:
+        case Sm86::Family::NOP:
+        case Sm86::Family::BSSY:
+        case Sm86::Family::BSYNC:
+        case Sm86::Family::BREAK:
+        case Sm86::Family::WARPSYNC:
+        case Sm86::Family::BMOV:
+        case Sm86::Family::STUB_SET:
+        case Sm86::Family::STUB_END:
             break;
-        case 0x94d: case 0x95c:
+        case Sm86::Family::EXIT:
+        case Sm86::Family::TRAP:
             visitor.EXIT();
             break;
-
-        case 0x202: case 0x802: case 0xa02: case 0xc02:
-            visitor.MOV(insn);
+        case Sm86::Family::MOV:
+            info.is_uniform ? visitor.UMOV(insn) : visitor.MOV(insn);
             break;
-        case 0x882: case 0xc82:
-            visitor.UMOV(insn);
+        case Sm86::Family::LDC:
+            info.is_uniform ? visitor.ULDC(insn) : visitor.LDC(insn);
             break;
-        case 0xb82:
-            visitor.LDC(insn);
+        case Sm86::Family::S2R:
+            info.is_uniform ? visitor.S2UR(insn) : visitor.S2R(insn);
             break;
-        case 0xab9: case 0xabb:
-            visitor.ULDC(insn);
-            break;
-        case 0x919:
-            visitor.S2R(insn);
-            break;
-        case 0x9c3:
-            visitor.S2UR(insn);
-            break;
-        case 0x805:
+        case Sm86::Family::CS2R:
             visitor.CS2R(insn);
             break;
-        case 0x34e:
+        case Sm86::Family::LEPC:
             visitor.LEPC(insn, index);
             break;
-
-        case 0x210: case 0x810: case 0xa10: case 0xc10: case 0x290: case 0x890:
+        case Sm86::Family::IADD3:
             visitor.IADD3(insn);
             break;
-        case 0x211: case 0x811: case 0xa11: case 0xc11: case 0x291: case 0x891:
+        case Sm86::Family::LEA:
             visitor.LEA(insn);
             break;
-        case 0x213: case 0xa13: case 0xc13:
+        case Sm86::Family::IABS:
             visitor.IABS(insn);
             break;
-        case 0x217: case 0x817: case 0xa17: case 0xc17:
+        case Sm86::Family::IMNMX:
             visitor.IMNMX(insn);
             break;
-
-        case 0x224: case 0x424: case 0x624: case 0x824: case 0xa24: case 0xc24: case 0xe24:
-        case 0x2a4: case 0x4a4: case 0x8a4:
+        case Sm86::Family::IMAD:
             visitor.IMAD(insn);
             break;
-        case 0x225: case 0x227: case 0x625: case 0x825: case 0x827: case 0xa27:
-        case 0x2a5: case 0x8a5:
+        case Sm86::Family::IMAD_WIDE:
             visitor.IMAD_WIDE(insn);
             break;
-        case 0x226:
+        case Sm86::Family::IDP2A:
             visitor.IDP2A(insn);
             break;
-
-        case 0x212: case 0x812: case 0xa12: case 0xc12: case 0x292: case 0x892:
+        case Sm86::Family::LOP3:
             visitor.LOP3(insn);
             break;
-        case 0x219: case 0x419: case 0x819: case 0xa19: case 0xc19:
-        case 0x299: case 0x499: case 0x899:
+        case Sm86::Family::SHF:
             visitor.SHF(insn);
             break;
-        case 0x21a: case 0x81a:
+        case Sm86::Family::SGXT:
             visitor.SGXT(insn);
             break;
-        case 0x21b:
+        case Sm86::Family::BMSK:
             visitor.BMSK(insn);
             break;
-        case 0x816: case 0x896:
+        case Sm86::Family::PRMT:
             visitor.PRMT(insn);
             break;
-        case 0x300: case 0xd00: case 0x2bd:
+        case Sm86::Family::FLO:
             visitor.FLO(insn);
             break;
-        case 0x309: case 0xd09: case 0x2bf:
+        case Sm86::Family::POPC:
             visitor.POPC(insn);
             break;
-        case 0x301: case 0x2be:
+        case Sm86::Family::BREV:
             visitor.BREV(insn);
             break;
-
-        case 0x20c: case 0x80c: case 0xa0c: case 0xc0c: case 0x28c: case 0x88c:
+        case Sm86::Family::ISETP:
             visitor.ISETP(insn);
             break;
-        case 0x207: case 0x807: case 0xa07: case 0xc07: case 0x287: case 0x887:
+        case Sm86::Family::SEL:
             visitor.SEL(insn);
             break;
-        case 0x81c: case 0x89c:
+        case Sm86::Family::PLOP3:
             visitor.PLOP3(insn);
             break;
-        case 0x803:
-            visitor.P2R(insn);
+        case Sm86::Family::P2R:
+            info.is_uniform ? visitor.UP2UR(insn) : visitor.P2R(insn);
             break;
-        case 0x804:
+        case Sm86::Family::R2P:
             visitor.R2P(insn);
             break;
-        case 0x883:
-            visitor.UP2UR(insn);
-            break;
-        case 0x80d:
+        case Sm86::Family::PSETP:
             visitor.CSMTEST(insn);
             break;
-
-        case 0x806: case 0x886:
+        case Sm86::Family::VOTE:
             visitor.VOTE(insn);
             break;
-        case 0x3c2:
+        case Sm86::Family::R2UR:
             visitor.R2UR(insn);
             break;
-        case 0x3c4:
+        case Sm86::Family::REDUX:
             visitor.REDUX(insn);
             break;
-
-        case 0x223: case 0x423: case 0x623: case 0x823: case 0xa23: case 0xc23: case 0xe23:
+        case Sm86::Family::FFMA:
             visitor.FFMA(insn);
             break;
-        case 0x220: case 0x820: case 0xa20: case 0xc20:
+        case Sm86::Family::FMUL:
             visitor.FMUL(insn);
             break;
-        case 0x221: case 0x421: case 0x621: case 0x821: case 0xa21: case 0xe21:
+        case Sm86::Family::FADD:
             visitor.FADD(insn);
             break;
-        case 0x209: case 0x809: case 0xa09: case 0xc09:
+        case Sm86::Family::FMNMX:
             visitor.FMNMX(insn);
             break;
-        case 0x308: case 0xb08: case 0xd08:
+        case Sm86::Family::MUFU:
             visitor.MUFU(insn);
             break;
-        case 0x326: case 0x526:
+        case Sm86::Family::IPA:
             visitor.IPA(insn);
             break;
-        case 0x208: case 0x808: case 0xa08: case 0xc08:
+        case Sm86::Family::FSEL:
             visitor.FSEL(insn);
             break;
-        case 0x20a: case 0x80a: case 0xa0a: case 0xc0a:
+        case Sm86::Family::FSET:
             visitor.FSET(insn);
             break;
-        case 0x20b: case 0x80b: case 0xa0b: case 0xc0b:
+        case Sm86::Family::FSETP:
             visitor.FSETP(insn);
             break;
-
-        case 0x304:
+        case Sm86::Family::F2F:
             visitor.F2F(insn);
             break;
-        case 0x310:
+        case Sm86::Family::F2F_64:
             visitor.F2F_64(insn);
             break;
-        case 0x228: case 0xa28:
+        case Sm86::Family::DMUL:
             visitor.DMUL(insn);
             break;
-        case 0x229: case 0x629:
+        case Sm86::Family::DADD:
             visitor.DADD(insn);
             break;
-        case 0x22b: case 0x62b: case 0xa2b:
+        case Sm86::Family::DFMA:
             visitor.DFMA(insn);
             break;
-        case 0x23e:
-        case 0xa3e:
-        case 0xc3e:
+        case Sm86::Family::F2FP:
             visitor.F2FP(insn);
             break;
-        case 0x232: case 0x832: case 0xa32:
+        case Sm86::Family::HMUL2:
             visitor.HMUL2(insn);
             break;
-        case 0x230: case 0x430: case 0x630:
+        case Sm86::Family::HADD2:
             visitor.HADD2(insn);
             break;
-        case 0x231: case 0x431: case 0x631: case 0x831: case 0xa31:
+        case Sm86::Family::HFMA2:
             visitor.HFMA2(insn);
             break;
-        case 0x233: case 0x433: case 0x633:
+        case Sm86::Family::HSET2:
             visitor.HSET2(insn);
             break;
-        case 0x234: case 0x434: case 0x634:
+        case Sm86::Family::HSETP2:
             visitor.HSETP2(insn);
             break;
-        case 0x240: case 0x840:
+        case Sm86::Family::HMNMX2:
             visitor.HMNMX2(insn);
             break;
-        case 0x822:
+        case Sm86::Family::FSWZADD:
             visitor.FSWZADD(insn);
             break;
-        case 0x311:
+        case Sm86::Family::F2I_64:
             visitor.F2I_64(insn);
             break;
-        case 0x312:
+        case Sm86::Family::I2F_64:
             visitor.I2F_64(insn);
             break;
-        case 0x243:
+        case Sm86::Family::F2IP:
             visitor.F2IP(insn);
             break;
-        case 0x305: case 0xb05: case 0xd05:
+        case Sm86::Family::F2I:
             visitor.F2I(insn);
             break;
-        case 0x307: case 0xb07:
+        case Sm86::Family::FRND:
             visitor.FRND(insn);
             break;
-        case 0x306: case 0xd06: case 0x906:
+        case Sm86::Family::I2F:
             visitor.I2F(insn);
             break;
-        case 0x245: case 0x845: case 0xa45: case 0xc45:
+        case Sm86::Family::I2FP:
             visitor.I2FP(insn);
             break;
-
-        case 0x381: case 0x981:
+        case Sm86::Family::LDG:
             visitor.LDG(insn);
             break;
-        case 0x386: case 0x986:
+        case Sm86::Family::STG:
             visitor.STG(insn);
             break;
-        case 0x3a8: case 0x9a8:
+        case Sm86::Family::ATOMG:
             visitor.ATOMG(insn);
             break;
-        case 0x98e:
+        case Sm86::Family::RED:
             visitor.RED(insn);
             break;
-        case 0x388: case 0x984: case 0x988:
+        case Sm86::Family::LDS_STS:
             visitor.LDS_STS(insn);
             break;
-        case 0x38c:
+        case Sm86::Family::ATOMS:
             visitor.ATOMS(insn);
             break;
-        case 0xf8c:
+        case Sm86::Family::ATOMS_POPC_INC:
             visitor.ATOMS_POPC_INC(insn);
             break;
-        case 0xfae: {
+        case Sm86::Family::LDGSTS: {
             const bool load_global =
                 (end_offset == offset + 8U) ||
                 ((insn.Bits(87, 3) |
@@ -318,38 +326,37 @@ void TranslateBlock(Environment& env, IR::Block* block, std::span<const Instruct
             visitor.LDGSTS(insn, load_global);
             break;
         }
-        case 0x387: case 0x983: case 0x987:
+        case Sm86::Family::LDL_STL:
             visitor.LDL_STL(insn);
             break;
-        case 0x91a:
+        case Sm86::Family::DEPBAR:
             visitor.DEPBAR(insn);
             break;
-        case 0x992:
+        case Sm86::Family::MEMBAR:
             visitor.MEMBAR(insn);
             break;
-        case 0x9ab:
+        case Sm86::Family::ERRBAR:
             visitor.ERRBAR();
             break;
-        case 0x9af:
+        case Sm86::Family::LDGDEPBAR:
             visitor.LDGDEPBAR();
             break;
-        case 0xb1d:
+        case Sm86::Family::BAR_SYNC:
             visitor.BAR_SYNC();
             break;
-        case 0x920:
+        case Sm86::Family::AL2P:
             visitor.AL2P(insn);
             break;
-        case 0x321: case 0x322:
+        case Sm86::Family::ALD_AST:
             visitor.ALD_AST(insn);
             break;
-        case 0x324: case 0x924:
+        case Sm86::Family::OUT_EMIT:
             visitor.OUT(insn);
             break;
-        case 0x923: case 0x927:
+        case Sm86::Family::ISBE:
             visitor.ISBE(insn);
             break;
-
-        case 0xb60: case 0xf60: case 0x361:
+        case Sm86::Family::TEX:
             visitor.TEX(insn);
             if (mkw_zero_depth_fallback && index == 0x190U / sizeof(Instruction)) {
                 const auto empty = [&] {
@@ -422,54 +429,51 @@ void TranslateBlock(Environment& env, IR::Block* block, std::span<const Instruct
                 visitor.F(8, IR::F32{visitor.ir.Select(shore, visitor.ir.Imm32(0.001f), visitor.F(8))});
             }
             break;
-        case 0x364: case 0xb63: case 0xf63:
+        case Sm86::Family::TLD4:
             visitor.TLD4(insn, index);
             break;
-        case 0xb66: case 0xf66: case 0x367:
+        case Sm86::Family::TLD:
             visitor.TLD(insn);
             break;
-        case 0xb69: case 0xf69: case 0x36a:
+        case Sm86::Family::TMML:
             visitor.TMML(insn);
             break;
-        case 0xb6c: case 0xf6c: case 0x36d:
+        case Sm86::Family::TXD:
             visitor.TXD(insn);
             break;
-        case 0xb6f: case 0xf6f: case 0x370:
+        case Sm86::Family::TXQ:
             visitor.TXQ(insn);
             break;
-
-        case 0x998: case 0xb97: case 0xf97:
+        case Sm86::Family::SULD:
             visitor.SULD(insn);
             break;
-        case 0xb9d:
+        case Sm86::Family::SUST_D:
             visitor.SUST_D(insn);
             break;
-        case 0x99c: case 0xb9b: case 0xf9b:
+        case Sm86::Family::SUST:
             visitor.SUST(insn);
             break;
-        case 0x394: case 0x593:
+        case Sm86::Family::SUATOM:
             visitor.SUATOM(insn);
             break;
-        case 0x3a0: case 0x59f: case 0xf9f:
+        case Sm86::Family::SURED:
             visitor.SURED(insn);
             break;
-        case 0x589: case 0x989: case 0xf89:
+        case Sm86::Family::SHFL:
             visitor.SHFL(insn);
             break;
-        case 0x3a1:
+        case Sm86::Family::MATCH_ALL:
             visitor.MATCH_ALL(insn);
             break;
-
-        case 0x23a:
+        case Sm86::Family::MOVM:
             visitor.MOVM(insn);
             break;
-        case 0x23c:
+        case Sm86::Family::HMMA:
             visitor.HMMA(insn);
             break;
-        case 0x83b:
+        case Sm86::Family::LDSM:
             visitor.LDSM(insn);
             break;
-
         default:
             throw NotImplementedException("Unsupported native Ampere opcode {:#05x} at {}", opcode,
                                           index);

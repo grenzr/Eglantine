@@ -15,6 +15,11 @@
 #include "video_core/vulkan_common/vulkan_device.h"
 
 namespace Vulkan {
+namespace {
+
+constexpr std::size_t HeadlessImageCount = 3;
+
+}
 
 Swapchain::Swapchain(
     VkSurfaceKHR_T* surface_,
@@ -25,6 +30,12 @@ Swapchain::Swapchain(
     , device{device_}
     , scheduler{scheduler_}
 {
+    if (!surface) {
+        surface_format = {VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR};
+        image_view_format = VK_FORMAT_B8G8R8A8_UNORM;
+        image_count = HeadlessImageCount;
+        return;
+    }
     if (Settings::ResolveNvnHle().hle && device.HasTimelineSemaphore()) {
         static constexpr VkSemaphoreTypeCreateInfo timeline_ci{
             .sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,

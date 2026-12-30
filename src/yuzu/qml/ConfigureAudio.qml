@@ -4,18 +4,20 @@
 import QtQuick
 
 SettingsPage {
-    spacing: 12
+    spacing: theme.contentPadding
 
     SettingsCard {
-        title: qsTr("Audio")
+        visible: page.deviceRows.length > 0
+        title: qsTr("Output & Devices")
 
-        Repeater {
-            model: page.rows
-            delegate: SettingRow {
-                required property var modelData
-                row: modelData
-            }
-        }
+        SettingsRows { model: page.deviceRows }
+    }
+
+    SettingsCard {
+        visible: page.playbackRows.length > 0
+        title: qsTr("Volume & Latency")
+
+        SettingsRows { model: page.playbackRows }
     }
 
     Item {

@@ -27,7 +27,7 @@
 #include "common/vector_math.h"
 #include "hid_core/frontend/motion_input.h"
 #include "hid_core/hid_types.h"
-#include "hid_core/irsensor/irs_types.h"
+#include "hid_core/irs_types.h"
 
 namespace Core::HID {
 const std::size_t max_emulated_controllers = 2;

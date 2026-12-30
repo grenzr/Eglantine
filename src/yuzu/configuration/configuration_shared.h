@@ -23,6 +23,23 @@ enum class RestartChoice {
 [[nodiscard]] RestartChoice AskRestart(QWidget* parent, const Settings::RestartChanges& changes,
                                        bool game_running);
 
+template <typename Dialog>
+void RequestRestart(Dialog* dialog, const Settings::RestartChanges& changes, bool game_running) {
+    switch (AskRestart(dialog, changes, game_running)) {
+    case RestartChoice::Emulator:
+        emit dialog->RestartEmulatorRequested();
+        break;
+    case RestartChoice::Game:
+        emit dialog->RestartGameRequested();
+        break;
+    case RestartChoice::Later:
+        return;
+    }
+    if (dialog->isVisible()) {
+        dialog->reject();
+    }
+}
+
 class Tab : public QWidget {
     Q_OBJECT
 

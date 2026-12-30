@@ -19,6 +19,10 @@ public:
                num_complete.load(std::memory_order_relaxed);
     }
 
+    [[nodiscard]] int NumComplete() const noexcept {
+        return num_complete.load(std::memory_order_relaxed);
+    }
+
     void MarkShaderComplete() noexcept {
         ++num_complete;
     }
@@ -32,8 +36,8 @@ private:
     std::atomic_int num_complete{};
     int report_base{};
 
+    bool seen_running{};
     bool completed{};
-    int num_when_completed{};
     std::chrono::steady_clock::time_point complete_time;
 };
 }

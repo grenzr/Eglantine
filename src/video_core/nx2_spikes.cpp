@@ -18,6 +18,7 @@
 
 #include "common/log_ring.h"
 #include "common/logging.h"
+#include "common/switches.h"
 #include "common/thread.h"
 #include "video_core/nx2_profile.h"
 #include "video_core/nx2_spikes.h"
@@ -529,7 +530,7 @@ void SamplerLoop(std::stop_token stop) {
 void StartFromEnvironment() {
     static std::once_flag once;
     std::call_once(once, [] {
-        const char* const value = std::getenv("EDEN_NX2_SPIKES");
+        const char* const value = Common::Switch::Get("EDEN_NX2_SPIKES");
         if (value == nullptr || value[0] == '\0' || value[0] == '0') {
             return;
         }
@@ -539,7 +540,7 @@ void StartFromEnvironment() {
             std::scoped_lock lock{state.mutex};
             state.min_ms = ms;
         }
-        if (const char* const ratio = std::getenv("EDEN_NX2_SPIKES_RATIO"); ratio != nullptr) {
+        if (const char* const ratio = Common::Switch::Get("EDEN_NX2_SPIKES_RATIO"); ratio != nullptr) {
             const double value_ratio = std::atof(ratio);
             if (value_ratio > 0.0) {
                 auto& state = GetState();

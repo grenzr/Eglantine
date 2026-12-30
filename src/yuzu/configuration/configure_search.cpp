@@ -6,16 +6,16 @@
 #include <algorithm>
 #include <utility>
 
-#include <QCheckBox>
-#include <QGroupBox>
-#include <QLabel>
-#include <QPalette>
+#include <QQuickItem>
+#include <QQuickWidget>
 #include <QRegularExpression>
 #include <QStringList>
+#include <QTimer>
 #include <QWidget>
 
+#include "yuzu/configuration/qml_tab.h"
 #include "yuzu/configuration/setting_row.h"
-#include "yuzu/configuration/shared_widget.h"
+#include "yuzu/configuration/settings_frame.h"
 
 namespace {
 
@@ -33,19 +33,6 @@ QString CleanText(const QString& text) {
     return clean.simplified();
 }
 
-QString GroupContext(QWidget* widget, QWidget* page) {
-    for (QWidget* parent = widget->parentWidget(); parent != nullptr && parent != page;
-         parent = parent->parentWidget()) {
-        if (auto* group = qobject_cast<QGroupBox*>(parent)) {
-            const QString title = CleanText(group->title());
-            if (!title.isEmpty()) {
-                return title;
-            }
-        }
-    }
-    return {};
-}
-
 }
 
 SettingsSearch::SettingsSearch(QObject* parent) : QObject(parent) {}
@@ -58,19 +45,14 @@ void SettingsSearch::SetPages(std::vector<Page> pages) {
     RebuildResults();
 }
 
-void SettingsSearch::SetActivateHandler(std::function<void(int, int, QObject*)> handler) {
-    activate_handler_ = std::move(handler);
-}
-
-void SettingsSearch::SetPalette(const QPalette& palette) {
-    input_color_ = palette.color(QPalette::Base);
-    text_color_ = palette.color(QPalette::Text);
-    placeholder_color_ = palette.color(QPalette::PlaceholderText);
-    border_color_ = palette.color(QPalette::Mid);
-    accent_color_ = palette.color(QPalette::Highlight);
-    panel_color_ = palette.color(QPalette::Window);
-    result_hover_color_ = palette.color(QPalette::AlternateBase);
-    emit colorsChanged();
+void SettingsSearch::Attach(ConfigurationShared::SettingsFrame* frame) {
+    frame_ = frame;
+    connect(this, &SettingsSearch::resultsVisibleChanged, frame,
+            &ConfigurationShared::SettingsFrame::UpdateSearchPopup);
+    connect(this, &SettingsSearch::resultsChanged, frame,
+            &ConfigurationShared::SettingsFrame::UpdateSearchPopup);
+    connect(frame, &ConfigurationShared::SettingsFrame::currentChanged, this,
+            &SettingsSearch::dismiss);
 }
 
 void SettingsSearch::BuildIndex() {
@@ -80,42 +62,25 @@ void SettingsSearch::BuildIndex() {
             continue;
         }
         const QString base_path =
-            page.categoryName + QStringLiteral(" > ") + page.tabName;
-        const auto add_entry = [&](QString title, const QString& description, QWidget* target) {
-            title = CleanText(title);
-            if (title.isEmpty() || title.size() > 120) {
-                return;
-            }
-            const QString group = GroupContext(target, page.page);
-            QString path = base_path;
-            if (!group.isEmpty() && group.compare(page.tabName, Qt::CaseInsensitive) != 0) {
-                path += QStringLiteral(" > ") + group;
-            }
-            Entry entry;
-            entry.category = page.category;
-            entry.tab = page.tab;
-            entry.target = target;
-            entry.title = title;
-            entry.path = path;
-            entry.title_lower = title.toLower();
-            entry.search_lower =
-                (title + QLatin1Char(' ') + description + QLatin1Char(' ') + path).toLower();
-            entries_.push_back(std::move(entry));
-        };
+            page.categoryName.compare(page.tabName, Qt::CaseInsensitive) == 0
+                ? page.categoryName
+                : page.categoryName + QStringLiteral(" > ") + page.tabName;
         const auto add_row = [&](QString title, const QString& description, QObject* target,
-                                 const QString& group) {
+                                 const QString& group, const QString& anchor) {
             title = CleanText(title);
             if (title.isEmpty() || title.size() > 120) {
                 return;
             }
             QString path = base_path;
-            if (!group.isEmpty() && group.compare(page.tabName, Qt::CaseInsensitive) != 0) {
+            if (!group.isEmpty() && group.compare(page.tabName, Qt::CaseInsensitive) != 0 &&
+                group.compare(page.categoryName, Qt::CaseInsensitive) != 0) {
                 path += QStringLiteral(" > ") + group;
             }
             Entry entry;
             entry.category = page.category;
             entry.tab = page.tab;
             entry.target = target;
+            entry.anchor = anchor;
             entry.title = title;
             entry.path = path;
             entry.title_lower = title.toLower();
@@ -124,27 +89,16 @@ void SettingsSearch::BuildIndex() {
             entries_.push_back(std::move(entry));
         };
 
-        const auto shared_widgets = page.page->findChildren<ConfigurationShared::Widget*>();
-        for (ConfigurationShared::Widget* widget : shared_widgets) {
-            QString title;
-            if (widget->checkbox != nullptr) {
-                title = widget->checkbox->text();
-            }
-            if (title.isEmpty()) {
-                const auto labels = widget->findChildren<QLabel*>();
-                for (QLabel* label : labels) {
-                    const QString text = CleanText(label->text());
-                    if (!text.isEmpty()) {
-                        title = text;
-                        break;
-                    }
-                }
-            }
-            add_entry(title, CleanText(widget->toolTip()), widget);
-        }
         const auto rows = page.page->findChildren<ConfigurationShared::SettingRow*>();
         for (ConfigurationShared::SettingRow* row : rows) {
-            add_row(row->searchTitle(), CleanText(row->displayToolTip()), row, row->searchGroup());
+            add_row(row->searchTitle(), CleanText(row->displayToolTip()), row, row->searchGroup(),
+                    QString{});
+        }
+
+        if (auto* qml_tab = qobject_cast<ConfigurationShared::QmlTab*>(page.page)) {
+            for (const auto& item : qml_tab->SearchItems()) {
+                add_row(item.title, CleanText(item.description), qml_tab, item.group, item.anchor);
+            }
         }
     }
 }
@@ -257,7 +211,30 @@ void SettingsSearch::activate(int index) {
     }
     const Entry entry = results_[index];
     SetResultsVisible(false);
-    if (activate_handler_) {
-        activate_handler_(entry.category, entry.tab, entry.target.data());
+    if (!frame_) {
+        return;
     }
+    frame_->Select(entry.category, entry.tab);
+    QTimer::singleShot(0, frame_, [target = entry.target, anchor = entry.anchor] {
+        auto* row = qobject_cast<ConfigurationShared::SettingRow*>(target.data());
+        QQuickWidget* view = nullptr;
+        if (row != nullptr) {
+            row->highlight();
+            for (QObject* parent = row->parent(); parent && !view; parent = parent->parent()) {
+                view = qobject_cast<QQuickWidget*>(parent);
+            }
+        } else if (auto* tab = qobject_cast<ConfigurationShared::QmlTab*>(target.data())) {
+            view = tab->QuickView();
+        }
+        if (!view || !view->rootObject()) {
+            return;
+        }
+        view->setFocus(Qt::OtherFocusReason);
+        if (row != nullptr) {
+            QMetaObject::invokeMethod(view->rootObject(), "revealSetting",
+                                      Q_ARG(QVariant, QVariant::fromValue(target.data())));
+        } else if (!anchor.isEmpty()) {
+            QMetaObject::invokeMethod(view->rootObject(), "revealAnchor", Q_ARG(QVariant, anchor));
+        }
+    });
 }

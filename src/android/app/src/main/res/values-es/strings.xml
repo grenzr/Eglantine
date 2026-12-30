@@ -97,8 +97,6 @@
 
     <string name="use_sync_core">Sincronizar la velocidad del núcleo</string>
     <string name="use_sync_core_description">Sincroniza la velocidad del núcleo con el porcentaje máximo de velocidad para mejorar el rendimiento sin alterar la velocidad real del juego.</string>
-    <string name="cpuopt_unsafe_host_mmu">Habilitar emulación de MMU del anfitrión</string>
-    <string name="cpuopt_unsafe_host_mmu_description">Esta optimización acelera el acceso a la memoria del programa invitado. Al habilitarla, las lecturas y escrituras de la memoria del invitado se realizan directamente en la memoria y utilizan la MMU del anfitrión. Al deshabilitarla, todos los accesos a la memoria utilizan el software de emulación de la MMU.</string>
     <string name="debug_knobs">Perillas de depuración</string>
     <string name="debug_knobs_description">Solo para uso de desarrolladores.</string>
     <string name="debug_knobs_hint">De 0 a 65535</string>
@@ -453,7 +451,6 @@
     <string name="slow_speed_limit">Velocidad lenta</string>
     <string name="slow_speed_limit_description">Cuando el modo lento esté activado, la emulación se ejecutará a esta velocidad.</string>
     <string name="cpu_backend">Motor de la CPU</string>
-    <string name="cpu_accuracy">Precisión de la CPU</string>
     <string name="value_with_units">%1$s%2$s</string>
 
     <string name="program_args">Argumentos Homebrew</string>
@@ -473,9 +470,6 @@
 
     <!-- CPU -->
     <string name="fast_cpu_time">Relojes de la CPU</string>
-    <string name="custom_cpu_ticks">Ticks de CPU personalizados</string>
-    <string name="custom_cpu_ticks_description">Establezca un valor personalizado de los ciclos de la CPU. Los valores más altos pueden aumentar el rendimiento, pero también pueden hacer que el juego se congele. Se recomienda un rango de 77–21000.</string>
-    <string name="cpu_ticks">Ciclos</string>
     <string name="memory_layout">Distribución de memoria</string>
     <string name="memory_layout_description">(EXPERIMENTAL) Cambie el diseño de la memoria emulada. Esta configuración no aumentará el rendimiento, pero puede ayudar con los juegos que utilizan altas resoluciones a través de mods. No lo use en teléfonos con 8 GB de RAM o menos. Solo funciona en el backend Dynarmic (JIT).</string>
 
@@ -584,7 +578,6 @@
     <string name="renderer_debug_description">Configura la API gráfica a un modo de depuración lento.</string>
     <string name="patch_old_qcom_drivers">Parcheado de textura BCn</string>
     <string name="patch_old_qcom_drivers_description">Anular la detección automática del formato de textura BCn en las GPU Adreno. Normalmente se detectan automáticamente según la versión de Android (activado en la API 28+). </string>
-    <string name="fastmem">Fastmem</string>
 
     <string name="log">Registro</string>
     <string name="flush_by_line">Vaciar los registros de depuración por línea</string>
@@ -1058,10 +1051,6 @@
     <string name="ratio_stretch">Ajustar a la ventana</string>
 
     <!-- CPU Accuracy -->
-    <string name="cpu_accuracy_accurate">Preciso</string>
-    <string name="cpu_accuracy_unsafe">Impreciso</string>
-    <string name="cpu_accuracy_paranoid">Paranoico</string>
-    <string name="cpu_accuracy_debugging">Depuración</string>
 
     <!-- Freedreno Settings -->
     <string name="freedreno_settings_title">Ajustes de Freedreno</string>

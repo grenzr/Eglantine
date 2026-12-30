@@ -7,26 +7,21 @@
 #include <algorithm>
 #include <QBuffer>
 #include <QByteArray>
-#include <QEvent>
 #include <QFileInfo>
-#include <QGraphicsOpacityEffect>
-#include <QHBoxLayout>
 #include <QIODevice>
 #include <QImage>
-#include <QLabel>
-#include <QLinearGradient>
 #include <QPainter>
 #include <QPainterPath>
-#include <QPixmap>
 #include <QPropertyAnimation>
-#include <QVBoxLayout>
-#include <QVariantAnimation>
+#include <QQmlEngine>
+#include <QQuickWidget>
+#include <QUrl>
 #include "core/frontend/framebuffer_layout.h"
 #include "core/loader/loader.h"
 #include "qt_common/util/game_art.h"
 #include "video_core/rasterizer_interface.h"
-#include "yuzu/game/home_background.h"
 #include "yuzu/loading_screen.h"
+#include "yuzu/util/image_store_provider.h"
 
 #if !YUZU_QT_MOVIE_MISSING
 #include <QMovie>
@@ -35,23 +30,14 @@
 namespace {
 
 constexpr int IconSize = 128;
-constexpr int BarWidth = 420;
-constexpr int BarHeight = 6;
 constexpr std::chrono::milliseconds BuildDetailDelay{300};
 constexpr std::chrono::milliseconds TextUpdateInterval{100};
 constexpr std::chrono::milliseconds RateSampleInterval{500};
 constexpr std::chrono::seconds EtaDelay{2};
 constexpr double RateSmoothing = 0.3;
 
-QColor Mix(const QColor& from, const QColor& to, qreal amount) {
-    return QColor::fromRgbF(from.redF() + (to.redF() - from.redF()) * amount,
-                            from.greenF() + (to.greenF() - from.greenF()) * amount,
-                            from.blueF() + (to.blueF() - from.blueF()) * amount);
-}
-
-QPixmap RoundedIcon(const QImage& image, int size, qreal dpr) {
-    QPixmap out(QSize(size, size) * dpr);
-    out.setDevicePixelRatio(dpr);
+QImage RoundedIcon(const QImage& image, int size) {
+    QImage out(QSize(size, size), QImage::Format_ARGB32_Premultiplied);
     out.fill(Qt::transparent);
 
     QPainter painter(&out);
@@ -65,7 +51,7 @@ QPixmap RoundedIcon(const QImage& image, int size, qreal dpr) {
     return out;
 }
 
-QPixmap TransparentStartupFrame(const QImage& source) {
+QImage TransparentStartupFrame(const QImage& source) {
     if (source.isNull()) {
         return {};
     }
@@ -77,7 +63,7 @@ QPixmap TransparentStartupFrame(const QImage& source) {
     if (!black_corner(0, 0) || !black_corner(source.width() - 1, 0) ||
         !black_corner(0, source.height() - 1) ||
         !black_corner(source.width() - 1, source.height() - 1)) {
-        return QPixmap::fromImage(source);
+        return source;
     }
 
     QImage image = source.convertToFormat(QImage::Format_ARGB32);
@@ -95,218 +81,71 @@ QPixmap TransparentStartupFrame(const QImage& source) {
             }
         }
     }
-    return QPixmap::fromImage(image);
+    return image;
 }
 
 }
-
-class LoadingProgressBar : public QWidget {
-public:
-    explicit LoadingProgressBar(QWidget* parent) : QWidget(parent) {
-        setFixedSize(BarWidth, BarHeight);
-        busy_animation.setStartValue(0.0);
-        busy_animation.setEndValue(1.0);
-        busy_animation.setDuration(1400);
-        busy_animation.setLoopCount(-1);
-        busy_animation.setEasingCurve(QEasingCurve::Linear);
-        QObject::connect(&busy_animation, &QVariantAnimation::valueChanged, this,
-                         [this] { update(); });
-    }
-
-    void SetBusy() {
-        if (busy_animation.state() != QAbstractAnimation::Running) {
-            busy_animation.start();
-        }
-    }
-
-    void Stop() {
-        busy_animation.stop();
-        fraction = 0.0;
-    }
-
-    void SetProgress(std::size_t value, std::size_t total) {
-        busy_animation.stop();
-        const qreal next = total == 0 ? 0.0 : std::clamp(qreal(value) / qreal(total), 0.0, 1.0);
-        if (next != fraction) {
-            fraction = next;
-            update();
-        }
-    }
-
-protected:
-    void paintEvent(QPaintEvent*) override {
-        QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(Qt::NoPen);
-
-        const QPalette& pal = palette();
-        const QRectF track = rect();
-        const qreal radius = track.height() / 2.0;
-
-        QPainterPath clip;
-        clip.addRoundedRect(track, radius, radius);
-        painter.setClipPath(clip);
-
-        painter.setBrush(Mix(pal.color(QPalette::Window), pal.color(QPalette::WindowText), 0.14));
-        painter.drawRoundedRect(track, radius, radius);
-
-        QRectF fill = track;
-        if (busy_animation.state() == QAbstractAnimation::Running) {
-            const qreal segment = track.width() * 0.3;
-            const qreal phase = busy_animation.currentValue().toReal();
-            fill.setLeft(-segment + (track.width() + segment) * phase);
-            fill.setWidth(segment);
-        } else {
-            fill.setWidth(std::max(track.height(), track.width() * fraction));
-            if (fraction == 0.0) {
-                return;
-            }
-        }
-        painter.setBrush(pal.color(QPalette::Highlight));
-        painter.drawRoundedRect(fill, radius, radius);
-    }
-
-private:
-    QVariantAnimation busy_animation;
-    qreal fraction = 0.0;
-};
-
-class LoadingBackdrop : public QWidget {
-public:
-    using QWidget::QWidget;
-
-    void SetImage(const QImage& image_) {
-        image = image_;
-        cached = {};
-        update();
-    }
-
-protected:
-    void paintEvent(QPaintEvent*) override {
-        if (image.isNull()) {
-            return;
-        }
-        const qreal dpr = devicePixelRatioF();
-        if (cached.isNull() || cached.size() != size() * dpr) {
-            cached = QPixmap(size() * dpr);
-            cached.setDevicePixelRatio(dpr);
-            cached.fill(palette().color(QPalette::Window));
-            QPainter p(&cached);
-            p.setRenderHint(QPainter::SmoothPixmapTransform);
-            HomeBackground::PaintCover(p, rect(), image);
-            const QColor window = palette().color(QPalette::Window);
-            QColor scrim = window;
-            scrim.setAlpha(150);
-            p.fillRect(rect(), scrim);
-            QLinearGradient fade(0, height() * 0.6, 0, height());
-            QColor clear = window;
-            clear.setAlpha(0);
-            fade.setColorAt(0.0, clear);
-            fade.setColorAt(1.0, window);
-            p.fillRect(QRectF(0, height() * 0.6, width(), height() * 0.4), fade);
-        }
-        QPainter p(this);
-        p.drawPixmap(0, 0, cached);
-    }
-
-    void changeEvent(QEvent* event) override {
-        if (event->type() == QEvent::PaletteChange) {
-            cached = {};
-        }
-        QWidget::changeEvent(event);
-    }
-
-private:
-    QImage image;
-    QPixmap cached;
-};
 
 LoadingScreen::LoadingScreen(QWidget* parent)
-    : QWidget(parent), previous_stage(VideoCore::LoadCallbackStage::Complete) {
+    : QmlPanel(parent), previous_stage(VideoCore::LoadCallbackStage::Complete) {
+    setObjectName(QStringLiteral("loadingScreen"));
     setMinimumSize(Layout::MinimumSize::Width, Layout::MinimumSize::Height);
 
-    auto* outer = new QVBoxLayout(this);
-    outer->setContentsMargins(0, 0, 0, 0);
-    fade_parent = new LoadingBackdrop(this);
-    outer->addWidget(fade_parent);
+    images = new ImageStoreProvider;
+    View()->engine()->addImageProvider(QStringLiteral("loading"), images);
 
-    logo = new QLabel(fade_parent);
-    banner = new QLabel(fade_parent);
-    icon = new QLabel(fade_parent);
-    title = new QLabel(fade_parent);
-    stage_label = new QLabel(fade_parent);
-    progress_bar = new LoadingProgressBar(fade_parent);
-    detail = new QLabel(fade_parent);
-
-    title->setAlignment(Qt::AlignCenter);
-    title->setWordWrap(true);
-    stage_label->setAlignment(Qt::AlignCenter);
-    detail->setAlignment(Qt::AlignCenter);
-    detail->setMinimumWidth(BarWidth);
-
-    QFont title_font = title->font();
-    title_font.setPointSizeF(title_font.pointSizeF() * 1.8);
-    title_font.setWeight(QFont::Bold);
-    title->setFont(title_font);
-    QFont stage_font = stage_label->font();
-    stage_font.setPointSizeF(stage_font.pointSizeF() * 1.15);
-    stage_label->setFont(stage_font);
-    stage_label->setMinimumHeight(stage_label->fontMetrics().height());
-    detail->setMinimumHeight(detail->fontMetrics().height());
-
-    auto* layout = new QVBoxLayout(fade_parent);
-    layout->setContentsMargins(30, 30, 30, 30);
-    layout->setSpacing(0);
-    layout->addWidget(logo, 0, Qt::AlignLeft | Qt::AlignTop);
-    layout->addStretch(1);
-    layout->addWidget(icon, 0, Qt::AlignHCenter);
-    layout->addSpacing(20);
-    layout->addWidget(title);
-    layout->addSpacing(28);
-    layout->addWidget(stage_label, 0, Qt::AlignHCenter);
-    layout->addSpacing(12);
-    layout->addWidget(progress_bar, 0, Qt::AlignHCenter);
-    layout->addSpacing(10);
-    layout->addWidget(detail, 0, Qt::AlignHCenter);
-    layout->addStretch(1);
-    layout->addWidget(banner, 0, Qt::AlignRight | Qt::AlignBottom);
-
-    opacity_effect = new QGraphicsOpacityEffect(this);
-    opacity_effect->setOpacity(1);
-    fade_parent->setGraphicsEffect(opacity_effect);
-    fadeout_animation = std::make_unique<QPropertyAnimation>(opacity_effect, "opacity");
+    fadeout_animation = std::make_unique<QPropertyAnimation>(this, "contentOpacity");
     fadeout_animation->setDuration(400);
-    fadeout_animation->setStartValue(1);
-    fadeout_animation->setEndValue(0);
+    fadeout_animation->setStartValue(1.0);
+    fadeout_animation->setEndValue(0.0);
     fadeout_animation->setEasingCurve(QEasingCurve::OutCubic);
 
-    connect(fadeout_animation.get(), &QPropertyAnimation::finished, [this] {
+    connect(fadeout_animation.get(), &QPropertyAnimation::finished, this, [this] {
         hide();
-        opacity_effect->setOpacity(1);
+        setContentOpacity(1.0);
         emit Hidden();
     });
     connect(this, &LoadingScreen::LoadProgress, this, &LoadingScreen::OnLoadProgress,
             Qt::QueuedConnection);
+    first_frame_timer.setInterval(1000);
+    connect(&first_frame_timer, &QTimer::timeout, this, [this] {
+        const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
+                                 Clock::now() - first_frame_wait_start)
+                                 .count();
+        detail_text = tr("Waiting for the first frame · %1:%2 elapsed")
+                          .arg(elapsed / 60)
+                          .arg(elapsed % 60, 2, 10, QLatin1Char('0'));
+        emit progressChanged();
+    });
     qRegisterMetaType<VideoCore::LoadCallbackStage>();
 
-    ApplyPalette();
+    Expose(QStringLiteral("loading"), this);
+    LoadQml(QUrl{QStringLiteral("qrc:/qml/LoadingScreen.qml")});
 }
 
 LoadingScreen::~LoadingScreen() = default;
 
+void LoadingScreen::setContentOpacity(qreal value) {
+    if (qFuzzyCompare(content_opacity, value)) {
+        return;
+    }
+    content_opacity = value;
+    emit contentOpacityChanged();
+}
+
 void LoadingScreen::Prepare(Loader::AppLoader& loader) {
     std::vector<u8> buffer;
-    bool has_icon = false;
+    has_icon = false;
     if (loader.ReadIcon(buffer) == Loader::ResultStatus::Success) {
         QImage image;
         image.loadFromData(buffer.data(), static_cast<int>(buffer.size()));
         if (!image.isNull()) {
-            icon->setPixmap(RoundedIcon(image, IconSize, devicePixelRatioF()));
+            const int pixels = static_cast<int>(IconSize * devicePixelRatioF());
+            images->Set(QStringLiteral("icon"), RoundedIcon(image, pixels));
             has_icon = true;
         }
         buffer.clear();
     }
-    icon->setVisible(has_icon);
 
     u64 program_id = 0;
     QImage hero;
@@ -316,42 +155,54 @@ void LoadingScreen::Prepare(Loader::AppLoader& loader) {
             hero.load(hero_path);
         }
     }
-    fade_parent->SetImage(hero);
+    has_hero = !hero.isNull();
+    images->Set(QStringLiteral("hero"), hero);
 
     std::string name;
     if (loader.ReadTitle(name) == Loader::ResultStatus::Success) {
-        title->setText(QString::fromStdString(name));
+        title_text = QString::fromStdString(name);
     }
-    title->setVisible(!title->text().isEmpty());
 
     if (loader.ReadBanner(buffer) == Loader::ResultStatus::Success) {
 #ifdef YUZU_QT_MOVIE_MISSING
         QImage image;
-        image.loadFromData(buffer.data(), buffer.size());
-        banner->setPixmap(TransparentStartupFrame(image));
+        image.loadFromData(buffer.data(), static_cast<int>(buffer.size()));
+        SetBanner(TransparentStartupFrame(image));
 #else
         backing_mem = std::make_unique<QByteArray>(reinterpret_cast<char*>(buffer.data()),
                                                    static_cast<int>(buffer.size()));
         backing_buf = std::make_unique<QBuffer>(backing_mem.get());
         backing_buf->open(QIODevice::ReadOnly);
         animation = std::make_unique<QMovie>(backing_buf.get(), QByteArray());
-        connect(animation.get(), &QMovie::frameChanged, this, [this] {
-            banner->setPixmap(TransparentStartupFrame(animation->currentImage()));
-        });
+        connect(animation.get(), &QMovie::frameChanged, this,
+                [this] { SetBanner(TransparentStartupFrame(animation->currentImage())); });
         animation->start();
 #endif
         buffer.clear();
     }
+    has_logo = false;
     if (loader.ReadLogo(buffer) == Loader::ResultStatus::Success) {
-        QPixmap map;
-        map.loadFromData(buffer.data(), static_cast<uint>(buffer.size()));
-        logo->setPixmap(map);
+        QImage logo;
+        logo.loadFromData(buffer.data(), static_cast<int>(buffer.size()));
+        has_logo = !logo.isNull();
+        images->Set(QStringLiteral("logo"), logo);
     }
+
+    ++image_revision;
+    emit contentChanged();
 
     OnLoadProgress(VideoCore::LoadCallbackStage::Prepare, 0, 0);
 }
 
+void LoadingScreen::SetBanner(const QImage& frame) {
+    images->Set(QStringLiteral("banner"), frame);
+    has_banner = !frame.isNull();
+    ++banner_revision;
+    emit bannerChanged();
+}
+
 void LoadingScreen::OnLoadComplete() {
+    first_frame_timer.stop();
     fadeout_animation->start(QPropertyAnimation::KeepWhenStopped);
 }
 
@@ -361,12 +212,22 @@ void LoadingScreen::OnLoadProgress(VideoCore::LoadCallbackStage stage, std::size
     const bool stage_changed = stage != previous_stage;
     previous_stage = stage;
 
+    if (stage != VideoCore::LoadCallbackStage::Complete) {
+        first_frame_timer.stop();
+    }
+
     switch (stage) {
     case VideoCore::LoadCallbackStage::Prepare:
         ShowBusy(tr("Loading…"));
         return;
     case VideoCore::LoadCallbackStage::Complete:
-        ShowBusy(tr("Starting game…"));
+        if (stage_changed || !first_frame_timer.isActive()) {
+            ShowBusy(tr("Starting game…"));
+            detail_text = tr("Waiting for the first frame · 0:00 elapsed");
+            first_frame_wait_start = now;
+            first_frame_timer.start();
+            emit progressChanged();
+        }
         return;
     case VideoCore::LoadCallbackStage::Build:
         break;
@@ -395,7 +256,7 @@ void LoadingScreen::OnLoadProgress(VideoCore::LoadCallbackStage stage, std::size
         last_sample_value = value;
     }
 
-    progress_bar->SetProgress(value, total);
+    SetProgress(value, total);
     if (value < total && now - last_text_update < TextUpdateInterval) {
         return;
     }
@@ -404,13 +265,26 @@ void LoadingScreen::OnLoadProgress(VideoCore::LoadCallbackStage stage, std::size
 }
 
 void LoadingScreen::ShowBusy(const QString& text) {
-    stage_label->setText(text);
-    detail->clear();
-    progress_bar->SetBusy();
+    stage_text = text;
+    detail_text.clear();
+    is_busy = true;
+    emit progressChanged();
+}
+
+void LoadingScreen::SetProgress(std::size_t value, std::size_t total) {
+    const double next =
+        total == 0 ? 0.0
+                   : std::clamp(static_cast<double>(value) / static_cast<double>(total), 0.0, 1.0);
+    if (!is_busy && next == fraction) {
+        return;
+    }
+    is_busy = false;
+    fraction = next;
+    emit progressChanged();
 }
 
 void LoadingScreen::UpdateBuildText(std::size_t value, std::size_t total, Clock::time_point now) {
-    stage_label->setText(tr("Building shaders"));
+    stage_text = tr("Building shaders");
 
     const int percent = static_cast<int>(value * 100 / total);
     QString text = tr("%1 / %2  ·  %3%").arg(value).arg(total).arg(percent);
@@ -419,7 +293,8 @@ void LoadingScreen::UpdateBuildText(std::size_t value, std::size_t total, Clock:
             static_cast<double>(total - value) / pipelines_per_second + 0.5)};
         text += QStringLiteral("  ·  ") + FormatRemaining(remaining);
     }
-    detail->setText(text);
+    detail_text = text;
+    emit progressChanged();
 }
 
 QString LoadingScreen::FormatRemaining(std::chrono::seconds remaining) const {
@@ -437,42 +312,26 @@ QString LoadingScreen::FormatRemaining(std::chrono::seconds remaining) const {
     return tr("about %1 h %2 min left").arg(minutes / 60).arg(minutes % 60);
 }
 
-void LoadingScreen::ApplyPalette() {
-    if (!stage_label) {
-        return;
-    }
-    const QPalette& pal = palette();
-    QPalette dimmed = pal;
-    QColor text = pal.color(QPalette::WindowText);
-    text.setAlphaF(0.65f);
-    dimmed.setColor(QPalette::WindowText, text);
-    stage_label->setPalette(dimmed);
-    detail->setPalette(dimmed);
-}
-
-void LoadingScreen::changeEvent(QEvent* event) {
-    if (event->type() == QEvent::PaletteChange || event->type() == QEvent::StyleChange) {
-        ApplyPalette();
-    }
-    QWidget::changeEvent(event);
-}
-
-void LoadingScreen::paintEvent(QPaintEvent* event) {
-    QPainter p(this);
-    p.fillRect(rect(), palette().color(QPalette::Window));
-    QWidget::paintEvent(event);
-}
-
 void LoadingScreen::Clear() {
+    first_frame_timer.stop();
 #ifndef YUZU_QT_MOVIE_MISSING
     animation.reset();
     backing_buf.reset();
     backing_mem.reset();
 #endif
-    progress_bar->Stop();
-    fade_parent->SetImage({});
-    icon->clear();
-    title->clear();
-    logo->clear();
-    banner->clear();
+    is_busy = false;
+    fraction = 0.0;
+    emit progressChanged();
+    for (const auto* name : {"icon", "hero", "logo", "banner"}) {
+        images->Set(QString::fromLatin1(name), QImage{});
+    }
+    has_icon = false;
+    has_hero = false;
+    has_logo = false;
+    has_banner = false;
+    title_text.clear();
+    ++image_revision;
+    ++banner_revision;
+    emit contentChanged();
+    emit bannerChanged();
 }

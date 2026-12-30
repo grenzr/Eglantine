@@ -17,7 +17,7 @@ This page lists what can be passed to Eglantine at start: command-line arguments
 | --- | --- |
 | `-g`, `-f`, `-c`, `-u`, `-i`, `-p` | Game file, fullscreen, configuration file, user, input profile, and arguments for the game. |
 | `-m` | Joins a multiplayer room. |
-| `-d`, `-n`, `-s`, `-x` | GDB stub, Null renderer, single-core emulation, and log filter. |
+| `-d`, `-n`, `-x` | GDB stub, Null renderer, and log filter. |
 | `--mcp`, `--mcp-port`, `--mcp-address`, `--mcp-allow-writes` | Built-in MCP server. |
 | `--pack-nup`, `--unpack-nup`, `--edit-nup` and the `--nup-*` and `--clear-nup-*` options | Creates, extracts, or edits a NUP file, then exits. |
 | `-h`, `-v` | Prints help or the version. |
@@ -64,14 +64,9 @@ A variable applies to one launch and is read at start. [Basics](./user/Basics.md
 | `EDEN_NX2_DEBUG_SERVER` | [Environment Variables](./user/EnvironmentVariables.mdx), [NX2 Debug Server and Frame Captures](./nx2/debug-mcp.mdx) |
 | `EDEN_NX2_DEBUG_WRITE` | [NX2 Debug Server and Frame Captures](./nx2/debug-mcp.mdx) |
 | `EDEN_NX2_DEFER_ACQUIRE` | [Performance plan](./nx2/perf-optimization-plan.md) |
-| `EDEN_NX2_DETERMINISTIC` | [NX2 Determinism Log](./nx2/determinism-log.mdx) |
-| `EDEN_NX2_DETERMINISTIC_GPU_US` | [NX2 Determinism Log](./nx2/determinism-log.mdx) |
-| `EDEN_NX2_DETERMINISTIC_REPLY_US` | [NX2 Determinism Log](./nx2/determinism-log.mdx) |
-| `EDEN_NX2_DETERMINISTIC_STALL_MS` | [NX2 Determinism Log](./nx2/determinism-log.mdx) |
 | `EDEN_NX2_DET_LOG` | [NX2 Determinism Log](./nx2/determinism-log.mdx) |
 | `EDEN_NX2_DET_LOG_MEM` | [NX2 Determinism Log](./nx2/determinism-log.mdx) |
 | `EDEN_NX2_DET_TRACE` | [NX2 Determinism Log](./nx2/determinism-log.mdx) |
-| `EDEN_NX2_DET_TRACE_HOST` | [NX2 Determinism Log](./nx2/determinism-log.mdx) |
 | `EDEN_NX2_DET_TRACE_MAX` | [NX2 Determinism Log](./nx2/determinism-log.mdx) |
 | `EDEN_NX2_DET_TRACE_RANGE` | [NX2 Determinism Log](./nx2/determinism-log.mdx) |
 | `EDEN_NX2_DET_TRACE_SLICES` | [NX2 Determinism Log](./nx2/determinism-log.mdx) |
@@ -102,8 +97,6 @@ A variable applies to one launch and is read at start. [Basics](./user/Basics.md
 | `EDEN_NX2_HOST_IMPORT` | [Environment Variables](./user/EnvironmentVariables.mdx), [Performance](./user/Performance.mdx) |
 | `EDEN_NX2_IDLE_SPIN_US` | [Performance](./user/Performance.mdx) |
 | `EDEN_NX2_INLINE_DEFER` | [Environment Variables](./user/EnvironmentVariables.mdx), [Settings](./Settings.mdx) |
-| `EDEN_NX2_JIT_AHEAD` | [Dynarmic](./dynarmic/README.mdx) |
-| `EDEN_NX2_JIT_JOURNAL_DIR` | [Dynarmic](./dynarmic/README.mdx) |
 | `EDEN_NX2_KEY_SCRIPT` | [NX2 Benchmarks](./nx2/benchmarks.mdx) |
 | `EDEN_NX2_KEY_SYNC` | [NX2 Benchmarks](./nx2/benchmarks.mdx), [NX2 Determinism Log](./nx2/determinism-log.mdx) |
 | `EDEN_NX2_LEAN_SSBO` | [NX2 Debug Server and Frame Captures](./nx2/debug-mcp.mdx) |
@@ -237,18 +230,24 @@ These have no other page. Names, accepted values and defaults come from the sour
 | --- | --- | --- |
 | `EDEN_HYBRID_CORES` | `0` disables | Thread placement on hybrid processors (Windows). |
 | `EDEN_NX2_REPLAY_CORE` | On; `0` disables | On hybrid processors with at least six performance cores (Windows), reserves one performance core for the VTX-HLE replay thread, keeps every thread without a placement of its own off it, and runs command encoding on the efficiency cores. |
+| `EDEN_NX2_JIT_AHEAD` | On; `0` disables | Lets the JIT compile blocks ahead of first execution. |
+| `EDEN_NX2_JIT_JOURNAL_DIR` | Directory, default `jit_blocks` in the cache directory | Where saved JIT block journals are written. |
+| `EDEN_JIT_CODE_CACHE_MB` | `32`–`1024` MiB per core | Overrides the saved JIT code cache size for this launch. |
+| `EDEN_JIT_COMPILE_ORIGIN` | Off; `1` enables | Enables Dynarmic compile-origin diagnostics. |
+| `EDEN_NX2_CNTPCT_PAUSE` | On; `0` disables | Pauses briefly on repeated guest counter reads. |
+| `EDEN_NX2_INLINE_CNTPCT` | On; `0` disables | Inlines the guest counter read from the host timestamp counter. |
 | `EDEN_NX2_CNTFRQ` | Hz | Forces the guest counter frequency. |
-| `EDEN_NX2_CNTPCT_PAUSE` | `1` on, `0` off | Pauses the host in guest counter spin loops. On by default with SMT. |
-| `EDEN_NX2_INLINE_CNTPCT` | On; `0` disables | Reads the guest counter inline in JIT code. |
 | `EDEN_NX2_READ_TRAPS` | `0` disables | Read traps on guest memory. |
 | `EDEN_NX2_IPC_MIN_US` | Microseconds, default `50` | Minimum reply time for emulated services; `0` or less turns it off. |
 | `EDEN_PUNCH_HOLE` | On; `0` disables | Returns freed guest memory to the host (Linux). |
 | `EDEN_NX2_PERF_OPT` | On; `0` disables | All GPU performance options below. |
 | `EDEN_NX2_PERF_ON` | Comma-separated names | Turns named GPU performance options on. Names are in `src/video_core/nx2_perf.h`; `PERF_OFF` is the opposite. |
 | `EDEN_NX2_PERF_SAFE` | Presence | Uses only the safe set of GPU performance options. |
+| `EDEN_NX2_PIN_GPU_THREADS` | [Settings](./Settings.mdx) |
 | `EDEN_NX2_PERF_VERIFY` | Off; `1` enables | Checks optimized paths against the plain ones. |
 | `EDEN_NX2_TRANSCODE_THREADS` | Number | Texture transcoding threads; defaults to a quarter of the cores, at least 2. |
 | `EDEN_SCARLETNX_PROFILE_BATCH` | On; `0` disables | Batches previously observed entries on matching code pages during ScarletNX JIT compilation. |
+| `EDEN_SCARLETNX_DISK_CACHE` | On; `0` disables | Disables the persistent compiled-module cache and saved profile. Used by the `dlopen` loader and disk-backed RX; the in-process loader keeps modules in memory. |
 | `EDEN_SCARLETNX_DISPATCH_CACHE` | `1` on, `0` off | ScarletNX dispatch cache. On by default on Linux and Windows. |
 | `EDEN_SCARLETNX_INPROCESS_LOADER` | On when the host allows; `0` disables, `1` forces | Loads ScarletNX code in the emulator process (Linux x86-64). Forcing it on a host without a safe W^X personality rejects compilation. |
 | `EDEN_SCARLETNX_FILE_RX` | Off; `1` enables | Maps ScarletNX code from its file; needs the in-process loader. |
@@ -515,6 +514,7 @@ Only the test programs and test scripts read these.
 | `EDEN_NVN_SPIRV_VAL` | Path, or `none` to skip | SPIR-V validator. |
 | `EDEN_NVN_SPIRV_VAL_RESOLVED`, `EDEN_NVN_WORKER`, `EDEN_NVN_WORKERS` | Internal | Set by the test itself. |
 | `EDEN_NX2_TEST_FILTER_INPUT_RGBA`, `EDEN_NX2_TEST_FILTER_OUTPUT` | Path | Window filter test files. |
+| `EGLANTINE_DUMP_IR_DIR` | Directory | Writes generated IR dumps from the NVSASS IR equivalence test. |
 | `EDEN_SCARLETNX_TEST_DISK_PARENT` | Directory | Where the ScarletNX test keeps files. |
 | `EDEN_TEST_BC_ENCODER_BASE_SPV` | Path | Baseline shader for the BC encoder test. |
 | `EDEN_TEST_ASTC_DIR`, `EDEN_TEST_ASTC_DUMP` | Directory; switch | ASTC textures for the hidden BC encoder benchmark, and whether it writes the decoded pictures. |

@@ -9,12 +9,12 @@
 #include <span>
 
 #include <fmt/format.h>
-#include <openssl/evp.h>
 
 #include "common/fs/file.h"
 #include "common/fs/path_util.h"
 #include "common/logging.h"
 #include "common/scope_exit.h"
+#include "core/crypto/sha_util.h"
 #include "core/file_sys/extraction_boundary.h"
 #include "core/file_sys/nup_container.h"
 #include "core/file_sys/vfs/vfs_real.h"
@@ -70,12 +70,7 @@ ExtractResult WritePackage(NupContainer& nup, size_t package_index, const fs::pa
         error = fmt::format("cannot create {}: {}", Common::FS::PathToUTF8String(dest), ec.message());
         return ExtractResult::IoError;
     }
-    const std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> hash{EVP_MD_CTX_new(),
-                                                                       &EVP_MD_CTX_free};
-    if (!hash) {
-        error = "cannot initialise SHA-256";
-        return ExtractResult::IoError;
-    }
+    Core::Crypto::Sha256 hash;
     std::vector<u8> buffer(ReadBufferSize);
     ExtractResult result = ExtractResult::Success;
     const auto stop = [&](ExtractResult r, std::string message = {}) {
@@ -115,9 +110,7 @@ ExtractResult WritePackage(NupContainer& nup, size_t package_index, const fs::pa
             return stop(ExtractResult::IoError,
                         "cannot write " + Common::FS::PathToUTF8String(out_path));
         }
-        if (EVP_DigestInit_ex(hash.get(), EVP_sha256(), nullptr) != 1) {
-            return stop(ExtractResult::IoError, "cannot initialise SHA-256");
-        }
+        hash.Reset();
         const u64 size = file->GetSize();
         u64 offset = 0;
         while (offset < size) {
@@ -129,7 +122,7 @@ ExtractResult WritePackage(NupContainer& nup, size_t package_index, const fs::pa
             if (got == 0) {
                 return stop(ExtractResult::IoError, "short read of " + label);
             }
-            EVP_DigestUpdate(hash.get(), buffer.data(), got);
+            hash.Update(buffer.data(), got);
             if (out.WriteSpan(std::span<const u8>{buffer.data(), got}) != got) {
                 return stop(ExtractResult::IoError, "write failed, the disk may be full");
             }
@@ -147,11 +140,7 @@ ExtractResult WritePackage(NupContainer& nup, size_t package_index, const fs::pa
                         "cannot finish " + Common::FS::PathToUTF8String(out_path));
         }
         out.Close();
-        std::array<u8, 0x20> digest{};
-        unsigned int length{};
-        if (EVP_DigestFinal_ex(hash.get(), digest.data(), &length) != 1) {
-            return stop(ExtractResult::IoError, "cannot finish SHA-256 of " + label);
-        }
+        const std::array<u8, 0x20> digest = hash.Final();
         const auto& expected = nup.GetFileSha256(*file_index);
         if (digest != expected) {
             return stop(ExtractResult::InvalidSource,

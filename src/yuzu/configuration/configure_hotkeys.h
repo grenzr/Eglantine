@@ -33,6 +33,7 @@ enum class NpadButton : u64;
 class HotkeyAction : public QObject {
     Q_OBJECT
 
+    Q_PROPERTY(QString key READ key CONSTANT)
     Q_PROPERTY(QString actionName READ actionName NOTIFY actionNameChanged)
     Q_PROPERTY(QString hotkey READ hotkey WRITE setHotkey NOTIFY hotkeyChanged)
     Q_PROPERTY(QString controllerHotkey READ controllerHotkey WRITE setControllerHotkey
@@ -73,6 +74,7 @@ private:
 class HotkeyGroup : public QObject {
     Q_OBJECT
 
+    Q_PROPERTY(QString key READ key CONSTANT)
     Q_PROPERTY(QString name READ name NOTIFY nameChanged)
     Q_PROPERTY(QVariantList actions READ actions CONSTANT)
 
@@ -133,6 +135,9 @@ public:
                                      int global_y);
     Q_INVOKABLE void restoreDefaults();
     Q_INVOKABLE void clearAll();
+    Q_INVOKABLE QString assignHotkey(int group_index, int action_index, const QString& sequence);
+    Q_INVOKABLE void resetHotkey(int group_index, int action_index);
+    Q_INVOKABLE void clearHotkey(int group_index, int action_index);
 
 signals:
     void hotkeyGroupsChanged();

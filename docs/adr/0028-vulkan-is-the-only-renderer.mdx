@@ -1,0 +1,42 @@
+---
+title: Vulkan is the only renderer backend
+---
+
+# Vulkan is the only renderer backend
+
+## Status
+
+Accepted.
+
+## Context
+
+Eglantine carried an OpenGL renderer with three shader backends (GLSL, GLASM and
+SPIR-V) next to the Vulkan renderer, and a Null renderer whose rasterizer did no
+GPU work. VTX-HLE, the Switch 2 lowering and the present features exist only on
+Vulkan.
+
+## Decision
+
+The OpenGL renderer, the GLSL and GLASM emitters and the separate Null renderer
+are removed. The shader recompiler emits SPIR-V only.
+
+The `backend` setting keeps two values with their old numbers, `Vulkan` (1) and
+`Null` (2). Every other saved number, including the three old OpenGL values,
+loads as Vulkan. An old OpenGL choice never becomes Null, because that would
+show the user a black window.
+
+Null is the Vulkan renderer with no surface and no swapchain. It draws the
+guest's frames on the GPU and does not compose them onto a window. Screenshots,
+applet capture and debug requests work as they do with a window.
+
+## Consequences
+
+- A Vulkan device is required, also for Null. There is no fallback when Vulkan
+  fails to initialize.
+- A Null run does the full GPU work of a game, so it is no longer a way to run
+  without a GPU or to measure the CPU alone. A software Vulkan driver such as
+  lavapipe covers hosts without a GPU.
+- With VTX-HLE, Null runs the NVN replay and drops the finished frames.
+- macOS, Android and Windows on AArch64 lose nothing: they had no OpenGL.
+- Unit tests that need a rasterizer without a GPU use their own stub in
+  `src/tests/video_core/null_rasterizer.h`.

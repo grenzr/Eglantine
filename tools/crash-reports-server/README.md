@@ -15,12 +15,14 @@ standard-library server, its SQLite store, the privacy notice, and tests.
 - `schema.py` — constants, report schema validation, log analysis and triage/notes/message
   validation.
 - `store.py` — SQLite store, migrations, retention cleanup and rate limiters.
-- `github_auth.py` — GitHub OAuth/token membership verification.
+- `github_auth.py` — GitHub OAuth/token membership verification, organization member listing
+  and avatar fetching.
 - `notifications.py` — Discord new-report notification embed.
 - `symbols.py` — private symbol lookup and optional frame symbolization for admin/agent views.
 - `app.py` — shared state, game title loading, privacy HTML and security headers.
 - `upload_handler.py` — public upload/retrieve/delete and sender message endpoints.
-- `admin_core.py` — admin sessions, authentication, body parsing and Origin checks.
+- `admin_core.py` — admin sessions, authentication, body parsing, assignee member dropdowns,
+  avatar proxy and Origin checks.
 - `admin_ui.py` — admin layout, report list, status and agent reference pages.
 - `admin_report_ui.py` — report detail, triage/notes forms and sender message thread.
 - `admin_api.py` — agent API endpoints.
@@ -93,8 +95,10 @@ directory):
 
 ## Privacy and GDPR design
 
-- Consent is required in the schema (`consent.granted = true`, current `consent.version`); the
-  client only sends after the player presses **Send report**. The optional `log` field is the
+- Consent is required in the schema (`consent.granted = true`, `consent.version` between the
+  oldest supported policy and the current policy version); the client only sends after the
+  player presses **Send report**. Older `v1.2.x` report shapes (missing newer optional fields)
+  are still accepted. The optional `log` field is the
   last 256 KiB of the affected session's log (the saved failing-run snapshot for automatic
   reports), redacted by the client for home paths, user name and IP addresses and
   previewable/toggleable in the dialog.
@@ -107,15 +111,24 @@ directory):
   includes fixed `access` and `error` categories instead of raw fault addresses. Device-loss
   reports include a fixed `gpu_fault` category when Vulkan device fault info is available.
   Freeze reports can include up to 16 other thread stacks, each with a fixed thread category and
-  up to 32 module-offset frames.
+  up to 32 module-offset frames. Automatic reports can include a random per-launch session ID,
+  `force_stopped` and `after_shutdown` flags, and bounded launch/shutdown events with relative
+  seconds since launch. They can also preserve the first failure category and up to 24 recent
+  guest IPC calls with service/function names, command, result and relative time (no arguments
+  or buffers). They can carry up to 24 bounded GPU breadcrumbs for the latest submission,
+  fence, resource allocation, pipeline hash and VRAM pressure, the exact last failed API,
+  result and allocation size, and effective graphics settings; Windows reports also include
+  rounded commit used and limit.
 - Symbol files are kept out of the public release assets. Windows CI uploads `*.pdb` files as
   a separate private workflow artifact for each build; Linux CI uploads separate `.debug`
   files made with `objcopy --only-keep-debug`. Copy a build's symbols into
   `<CRASH_REPORTS_SYMBOL_DIR>/<commit>/` (for example `eglantine.exe` plus `eglantine.pdb`
   on Windows, or `eglantine.debug` on Linux) so admin/agent responses can resolve
   `eglantine` frames to function and file:line through `CRASH_REPORTS_SYMBOLIZER` (which
-  receives `--obj=<exe> --pdb=<pdb>` for Windows PDBs). Reports never carry raw paths,
-  and only basenames/line numbers are returned.
+  receives `--obj=<exe> --pdb=<pdb>` for Windows PDBs). Symbols are matched to the report's
+  exact commit (tags are used only when the commit is empty), and an optional `manifest.json`
+  may pin `commit`, `tag`, `os` and `arch`. Reports never carry raw paths, and only
+  basenames/line numbers are returned.
 - Validation is allowlisted at every level: top-level fields, game, build, platform, hardware,
   failure, thread names, module names, setting keys, attachment kinds/MIME types/names, and
   stack frame counts. Automatic reports reject attachments; attachment data must be valid base64.
@@ -127,18 +140,23 @@ directory):
   their key from the desktop app or `DELETE /v1/reports/<id>`. Report messages are deleted with
   the report and by retention cleanup.
 - Maintainers can set a report status (`unreviewed`, `not_fixed`, `fixed_untested`, `fixed`,
-  `finished`), assign it to a GitHub login, keep internal notes (up to 8,000 characters) as
+  `finished`), assign it through a dropdown of GitHub organization members with avatars, keep
+  internal notes (up to 8,000 characters) as
   agent/maintainer memory, and send private messages to the sender. Internal notes are visible
   only to authenticated maintainers and agents, never to the sender and never sent to Discord.
   Only maintainers and the sender holding the report ID and deletion key can read the
   conversation; messages are never sent to Discord or included in public pages.
 - nginx must have `access_log off` for the reports hostname (see `nginx-reports.conf`).
 - The frontend and agent API are restricted to members of the configured GitHub organizations.
-  GitHub sees OAuth sign-ins and token verification requests; report contents are not sent to
-  GitHub. The server verifies tokens in memory and does not log them or store them.
+  GitHub sees OAuth sign-ins, token verification requests, organization member listings and avatar
+  fetches; report contents are not sent to
+  GitHub. The server verifies tokens in memory, keeps a browser session's OAuth token in memory
+  for its session lifetime to list organization members and fetch avatars, and never logs tokens
+  or writes them to SQLite.
 - Admin responses disable caching, disallow framing and scripts with CSP, HTML-escape all user
   text and validate the `Origin` of every cookie-authenticated mutation (triage, notes,
-  messages and deletion). Public sender message endpoints require the report deletion key and use constant-
+  messages and deletion) against the public URL or the public request host. Public sender
+  message endpoints require the report deletion key and use constant-
   time hash comparison. Use short-lived or fine-grained GitHub tokens for agents because
   Cloudflare is in front of the public host and can see request headers; configure a Cloudflare
   rate limit for `/admin/` as an extra layer.
