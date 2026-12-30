@@ -1884,6 +1884,10 @@ NpadButtonState EmulatedController::GetNpadButtons() const {
     if (is_configuring)
         return {};
     NpadButtonState state{controller.npad_button_state.raw & GetTurboButtonMask()};
+    if (has_button_hold.load(std::memory_order_acquire)) {
+        std::scoped_lock lock{injector_mutex};
+        state.raw |= button_hold ? button_hold() : NpadButton::None;
+    }
     const auto injected = Injected();
     if (!injected) {
         return state;
@@ -1930,6 +1934,12 @@ void EmulatedController::SetInputInjector(InputInjector injector_) {
     std::scoped_lock lock{injector_mutex};
     injector = std::move(injector_);
     has_injector.store(static_cast<bool>(injector), std::memory_order_release);
+}
+
+void EmulatedController::SetButtonHold(ButtonHold hold) {
+    std::scoped_lock lock{injector_mutex};
+    button_hold = std::move(hold);
+    has_button_hold.store(static_cast<bool>(button_hold), std::memory_order_release);
 }
 
 std::optional<InjectedInput> EmulatedController::Injected() const {

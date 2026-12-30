@@ -94,6 +94,7 @@ struct InjectedInput {
 };
 
 using InputInjector = std::function<std::optional<InjectedInput>()>;
+using ButtonHold = std::function<NpadButton()>;
 
 struct ControllerColors {
     NpadControllerColor fullkey{};
@@ -287,6 +288,7 @@ public:
     NpadGcTriggerState GetTriggers() const;
 
     void SetInputInjector(InputInjector injector);
+    void SetButtonHold(ButtonHold hold);
 
     MotionState GetMotions() const;
 
@@ -456,7 +458,9 @@ private:
 
     mutable std::mutex injector_mutex;
     InputInjector injector;
+    ButtonHold button_hold;
     std::atomic<bool> has_injector{};
+    std::atomic<bool> has_button_hold{};
     int last_callback_key = 0;
 
     ControllerStatus controller;
