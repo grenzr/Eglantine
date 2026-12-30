@@ -3052,7 +3052,10 @@ void DrawContext::PruneUnchangedFeedback(DrawPlan& plan) {
             copy.retype_layers != 0 || copy.retype_row
                 ? SubresourceSpan{0, 1, 0, 1}
                 : SubresourceSpan{copy.level, copy.levels, copy.layer, copy.layers};
-        if (!record || copy.scratch->current_layout == VK_IMAGE_LAYOUT_UNDEFINED ||
+        const bool eye_missing = impl.vr.active && copy.retype_layers == 0 && !copy.retype_row &&
+                                 copy.source->eye_valid && !copy.scratch->eye_valid;
+        if (!record || eye_missing ||
+            copy.scratch->current_layout == VK_IMAGE_LAYOUT_UNDEFINED ||
             IsBoundTarget(copy.source.get()) ||
             !record->copied.HoldsContents(copy.source, this, copy.source->content_gen, wanted) ||
             host->HostNeedsCommands(*copy.source, false)) {
