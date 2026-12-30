@@ -2530,6 +2530,7 @@ Setting to Handheld can help improve performance for low end systems."
 (defswitch "EDEN_VR_HANDHELD" :type toggle :category Graphics)
 (defswitch "EDEN_VR_HEADSET_FILTER" :type toggle :category Graphics)
 (defswitch "EDEN_VR_IPD_SCALE" :type float :category Graphics)
+(defswitch "EDEN_VR_LOOK_AROUND" :type toggle :category Graphics :default "1")
 (defswitch "EDEN_VR_NULL_RUNTIME" :type presence :category Diagnostics)
 (defswitch "EDEN_VR_REFRESH_HZ" :type float :category Graphics)
 (defswitch "EDEN_VR_RESOLUTION" :type string :category Graphics)

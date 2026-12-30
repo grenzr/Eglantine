@@ -4134,6 +4134,14 @@ bool DrawContext::EyeBankCopies(const BufferBinding& binding, u32 bank, u32 stag
             } else {
                 copy.source.assign(bytes.data(), bytes.data() + size);
             }
+            if (geometry_stage && !vr.chase_seen &&
+                ((bank == 4 && size >= 0xb0) || (bank == 8 && size >= 0xc0))) {
+                VR::Matrix view = VR::Identity(), projection;
+                std::memcpy(view.data(), bytes.data(), 48);
+                std::memcpy(projection.data(), bytes.data() + (bank == 4 ? 0x70 : 0x40),
+                            sizeof(projection));
+                impl.VrObserveCamera(view, projection);
+            }
             if (bank == 4 && geometry_stage && size >= 0xb0 && !vr.chase_seen) {
                 VR::Matrix projection;
                 std::memcpy(projection.data(), bytes.data() + 0x70, sizeof(projection));

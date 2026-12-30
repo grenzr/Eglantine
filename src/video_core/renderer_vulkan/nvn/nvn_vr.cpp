@@ -276,8 +276,9 @@ void Context::Impl::VrBeginFrame() {
     const bool was_active = vr.active;
     const bool live =
         settings.enabled && settings.continuous && VR::LiveFrustumsReady(settings, headset);
-    const bool chase = std::exchange(vr.chase_seen, false);
-    const bool other = std::exchange(vr.other_seen, false);
+    const bool behind = vr.look.Seen() == VR::LookAround::Camera::Behind;
+    const bool chase = std::exchange(vr.chase_seen, false) || behind;
+    const bool other = std::exchange(vr.other_seen, false) && !behind;
     {
         auto& s = VR::nvn_stereo;
         const VrState::FrameMark now{s.eye_passes.load(std::memory_order_relaxed),
@@ -332,13 +333,24 @@ void Context::Impl::VrBeginFrame() {
         LOG_INFO(Render_Vulkan, "[nvn] vr: stereo rendering {} at present {}",
                  vr.active ? "on" : "off", presents_recorded);
     }
+    VR::look_around.hold.store(
+        vr.look.BeginFrame(vr.active, VR::look_around.enabled.load(std::memory_order_relaxed),
+                           base, VR::look_around.on_degrees.load(std::memory_order_relaxed),
+                           VR::look_around.off_degrees.load(std::memory_order_relaxed)),
+        std::memory_order_relaxed);
+    VR::look_behind_camera.store(vr.look.Behind(), std::memory_order_relaxed);
     vr.trace = false;
     vr.eye_pass_index = 0;
     vr.scene_camera_draws = 0;
     vr.scene_viewport = {};
     if (!vr.active) {
+        vr.seats = 0;
+        vr.heading.Reset();
         return;
     }
+    vr.heading.Step();
+    vr.base = base;
+    vr.separation = settings.separation;
     if (VR::nvn_stereo.trace.load(std::memory_order_relaxed) > 0) {
         VR::nvn_stereo.trace.fetch_sub(1, std::memory_order_relaxed);
         vr.trace = true;
@@ -376,7 +388,6 @@ void Context::Impl::VrBeginFrame() {
                        ? std::sqrt(eye_distance) : .064f;
     for (size_t eye = 0; eye < 2; ++eye) {
         VR::ProbeEyeContext& context = vr.eye[eye];
-        context.offset = VR::OffsetEye(base, (eye == 0 ? -0.5f : 0.5f) * settings.separation);
         context.frustum = vr.frustum[eye];
         context.retarget_lens = settings.retarget_lens;
         context.retarget_sky = settings.retarget_sky;
@@ -390,7 +401,62 @@ void Context::Impl::VrBeginFrame() {
         context.panel_camera = settings.retarget_ui;
         context.ui_eye_x = (eye == 0 ? -0.5f : 0.5f) * eye_distance;
     }
+    VrPlaceEyes();
     control.live_frames.fetch_add(1, std::memory_order_relaxed);
+}
+
+void Context::Impl::VrPlaceEyes() {
+    namespace VR = VideoCommon::VR;
+    const VR::CameraOffset offset = vr.look.Offset(vr.heading.Apply(vr.base));
+    vr.eye[0].offset = VR::OffsetEye(offset, -0.5f * vr.separation);
+    vr.eye[1].offset = VR::OffsetEye(offset, 0.5f * vr.separation);
+}
+
+void Context::Impl::VrObserveCamera(const VideoCommon::VR::Matrix& view,
+                                    const VideoCommon::VR::Matrix& projection) {
+    namespace VR = VideoCommon::VR;
+    const auto before = vr.look.Seen();
+    const bool switched = vr.look.Observe(view, projection);
+    if (vr.look.Seen() == before || vr.look.Seen() == VR::LookAround::Camera::Other) {
+        return;
+    }
+    VR::CameraOffset still = vr.base;
+    still.has_head = false;
+    const VR::Matrix seat = VR::Multiply(VR::RigidInverse(view),
+                                         VR::LocalTransform(vr.look.Offset(still)));
+    if (switched) {
+        if (vr.look.KeepWorld() && vr.seats != 0) {
+            vr.heading.Carry(vr.seat[0], seat);
+        } else {
+            vr.heading.Reset();
+        }
+        VrPlaceEyes();
+        VR::look_behind_camera.store(vr.look.Behind(), std::memory_order_relaxed);
+        VR::look_around.switches.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (switched && vr.seats >= 2) {
+        VR::Matrix expected = vr.seat[0];
+        for (const size_t i : {3U, 7U, 11U}) {
+            expected[i] += vr.seat[0][i] - vr.seat[1][i];
+        }
+        const VR::Matrix jump = VR::Multiply(VR::RigidInverse(expected), seat);
+        const VR::Matrix left =
+            VR::Multiply(VR::RigidInverse(expected), VR::Multiply(seat, vr.heading.Rotation()));
+        constexpr float degrees = 57.295779513f;
+        LOG_INFO(Render_Vulkan,
+                 "[nvn] vr: the game's camera now looks {} at present {}{}; the seat moved right "
+                 "{:.3f} up {:.3f} back {:.3f}, turned {:.2f}, tilted {:.2f} degrees ({:.2f}, "
+                 "{:.2f} left)",
+                 vr.look.Behind() ? "behind" : "ahead", presents_recorded,
+                 vr.look.KeepWorld() ? "" : " (the player's button)", jump[3], jump[7], jump[11],
+                 std::atan2(-jump[2], jump[10]) * degrees,
+                 std::asin(std::clamp(-jump[6], -1.0f, 1.0f)) * degrees,
+                 std::atan2(-left[2], left[10]) * degrees,
+                 std::asin(std::clamp(-left[6], -1.0f, 1.0f)) * degrees);
+    }
+    vr.seat[1] = vr.seat[0];
+    vr.seat[0] = VR::Multiply(seat, vr.heading.Rotation());
+    vr.seats = (std::min)(vr.seats + 1, 2U);
 }
 
 } // namespace Vulkan::Nvn

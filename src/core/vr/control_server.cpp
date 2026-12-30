@@ -17,6 +17,7 @@
 #include "video_core/renderer_vulkan/vk_stereo_present.h"
 #include "video_core/vr_camera_override.h"
 #include "video_core/vr_geometry_probe.h"
+#include "video_core/vr_look_around.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -46,6 +47,9 @@ constexpr char HelpText[] =
     "  render <0|1> [yaw pitch roll right up forward] (degrees/game units)\n"
     "  vr                   VR presenter tuning and counters\n"
     "  vr_recenter | vr_mount <yaw pitch roll right up forward> | vr_scale <units/m>\n"
+    "  vr_look_around [0|1] [on off]   hold the game's look-behind while the head is turned\n"
+    "                       past `on` degrees until it is back within `off` (1 97 83)\n"
+    "  vr_behind <right up forward pitch>   the seat in the look-behind camera (0 .192 4.49 3.53)\n"
     "  vr_panel <metres>    how far ahead the flat picture of menus and scenes hangs (2.6)\n"
     "  vr_ipd <scale> | vr_track <rotation 0|1> <position 0|1> | vr_swap <0|1>\n"
     "  vr_mirror <0|1>      desktop mirror (default 1); 0 presents only to the headset\n"
@@ -553,6 +557,36 @@ std::string ControlServer::Handle(const std::string& line) {
             }
             tuning.panel_distance.store(metres);
             return "OK panel distance set";
+        }
+        if (command == "vr_look_around" || command == "vr_behind") {
+            auto& look = VideoCommon::VR::look_around;
+            if (command == "vr_behind") {
+                float right{}, up{}, forward{}, pitch{};
+                if (!(stream >> right >> up >> forward >> pitch)) {
+                    return "ERR vr_behind <right up forward pitch> (game units, degrees)";
+                }
+                look.right.store(right);
+                look.up.store(up);
+                look.forward.store(forward);
+                look.pitch_degrees.store(pitch);
+            } else if (int on{}; stream >> on) {
+                look.enabled.store(on != 0);
+                float start{}, stop{};
+                if (stream >> start >> stop) {
+                    if (!(stop > 0.0f && stop <= start && start < 180.0f)) {
+                        return "ERR vr_look_around [0|1] [on off] (degrees, on >= off)";
+                    }
+                    look.on_degrees.store(start);
+                    look.off_degrees.store(stop);
+                }
+            }
+            std::ostringstream out;
+            out << "look_around=" << look.enabled.load() << " on=" << look.on_degrees.load()
+                << " off=" << look.off_degrees.load() << " hold=" << look.hold.load()
+                << " behind=" << VideoCommon::VR::look_behind_camera.load() << " switches=" << look.switches.load()
+                << " seat=" << look.right.load() << "," << look.up.load() << ","
+                << look.forward.load() << "," << look.pitch_degrees.load();
+            return out.str();
         }
         if (command == "vr_recenter") {
             tuning.recenter.fetch_add(1);

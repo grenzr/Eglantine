@@ -1935,6 +1935,9 @@ struct Context::Impl {
     [[nodiscard]] VkCommandBuffer AcquireEyeCommandBuffer();
     /// Reads the stereo settings and the eye cameras of the frame about to be replayed.
     void VrBeginFrame();
+    void VrPlaceEyes();
+    void VrObserveCamera(const VideoCommon::VR::Matrix& view,
+                         const VideoCommon::VR::Matrix& projection);
     /// The headset (null: none asked for) and the scheduler its session setup names.
     std::atomic<VrPresenter*> vr_presenter{};
     Scheduler* vr_scheduler{};

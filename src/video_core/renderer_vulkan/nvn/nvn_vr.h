@@ -22,6 +22,7 @@
 #include "common/container/unordered_map.h"
 #include "video_core/vr_camera_override.h"
 #include "video_core/vr_geometry_probe.h"
+#include "video_core/vr_look_around.h"
 #include "video_core/vr_race_camera.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 
@@ -62,6 +63,12 @@ struct VrState {
     u32 reject_lines{};
     bool other_seen{};
     VideoCommon::VR::RaceCamera race_camera;
+    VideoCommon::VR::LookAround look;
+    VideoCommon::VR::SteadyHeading heading;
+    VideoCommon::VR::CameraOffset base{};
+    float separation{};
+    std::array<VideoCommon::VR::Matrix, 2> seat{};
+    u32 seats{};
     u32 scene_camera_draws{};
     VkExtent2D scene_viewport{};
     u64 watch_address{};

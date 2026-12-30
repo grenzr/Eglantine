@@ -14,10 +14,14 @@
 #include <fmt/format.h>
 
 #include "common/logging.h"
+#include "common/switches.h"
 #include "core/core.h"
 #include "core/memory.h"
 #include "core/vr/camera_hook.h"
 #include "core/vr/control_server.h"
+#include "hid_core/frontend/emulated_controller.h"
+#include "hid_core/hid_core.h"
+#include "video_core/vr_look_around.h"
 #include "video_core/vr_camera_override.h"
 #include "video_core/vr_geometry_probe.h"
 
@@ -110,7 +114,27 @@ std::string CameraHook::DefaultConfigPath() {
     return "vr_camera.cfg";
 }
 
+namespace {
+
+void HoldLookBehind(Core::System& system) {
+    static const bool wanted = [] {
+        const char* const value = Common::Switch::Get("EDEN_VR_LOOK_AROUND");
+        return value == nullptr || std::string_view{value} != "0";
+    }();
+    VideoCommon::VR::look_around.enabled.store(wanted, std::memory_order_relaxed);
+    for (const auto id : {HID::NpadIdType::Player1, HID::NpadIdType::Handheld}) {
+        system.HIDCore().GetEmulatedController(id)->SetButtonHold([] {
+            return VideoCommon::VR::look_around.hold.load(std::memory_order_relaxed)
+                       ? HID::NpadButton::X
+                       : HID::NpadButton::None;
+        });
+    }
+}
+
+}
+
 void CameraHook::Install(Core::System& system_) {
+    HoldLookBehind(system_);
     if (system == &system_) {
         // Boot paths reinitialise timing and clear pending events, so re-arm instead of
         // returning early. Without this the tick dies on the first emulation shutdown.

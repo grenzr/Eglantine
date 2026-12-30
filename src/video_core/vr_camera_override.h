@@ -218,7 +218,11 @@ inline bool HasChaseLensShift(const Matrix& projection) {
     return projection[6] <= -.15f && projection[6] >= -.25f;
 }
 
-inline bool IsMainCameraProjection(const Matrix& projection) {
+// The game's look-behind camera is in use: like the camera behind the kart it steps through
+// intermediate near planes, but it has no lens shift to be known by (vr_look_around.h).
+inline std::atomic<bool> look_behind_camera{};
+
+inline bool IsMainCameraProjection(const Matrix& projection, bool driving) {
     for (float value : projection) {
         if (!std::isfinite(value)) {
             return false;
@@ -243,7 +247,12 @@ inline bool IsMainCameraProjection(const Matrix& projection) {
     const float near_plane = projection[11] / (projection[10] - 1.0f);
     return std::abs(near_plane - .1f) < .002f || std::abs(near_plane - .2f) < .004f ||
            std::abs(near_plane - 1.0f) < .01f ||
-           (HasChaseLensShift(projection) && near_plane >= .1f && near_plane <= 1.0f);
+           ((driving || HasChaseLensShift(projection)) && near_plane >= .1f &&
+            near_plane <= 1.0f);
+}
+
+inline bool IsMainCameraProjection(const Matrix& projection) {
+    return IsMainCameraProjection(projection, look_behind_camera.load(std::memory_order_relaxed));
 }
 
 // MKW's camera behind the kart, and no other of its cameras, is drawn with its lens shifted down
