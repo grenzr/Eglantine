@@ -60,8 +60,20 @@ if (!$KeepWslCache) {
     try { Invoke-Expression $dropWsl } catch { Write-Warning "WSL cache drop failed: $_" }
 }
 # -Exe: another build of the emulator (an A/B against a release binary), run from its own folder.
+# Builds with upstream's declared switches (docs/adr/0035) ignore the environment and take
+# --set NAME=value; an undeclared name stops their launch. The build script leaves the declared
+# names beside such an exe in switches-declared.txt; older builds have no such file.
+$sets = @()
+$declared = Join-Path (Split-Path -Parent $Exe) 'switches-declared.txt'
+if (Test-Path $declared) {
+    $names = Get-Content $declared
+    foreach ($v in Get-ChildItem Env: | Where-Object { $names -contains $_.Name }) {
+        $sets += '--set'
+        $sets += '"' + $v.Name + '=' + $v.Value + '"'
+    }
+}
 $p = Start-Process -FilePath $Exe `
-    -ArgumentList '-g',('"' + $Game + '"') `
+    -ArgumentList ($sets + @('-g',('"' + $Game + '"'))) `
     -WorkingDirectory (Split-Path -Parent $Exe) -PassThru
 if ($PidFile) { Set-Content -Path $PidFile -Value $p.Id }
 $started = $p.StartTime.ToUniversalTime().Ticks
